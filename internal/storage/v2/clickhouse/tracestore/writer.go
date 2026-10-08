@@ -47,7 +47,7 @@ func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) 
 	for _, rs := range td.ResourceSpans().All() {
 		for _, ss := range rs.ScopeSpans().All() {
 			for _, span := range ss.Spans().All() {
-				sr := dbmodel.ToRow(rs.Resource(), ss.Scope(), span)
+				sr := dbmodel.ToRow(rs, ss, span)
 				// The values follow the order of the columns in the insert statement.
 				values := []any{
 					sr.ID,
@@ -70,6 +70,18 @@ func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) 
 				values = w.layout.bindAttributes(values, sr.ResourceAttributes)
 				values = append(values, sr.ScopeName, sr.ScopeVersion)
 				values = w.layout.bindAttributes(values, sr.ScopeAttributes)
+				values = append(values,
+					sr.Flags,
+					sr.DroppedAttributesCount,
+					sr.DroppedEventsCount,
+					sr.DroppedLinksCount,
+					sr.EventDroppedAttributesCount,
+					sr.LinkDroppedAttributesCount,
+					sr.LinkFlags,
+					sr.ResourceSchemaURL,
+					sr.ScopeSchemaURL,
+					sr.ScopeDroppedAttributesCount,
+				)
 				if err = batch.Append(values...); err != nil {
 					return fmt.Errorf("failed to append span to batch: %w", err)
 				}

@@ -22,7 +22,8 @@ CREATE TABLE
             double_attributes {{ .ColumnTypeFn "double" }},
             int_attributes {{ .ColumnTypeFn "int" }},
             str_attributes {{ .ColumnTypeFn "str" }},
-            complex_attributes {{ .ColumnTypeFn "complex" }}
+            complex_attributes {{ .ColumnTypeFn "complex" }},
+            dropped_attributes_count UInt32
         ),
         links Nested (
             trace_id String,
@@ -32,7 +33,9 @@ CREATE TABLE
             double_attributes {{ .ColumnTypeFn "double" }},
             int_attributes {{ .ColumnTypeFn "int" }},
             str_attributes {{ .ColumnTypeFn "str" }},
-            complex_attributes {{ .ColumnTypeFn "complex" }}
+            complex_attributes {{ .ColumnTypeFn "complex" }},
+            dropped_attributes_count UInt32,
+            flags UInt32
         ),
         service_name String,
         resource_bool_attributes {{ .ColumnTypeFn "bool" }},
@@ -47,6 +50,13 @@ CREATE TABLE
         scope_int_attributes {{ .ColumnTypeFn "int" }},
         scope_str_attributes {{ .ColumnTypeFn "str" }},
         scope_complex_attributes {{ .ColumnTypeFn "complex" }},
+        resource_schema_url String,
+        scope_schema_url String,
+        flags UInt32,
+        dropped_attributes_count UInt32,
+        dropped_events_count UInt32,
+        dropped_links_count UInt32,
+        scope_dropped_attributes_count UInt32,
 {{- range .HoistedColumns }}
         {{ .Definition }},
 {{- if .HasTextIndex }}
