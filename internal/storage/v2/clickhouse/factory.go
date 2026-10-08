@@ -6,14 +6,22 @@ package clickhouse
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"text/template"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"github.com/cenkalti/backoff/v7"
+	"github.com/golang-migrate/migrate/v4"
+	"github.com/golang-migrate/migrate/v4/database"
+	clickhousemigrate "github.com/golang-migrate/migrate/v4/database/clickhouse"
+	"github.com/golang-migrate/migrate/v4/source"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"go.uber.org/zap"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
@@ -27,7 +35,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/tracestoremetrics"
 	chdepstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/depstore"
 	chmetricstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/metricstore"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
+	chsql "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	chtracestore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
@@ -103,105 +111,242 @@ type distributedTableParams struct {
 	ShardingKey string
 }
 
-type schemaStatement struct {
-	name  string
-	query string
-}
+var (
+	newSourceDriver    = iofs.New
+	newDatabaseDriver  = clickhousemigrate.WithInstance
+	newMigrateInstance = migrate.NewWithInstance
+)
 
 type schemaBuilder struct {
-	statements []schemaStatement
+	cfg                    Configuration
+	opts                   *clickhouse.Options
+	backoffInitialInterval time.Duration
+	backoffMaxElapsedTime  time.Duration
 }
 
-// newSchemaBuilder renders the statements that create the schema, for the attribute layout
-// and the hoisted columns that the factory resolved from cfg, and cfg's own TableEngine.
-func newSchemaBuilder(
-	cfg Configuration,
-	layout chtracestore.AttributeLayout,
-	hoistedColumns []chtracestore.HoistedColumn,
-) (*schemaBuilder, error) {
-	mergeTree, err := cfg.TableEngine.engineClause(mergeTreeFamily)
+func newSchemaBuilder(cfg Configuration, opts *clickhouse.Options) *schemaBuilder {
+	return &schemaBuilder{
+		cfg:                    cfg,
+		opts:                   opts,
+		backoffInitialInterval: 100 * time.Millisecond,
+		backoffMaxElapsedTime:  15 * time.Second,
+	}
+}
+
+type drainingDatabaseDriver struct {
+	database.Driver
+}
+
+func (d *drainingDatabaseDriver) Run(r io.Reader) error {
+	err := d.Driver.Run(r)
 	if err != nil {
-		return nil, err
+		if closer, ok := r.(io.Closer); ok {
+			_ = closer.Close()
+		}
+		_, _ = io.Copy(io.Discard, r)
 	}
-	aggregatingMergeTree, err := cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
+	return err
+}
+
+func latestBinaryVersion(src source.Driver) (uint, error) {
+	v, err := src.First()
 	if err != nil {
-		return nil, err
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
 	}
-	cluster, err := cfg.TableEngine.clusterConfig()
-	if err != nil {
-		return nil, err
-	}
-	suffix := ""
-	if cluster != nil {
-		suffix = localTableSuffix
-	}
-	params := schemaTemplateParams{
-		layout:               layout,
-		TTLSeconds:           int64(cfg.TTL / time.Second),
-		MergeTree:            mergeTree,
-		AggregatingMergeTree: aggregatingMergeTree,
-		HoistedColumns:       hoistedColumns,
-		LocalTableSuffix:     suffix,
-	}
-	// Every statement is rendered as a template, and one without template actions renders
-	// to itself. The materialized views carry no engine of their own, because each writes
-	// TO its target table.
-	//
-	// publicName is the name that the reader and the writers use for a table, such as
-	// spans; it is empty for a materialized view. When TableEngine.Cluster is set, query
-	// creates the storage table as <publicName>_local, and a Distributed table named
-	// publicName is created after it. shardingKey is set only for a table whose rows belong to one trace
-	// or one point in time.
-	schema := []struct {
-		name        string
-		query       string
-		publicName  string
-		shardingKey string
-	}{
-		{"spans table", sql.CreateSpansTable, spansTable, "cityHash64(trace_id)"},
-		{"services table", sql.CreateServicesTable, "services", ""},
-		{"services materialized view", sql.CreateServicesMaterializedView, "", ""},
-		{"operations table", sql.CreateOperationsTable, "operations", ""},
-		{"operations materialized view", sql.CreateOperationsMaterializedView, "", ""},
-		{"trace id timestamps table", sql.CreateTraceIDTimestampsTable, "trace_id_timestamps", "cityHash64(trace_id)"},
-		{"trace id timestamps materialized view", sql.CreateTraceIDTimestampsMaterializedView, "", ""},
-		{"attribute metadata table", sql.CreateAttributeMetadataTable, "attribute_metadata", ""},
-		{"attribute metadata materialized view", sql.CreateAttributeMetadataMaterializedView, "", ""},
-		{"event attribute metadata materialized view", sql.CreateEventAttributeMetadataMaterializedView, "", ""},
-		{"link attribute metadata materialized view", sql.CreateLinkAttributeMetadataMaterializedView, "", ""},
-		{"dependencies table", sql.CreateDependenciesTable, dependenciesTable, "cityHash64(timestamp)"},
-	}
-	builder := &schemaBuilder{}
-	for _, s := range schema {
-		query, err := loadTemplate(s.name, s.query, params)
+	for {
+		next, err := src.Next(v)
 		if err != nil {
-			return nil, err
-		}
-		builder.statements = append(builder.statements, schemaStatement{name: s.name, query: query})
-		if cluster != nil && s.publicName != "" {
-			name := strings.TrimSuffix(s.name, "table") + "distributed table"
-			distributedQuery, err := loadTemplate(name, sql.CreateDistributedTable, distributedTableParams{
-				Table:       s.publicName,
-				LocalTable:  s.publicName + suffix,
-				Cluster:     cluster.Name,
-				ShardingKey: s.shardingKey,
-			})
-			if err != nil {
-				return nil, err
+			if errors.Is(err, os.ErrNotExist) {
+				return v, nil
 			}
-			builder.statements = append(builder.statements, schemaStatement{name: name, query: distributedQuery})
+			return 0, err
 		}
+		v = next
 	}
-	return builder, nil
 }
 
-func (b *schemaBuilder) build(ctx context.Context, conn driver.Conn) error {
-	for _, statement := range b.statements {
-		if err := conn.Exec(ctx, statement.query); err != nil {
-			return fmt.Errorf("failed to create %s: %w", statement.name, err)
+func (b *schemaBuilder) build(ctx context.Context) error {
+	db := clickhouse.OpenDB(b.opts)
+	defer db.Close()
+
+	sourceDriver, err := newSourceDriver(chsql.MigrationFiles, ".")
+	if err != nil {
+		return fmt.Errorf("failed to create migration source driver: %w", err)
+	}
+
+	dbName := b.cfg.Database
+	if dbName == "" {
+		dbName = "default"
+	}
+
+	dbDriver, err := newDatabaseDriver(db, &clickhousemigrate.Config{
+		DatabaseName:          dbName,
+		MultiStatementEnabled: true,
+	})
+	if err != nil {
+		_ = sourceDriver.Close()
+		return fmt.Errorf("failed to create migration database driver: %w", err)
+	}
+
+	wrappedDriver := &drainingDatabaseDriver{Driver: dbDriver}
+	m, err := newMigrateInstance("iofs", sourceDriver, "clickhouse", wrappedDriver)
+	if err != nil {
+		_ = sourceDriver.Close()
+		_ = dbDriver.Close()
+		return fmt.Errorf("failed to create migrate instance: %w", err)
+	}
+	defer m.Close()
+
+	binaryVersion, err := latestBinaryVersion(sourceDriver)
+	if err != nil {
+		return fmt.Errorf("failed to determine binary schema version: %w", err)
+	}
+
+	if b.cfg.CreateSchema {
+		if err := b.applyMigrations(ctx, m); err != nil {
+			return err
+		}
+	} else {
+		dbVersion, _, err := m.Version()
+		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
+			return fmt.Errorf("failed to read database schema version: %w", err)
+		}
+		if dbVersion > binaryVersion {
+			return fmt.Errorf("database schema version %d is newer than binary version %d", dbVersion, binaryVersion)
 		}
 	}
+
 	return nil
+}
+
+func (b *schemaBuilder) applyMigrations(ctx context.Context, m *migrate.Migrate) error {
+	startTime := time.Now()
+	expBackoff := backoff.NewExponentialBackOff()
+	expBackoff.InitialInterval = b.backoffInitialInterval
+	expBackoff.MaxInterval = 2 * time.Second
+	expBackoff.Reset()
+
+	for {
+		err := m.Up()
+		if err == nil || errors.Is(err, migrate.ErrNoChange) {
+			return nil
+		}
+
+		var dirtyErr migrate.ErrDirty
+		if !errors.As(err, &dirtyErr) {
+			return fmt.Errorf("failed to apply migrations: %w", err)
+		}
+
+		if time.Since(startTime) >= b.backoffMaxElapsedTime {
+			return fmt.Errorf("schema migration dirty after backoff: %w", err)
+		}
+
+		delay := expBackoff.NextBackOff()
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+	}
+}
+
+// Options creates ClickHouse client options from the configuration.
+func Options(ctx context.Context, cfg Configuration) (*clickhouse.Options, error) {
+	opts := &clickhouse.Options{
+		Protocol: getProtocol(cfg.Protocol),
+		Addr:     cfg.Addresses,
+		Auth: clickhouse.Auth{
+			Database: cfg.Database,
+		},
+		DialTimeout: cfg.DialTimeout,
+	}
+	basicAuth := cfg.Auth.Basic.Get()
+	if basicAuth != nil {
+		opts.Auth.Username = basicAuth.Username
+		opts.Auth.Password = string(basicAuth.Password)
+	}
+	if tlsCfg := cfg.TLS.Get(); tlsCfg != nil {
+		loaded, tlsErr := tlsCfg.LoadTLSConfig(ctx)
+		if tlsErr != nil {
+			return nil, fmt.Errorf("failed to load TLS configuration: %w", tlsErr)
+		}
+		opts.TLS = loaded
+	}
+	return opts, nil
+}
+
+// SchemaObjects contains all tables and materialized views defined in the schema.
+var SchemaObjects = []string{
+	"spans",
+	"services",
+	"services_mv",
+	"operations",
+	"operations_mv",
+	"trace_id_timestamps",
+	"trace_id_timestamps_mv",
+	"attribute_metadata",
+	"attribute_metadata_mv",
+	"event_attribute_metadata_mv",
+	"link_attribute_metadata_mv",
+	"dependencies",
+}
+
+// DropSchemaObjectsStatements contains DROP statements in safe dependency order.
+var DropSchemaObjectsStatements = []string{
+	"DROP VIEW IF EXISTS link_attribute_metadata_mv",
+	"DROP VIEW IF EXISTS event_attribute_metadata_mv",
+	"DROP VIEW IF EXISTS attribute_metadata_mv",
+	"DROP VIEW IF EXISTS trace_id_timestamps_mv",
+	"DROP VIEW IF EXISTS operations_mv",
+	"DROP VIEW IF EXISTS services_mv",
+	"DROP TABLE IF EXISTS dependencies",
+	"DROP TABLE IF EXISTS attribute_metadata",
+	"DROP TABLE IF EXISTS trace_id_timestamps",
+	"DROP TABLE IF EXISTS operations",
+	"DROP TABLE IF EXISTS services",
+	"DROP TABLE IF EXISTS spans",
+	"DROP TABLE IF EXISTS schema_migrations",
+}
+
+// BaselineSchemaStatements returns the 12 schema baseline DDL statements without TTL.
+func BaselineSchemaStatements() ([]string, error) {
+	createSpansTableQuery, err := loadTemplate(
+		"create_spans_table",
+		chsql.CreateSpansTable,
+		schemaTemplateParams{TTLSeconds: 0},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	createTraceIDTsTableQuery, err := loadTemplate(
+		"create_trace_id_timestamps_table",
+		chsql.CreateTraceIDTimestampsTable,
+		schemaTemplateParams{TTLSeconds: 0},
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	return []string{
+		createSpansTableQuery,
+		chsql.CreateServicesTable,
+		chsql.CreateServicesMaterializedView,
+		chsql.CreateOperationsTable,
+		chsql.CreateOperationsMaterializedView,
+		createTraceIDTsTableQuery,
+		chsql.CreateTraceIDTimestampsMaterializedView,
+		chsql.CreateAttributeMetadataTable,
+		chsql.CreateAttributeMetadataMaterializedView,
+		chsql.CreateEventAttributeMetadataMaterializedView,
+		chsql.CreateLinkAttributeMetadataMaterializedView,
+		chsql.CreateDependenciesTable,
+	}, nil
+>>>>>>> b8bf59a7f (feat(clickhouse): adopt golang-migrate framework (#9789))
 }
 
 type Factory struct {
@@ -225,42 +370,22 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 	if err != nil {
 		return nil, err
 	}
-	var builder *schemaBuilder
-	if cfg.CreateSchema {
-		if cfg.TableEngine.Cluster.HasValue() && cfg.TableEngine.MergeTree.HasValue() {
-			telset.Logger.Warn("table_engine.cluster is set with merge_tree: the data has no second copy, " +
-				"and a node that is down affects every shard, not only its own (RFC 0022 §6.8)")
-		}
-		builder, err = newSchemaBuilder(cfg, layout, hoistedColumns)
-		if err != nil {
-			return nil, err
-		}
+	if cfg.CreateSchema && cfg.TableEngine.Cluster.HasValue() && cfg.TableEngine.MergeTree.HasValue() {
+		telset.Logger.Warn("table_engine.cluster is set with merge_tree: the data has no second copy, " +
+			"and a node that is down affects every shard, not only its own (RFC 0022 §6.8)")
 	}
+	opts, err := Options(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	builder := newSchemaBuilder(cfg, opts)
 
 	f := &Factory{
 		config: cfg,
 		telset: telset,
 	}
-	opts := &clickhouse.Options{
-		Protocol: getProtocol(f.config.Protocol),
-		Addr:     f.config.Addresses,
-		Auth: clickhouse.Auth{
-			Database: f.config.Database,
-		},
-		DialTimeout: f.config.DialTimeout,
-	}
-	basicAuth := f.config.Auth.Basic.Get()
-	if basicAuth != nil {
-		opts.Auth.Username = basicAuth.Username
-		opts.Auth.Password = string(basicAuth.Password)
-	}
-	if tlsCfg := f.config.TLS.Get(); tlsCfg != nil {
-		loaded, tlsErr := tlsCfg.LoadTLSConfig(ctx)
-		if tlsErr != nil {
-			return nil, fmt.Errorf("failed to load TLS configuration: %w", tlsErr)
-		}
-		opts.TLS = loaded
-	}
+
 	conn, err := clickhouse.Open(opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create ClickHouse connection: %w", err)
@@ -284,10 +409,8 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
-	if builder != nil {
-		if err := builder.build(ctx, conn); err != nil {
-			return nil, err
-		}
+	if err := builder.build(ctx); err != nil {
+		return nil, err
 	}
 
 	// The hoisted columns are checked whether or not the schema was just built, because
@@ -360,12 +483,12 @@ func (f *Factory) Purge(ctx context.Context) error {
 		name  string
 		query string
 	}{
-		{"spans", sql.TruncateSpans},
-		{"services", sql.TruncateServices},
-		{"operations", sql.TruncateOperations},
-		{"trace_id_timestamps", sql.TruncateTraceIDTimestamps},
-		{"attribute_metadata", sql.TruncateAttributeMetadata},
-		{"dependencies", sql.TruncateDependencies},
+		{"spans", chsql.TruncateSpans},
+		{"services", chsql.TruncateServices},
+		{"operations", chsql.TruncateOperations},
+		{"trace_id_timestamps", chsql.TruncateTraceIDTimestamps},
+		{"attribute_metadata", chsql.TruncateAttributeMetadata},
+		{"dependencies", chsql.TruncateDependencies},
 	}
 
 	for _, table := range tables {

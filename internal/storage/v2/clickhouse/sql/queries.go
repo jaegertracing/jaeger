@@ -3,7 +3,10 @@
 
 package sql
 
-import _ "embed"
+import "embed"
+
+//go:embed *.sql
+var MigrationFiles embed.FS
 
 // InsertSpanNestedLayout inserts a span into a spans table in the Nested attribute layout, where
 // an attribute group is a pair of parallel key and value columns.
