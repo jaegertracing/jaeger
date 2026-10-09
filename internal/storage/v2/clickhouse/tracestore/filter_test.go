@@ -193,6 +193,20 @@ func TestBuildFieldComparison(t *testing.T) {
 			&expression.DurationValue{Value: 2 * time.Second}, "s.duration", int64(2 * time.Second),
 		},
 		{"resource service", *fieldRef(expression.LevelResource, expression.ResourceFieldService), str("cart"), "s.service_name", "cart"},
+		{
+			"resource schemaURL",
+			*fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL),
+			str("https://opentelemetry.io/schemas/1.24.0"),
+			"s.resource_schema_url",
+			"https://opentelemetry.io/schemas/1.24.0",
+		},
+		{
+			"scope schemaURL",
+			*fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL),
+			str("https://opentelemetry.io/schemas/1.21.0"),
+			"s.scope_schema_url",
+			"https://opentelemetry.io/schemas/1.21.0",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -205,14 +219,14 @@ func TestBuildFieldComparison(t *testing.T) {
 	}
 }
 
-// TestBuildFieldComparison_UnsupportedField pins that a built-in field without a column is
+// TestBuildFieldComparison_UnsupportedField pins that an unknown built-in field is
 // refused as an unsupported field: its level is indexed and declared, so a message that
 // blames the level would be false.
 func TestBuildFieldComparison_UnsupportedField(t *testing.T) {
 	q := newNestedSQLBuilder()
-	_, err := q.buildFieldComparison(0, nil, expression.OpEq, *fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL), str("x"))
+	_, err := q.buildFieldComparison(0, nil, expression.OpEq, *fieldRef(expression.LevelSpan, "unknownField"), str("x"))
 	require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-	assert.ErrorContains(t, err, `does not support the built-in field "schemaURL" of the "scope" level`)
+	assert.ErrorContains(t, err, `does not support the built-in field "unknownField" of the "span" level`)
 }
 
 func TestBuildFieldComparison_WrongConstantType(t *testing.T) {
@@ -222,6 +236,13 @@ func TestBuildFieldComparison_WrongConstantType(t *testing.T) {
 	require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 }
 
+func TestBuildFieldComparison_SchemaURLWrongConstantType(t *testing.T) {
+	q := newNestedSQLBuilder()
+	_, err := q.buildFieldComparison(0, nil, expression.OpEq, *fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL),
+		&expression.IntValue{Value: 1})
+	require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
+	assert.ErrorContains(t, err, "an integer constant declares a type this comparison cannot use")
+}
 func TestBuildFieldComparison_OrdersDuration(t *testing.T) {
 	tests := []struct {
 		op      expression.Operator
@@ -253,6 +274,53 @@ func TestBuildFieldComparison_RefusesOrderingAWord(t *testing.T) {
 			_, err := q.buildFieldComparison(0, nil, expression.OpGt, *fieldRef(expression.LevelSpan, name), str("m"))
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 			assert.ErrorContains(t, err, "does not order the built-in field")
+		})
+	}
+}
+
+func TestBuildFilterCondition_SchemaURL(t *testing.T) {
+	r := newTestReader()
+	tests := []struct {
+		name      string
+		predicate *expression.Call
+		wantSQL   string
+		wantArgs  []any
+	}{
+		{
+			name: "resource schemaURL",
+			predicate: call(expression.OpEq,
+				fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL),
+				str("https://opentelemetry.io/schemas/1.24.0"),
+			),
+			wantSQL:  "s.resource_schema_url = ?",
+			wantArgs: []any{"https://opentelemetry.io/schemas/1.24.0"},
+		},
+		{
+			name: "scope schemaURL",
+			predicate: call(expression.OpEq,
+				fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL),
+				str("https://opentelemetry.io/schemas/1.21.0"),
+			),
+			wantSQL:  "s.scope_schema_url = ?",
+			wantArgs: []any{"https://opentelemetry.io/schemas/1.21.0"},
+		},
+		{
+			name: "conjunction of both schema URLs",
+			predicate: call(expression.OpAnd,
+				call(expression.OpEq, fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL), str("https://opentelemetry.io/schemas/1.24.0")),
+				call(expression.OpEq, fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL), str("https://opentelemetry.io/schemas/1.21.0")),
+			),
+			wantSQL:  "(\n\ts.resource_schema_url = ?\n\tAND\n\ts.scope_schema_url = ?\n)",
+			wantArgs: []any{"https://opentelemetry.io/schemas/1.24.0", "https://opentelemetry.io/schemas/1.21.0"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newNestedSQLBuilder()
+			args, err := lowerFilter(t, r, &q, tt.predicate)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSQL, strings.TrimSpace(q.String()))
+			assert.Equal(t, tt.wantArgs, args)
 		})
 	}
 }
@@ -657,6 +725,29 @@ func TestBuildFindTraceIDsQuery_WithFilter(t *testing.T) {
 	require.NoError(t, err)
 	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{"cart", time.Unix(0, 0).UnixNano(), time.Unix(100, 0).UnixNano(), testReaderConfig.DefaultSearchDepth}, args)
+}
+
+func TestBuildFindTraceIDsQuery_WithSchemaURLFilter(t *testing.T) {
+	r := newTestReader()
+	query := tracestore.TraceQueryParams{
+		Filter: call(expression.OpAnd,
+			call(expression.OpEq, fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL), str("https://opentelemetry.io/schemas/1.24.0")),
+			call(expression.OpEq, fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL), str("https://opentelemetry.io/schemas/1.21.0")),
+		),
+		StartTimeMin: time.Unix(0, 0),
+		StartTimeMax: time.Unix(100, 0),
+	}
+	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	require.NoError(t, err)
+	assert.Contains(t, sqlText, "s.resource_schema_url = ?")
+	assert.Contains(t, sqlText, "s.scope_schema_url = ?")
+	assert.Equal(t, []any{
+		"https://opentelemetry.io/schemas/1.24.0",
+		"https://opentelemetry.io/schemas/1.21.0",
+		time.Unix(0, 0),
+		time.Unix(100, 0),
+		testReaderConfig.DefaultSearchDepth,
+	}, args)
 }
 
 // TestBuildFindTraceIDsQuery_WithNestedFilter snapshots the whole query for a boolean tree with

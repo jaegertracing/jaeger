@@ -14,8 +14,6 @@ import (
 )
 
 // builtinFieldColumns is the built-in fields this lowering compares, keyed by level and name.
-// resource.schemaURL and scope.schemaURL have no column in the spans table, so they are
-// refused (errUnsupportedField) rather than approximated.
 var builtinFieldColumns = map[expression.Level]map[string]builtinFieldColumn{
 	expression.LevelSpan: {
 		expression.SpanFieldTraceID: {
@@ -60,6 +58,10 @@ var builtinFieldColumns = map[expression.Level]map[string]builtinFieldColumn{
 			column:           "s.service_name",
 			emptyMeansAbsent: true,
 		},
+		expression.ResourceFieldSchemaURL: {
+			column:           "s.resource_schema_url",
+			emptyMeansAbsent: true,
+		},
 	},
 	expression.LevelScope: {
 		expression.ScopeFieldName: {
@@ -68,6 +70,10 @@ var builtinFieldColumns = map[expression.Level]map[string]builtinFieldColumn{
 		},
 		expression.ScopeFieldVersion: {
 			column:           "s.scope_version",
+			emptyMeansAbsent: true,
+		},
+		expression.ScopeFieldSchemaURL: {
+			column:           "s.scope_schema_url",
 			emptyMeansAbsent: true,
 		},
 	},

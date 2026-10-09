@@ -92,19 +92,6 @@ func fulltextValueSQL(valueSQL string) string {
 	return "lower(" + valueSQL + ")"
 }
 
-// attributeComparisonSQL returns the SQL that compares valueSQL, the expression of one
-// attribute value, with one bound value. The phrase operator compares the array of the stored
-// words because hasPhrase does not exist on ClickHouse 26.3, and both text-search operators
-// fold the case of ASCII letters only, because ClickHouse and Go lowercase some other letters
-// differently and a word would then not match its own stored text.
-func attributeComparisonSQL(op expression.Operator, valueSQL string) string {
-	switch op {
-	case expression.OpFulltext:
-		return "hasAllTokens(" + fulltextValueSQL(valueSQL) + ", ?)"
-	case expression.OpPhrase:
-		// ClickHouse 26.3 refuses to split a nullable value, which a hoisted column is, into an
-		// array of words, even behind an IS NOT NULL test.
-		return "hasSubstr(tokens(lower(assumeNotNull(" + valueSQL + "))), ?)"
 	default:
 		return valueSQL + " " + sqlComparisonOperators[op] + " ?"
 	}
