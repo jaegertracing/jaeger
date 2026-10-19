@@ -180,6 +180,36 @@ func TestGetTrace(t *testing.T) {
 	}
 }
 
+func TestGetTrace_InvalidTimeRange(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name  string
+		start time.Time
+		end   time.Time
+	}{
+		{name: "inverted", start: now, end: now.Add(-time.Minute)},
+		{name: "equal", start: now, end: now},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tsc := newTestServerClient(t)
+			stream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
+				TraceId:   "1",
+				StartTime: tc.start,
+				EndTime:   tc.end,
+			})
+			require.NoError(t, err)
+			_, err = stream.Recv()
+			require.Error(t, err)
+			st, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, codes.InvalidArgument, st.Code())
+			tsc.reader.AssertNotCalled(t, "GetTraces")
+		})
+	}
+}
+
 func TestGetTraceNotFound(t *testing.T) {
 	tests := []struct {
 		name    string

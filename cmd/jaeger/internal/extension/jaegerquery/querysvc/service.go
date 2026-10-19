@@ -166,6 +166,13 @@ func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
+	for _, p := range params.TraceIDs {
+		if err := validateTraceTimeRange(p.Start, p.End); err != nil {
+			return func(yield func([]ptrace.Traces, error) bool) {
+				yield(nil, err)
+			}
+		}
+	}
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
@@ -568,6 +575,9 @@ func (qs QueryService) summarizeTraceIDPages(
 // If the ArchiveTraceWriter is not configured, it returns
 // an error indicating that there is no archive span storage available.
 func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTraceParams) error {
+	if err := validateTraceTimeRange(query.Start, query.End); err != nil {
+		return err
+	}
 	if qs.options.ArchiveTraceWriter == nil {
 		return errNoArchiveSpanStorage
 	}
@@ -595,6 +605,13 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		return spanstore.ErrTraceNotFound
 	}
 	return archiveErr
+}
+
+func validateTraceTimeRange(start, end time.Time) error {
+	if !start.IsZero() && !end.IsZero() && !end.After(start) {
+		return fmt.Errorf("%w: end time must be after start time", tracestore.ErrInvalidQuery)
+	}
+	return nil
 }
 
 func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, lookback time.Duration) ([]model.DependencyLink, error) {

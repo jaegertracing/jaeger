@@ -87,6 +87,9 @@ func (g *GRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QuerySer
 	}
 	getTracesIter := g.queryService.GetTraces(stream.Context(), query)
 	traces, err := v1adapter.V1TracesFromSeq2(getTracesIter)
+	if errors.Is(err, tracestore.ErrInvalidQuery) {
+		return status.Errorf(codes.InvalidArgument, "%v", err)
+	}
 	if err != nil {
 		g.logger.Error("failed to fetch spans from the backend", zap.Error(err))
 		return status.Errorf(codes.Internal, "failed to fetch spans from the backend: %v", err)
@@ -119,6 +122,9 @@ func (g *GRPCHandler) ArchiveTrace(ctx context.Context, r *api_v2.ArchiveTraceRe
 	}
 
 	err := g.queryService.ArchiveTrace(ctx, query)
+	if errors.Is(err, tracestore.ErrInvalidQuery) {
+		return nil, status.Errorf(codes.InvalidArgument, "%v", err)
+	}
 	if errors.Is(err, spanstore.ErrTraceNotFound) {
 		g.logger.Warn(msgTraceNotFound, zap.Stringer("id", r.TraceID), zap.Error(err))
 		return nil, status.Errorf(codes.NotFound, "%s: %v", msgTraceNotFound, err)
