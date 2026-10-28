@@ -54,13 +54,32 @@ func computeCriticalPath(
 	criticalPath []Section,
 	returningChildStartTime *uint64,
 ) []Section {
+	// Each parent's children are sorted once, the first time the walk needs to choose among
+	// them, and later returns to that parent resume from where the previous choice stopped.
+	childrenByParent := make(map[pcommon.SpanID]*childSpanIterator)
 	for {
 		currentSpan, ok := spanMap[spanID]
 		if !ok {
 			return criticalPath
 		}
 
-		lastFinishingChildSpan := findLastFinishingChildSpan(spanMap, currentSpan, returningChildStartTime)
+		var lastFinishingChildSpan *CPSpan
+		switch len(currentSpan.ChildSpanIDs) {
+		case 0:
+		case 1:
+			child, exists := spanMap[currentSpan.ChildSpanIDs[0]]
+			if exists && childFinishesBefore(child, returningChildStartTime) {
+				lastFinishingChildSpan = &child
+			}
+		default:
+			children, prepared := childrenByParent[spanID]
+			if !prepared {
+				iterator := newChildSpanIterator(spanMap, currentSpan)
+				children = &iterator
+				childrenByParent[spanID] = children
+			}
+			lastFinishingChildSpan = children.next(returningChildStartTime)
+		}
 
 		var spanCriticalSection Section
 
