@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -49,7 +50,7 @@ func init() {
 // natively: every level of attributes, and the operators that filterLowerings has a lowering
 // for. The declaration is coarser than the lowering, as the elasticsearch backend's is: the
 // lowering refuses an operator on a reference for which it cannot evaluate that operator,
-// such as an ordered comparison on an attribute, rather than approximating it.
+// such as an ordered comparison on span.kind, rather than approximating it.
 func FilterCapabilities() tracestore.FilterCapabilities {
 	return tracestore.FilterCapabilities{
 		Levels: []expression.Level{
@@ -64,8 +65,7 @@ func FilterCapabilities() tracestore.FilterCapabilities {
 }
 
 // sqlComparisonOperators maps each comparison operator this lowering evaluates to its SQL
-// spelling. Only a built-in field takes the four ordered ones. The ne operator has no entry,
-// because its condition negates an equality. REGEXP is the operator form of the match
+// spelling. The ne operator has no entry, because its condition negates an equality. REGEXP is the operator form of the match
 // function, which searches the value for a pattern in RE2 syntax.
 var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpEq:    "=",
@@ -79,7 +79,7 @@ var sqlComparisonOperators = map[expression.Operator]string{
 // lookupFilterAttributeMetadata looks up in attribute_metadata, in a single query, every
 // attribute key of predicate whose lowering depends on the types that the key is stored with,
 // so that one filter looks a key up once. A key with no metadata comes back absent, and the
-// untypedAttributeCandidates function says what an equality then compares. The metadata is
+// buildAttributeMembership function says what an equality then compares. The metadata is
 // cached, so for the lifetime of a cache entry the lowering does not see a type or a level
 // that a key gained after the entry was loaded.
 func (r *Reader) lookupFilterAttributeMetadata(ctx context.Context, predicate *expression.Call) (attributeMetadata, error) {
@@ -196,8 +196,7 @@ func (q *sqlBuilder) buildComparisonCondition(
 		return q.buildFieldComparison(indent, args, predicate.Op, *ref, predicate.Args[1])
 	case *expression.AttributeRef:
 		if predicate.Op != expression.OpEq && predicate.Op != expression.OpNe {
-			return nil, fmt.Errorf("%w: it does not order attributes, so it cannot evaluate %q on %q",
-				tracestore.ErrFilterUnsupported, predicate.Op, ref.Key)
+			return q.buildAttributeOrderedComparison(indent, args, metadata, predicate.Op, *ref, predicate.Args[1])
 		}
 		constants := []expression.Expression{predicate.Args[1]}
 		return q.buildAttributeMembership(indent, args, metadata, *ref, constants, predicate.Op == expression.OpNe)
@@ -243,17 +242,18 @@ func (q *sqlBuilder) buildFieldComparison(
 	return append(args, value), nil
 }
 
-// attributeEqCandidates returns the conditions that an equality of the attribute with
+// attributeCandidates returns the conditions that a comparison of the attribute with
 // valueExpr is lowered to, against metadata already looked up. An explicitly typed constant
 // (StringValue, IntValue, DoubleValue, BoolValue) matches only that stored type, the same
 // authoritative-type rule RFC 0005 §5.4 states; an untyped AnyValue resolves against whatever
-// type(s) metadata reports the key stored at the requested level(s), and is compared as a
-// string when the metadata reports no type that reads the constant.
-func attributeEqCandidates(
+// type(s) metadata reports the key stored at the requested level(s), and has no candidate when
+// typedValue cannot read the constant as any of those types.
+func attributeCandidates(
 	metadata attributeMetadata,
 	key string,
 	levels []expression.Level,
 	valueExpr expression.Expression,
+	typedValue func(key string, raw string, valueType pcommon.ValueType) (typedAttributeValue, bool),
 ) ([]attributeCandidate, error) {
 	switch v := valueExpr.(type) {
 	case *expression.StringValue:
@@ -265,7 +265,7 @@ func attributeEqCandidates(
 	case *expression.BoolValue:
 		return typedAttributeCandidates(key, levels, pcommon.ValueTypeBool, v.Value), nil
 	case *expression.AnyValue:
-		return untypedAttributeCandidates(metadata, key, levels, v.Value), nil
+		return untypedAttributeCandidates(metadata, key, levels, v.Value, typedValue), nil
 	default:
 		return nil, errTypedConstant(valueExpr)
 	}
@@ -282,6 +282,58 @@ func attributeLevelsToSearch(level expression.Level) ([]expression.Level, error)
 		return []expression.Level{expression.LevelSpan, expression.LevelResource}, nil
 	default:
 		return nil, errUnsupportedLevel(level)
+	}
+}
+
+// buildAttributeOrderedComparison lowers gt, lt, gte and lte on an attribute. A typed
+// constant is compared only with the values stored in its own type (RFC 0005 §5.4), and a
+// string is compared lexicographically. An untyped constant is compared with the values of
+// the string, int and double types that the metadata reports for the key, each against the
+// constant read as that type.
+func (q *sqlBuilder) buildAttributeOrderedComparison(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	op expression.Operator,
+	ref expression.AttributeRef,
+	valueExpr expression.Expression,
+) ([]any, error) {
+	if _, isBool := valueExpr.(*expression.BoolValue); isBool {
+		return nil, fmt.Errorf("%w: %q cannot order the attribute %q against a bool, which has no order",
+			tracestore.ErrFilterInvalid, op, ref.Key)
+	}
+	levels, err := attributeLevelsToSearch(ref.Level)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err := attributeCandidates(metadata, ref.Key, levels, valueExpr, untypedOrderedValue)
+	if err != nil {
+		return nil, err
+	}
+	return q.appendAttributeCandidates(indent, args, op, candidates), nil
+}
+
+// untypedOrderedValue reads the text of an untyped constant as valueType, for an ordered
+// comparison with the values of that type, and reports false for a type that has no order.
+// When compared with int values, a constant that strconv.ParseInt reads in base 10 is read
+// as an int64, as for an equality, because a float64 rounds a bound above 2^53. Any other
+// number is read as a float64, because 11 is greater than 10.5 although no int equals it.
+func untypedOrderedValue(key string, raw string, valueType pcommon.ValueType) (typedAttributeValue, bool) {
+	switch valueType {
+	case pcommon.ValueTypeStr, pcommon.ValueTypeDouble:
+		return untypedEqualityValue(key, raw, valueType)
+	case pcommon.ValueTypeInt:
+		if tav, ok := untypedEqualityValue(key, raw, valueType); ok {
+			return tav, true
+		}
+		number, err := strconv.ParseFloat(raw, 64)
+		return typedAttributeValue{
+			key:       key,
+			value:     number,
+			valueType: valueType,
+		}, err == nil
+	default:
+		return typedAttributeValue{}, false
 	}
 }
 
@@ -316,7 +368,7 @@ func typedAttributeCandidates(
 
 // appendAttributeCandidates ORs one condition per candidate, wrapped in parentheses so the
 // disjunction survives nesting. Each condition compares the attribute with the value of its
-// candidate by op.
+// candidate by op. Without a candidate the condition is false.
 func (q *sqlBuilder) appendAttributeCandidates(
 	indent int,
 	args []any,
@@ -325,6 +377,10 @@ func (q *sqlBuilder) appendAttributeCandidates(
 ) []any {
 	q.appendNewlineAndIndent(indent)
 	q.WriteString("(")
+	if len(candidates) == 0 {
+		q.appendNewlineAndIndent(indent + 1)
+		q.WriteString("false")
+	}
 	for i, c := range candidates {
 		if i > 0 {
 			q.appendNewlineAndIndent(indent + 1)
@@ -355,7 +411,7 @@ func collectMetadataKeys(predicate *expression.Call, keys pcommon.Map) {
 		if ref, ok := predicate.Args[0].(*expression.AttributeRef); ok {
 			keys.PutStr(ref.Key, "")
 		}
-	case expression.OpEq, expression.OpIn:
+	case expression.OpEq, expression.OpIn, expression.OpGt, expression.OpLt, expression.OpGte, expression.OpLte:
 		if len(predicate.Args) != 2 {
 			return
 		}
@@ -382,28 +438,25 @@ func collectMetadataKeys(predicate *expression.Call, keys pcommon.Map) {
 
 // untypedAttributeCandidates resolves an untyped constant against the metadata already looked
 // up for its tree, restricted to levels rather than always searching every one metadata reports.
-// When no type that the metadata reports for the key at the levels reads the constant, the
-// constant is compared with the string group of each level. A key without metadata takes that
-// path, and a span inserted before the metadata views existed, or into a schema without them,
-// can store such a key.
+// typedValue reads the text of the constant as one stored type, and a type that it reports
+// false for is left out. A key has no candidate when the constant cannot be read as any type
+// that the metadata reports for it at the levels.
 func untypedAttributeCandidates(
 	metadata attributeMetadata,
 	key string,
 	levels []expression.Level,
 	raw string,
+	typedValue func(key string, raw string, valueType pcommon.ValueType) (typedAttributeValue, bool),
 ) []attributeCandidate {
 	var candidates []attributeCandidate
 	for _, level := range levels {
 		for _, t := range attributeTypesForLevel(metadata[key], level) {
-			tav, ok := untypedEqualityValue(key, raw, t)
+			tav, ok := typedValue(key, raw, t)
 			if !ok {
 				continue
 			}
 			candidates = append(candidates, attributeCandidate{level, tav})
 		}
-	}
-	if len(candidates) == 0 {
-		return typedAttributeCandidates(key, levels, pcommon.ValueTypeStr, raw)
 	}
 	return candidates
 }
@@ -663,9 +716,16 @@ func (q *sqlBuilder) buildAttributeMembership(
 	}
 	var candidates []attributeCandidate
 	for _, constant := range constants {
-		constantCandidates, err := attributeEqCandidates(metadata, ref.Key, levels, constant)
+		constantCandidates, err := attributeCandidates(metadata, ref.Key, levels, constant, untypedEqualityValue)
 		if err != nil {
 			return nil, err
+		}
+		// A span inserted before the metadata views existed, or into a schema without them,
+		// can store a key, or a type of a key, that the metadata does not report. An untyped
+		// constant without a candidate is therefore compared with the string group of each
+		// level.
+		if untyped, isUntyped := constant.(*expression.AnyValue); isUntyped && len(constantCandidates) == 0 {
+			constantCandidates = typedAttributeCandidates(ref.Key, levels, pcommon.ValueTypeStr, untyped.Value)
 		}
 		candidates = append(candidates, constantCandidates...)
 	}
