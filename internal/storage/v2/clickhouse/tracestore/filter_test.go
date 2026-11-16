@@ -1818,3 +1818,108 @@ func TestCollectMetadataKeys_Some(t *testing.T) {
 	collectMetadataKeys(p.Some(p.Event(), p.Event().Attr("untyped").Eq("v")), keys)
 	assert.Equal(t, map[string]any{"untyped": ""}, keys.AsRaw())
 }
+
+func TestBuildFilterCondition_TextSearch(t *testing.T) {
+	filters := []filterSnapshotCase{
+		{
+			label:  "every listed word in a span attribute, with ASCII letters lowercased",
+			filter: p.Span().Attr("note").Fulltext("Premium", "REFUND", "ÜBER"),
+		},
+		{
+			label:  "the listed words adjacent and in order in a span attribute, with ASCII letters lowercased",
+			filter: p.Span().Attr("note").Phrase("Refund", "POLICY"),
+		},
+		{
+			label:  "words in an unqualified attribute search the span and the resource",
+			filter: p.Attr("note").Fulltext("refund"),
+		},
+		{
+			label:  "a phrase in an event attribute",
+			filter: p.Event().Attr("exception.message").Phrase("connection", "refused"),
+		},
+		{
+			label:  "words in a link attribute",
+			filter: p.Link().Attr("note").Fulltext("refund"),
+		},
+		{
+			label: "a phrase in an attribute of the quantified event",
+			filter: p.Some(p.Event(), p.And(
+				p.Event().Name.Eq("exception"),
+				p.Event().Attr("exception.message").Phrase("connection", "refused"),
+			)),
+		},
+		{
+			label:  "a negated phrase also matches a span without the attribute",
+			filter: p.Not(p.Span().Attr("note").Phrase("refund", "policy")),
+		},
+	}
+	resolveFilterSnapshotConstants(t, filters)
+	verifyFilterSnapshotPerLayout(t, filters)
+}
+
+// TestBuildFilterCondition_TextSearch_HoistedColumn snapshots the conditions of both
+// text-search operators on the span attribute "model", which the table hoists into a column.
+func TestBuildFilterCondition_TextSearch_HoistedColumn(t *testing.T) {
+	var snapshot strings.Builder
+	appendFilterSnapshot(t, &snapshot, newHoistedColumnReader(), "words in a hoisted attribute", p.Span().Attr("model").Fulltext("claude"))
+	appendFilterSnapshot(t, &snapshot, newHoistedColumnReader(), "a phrase in a hoisted attribute", p.Span().Attr("model").Phrase("claude", "fable"))
+	clickhousetest.VerifyQuerySnapshot(t, snapshot.String())
+}
+
+func TestBuildFilterCondition_TextSearch_Refusals(t *testing.T) {
+	words := func(valueType expression.ValueType, values ...string) *expression.List {
+		return &expression.List{
+			Type:   valueType,
+			Values: values,
+		}
+	}
+	tests := []struct {
+		name   string
+		filter *expression.Call
+		err    error
+	}{
+		{
+			name:   "one operand",
+			filter: call(expression.OpPhrase, attrRef(expression.LevelSpan, "k")),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "a built-in field as the subject",
+			filter: call(expression.OpFulltext, fieldRef(expression.LevelSpan, expression.SpanFieldName), words("", "v")),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "a constant in place of the list",
+			filter: call(expression.OpPhrase, attrRef(expression.LevelSpan, "k"), str("v")),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "a nil list",
+			filter: call(expression.OpPhrase, attrRef(expression.LevelSpan, "k"), (*expression.List)(nil)),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "an empty list",
+			filter: call(expression.OpFulltext, attrRef(expression.LevelSpan, "k"), &expression.List{}),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "a list of integers",
+			filter: call(expression.OpFulltext, attrRef(expression.LevelSpan, "k"), words(expression.ValueTypeInt, "1")),
+			err:    tracestore.ErrFilterInvalid,
+		},
+		{
+			name:   "an attribute of an unknown level",
+			filter: call(expression.OpPhrase, attrRef("trace", "k"), words(expression.ValueTypeString, "v")),
+			err:    tracestore.ErrFilterUnsupported,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := newTestReader()
+			q := reader.newSQLBuilder()
+			_, err := lowerFilter(t, reader, q, tt.filter)
+			require.ErrorIs(t, err, tt.err)
+		})
+	}
+}

@@ -75,7 +75,7 @@ func (b attributeBuilder) appendComparison(
 		// The column holds the first value of a key that a span carries more than once, so a
 		// search for a later value does not match, unlike the condition of the nested layout.
 		column := "s.`" + name + "`"
-		q.WriteString("(" + column + " IS NOT NULL AND " + column + " " + sqlComparisonOperators[op] + " ?)")
+		q.WriteString("(" + column + " IS NOT NULL AND " + attributeComparisonSQL(op, column) + ")")
 		return append(args, tav.value)
 	}
 	var elementCondition sqlBuilder

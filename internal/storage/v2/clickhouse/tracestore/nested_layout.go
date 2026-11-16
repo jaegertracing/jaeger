@@ -51,7 +51,7 @@ func (NestedLayout) valueSQL(group AttributeGroup, key string) string {
 // more than once.
 func (NestedLayout) appendComparison(q *sqlBuilder, args []any, level expression.Level, op expression.Operator, tav typedAttributeValue) []any {
 	column := attributeGroup(level, tav.valueType).operandSQL()
-	q.WriteString("arrayExists((key, value) -> key = ? AND value " + sqlComparisonOperators[op] + " ?, " + column + ".key, " + column + ".value)")
+	q.WriteString("arrayExists((key, value) -> key = ? AND " + attributeComparisonSQL(op, "value") + ", " + column + ".key, " + column + ".value)")
 	return append(args, tav.key, tav.value)
 }
 
