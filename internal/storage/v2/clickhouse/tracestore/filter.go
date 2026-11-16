@@ -43,6 +43,7 @@ func init() {
 		expression.OpExists: (*sqlBuilder).buildExistsCondition,
 		expression.OpIn:     (*sqlBuilder).buildMembershipCondition,
 		expression.OpNotIn:  (*sqlBuilder).buildMembershipCondition,
+		expression.OpSome:   (*sqlBuilder).buildSomeCondition,
 	}
 }
 
@@ -50,7 +51,8 @@ func init() {
 // natively: every level of attributes, and the operators that filterLowerings has a lowering
 // for. The declaration is coarser than the lowering, as the elasticsearch backend's is: the
 // lowering refuses an operator on a reference for which it cannot evaluate that operator,
-// such as an ordered comparison on span.kind, rather than approximating it.
+// such as an ordered comparison on span.kind or a some operator inside another one, rather
+// than approximating it.
 func FilterCapabilities() tracestore.FilterCapabilities {
 	return tracestore.FilterCapabilities{
 		Levels: []expression.Level{
@@ -134,6 +136,55 @@ func (q *sqlBuilder) buildNotCondition(indent int, args []any, metadata attribut
 	}
 	q.appendNewlineAndIndent(indent)
 	q.WriteString(")")
+	return args, nil
+}
+
+// buildSomeCondition lowers some, which holds when one event or one link of the span
+// satisfies the whole predicate (RFC 0005 §5.5). The predicate is written inside one lambda,
+// so that every reference at that level reads the same event or link.
+func (q *sqlBuilder) buildSomeCondition(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	predicate *expression.Call,
+) ([]any, error) {
+	if len(predicate.Args) != 2 {
+		return nil, errArity(predicate)
+	}
+	collection, ok := predicate.Args[0].(*expression.NestedRef)
+	if !ok || collection == nil {
+		return nil, fmt.Errorf("%w: %q quantifies over the events or the links of a span",
+			tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	arrayColumn := AttributeGroup{Level: collection.Level}.arrayColumn()
+	if arrayColumn == "" {
+		return nil, fmt.Errorf("%w: %q quantifies over the events or the links of a span, not over the %q level",
+			tracestore.ErrFilterInvalid, predicate.Op, collection.Level)
+	}
+	child, ok := predicate.Args[1].(*expression.Call)
+	if !ok || child == nil {
+		return nil, fmt.Errorf("%w: %q quantifies a predicate, not a value", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	if q.quantifiedLevel == collection.Level {
+		return nil, fmt.Errorf("%w: %q cannot be nested in another %q over the %q level",
+			tracestore.ErrFilterInvalid, predicate.Op, predicate.Op, collection.Level)
+	}
+	if q.quantifiedLevel != "" {
+		// Both lambdas would bind x, so a reference of the inner predicate to the outer
+		// event or link would read the inner one.
+		return nil, fmt.Errorf("%w: it does not evaluate %q over the %q level inside %q over the %q level",
+			tracestore.ErrFilterUnsupported, predicate.Op, collection.Level, predicate.Op, q.quantifiedLevel)
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(elementLambdaOpenSQL() + "(")
+	q.quantifiedLevel = collection.Level
+	args, err := q.buildFilterCondition(indent+1, args, metadata, child)
+	q.quantifiedLevel = ""
+	if err != nil {
+		return nil, err
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(")" + elementLambdaCloseSQL(arrayColumn))
 	return args, nil
 }
 
@@ -398,7 +449,7 @@ func (q *sqlBuilder) appendAttributeCandidates(
 // condition on a cold cache.
 func collectMetadataKeys(predicate *expression.Call, keys pcommon.Map) {
 	switch predicate.Op {
-	case expression.OpAnd, expression.OpOr, expression.OpNot:
+	case expression.OpAnd, expression.OpOr, expression.OpNot, expression.OpSome:
 		for _, arg := range predicate.Args {
 			if child, ok := arg.(*expression.Call); ok && child != nil {
 				collectMetadataKeys(child, keys)
@@ -542,7 +593,8 @@ func (q *sqlBuilder) appendNegatedAttributeCandidates(
 // buildExistsCondition lowers exists. An attribute exists when a typed group of its level
 // holds the key. A built-in field exists when the span has a value of it. That is always so
 // for a field of the span, the resource or the scope that cannot be absent; a field of an
-// event or a link needs the span to have one.
+// event or a link needs the span to have one, unless a some operator quantifies over its
+// level.
 func (q *sqlBuilder) buildExistsCondition(
 	indent int,
 	args []any,
