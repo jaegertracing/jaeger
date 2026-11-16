@@ -6,6 +6,9 @@ package tracestore
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
@@ -13,14 +16,37 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
+// filterLowerings maps each operator that this reader evaluates to the function that lowers a
+// predicate of that operator. It is filled in init and not in its declaration, because the
+// lowerings of and, or and not call buildFilterCondition, which reads the map.
+var filterLowerings map[expression.Operator]filterLowering
+
+// filterLowering lowers predicate into a condition, appended to q at indent, and returns args
+// extended with the values that the condition binds.
+type filterLowering func(q *sqlBuilder, indent int, args []any, metadata attributeMetadata, predicate *expression.Call) ([]any, error)
+
+func init() {
+	filterLowerings = map[expression.Operator]filterLowering{
+		expression.OpAnd:    (*sqlBuilder).buildBooleanCondition,
+		expression.OpOr:     (*sqlBuilder).buildBooleanCondition,
+		expression.OpNot:    (*sqlBuilder).buildNotCondition,
+		expression.OpEq:     (*sqlBuilder).buildComparisonCondition,
+		expression.OpNe:     (*sqlBuilder).buildComparisonCondition,
+		expression.OpGt:     (*sqlBuilder).buildComparisonCondition,
+		expression.OpLt:     (*sqlBuilder).buildComparisonCondition,
+		expression.OpGte:    (*sqlBuilder).buildComparisonCondition,
+		expression.OpLte:    (*sqlBuilder).buildComparisonCondition,
+		expression.OpExists: (*sqlBuilder).buildExistsCondition,
+		expression.OpIn:     (*sqlBuilder).buildMembershipCondition,
+		expression.OpNotIn:  (*sqlBuilder).buildMembershipCondition,
+	}
+}
+
 // FilterCapabilities declares the part of the RFC 0005 filter model this reader evaluates
-// natively: the boolean combinators, equality over every level's attributes, a handful of
-// built-in fields whose columns already exist (span.name, span.kind, span.status, span.duration,
-// resource.service), and the four ordered comparisons on span.duration. The declaration is
-// coarser than the lowering, as the elasticsearch backend's is: an ordered comparison on an
-// attribute or on another built-in field is refused in the lowering, not here. ne, regex,
-// exists, in/not_in and the remaining built-in fields are follow-up work; a filter naming any
-// of them is refused rather than approximated.
+// natively: every level of attributes, and the operators that filterLowerings has a lowering
+// for. The declaration is coarser than the lowering, as the elasticsearch backend's is: the
+// lowering refuses an operator on a reference for which it cannot evaluate that operator,
+// such as an ordered comparison on an attribute, rather than approximating it.
 func FilterCapabilities() tracestore.FilterCapabilities {
 	return tracestore.FilterCapabilities{
 		Levels: []expression.Level{
@@ -30,21 +56,13 @@ func FilterCapabilities() tracestore.FilterCapabilities {
 			expression.LevelEvent,
 			expression.LevelLink,
 		},
-		Operators: []expression.Operator{
-			expression.OpAnd,
-			expression.OpOr,
-			expression.OpNot,
-			expression.OpEq,
-			expression.OpGt,
-			expression.OpLt,
-			expression.OpGte,
-			expression.OpLte,
-		},
+		Operators: slices.Sorted(maps.Keys(filterLowerings)),
 	}
 }
 
 // sqlComparisonOperators maps each comparison operator this lowering evaluates to its SQL
-// spelling. Only span.duration takes the four ordered ones.
+// spelling. Only span.duration takes the four ordered ones. The ne operator has no entry,
+// because its condition negates an equality.
 var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpEq:  "=",
 	expression.OpGt:  ">",
@@ -57,6 +75,41 @@ var sqlComparisonOperators = map[expression.Operator]string{
 type builtinFieldColumn struct {
 	column    string
 	fieldType expression.FieldType
+	// emptyMeansAbsent is set for a field that a span can lack, which the column stores as an
+	// empty string. The exists, ne, in and not_in operators do not match such a span
+	// (RFC 0005 §5.3).
+	emptyMeansAbsent bool
+}
+
+// presenceSQL returns the condition that the span has the field.
+func (c builtinFieldColumn) presenceSQL() string {
+	if c.emptyMeansAbsent {
+		return c.column + " != ''"
+	}
+	return "true"
+}
+
+// appendCondition writes on its own line the condition that the span has the field and that
+// the field passes comparisonSQL, the SQL that follows the column, such as " IN (?)".
+func (c builtinFieldColumn) appendCondition(q *sqlBuilder, indent int, comparisonSQL string) {
+	conditionSQL := c.column + comparisonSQL
+	if c.emptyMeansAbsent {
+		conditionSQL = "(" + c.presenceSQL() + " AND " + conditionSQL + ")"
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(conditionSQL)
+}
+
+// appendNegatedCondition writes on its own line the condition of the ne and not_in operators:
+// the span has the field and the field does not pass comparisonSQL, which is the comparison
+// of the operator that is negated.
+func (c builtinFieldColumn) appendNegatedCondition(q *sqlBuilder, indent int, comparisonSQL string) {
+	noMatchSQL := "NOT (" + c.column + comparisonSQL + ")"
+	if c.emptyMeansAbsent {
+		noMatchSQL = "(" + c.presenceSQL() + " AND " + noMatchSQL + ")"
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(noMatchSQL)
 }
 
 // builtinFieldColumns is the built-in fields this lowering compares, keyed by level and name.
@@ -85,18 +138,22 @@ var builtinFieldColumns = map[expression.Level]map[string]builtinFieldColumn{
 	},
 	expression.LevelResource: {
 		expression.ResourceFieldService: {
-			column:    "s.service_name",
-			fieldType: expression.FieldTypeString,
+			column:           "s.service_name",
+			fieldType:        expression.FieldTypeString,
+			emptyMeansAbsent: true,
 		},
 	},
 }
 
-// lookupUntypedMetadata resolves every untyped attribute key in predicate against
-// attribute_metadata in a single query. Keys with no metadata come back absent, which the
-// lowering reads as a literal string match, so a key is never looked up twice.
-func (r *Reader) lookupUntypedMetadata(ctx context.Context, predicate *expression.Call) (attributeMetadata, error) {
+// lookupFilterAttributeMetadata looks up in attribute_metadata, in a single query, every
+// attribute key of predicate whose lowering depends on the types that the key is stored with,
+// so that one filter looks a key up once. A key with no metadata comes back absent, and the
+// untypedAttributeCandidates function says what an equality then compares. The metadata is
+// cached, so for the lifetime of a cache entry the lowering does not see a type or a level
+// that a key gained after the entry was loaded.
+func (r *Reader) lookupFilterAttributeMetadata(ctx context.Context, predicate *expression.Call) (attributeMetadata, error) {
 	keys := pcommon.NewMap()
-	collectUntypedAttributeKeys(predicate, keys)
+	collectMetadataKeys(predicate, keys)
 	if keys.Len() == 0 {
 		return attributeMetadata{}, nil
 	}
@@ -108,8 +165,8 @@ func (r *Reader) lookupUntypedMetadata(ctx context.Context, predicate *expressio
 }
 
 // buildFilterCondition lowers predicate into the SQL WHERE tree, appended to q at indent, and
-// returns the updated bind arguments. metadata is the untyped attribute metadata already looked
-// up for the whole tree by lookupUntypedMetadata, so no part of the lowering queries
+// returns the updated bind arguments. metadata is the attribute metadata already looked
+// up for the whole tree by lookupFilterAttributeMetadata, so no part of the lowering queries
 // attribute_metadata again. It mirrors the elasticsearch backend's buildFilterQuery: the filter
 // arrives already checked against FilterCapabilities when it comes through the query service,
 // but a remote-storage client can reach this reader without that check, so every refusal is
@@ -120,33 +177,33 @@ func (q *sqlBuilder) buildFilterCondition(
 	metadata attributeMetadata,
 	predicate *expression.Call,
 ) ([]any, error) {
-	switch predicate.Op {
-	case expression.OpAnd, expression.OpOr:
-		return q.buildBooleanCondition(indent, args, metadata, predicate)
-	case expression.OpNot:
-		if len(predicate.Args) != 1 {
-			return nil, errArity(predicate)
-		}
-		// A nil *expression.Call still asserts ok, since only the pointer is nil, so it is
-		// checked separately or the recursion dereferences it instead of refusing.
-		child, ok := predicate.Args[0].(*expression.Call)
-		if !ok || child == nil {
-			return nil, fmt.Errorf("%w: %q negates a predicate, not a value", tracestore.ErrFilterInvalid, predicate.Op)
-		}
-		q.appendNewlineAndIndent(indent)
-		q.WriteString("NOT (")
-		args, err := q.buildFilterCondition(indent+1, args, metadata, child)
-		if err != nil {
-			return nil, err
-		}
-		q.appendNewlineAndIndent(indent)
-		q.WriteString(")")
-		return args, nil
-	case expression.OpEq, expression.OpGt, expression.OpLt, expression.OpGte, expression.OpLte:
-		return q.buildComparisonCondition(indent, args, metadata, predicate)
-	default:
+	lower, ok := filterLowerings[predicate.Op]
+	if !ok {
 		return nil, fmt.Errorf("%w: it does not support the operator %q", tracestore.ErrFilterUnsupported, predicate.Op)
 	}
+	return lower(q, indent, args, metadata, predicate)
+}
+
+// buildNotCondition lowers not, which wraps the condition of its one argument in NOT.
+func (q *sqlBuilder) buildNotCondition(indent int, args []any, metadata attributeMetadata, predicate *expression.Call) ([]any, error) {
+	if len(predicate.Args) != 1 {
+		return nil, errArity(predicate)
+	}
+	// A nil *expression.Call still asserts ok, since only the pointer is nil, so it is
+	// checked separately or the recursion dereferences it instead of refusing.
+	child, ok := predicate.Args[0].(*expression.Call)
+	if !ok || child == nil {
+		return nil, fmt.Errorf("%w: %q negates a predicate, not a value", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString("NOT (")
+	args, err := q.buildFilterCondition(indent+1, args, metadata, child)
+	if err != nil {
+		return nil, err
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(")")
+	return args, nil
 }
 
 // buildBooleanCondition lowers and/or: each argument is itself a predicate, joined by the
@@ -207,19 +264,20 @@ func (q *sqlBuilder) buildComparisonCondition(
 	case *expression.FieldRef:
 		return q.buildFieldComparison(indent, args, predicate.Op, *ref, predicate.Args[1])
 	case *expression.AttributeRef:
-		if predicate.Op != expression.OpEq {
+		if predicate.Op != expression.OpEq && predicate.Op != expression.OpNe {
 			return nil, fmt.Errorf("%w: it does not order attributes, so it cannot evaluate %q on %q",
 				tracestore.ErrFilterUnsupported, predicate.Op, ref.Key)
 		}
-		return q.buildAttributeComparison(indent, args, metadata, *ref, predicate.Args[1])
+		constants := []expression.Expression{predicate.Args[1]}
+		return q.buildAttributeMembership(indent, args, metadata, *ref, constants, predicate.Op == expression.OpNe)
 	default:
 		return nil, fmt.Errorf("%w: %q compares a field or attribute against a constant",
 			tracestore.ErrFilterInvalid, predicate.Op)
 	}
 }
 
-// buildFieldComparison lowers a comparison of a built-in field onto its column. Equality
-// reaches every mapped field; the ordered comparisons reach span.duration only, since the other
+// buildFieldComparison lowers a comparison of a built-in field onto its column. Equality and
+// inequality reach every mapped field; the ordered comparisons reach span.duration only, since the other
 // mapped fields hold words (span.kind, span.status, which RFC 0005 §5.4 says have no order) or
 // names, whose lexicographic ordering this increment does not lower.
 func (q *sqlBuilder) buildFieldComparison(
@@ -235,7 +293,7 @@ func (q *sqlBuilder) buildFieldComparison(
 	if !ok {
 		return nil, errUnsupportedField(ref)
 	}
-	if op != expression.OpEq && mapping.fieldType != expression.FieldTypeDuration {
+	if op != expression.OpEq && op != expression.OpNe && mapping.fieldType != expression.FieldTypeDuration {
 		return nil, fmt.Errorf("%w: it does not order the built-in field %q of the %q level, so it cannot evaluate %q on it",
 			tracestore.ErrFilterUnsupported, ref.Name, ref.Level, op)
 	}
@@ -243,8 +301,12 @@ func (q *sqlBuilder) buildFieldComparison(
 	if err != nil {
 		return nil, err
 	}
-	q.appendNewlineAndIndent(indent)
-	q.WriteString(mapping.column + " " + sqlComparisonOperators[op] + " ?")
+	if op == expression.OpNe {
+		mapping.appendNegatedCondition(q, indent, " = ?")
+	} else {
+		q.appendNewlineAndIndent(indent)
+		q.WriteString(mapping.column + " " + sqlComparisonOperators[op] + " ?")
+	}
 	return append(args, value), nil
 }
 
@@ -314,33 +376,29 @@ func spanStatusColumnValue(word string) (string, error) {
 	}
 }
 
-// buildAttributeComparison lowers an attribute equality against metadata already looked up.
-// An explicitly typed constant (StringValue, IntValue, DoubleValue, BoolValue) matches only that
-// stored type, the same authoritative-type rule RFC 0005 §5.4 states; an untyped AnyValue
-// resolves against whatever type(s) metadata reports the key stored at the requested level(s),
-// falling back to a literal string match when metadata knows nothing about it.
-func (q *sqlBuilder) buildAttributeComparison(
-	indent int,
-	args []any,
+// attributeEqCandidates returns the conditions that an equality of the attribute with
+// valueExpr is lowered to, against metadata already looked up. An explicitly typed constant
+// (StringValue, IntValue, DoubleValue, BoolValue) matches only that stored type, the same
+// authoritative-type rule RFC 0005 §5.4 states; an untyped AnyValue resolves against whatever
+// type(s) metadata reports the key stored at the requested level(s), and is compared as a
+// string when the metadata reports no type that reads the constant.
+func attributeEqCandidates(
 	metadata attributeMetadata,
-	ref expression.AttributeRef,
+	key string,
+	levels []expression.Level,
 	valueExpr expression.Expression,
-) ([]any, error) {
-	levels, err := attributeLevelsToSearch(ref.Level)
-	if err != nil {
-		return nil, err
-	}
+) ([]attributeCandidate, error) {
 	switch v := valueExpr.(type) {
 	case *expression.StringValue:
-		return q.buildAttributeEqAcrossLevels(indent, args, ref.Key, levels, pcommon.ValueTypeStr, v.Value), nil
+		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeStr, v.Value), nil
 	case *expression.IntValue:
-		return q.buildAttributeEqAcrossLevels(indent, args, ref.Key, levels, pcommon.ValueTypeInt, v.Value), nil
+		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeInt, v.Value), nil
 	case *expression.DoubleValue:
-		return q.buildAttributeEqAcrossLevels(indent, args, ref.Key, levels, pcommon.ValueTypeDouble, v.Value), nil
+		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeDouble, v.Value), nil
 	case *expression.BoolValue:
-		return q.buildAttributeEqAcrossLevels(indent, args, ref.Key, levels, pcommon.ValueTypeBool, v.Value), nil
+		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeBool, v.Value), nil
 	case *expression.AnyValue:
-		return q.buildUntypedAttributeEq(metadata, indent, args, ref.Key, levels, v.Value)
+		return untypedAttributeCandidates(metadata, key, levels, v.Value), nil
 	default:
 		return nil, errTypedConstant(valueExpr)
 	}
@@ -367,15 +425,13 @@ type attributeCandidate struct {
 	tav   typedAttributeValue
 }
 
-// buildAttributeEqAcrossLevels ORs an equality of one declared type across every level in levels.
-func (q *sqlBuilder) buildAttributeEqAcrossLevels(
-	indent int,
-	args []any,
+// typedAttributeEqCandidates returns an equality of one declared type at every level in levels.
+func typedAttributeEqCandidates(
 	key string,
 	levels []expression.Level,
 	valueType pcommon.ValueType,
 	value any,
-) []any {
+) []attributeCandidate {
 	candidates := make([]attributeCandidate, 0, len(levels))
 	for _, level := range levels {
 		candidates = append(candidates, attributeCandidate{
@@ -387,7 +443,7 @@ func (q *sqlBuilder) buildAttributeEqAcrossLevels(
 			},
 		})
 	}
-	return q.appendAttributeCandidates(indent, args, candidates)
+	return candidates
 }
 
 // appendAttributeCandidates ORs one condition per candidate, wrapped in parentheses so the
@@ -407,20 +463,25 @@ func (q *sqlBuilder) appendAttributeCandidates(indent int, args []any, candidate
 	return args
 }
 
-// collectUntypedAttributeKeys walks predicate and adds to keys every key that an untyped
-// (AnyValue) attribute equality names, so lookupUntypedMetadata can fetch the metadata for the
-// whole tree in one query. Without this, a filter with several untyped attribute predicates
-// would pay one attribute_metadata query per predicate on a cold cache, where the legacy
-// Attributes path already batches every key into one.
-func collectUntypedAttributeKeys(predicate *expression.Call, keys pcommon.Map) {
+// collectMetadataKeys adds to keys every attribute key of predicate whose lowering reads the
+// metadata. Collecting them across the whole tree avoids one attribute_metadata query per
+// condition on a cold cache.
+func collectMetadataKeys(predicate *expression.Call, keys pcommon.Map) {
 	switch predicate.Op {
 	case expression.OpAnd, expression.OpOr, expression.OpNot:
 		for _, arg := range predicate.Args {
 			if child, ok := arg.(*expression.Call); ok && child != nil {
-				collectUntypedAttributeKeys(child, keys)
+				collectMetadataKeys(child, keys)
 			}
 		}
-	case expression.OpEq:
+	case expression.OpExists, expression.OpNe, expression.OpNotIn:
+		if len(predicate.Args) == 0 {
+			return
+		}
+		if ref, ok := predicate.Args[0].(*expression.AttributeRef); ok {
+			keys.PutStr(ref.Key, "")
+		}
+	case expression.OpEq, expression.OpIn:
 		if len(predicate.Args) != 2 {
 			return
 		}
@@ -428,8 +489,15 @@ func collectUntypedAttributeKeys(predicate *expression.Call, keys pcommon.Map) {
 		if !ok {
 			return
 		}
-		if _, ok := predicate.Args[1].(*expression.AnyValue); ok {
+		switch v := predicate.Args[1].(type) {
+		case *expression.AnyValue:
 			keys.PutStr(ref.Key, "")
+		case *expression.List:
+			if v != nil && v.Type == "" {
+				keys.PutStr(ref.Key, "")
+			}
+		default:
+			// A typed constant names its own column and needs no metadata.
 		}
 	default:
 		// Every other operator either has no sub-predicates to walk into or names no
@@ -438,37 +506,238 @@ func collectUntypedAttributeKeys(predicate *expression.Call, keys pcommon.Map) {
 	}
 }
 
-// buildUntypedAttributeEq resolves an untyped constant against the metadata already looked up for
-// its tree, restricted to levels rather than always searching every one metadata reports. A key
-// the metadata does not know resolves to nothing here and takes the literal string fallback.
-func (q *sqlBuilder) buildUntypedAttributeEq(
+// untypedAttributeCandidates resolves an untyped constant against the metadata already looked
+// up for its tree, restricted to levels rather than always searching every one metadata reports.
+// When no type that the metadata reports for the key at the levels reads the constant, the
+// constant is compared with the string group of each level. A key without metadata takes that
+// path, and a span inserted before the metadata views existed, or into a schema without them,
+// can store such a key.
+func untypedAttributeCandidates(
 	metadata attributeMetadata,
-	indent int,
-	args []any,
 	key string,
 	levels []expression.Level,
 	raw string,
-) ([]any, error) {
-	attrValue := pcommon.NewValueStr(raw)
-	levelTypes := metadata[key]
-
+) []attributeCandidate {
 	var candidates []attributeCandidate
 	for _, level := range levels {
-		for _, t := range attributeTypesForLevel(levelTypes, level) {
-			tav, parseErr := parseStringToTypedValue(key, attrValue, t)
-			if parseErr != nil {
+		for _, t := range attributeTypesForLevel(metadata[key], level) {
+			tav, ok := untypedEqualityValue(key, raw, t)
+			if !ok {
 				continue
 			}
 			candidates = append(candidates, attributeCandidate{level, tav})
 		}
 	}
 	if len(candidates) == 0 {
-		// No metadata for this key at any requested level: fall back to a literal string
-		// match, the same default buildStringAttributeCondition uses for the legacy map.
-		return q.buildAttributeEqAcrossLevels(indent, args, key, levels, pcommon.ValueTypeStr, raw), nil
+		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeStr, raw)
 	}
+	return candidates
+}
 
+// untypedEqualityValue reads the text of an untyped constant as valueType, for an equality
+// with the values of that type. It reports false when no value of that type can equal the
+// constant. That is so for bytes, a map and a slice, which equal no scalar, although the
+// attribute is present (RFC 0005 §5.3). An int equals only a constant that strconv.ParseInt
+// reads in base 10, so 200.0 equals a double and no int.
+func untypedEqualityValue(key string, raw string, valueType pcommon.ValueType) (typedAttributeValue, bool) {
+	if attributeTypeOf(valueType) == AttributeTypeComplex {
+		return typedAttributeValue{}, false
+	}
+	tav, err := parseStringToTypedValue(key, pcommon.NewValueStr(raw), valueType)
+	return tav, err == nil
+}
+
+// appendAttributeExists ORs, across levels, the condition that the level has an attribute with
+// the key, wrapped in parentheses so the disjunction survives nesting. A level at which the
+// metadata reports no type for the key is left out, and the condition is false when that
+// leaves no level.
+func (q *sqlBuilder) appendAttributeExists(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	key string,
+	levels []expression.Level,
+) []any {
+	q.appendNewlineAndIndent(indent)
+	q.WriteString("(")
+	isFirst := true
+	for _, level := range levels {
+		// The metadata reports the types in no fixed order, and the order by name gives one
+		// filter the same SQL on every search.
+		valueTypes := slices.SortedFunc(
+			slices.Values(attributeTypesForLevel(metadata[key], level)),
+			func(a, b pcommon.ValueType) int { return strings.Compare(a.String(), b.String()) },
+		)
+		if len(valueTypes) == 0 {
+			continue
+		}
+		if !isFirst {
+			q.appendNewlineAndIndent(indent + 1)
+			q.WriteString("OR")
+		}
+		isFirst = false
+		args = q.attrBuilder.appendExists(q, indent+1, args, level, key, valueTypes)
+	}
+	if isFirst {
+		q.appendNewlineAndIndent(indent + 1)
+		q.WriteString("false")
+	}
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(")")
+	return args
+}
+
+// appendNegatedAttributeCandidates writes the condition that the ne and not_in operators
+// share: the attribute is present at one of the levels and none of the candidates holds. A bare
+// NOT around the equality would also match a span that lacks the attribute, which only the
+// boolean not operator may do (RFC 0005 §5.3). A candidate on a hoisted column or in the map
+// layout compares the first value of a key that a span carries more than once, so the
+// condition holds for such a span when only a later value is equal.
+func (q *sqlBuilder) appendNegatedAttributeCandidates(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	key string,
+	levels []expression.Level,
+	candidates []attributeCandidate,
+) []any {
+	q.appendNewlineAndIndent(indent)
+	q.WriteString("(")
+	args = q.appendAttributeExists(indent+1, args, metadata, key, levels)
+	q.appendNewlineAndIndent(indent + 1)
+	q.WriteString("AND NOT")
+	args = q.appendAttributeCandidates(indent+1, args, candidates)
+	q.appendNewlineAndIndent(indent)
+	q.WriteString(")")
+	return args
+}
+
+// buildExistsCondition lowers exists. An attribute exists when a typed group of its level
+// holds the key. A mapped built-in field is a column that each span row fills, so exists on
+// one is true unless the span can lack the field.
+func (q *sqlBuilder) buildExistsCondition(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	predicate *expression.Call,
+) ([]any, error) {
+	if len(predicate.Args) != 1 {
+		return nil, errArity(predicate)
+	}
+	switch ref := predicate.Args[0].(type) {
+	case *expression.FieldRef:
+		mapping, ok := builtinFieldColumns[ref.Level][ref.Name]
+		if !ok {
+			return nil, errUnsupportedField(*ref)
+		}
+		q.appendNewlineAndIndent(indent)
+		q.WriteString(mapping.presenceSQL())
+		return args, nil
+	case *expression.AttributeRef:
+		levels, err := attributeLevelsToSearch(ref.Level)
+		if err != nil {
+			return nil, err
+		}
+		return q.appendAttributeExists(indent, args, metadata, ref.Key, levels), nil
+	default:
+		return nil, fmt.Errorf("%w: %q tests a field or attribute", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+}
+
+// buildMembershipCondition lowers the in and not_in operators. On an attribute, the in
+// operator is the disjunction of the equalities with each element, so that it matches whatever
+// the eq operator matches (RFC 0005 §5.4), and the not_in operator follows the rule of ne.
+func (q *sqlBuilder) buildMembershipCondition(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	predicate *expression.Call,
+) ([]any, error) {
+	if len(predicate.Args) != 2 {
+		return nil, errArity(predicate)
+	}
+	list, ok := predicate.Args[1].(*expression.List)
+	if !ok || list == nil || len(list.Values) == 0 {
+		return nil, fmt.Errorf("%w: %q takes a list with at least one element", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	switch ref := predicate.Args[0].(type) {
+	case *expression.FieldRef:
+		return q.buildFieldMembership(indent, args, predicate.Op, *ref, list)
+	case *expression.AttributeRef:
+		constants := make([]expression.Expression, 0, len(list.Values))
+		for _, element := range list.Values {
+			constant, err := tracestore.ReadFilterElement(list, "", element)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+			}
+			constants = append(constants, constant)
+		}
+		return q.buildAttributeMembership(indent, args, metadata, *ref, constants, predicate.Op == expression.OpNotIn)
+	default:
+		return nil, fmt.Errorf("%w: %q tests a field or attribute against a list", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+}
+
+// buildAttributeMembership lowers the test that the attribute equals one of the constants,
+// which is the eq operator for one constant and the in operator for a list. When isNegated is
+// set it lowers the ne or the not_in operator.
+func (q *sqlBuilder) buildAttributeMembership(
+	indent int,
+	args []any,
+	metadata attributeMetadata,
+	ref expression.AttributeRef,
+	constants []expression.Expression,
+	isNegated bool,
+) ([]any, error) {
+	levels, err := attributeLevelsToSearch(ref.Level)
+	if err != nil {
+		return nil, err
+	}
+	var candidates []attributeCandidate
+	for _, constant := range constants {
+		constantCandidates, err := attributeEqCandidates(metadata, ref.Key, levels, constant)
+		if err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, constantCandidates...)
+	}
+	if isNegated {
+		return q.appendNegatedAttributeCandidates(indent, args, metadata, ref.Key, levels, candidates), nil
+	}
 	return q.appendAttributeCandidates(indent, args, candidates), nil
+}
+
+// buildFieldMembership lowers in and not_in on a built-in field onto its column, with each
+// element read as the type of the field.
+func (q *sqlBuilder) buildFieldMembership(
+	indent int,
+	args []any,
+	op expression.Operator,
+	ref expression.FieldRef,
+	list *expression.List,
+) ([]any, error) {
+	mapping, ok := builtinFieldColumns[ref.Level][ref.Name]
+	if !ok {
+		return nil, errUnsupportedField(ref)
+	}
+	for _, element := range list.Values {
+		constant, err := tracestore.ReadFilterElement(list, mapping.fieldType, element)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+		}
+		value, err := builtinFieldValue(mapping.fieldType, constant)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, value)
+	}
+	membershipSQL := " IN (?" + strings.Repeat(", ?", len(list.Values)-1) + ")"
+	if op == expression.OpNotIn {
+		mapping.appendNegatedCondition(q, indent, membershipSQL)
+	} else {
+		mapping.appendCondition(q, indent, membershipSQL)
+	}
+	return args, nil
 }
 
 func attributeTypesForLevel(lt attrTypes, level expression.Level) []pcommon.ValueType {
