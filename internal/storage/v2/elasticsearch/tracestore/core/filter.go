@@ -1,4 +1,4 @@
-// Copyright (c) 2026 The Jaeger Authors.
+// Copyright (c) 2025 The Jaeger Authors.
 // SPDX-License-Identifier: Apache-2.0
 
 package core
@@ -475,7 +475,7 @@ func (s *SpanReader) attributeQuery(locations attributeLocation, key string, mat
 		queries = append(queries, esquery.NewNestedQuery(path, esquery.NewBoolQuery().Must(
 			esquery.NewTermQuery(nestedField(path, tagKeyField), key),
 			match(nestedField(path, tagValueField)),
-		)))
+		)).IgnoreUnmapped(true))
 	}
 	return anyOf(queries)
 }
@@ -491,7 +491,7 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 	}
 	for _, path := range locations.nested {
 		queries = append(queries, esquery.NewNestedQuery(path,
-			esquery.NewTermQuery(nestedField(path, tagKeyField), ref.name)))
+			esquery.NewTermQuery(nestedField(path, tagKeyField), ref.name)).IgnoreUnmapped(true))
 	}
 	return anyOf(queries), nil
 }

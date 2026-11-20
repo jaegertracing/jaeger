@@ -1,4 +1,4 @@
-// Copyright (c) 2026 The Jaeger Authors.
+// Copyright (c) 2025 The Jaeger Authors.
 // SPDX-License-Identifier: Apache-2.0
 
 // Package snapshottest provides a request-wire-format snapshot harness for the
@@ -468,7 +468,12 @@ func assertFileEquals(t testing.TB, path, content, label string) {
 	t.Helper()
 	want, err := os.ReadFile(path)
 	require.NoError(t, err, "reading snapshot %s; run REGENERATE_SNAPSHOTS=true to create it", path)
-	assert.Equal(t, strings.TrimRight(string(want), "\n"), strings.TrimRight(content, "\n"),
+	// Normalize CRLF to LF before comparing so snapshot tests pass on Windows even when
+	// core.autocrlf=true causes git to check out JSON files with CRLF line endings.
+	normalize := func(s string) string {
+		return strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	}
+	assert.Equal(t, normalize(string(want)), normalize(content),
 		"snapshot mismatch for %s (%s); run REGENERATE_SNAPSHOTS=true to update", label, path)
 }
 

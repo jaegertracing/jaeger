@@ -625,7 +625,7 @@ func (*SpanReader) buildNestedQuery(field string, k string, v string) esquery.Qu
 	keyQuery := esquery.NewMatchQuery(keyField, k)
 	valueQuery := esquery.NewRegexpQuery(valueField, v).Flags("NONE")
 	tagBoolQuery := esquery.NewBoolQuery().Must(keyQuery, valueQuery)
-	return esquery.NewNestedQuery(field, tagBoolQuery)
+	return esquery.NewNestedQuery(field, tagBoolQuery).IgnoreUnmapped(true)
 }
 
 func (*SpanReader) buildObjectQuery(field string, k string, v string) esquery.Query {

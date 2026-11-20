@@ -2,6 +2,7 @@
   "bool": {
     "must": {
       "nested": {
+        "ignore_unmapped": true,
         "path": "logs.fields",
         "query": {
           "term": {
@@ -12,6 +13,7 @@
     },
     "must_not": {
       "nested": {
+        "ignore_unmapped": true,
         "path": "logs.fields",
         "query": {
           "bool": {

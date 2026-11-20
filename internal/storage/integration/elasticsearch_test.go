@@ -7,7 +7,9 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -381,6 +383,197 @@ func (s *ESStorageIntegration) testSyncBulkWriter(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "1 of 1 bulk items rejected")
 	assert.Contains(t, err.Error(), "id=sb-4", "the rejected item's _id aids debugging")
+}
+
+// TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings is a regression
+// test for issue #3900: when tags-as-fields is active, the span index has no
+// nested mapping at "tags", "process.tags", or "logs.fields". The reader must
+// still return spans when searching by attribute value; without ignore_unmapped:true
+// on the nested query clauses, Elasticsearch returns HTTP 400 and FindTraceIDs
+// fails entirely.
+//
+// The test creates an index with a minimal explicit mapping that maps traceID and
+// spanID as keyword (required by the terms aggregation in FindTraceIDs) but
+// intentionally omits the nested mappings at "tags", "process.tags", and
+// "logs.fields". It then writes two traces with different "environment" attribute
+// values and asserts that FindTraces with an attribute filter returns only the
+// matching trace, proving both that ignore_unmapped allows the query to succeed
+// and that the filter is actually applied.
+//
+// This test requires a live Elasticsearch or OpenSearch backend. It is guarded
+// by SkipUnlessEnv and is intended to run in the CI integration-test job via
+// STORAGE=elasticsearch make storage-integration-test.
+func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T) {
+	SkipUnlessEnv(t, StorageElasticsearch, StorageOpenSearch)
+	t.Cleanup(func() {
+		testutils.VerifyGoLeaksOnce(t)
+	})
+	c := getESHttpClient(t)
+	require.NoError(t, healthCheck(c))
+
+	const noNestedPrefix = indexPrefix + "-no-nested"
+
+	cfg := esv2.DefaultConfig()
+	// Disable template creation so the span index has no nested mapping at
+	// "tags", "process.tags", or "logs.fields" — this is the condition that triggers #3900.
+	cfg.CreateIndexTemplates = false
+	cfg.WriteMode = escfg.WriteModeSync
+	cfg.Indices.Spans.Tags.AllAsFields = true
+	// Use a unique prefix to avoid colliding with the standard test indices.
+	cfg.Indices.IndexPrefix = noNestedPrefix
+
+	f, err := esv2.NewFactory(context.Background(), cfg, telemetry.NoopSettings(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	require.NoError(t, f.Purge(context.Background()))
+	t.Cleanup(func() { require.NoError(t, f.Purge(context.Background())) })
+
+	// Determine today's index name: the factory writes to a date-rotated index whose
+	// name is <prefix>-jaeger-span-<date>. Create that index explicitly with a minimal
+	// mapping before writing any spans so that traceID and spanID are keyword (required
+	// by the terms aggregation in FindTraceIDs), while tags/process.tags/logs.fields are
+	// deliberately absent (the condition that triggers #3900).
+	spanIndexName := fmt.Sprintf("%s-%s-%s",
+		noNestedPrefix,
+		escfg.SpanIndexName,
+		time.Now().UTC().Format(indexDateLayout),
+	)
+	minimalMapping := `{
+		"mappings": {
+			"dynamic_templates": [],
+			"properties": {
+				"traceID":         {"type": "keyword"},
+				"spanID":          {"type": "keyword"},
+				"operationName":   {"type": "keyword"},
+				"startTime":       {"type": "long"},
+				"startTimeMillis": {"type": "date", "format": "epoch_millis"},
+				"duration":        {"type": "long"},
+				"process": {
+					"properties": {
+						"serviceName": {"type": "keyword"},
+						"tag":         {"type": "object"}
+					}
+				},
+				"tag": {"type": "object"}
+			}
+		}
+	}`
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut,
+		queryURL+"/"+spanIndexName, strings.NewReader(minimalMapping))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode,
+		"failed to create index %s with minimal mapping", spanIndexName)
+
+	traceWriter, err := f.CreateTraceWriter()
+	require.NoError(t, err)
+	traceReader, err := f.CreateTraceReader()
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Microsecond)
+
+	// Trace A — environment=production — must be returned by the filtered query.
+	tIDA := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x01})
+	tracesA := ptrace.NewTraces()
+	rsA := tracesA.ResourceSpans().AppendEmpty()
+	rsA.Resource().Attributes().PutStr("service.name", "issue3900_svc")
+	spanA := rsA.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	spanA.SetName("issue3900_op_prod")
+	spanA.SetTraceID(tIDA)
+	spanA.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 0x01})
+	spanA.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+	spanA.SetEndTimestamp(pcommon.NewTimestampFromTime(now))
+	spanA.Attributes().PutStr("environment", "production")
+	require.NoError(t, traceWriter.WriteTraces(ctx, tracesA))
+
+	// Trace B — environment=development — must NOT be returned by the filtered query.
+	tIDB := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x02})
+	tracesB := ptrace.NewTraces()
+	rsB := tracesB.ResourceSpans().AppendEmpty()
+	rsB.Resource().Attributes().PutStr("service.name", "issue3900_svc")
+	spanB := rsB.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	spanB.SetName("issue3900_op_dev")
+	spanB.SetTraceID(tIDB)
+	spanB.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 0x02})
+	spanB.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+	spanB.SetEndTimestamp(pcommon.NewTimestampFromTime(now))
+	spanB.Attributes().PutStr("environment", "development")
+	require.NoError(t, traceWriter.WriteTraces(ctx, tracesB))
+
+	// Step A — Negative control: a raw nested query without ignore_unmapped must fail
+	// with an error response because the index has no nested mapping at "tags". This
+	// proves the test environment genuinely reproduces the #3900 condition.
+	rawNestedQuery := `{
+		"query": {
+			"nested": {
+				"path": "tags",
+				"query": {
+					"bool": {
+						"must": [
+							{"match": {"tags.key": "environment"}},
+							{"regexp": {"tags.value": {"value": "production", "flags": "NONE"}}}
+						]
+					}
+				}
+			}
+		}
+	}`
+	negCtrlReq, negCtrlErr := http.NewRequestWithContext(ctx, http.MethodGet,
+		queryURL+"/"+spanIndexName+"/_search", strings.NewReader(rawNestedQuery))
+	require.NoError(t, negCtrlErr)
+	negCtrlReq.Header.Set("Content-Type", "application/json")
+	negCtrlResp, negCtrlErr := c.Do(negCtrlReq)
+	require.NoError(t, negCtrlErr)
+	negCtrlResp.Body.Close()
+	require.Equal(t, http.StatusBadRequest, negCtrlResp.StatusCode,
+		"issue #3900 negative control: a nested query without ignore_unmapped must fail "+
+			"with HTTP 400 when the index has no nested mapping at 'tags'; "+
+			"if this check fails, the test environment does not reproduce the issue")
+
+	// Step B — Jaeger query with the fix: FindTraces with an attribute filter that
+	// causes the production code to generate nested queries with ignore_unmapped:true.
+	attrs := pcommon.NewMap()
+	attrs.PutStr("environment", "production")
+	query := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Attributes:   attrs,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+
+	s := &ESStorageIntegration{}
+	var gotTraces []ptrace.Traces
+	found := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, query)
+		var iterErr error
+		gotTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		if iterErr != nil {
+			t.Logf("FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		if len(gotTraces) == 0 {
+			return false
+		}
+		return true
+	})
+	require.True(t, found,
+		"issue #3900 regression: FindTraces with an attribute filter must succeed "+
+			"even when the index has no nested mapping at 'tags'")
+
+	// Assert that the filter is applied: Trace A (environment=production) is returned,
+	// Trace B (environment=development) is not.
+	require.Equal(t, 1, len(gotTraces),
+		"FindTraces must return exactly one trace when filtering by environment=production")
+	gotID := jptrace.GetTraceID(gotTraces[0])
+	assert.Equal(t, tIDA, gotID,
+		"FindTraces must return Trace A (environment=production), not Trace B")
+	assert.NotEqual(t, tIDB, gotID,
+		"FindTraces must not return Trace B (environment=development)")
 }
 
 // testArchiveTrace validates that a trace with a start time older than maxSpanAge

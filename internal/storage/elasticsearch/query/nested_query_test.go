@@ -1,4 +1,4 @@
-// Copyright (c) 2026 The Jaeger Authors.
+// Copyright (c) 2025 The Jaeger Authors.
 // SPDX-License-Identifier: Apache-2.0
 
 package query
@@ -25,4 +25,26 @@ func TestNestedQuerySource(t *testing.T) {
 func TestNestedQueryPropagatesInnerError(t *testing.T) {
 	_, err := NewNestedQuery("tags", errQuery{}).Source()
 	require.ErrorIs(t, err, errBadQuery)
+}
+
+func TestNestedQuerySource_DefaultDoesNotEmitIgnoreUnmapped(t *testing.T) {
+	src, err := NewNestedQuery("tags", NewBoolQuery()).Source()
+	require.NoError(t, err)
+	nested := src.(map[string]any)["nested"].(map[string]any)
+	assert.NotContains(t, nested, "ignore_unmapped",
+		"ignore_unmapped must not be emitted when IgnoreUnmapped has not been called")
+}
+
+func TestNestedQuerySource_IgnoreUnmappedTrue(t *testing.T) {
+	src, err := NewNestedQuery("tags", NewBoolQuery()).IgnoreUnmapped(true).Source()
+	require.NoError(t, err)
+	nested := src.(map[string]any)["nested"].(map[string]any)
+	assert.Equal(t, true, nested["ignore_unmapped"])
+}
+
+func TestNestedQuerySource_IgnoreUnmappedFalse(t *testing.T) {
+	src, err := NewNestedQuery("tags", NewBoolQuery()).IgnoreUnmapped(false).Source()
+	require.NoError(t, err)
+	nested := src.(map[string]any)["nested"].(map[string]any)
+	assert.Equal(t, false, nested["ignore_unmapped"])
 }
