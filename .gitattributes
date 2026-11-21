@@ -1,5 +1,0 @@
-# Normalize line endings: store LF in the repository and check out LF on all platforms.
-# This prevents snapshot tests that compare file contents from failing on Windows due to
-# CRLF line endings introduced by core.autocrlf=true.
-* text=auto
-*.json text eol=lf

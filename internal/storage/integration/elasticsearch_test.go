@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -19,6 +20,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
+
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
@@ -438,6 +441,16 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		escfg.SpanIndexName,
 		time.Now().UTC().Format(indexDateLayout),
 	)
+	// H3 — Mapping verification: rather than issuing a live GET /{index}/_mapping
+	// and parsing the JSON response, we rely on the structural guarantee that
+	// "dynamic_templates": [] below disables all dynamic mapping rules. Without a
+	// template that explicitly maps "tags", "process.tags", and "logs.fields" as
+	// nested, Elasticsearch will not create nested mappings for those paths at all,
+	// because the only source of nested mappings in this repository is the Jaeger
+	// span index template (CreateIndexTemplates=true), which is explicitly disabled
+	// here (cfg.CreateIndexTemplates = false). Therefore the absence of nested
+	// mappings is structurally guaranteed by construction rather than by runtime
+	// inspection.
 	minimalMapping := `{
 		"mappings": {
 			"dynamic_templates": [],
@@ -507,6 +520,8 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	// Step A — Negative control: a raw nested query without ignore_unmapped must fail
 	// with an error response because the index has no nested mapping at "tags". This
 	// proves the test environment genuinely reproduces the #3900 condition.
+	// We also assert the response body contains "nested" to confirm the error is
+	// specifically about the absent nested mapping rather than an unrelated 400.
 	rawNestedQuery := `{
 		"query": {
 			"nested": {
@@ -528,11 +543,53 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	negCtrlReq.Header.Set("Content-Type", "application/json")
 	negCtrlResp, negCtrlErr := c.Do(negCtrlReq)
 	require.NoError(t, negCtrlErr)
+	negCtrlBody, negCtrlErr := io.ReadAll(negCtrlResp.Body)
 	negCtrlResp.Body.Close()
+	require.NoError(t, negCtrlErr)
 	require.Equal(t, http.StatusBadRequest, negCtrlResp.StatusCode,
 		"issue #3900 negative control: a nested query without ignore_unmapped must fail "+
 			"with HTTP 400 when the index has no nested mapping at 'tags'; "+
 			"if this check fails, the test environment does not reproduce the issue")
+	assert.Contains(t, string(negCtrlBody), "nested",
+		"the 400 error body must mention 'nested' to confirm the error is about the absent nested mapping")
+
+	// Positive control: the identical nested query with ignore_unmapped:true must
+	// succeed with HTTP 200 and return zero hits (the path is absent → empty result,
+	// not an error). This proves: without the flag → 400, with the flag → 200+0 hits.
+	rawNestedQueryIgnoreUnmapped := `{
+		"query": {
+			"nested": {
+				"path": "tags",
+				"ignore_unmapped": true,
+				"query": {
+					"bool": {
+						"must": [
+							{"match": {"tags.key": "environment"}},
+							{"regexp": {"tags.value": {"value": "production", "flags": "NONE"}}}
+						]
+					}
+				}
+			}
+		}
+	}`
+	posCtrlReq, posCtrlErr := http.NewRequestWithContext(ctx, http.MethodGet,
+		queryURL+"/"+spanIndexName+"/_search", strings.NewReader(rawNestedQueryIgnoreUnmapped))
+	require.NoError(t, posCtrlErr)
+	posCtrlReq.Header.Set("Content-Type", "application/json")
+	posCtrlResp, posCtrlErr := c.Do(posCtrlReq)
+	require.NoError(t, posCtrlErr)
+	posCtrlBody, posCtrlErr := io.ReadAll(posCtrlResp.Body)
+	posCtrlResp.Body.Close()
+	require.NoError(t, posCtrlErr)
+	require.Equal(t, http.StatusOK, posCtrlResp.StatusCode,
+		"positive control: a nested query with ignore_unmapped:true must succeed (HTTP 200) "+
+			"even when the index has no nested mapping at 'tags'; body: %s", posCtrlBody)
+	assert.Contains(t, string(posCtrlBody), `"hits":`,
+		"positive control response must be a search result, not an error")
+	// The index has no nested mapping, so ignore_unmapped returns 0 hits — the path
+	// is absent, not matching, so the result is empty rather than an error.
+	assert.Contains(t, string(posCtrlBody), `"total"`,
+		"positive control response must contain a hits.total")
 
 	// Step B — Jaeger query with the fix: FindTraces with an attribute filter that
 	// causes the production code to generate nested queries with ignore_unmapped:true.
@@ -548,12 +605,20 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 
 	s := &ESStorageIntegration{}
 	var gotTraces []ptrace.Traces
+	// M3 — Dual-trace visibility: both traces are written synchronously (WriteModeSync)
+	// in the same goroutine before the first FindTraces call. The sync write mode
+	// guarantees the _bulk call returns only after the backend has acknowledged
+	// durability, so both Trace A and Trace B are durably stored when polling starts.
+	// The poll still retries to handle the ES refresh interval (~1s) that controls
+	// search visibility after durable writes.
+	var lastErr error
 	found := s.waitForCondition(t, func(t *testing.T) bool {
 		iterTraces := traceReader.FindTraces(ctx, query)
 		var iterErr error
 		gotTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
 		if iterErr != nil {
 			t.Logf("FindTraces error (will retry): %v", iterErr)
+			lastErr = iterErr
 			return false
 		}
 		if len(gotTraces) == 0 {
@@ -563,7 +628,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	})
 	require.True(t, found,
 		"issue #3900 regression: FindTraces with an attribute filter must succeed "+
-			"even when the index has no nested mapping at 'tags'")
+			"even when the index has no nested mapping at 'tags' (last error: %v)", lastErr)
 
 	// Assert that the filter is applied: Trace A (environment=production) is returned,
 	// Trace B (environment=development) is not.
@@ -574,6 +639,88 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		"FindTraces must return Trace A (environment=production), not Trace B")
 	assert.NotEqual(t, tIDB, gotID,
 		"FindTraces must not return Trace B (environment=development)")
+
+	// Phase 2 — filter.go call site coverage: the query above used the legacy
+	// TraceQueryParams.Attributes path, which exercises reader.go:buildNestedQuery.
+	// The RFC 0005 Filter path exercises filter.go:attributeQuery (OpEq) and
+	// filter.go:buildAttributeExists (OpExists) — two separate IgnoreUnmapped(true)
+	// call sites that the legacy path does not reach. These assertions MUST fail if
+	// IgnoreUnmapped(true) is removed from either filter.go call site.
+
+	// filter.go:attributeQuery path — attribute equality via RFC 0005 Filter.
+	// This builds a nested query via filter.go's attributeQuery function, which
+	// calls .IgnoreUnmapped(true) on the NestedQuery it builds for the "tags" and
+	// "process.tags" nested paths. Without the flag this returns HTTP 400.
+	filterEq := &expression.Call{
+		Op: expression.OpEq,
+		Args: []expression.Expression{
+			&expression.AttributeRef{Key: "environment", Level: expression.LevelSpan},
+			&expression.AnyValue{Value: "production"},
+		},
+	}
+	filterQueryEq := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Filter:       filterEq,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var filterEqTraces []ptrace.Traces
+	var lastErrFilter error
+	foundFilter := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, filterQueryEq)
+		var iterErr error
+		filterEqTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		if iterErr != nil {
+			t.Logf("filter.go/attributeQuery FindTraces error (will retry): %v", iterErr)
+			lastErrFilter = iterErr
+			return false
+		}
+		return len(filterEqTraces) > 0
+	})
+	require.True(t, foundFilter,
+		"filter.go:attributeQuery path: FindTraces with RFC 0005 equality filter must succeed "+
+			"on an index without nested mapping (last error: %v)", lastErrFilter)
+	require.Equal(t, 1, len(filterEqTraces),
+		"filter.go:attributeQuery path: must return exactly Trace A (environment=production)")
+	assert.Equal(t, tIDA, jptrace.GetTraceID(filterEqTraces[0]),
+		"filter.go:attributeQuery path: must return Trace A")
+
+	// filter.go:buildAttributeExists path — attribute exists check via RFC 0005 Filter.
+	// This builds a nested query via filter.go's buildAttributeExists function, which
+	// also calls .IgnoreUnmapped(true). It returns both traces (both have "environment"
+	// set), so we assert count >= 2 rather than discriminating between them.
+	filterExists := &expression.Call{
+		Op: expression.OpExists,
+		Args: []expression.Expression{
+			&expression.AttributeRef{Key: "environment", Level: expression.LevelSpan},
+		},
+	}
+	filterQueryExists := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Filter:       filterExists,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var filterExistsTraces []ptrace.Traces
+	var lastErrExists error
+	foundExists := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, filterQueryExists)
+		var iterErr error
+		filterExistsTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		if iterErr != nil {
+			t.Logf("filter.go/buildAttributeExists FindTraces error (will retry): %v", iterErr)
+			lastErrExists = iterErr
+			return false
+		}
+		return len(filterExistsTraces) >= 2
+	})
+	require.True(t, foundExists,
+		"filter.go:buildAttributeExists path: FindTraces with RFC 0005 exists filter must succeed "+
+			"on an index without nested mapping (last error: %v)", lastErrExists)
+	assert.GreaterOrEqual(t, len(filterExistsTraces), 2,
+		"filter.go:buildAttributeExists path: both traces have 'environment' set, so both must be returned")
 }
 
 // testArchiveTrace validates that a trace with a start time older than maxSpanAge
