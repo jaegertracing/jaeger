@@ -6,6 +6,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -431,6 +432,12 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	require.NoError(t, f.Purge(context.Background()))
 	t.Cleanup(func() { require.NoError(t, f.Purge(context.Background())) })
 
+	// Capture a single UTC timestamp so both the index name and the span timestamps
+	// use the same wall-clock instant. If two separate time.Now() calls straddled
+	// midnight they could produce different dates, causing the writer to target a
+	// different index than the one the test created — the midnight race (F-03).
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
 	// Determine today's index name: the factory writes to a date-rotated index whose
 	// name is <prefix>-jaeger-span-<date>. Create that index explicitly with a minimal
 	// mapping before writing any spans so that traceID and spanID are keyword (required
@@ -439,18 +446,25 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	spanIndexName := fmt.Sprintf("%s-%s-%s",
 		noNestedPrefix,
 		escfg.SpanIndexName,
-		time.Now().UTC().Format(indexDateLayout),
+		now.Format(indexDateLayout),
 	)
 	// H3 — Mapping verification: rather than issuing a live GET /{index}/_mapping
-	// and parsing the JSON response, we rely on the structural guarantee that
-	// "dynamic_templates": [] below disables all dynamic mapping rules. Without a
-	// template that explicitly maps "tags", "process.tags", and "logs.fields" as
-	// nested, Elasticsearch will not create nested mappings for those paths at all,
-	// because the only source of nested mappings in this repository is the Jaeger
-	// span index template (CreateIndexTemplates=true), which is explicitly disabled
-	// here (cfg.CreateIndexTemplates = false). Therefore the absence of nested
-	// mappings is structurally guaranteed by construction rather than by runtime
-	// inspection.
+	// and parsing the JSON response, we rely on the structural guarantee provided
+	// by the explicit PUT mapping below.
+	//
+	// "dynamic_templates": [] removes any custom dynamic template rules from this
+	// index; it does NOT disable Elasticsearch's built-in dynamic field creation
+	// from document values. However, because we also supply an explicit "properties"
+	// block that covers every field the writer uses (traceID, spanID, startTime,
+	// etc.), and because "tags", "process.tags", and "logs.fields" are intentionally
+	// absent from "properties" with no dynamic template to match them, Elasticsearch
+	// will not create a nested mapping for those paths — it may create a plain object
+	// or keyword mapping from the first document that uses them, but it will never
+	// auto-create a nested mapping (only an explicit mapping or a matching dynamic
+	// template can create nested type mappings). The absence of nested mappings for
+	// those three paths is therefore structurally guaranteed, because
+	// CreateIndexTemplates=false prevents the Jaeger span template from providing
+	// them, and no custom dynamic template targets them either.
 	minimalMapping := `{
 		"mappings": {
 			"dynamic_templates": [],
@@ -487,7 +501,6 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	require.NoError(t, err)
 
 	ctx := context.Background()
-	now := time.Now().Truncate(time.Microsecond)
 
 	// Trace A — environment=production — must be returned by the filtered query.
 	tIDA := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x01})
@@ -517,6 +530,55 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	spanB.Attributes().PutStr("environment", "development")
 	require.NoError(t, traceWriter.WriteTraces(ctx, tracesB))
 
+	// Data-presence check: before the negative/positive controls, verify via
+	// FindTraces that both Trace A and Trace B are searchable. Using FindTraces
+	// (instead of a raw match_all) means the same code path that the fix exercises
+	// also verifies data presence, and we can check trace IDs directly without
+	// parsing raw JSON. An unfiltered query (no Attributes, no Filter) retrieves
+	// all traces in the time window.
+	//
+	// This prevents a false pass where the controls would trivially "succeed"
+	// because no data was indexed.
+	s := &ESStorageIntegration{}
+	unfiltered := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var allTraces []ptrace.Traces
+	var dataErr error
+	dataPresent := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, unfiltered)
+		var iterErr error
+		allTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		dataErr = iterErr // always capture the latest iteration's error
+		if iterErr != nil {
+			t.Logf("data-presence FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		if len(allTraces) < 2 {
+			return false
+		}
+		// Verify both expected trace IDs are present, not just any two traces.
+		foundA, foundB := false, false
+		for _, tr := range allTraces {
+			id := jptrace.GetTraceID(tr)
+			if id == tIDA {
+				foundA = true
+			}
+			if id == tIDB {
+				foundB = true
+			}
+		}
+		return foundA && foundB
+	})
+	require.True(t, dataPresent,
+		"data-presence check: both Trace A (%s) and Trace B (%s) must be searchable "+
+			"in index %s before control queries run; got %d traces, last error: %v",
+		tIDA, tIDB, spanIndexName, len(allTraces), dataErr)
+
 	// Step A — Negative control: a raw nested query without ignore_unmapped must fail
 	// with an error response because the index has no nested mapping at "tags". This
 	// proves the test environment genuinely reproduces the #3900 condition.
@@ -537,7 +599,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 			}
 		}
 	}`
-	negCtrlReq, negCtrlErr := http.NewRequestWithContext(ctx, http.MethodGet,
+	negCtrlReq, negCtrlErr := http.NewRequestWithContext(ctx, http.MethodPost,
 		queryURL+"/"+spanIndexName+"/_search", strings.NewReader(rawNestedQuery))
 	require.NoError(t, negCtrlErr)
 	negCtrlReq.Header.Set("Content-Type", "application/json")
@@ -572,7 +634,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 			}
 		}
 	}`
-	posCtrlReq, posCtrlErr := http.NewRequestWithContext(ctx, http.MethodGet,
+	posCtrlReq, posCtrlErr := http.NewRequestWithContext(ctx, http.MethodPost,
 		queryURL+"/"+spanIndexName+"/_search", strings.NewReader(rawNestedQueryIgnoreUnmapped))
 	require.NoError(t, posCtrlErr)
 	posCtrlReq.Header.Set("Content-Type", "application/json")
@@ -584,12 +646,15 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	require.Equal(t, http.StatusOK, posCtrlResp.StatusCode,
 		"positive control: a nested query with ignore_unmapped:true must succeed (HTTP 200) "+
 			"even when the index has no nested mapping at 'tags'; body: %s", posCtrlBody)
-	assert.Contains(t, string(posCtrlBody), `"hits":`,
-		"positive control response must be a search result, not an error")
-	// The index has no nested mapping, so ignore_unmapped returns 0 hits — the path
-	// is absent, not matching, so the result is empty rather than an error.
-	assert.Contains(t, string(posCtrlBody), `"total"`,
-		"positive control response must contain a hits.total")
+	// Decode the response body and assert exactly zero hits. The path is absent
+	// (no nested mapping), so ignore_unmapped causes an empty result rather than an
+	// error. Using esclient.SearchResponse ensures we parse both the ES7 integer form
+	// and the ES8+ {"value":N,"relation":"eq"} form via TotalHits.UnmarshalJSON.
+	var posCtrlSearchResp esclient.SearchResponse
+	require.NoError(t, json.Unmarshal(posCtrlBody, &posCtrlSearchResp),
+		"positive control response must be valid JSON: %s", posCtrlBody)
+	assert.Zero(t, posCtrlSearchResp.Hits.Total.Value,
+		"positive control: ignore_unmapped:true on an absent nested path must return 0 hits, not an error")
 
 	// Step B — Jaeger query with the fix: FindTraces with an attribute filter that
 	// causes the production code to generate nested queries with ignore_unmapped:true.
@@ -603,7 +668,6 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		SearchDepth:  10,
 	}
 
-	s := &ESStorageIntegration{}
 	var gotTraces []ptrace.Traces
 	// M3 — Dual-trace visibility: both traces are written synchronously (WriteModeSync)
 	// in the same goroutine before the first FindTraces call. The sync write mode
@@ -616,15 +680,12 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		iterTraces := traceReader.FindTraces(ctx, query)
 		var iterErr error
 		gotTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErr = iterErr // always capture the latest iteration's error
 		if iterErr != nil {
 			t.Logf("FindTraces error (will retry): %v", iterErr)
-			lastErr = iterErr
 			return false
 		}
-		if len(gotTraces) == 0 {
-			return false
-		}
-		return true
+		return len(gotTraces) > 0
 	})
 	require.True(t, found,
 		"issue #3900 regression: FindTraces with an attribute filter must succeed "+
@@ -632,7 +693,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 
 	// Assert that the filter is applied: Trace A (environment=production) is returned,
 	// Trace B (environment=development) is not.
-	require.Equal(t, 1, len(gotTraces),
+	require.Len(t, gotTraces, 1,
 		"FindTraces must return exactly one trace when filtering by environment=production")
 	gotID := jptrace.GetTraceID(gotTraces[0])
 	assert.Equal(t, tIDA, gotID,
@@ -660,6 +721,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	}
 	filterQueryEq := tracestore.TraceQueryParams{
 		ServiceName:  "issue3900_svc",
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
 		Filter:       filterEq,
 		StartTimeMin: now.Add(-time.Minute),
 		StartTimeMax: now.Add(time.Minute),
@@ -671,9 +733,9 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		iterTraces := traceReader.FindTraces(ctx, filterQueryEq)
 		var iterErr error
 		filterEqTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErrFilter = iterErr // always capture the latest iteration's error
 		if iterErr != nil {
 			t.Logf("filter.go/attributeQuery FindTraces error (will retry): %v", iterErr)
-			lastErrFilter = iterErr
 			return false
 		}
 		return len(filterEqTraces) > 0
@@ -681,7 +743,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	require.True(t, foundFilter,
 		"filter.go:attributeQuery path: FindTraces with RFC 0005 equality filter must succeed "+
 			"on an index without nested mapping (last error: %v)", lastErrFilter)
-	require.Equal(t, 1, len(filterEqTraces),
+	require.Len(t, filterEqTraces, 1,
 		"filter.go:attributeQuery path: must return exactly Trace A (environment=production)")
 	assert.Equal(t, tIDA, jptrace.GetTraceID(filterEqTraces[0]),
 		"filter.go:attributeQuery path: must return Trace A")
@@ -698,6 +760,7 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 	}
 	filterQueryExists := tracestore.TraceQueryParams{
 		ServiceName:  "issue3900_svc",
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
 		Filter:       filterExists,
 		StartTimeMin: now.Add(-time.Minute),
 		StartTimeMax: now.Add(time.Minute),
@@ -709,9 +772,9 @@ func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T)
 		iterTraces := traceReader.FindTraces(ctx, filterQueryExists)
 		var iterErr error
 		filterExistsTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErrExists = iterErr // always capture the latest iteration's error
 		if iterErr != nil {
 			t.Logf("filter.go/buildAttributeExists FindTraces error (will retry): %v", iterErr)
-			lastErrExists = iterErr
 			return false
 		}
 		return len(filterExistsTraces) >= 2
