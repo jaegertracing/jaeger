@@ -6,7 +6,10 @@ package spanstore
 import (
 	"context"
 	"encoding/binary"
+	"math"
 	"math/rand"
+	"runtime"
+	"strconv"
 	"testing"
 	"time"
 
@@ -233,4 +236,181 @@ func TestOldReads(t *testing.T) {
 		assert.Equal(t, uint64(nuTid.Unix()), cache.services["service1"])
 		assert.Equal(t, uint64(nuTid.Unix()), cache.operations["service1"]["operation1"])
 	})
+}
+
+// writeScanTraces writes traces with spansPerTrace spans each, trace i starting at start+i ms.
+func writeScanTraces(t *testing.T, sw *SpanWriter, start time.Time, traces, spansPerTrace int) {
+	for i := range traces {
+		for j := range spansPerTrace {
+			span := createDummySpan()
+			span.TraceID = model.TraceID{High: 1, Low: uint64(i)}
+			span.SpanID = model.SpanID(j + 1)
+			span.StartTime = start.Add(time.Duration(i)*time.Millisecond + time.Duration(j)*time.Microsecond)
+			require.NoError(t, sw.WriteSpan(context.Background(), &span))
+		}
+	}
+}
+
+func TestScanTracesMatchesFindTraces(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+
+		start := time.Now().Add(-time.Minute)
+		writeScanTraces(t, sw, start, 10, 3)
+		// This trace starts before the window and has one span inside it, so
+		// both readers must return it with both spans.
+		for _, offset := range []time.Duration{-time.Hour, time.Second} {
+			span := createDummySpan()
+			span.TraceID = model.TraceID{High: 2, Low: 1}
+			span.SpanID = model.SpanID(offset)
+			span.StartTime = start.Add(offset)
+			require.NoError(t, sw.WriteSpan(context.Background(), &span))
+		}
+
+		windows := []struct {
+			name     string
+			min, max time.Time
+			traces   int
+		}{
+			{"all", start.Add(-time.Minute), start.Add(time.Minute), 11},
+			{"first five", start.Add(-time.Minute), start.Add(4*time.Millisecond + time.Microsecond), 5},
+			{"none", start.Add(time.Hour), start.Add(2 * time.Hour), 0},
+		}
+		for _, w := range windows {
+			t.Run(w.name, func(t *testing.T) {
+				want, err := rw.FindTraces(context.Background(), &spanstore.TraceQueryParameters{
+					StartTimeMin: w.min,
+					StartTimeMax: w.max,
+					NumTraces:    math.MaxUint32,
+				})
+				require.NoError(t, err)
+				require.Len(t, want, w.traces)
+
+				var got []*model.Trace
+				require.NoError(t, rw.ScanTraces(context.Background(), w.min, w.max, func(tr *model.Trace) {
+					got = append(got, tr)
+				}))
+				assert.ElementsMatch(t, want, got)
+			})
+		}
+	})
+}
+
+func TestScanTracesErrors(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+		noop := func(*model.Trace) {}
+		now := time.Now()
+
+		require.ErrorIs(t, rw.ScanTraces(context.Background(), now, now.Add(-time.Second), noop), ErrStartTimeMinGreaterThanMax)
+		require.ErrorIs(t, rw.ScanTraces(context.Background(), time.Time{}, now, noop), ErrStartAndEndTimeNotSet)
+
+		// The span with an unknown encoding is in the first trace, so the
+		// error is found before the scan reaches the second one.
+		testSpan := createDummySpan()
+		key, _, err := createTraceKV(&testSpan, protoEncoding, model.TimeAsEpochMicroseconds(testSpan.StartTime))
+		require.NoError(t, err)
+		require.NoError(t, store.Update(func(txn *badger.Txn) error {
+			return txn.SetEntry(&badger.Entry{Key: key, UserMeta: 0x04})
+		}))
+		testSpan.TraceID.High++
+		require.NoError(t, NewSpanWriter(store, cache, time.Hour).WriteSpan(context.Background(), &testSpan))
+		err = rw.ScanTraces(context.Background(), now.Add(-time.Hour), now.Add(time.Hour), noop)
+		require.EqualError(t, err, "unknown encoding type: 0x04")
+	})
+}
+
+func TestScanTracesStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+		start := time.Now().Add(-time.Minute)
+		writeScanTraces(t, sw, start, 10, 3)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		calls := 0
+		err := rw.ScanTraces(ctx, start.Add(-time.Minute), start.Add(time.Minute), func(*model.Trace) {
+			calls++
+			cancel()
+		})
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Equal(t, 1, calls, "scan must stop at the next key after the context is cancelled")
+	})
+}
+
+func TestReadsStopWhenCancelled(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+		start := time.Now().Add(-time.Minute)
+		writeScanTraces(t, sw, start, 3, 2)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := rw.GetTrace(ctx, spanstore.GetTraceParameters{TraceID: model.TraceID{High: 1, Low: 0}})
+		require.ErrorIs(t, err, context.Canceled)
+
+		queries := map[string]*spanstore.TraceQueryParameters{
+			"time range": {},
+			"service":    {ServiceName: "service"},
+			"tags":       {ServiceName: "service", OperationName: "operation", Tags: map[string]string{"key": "value"}},
+			"duration":   {DurationMin: time.Microsecond},
+		}
+		for name, q := range queries {
+			t.Run(name, func(t *testing.T) {
+				q.StartTimeMin = start.Add(-time.Minute)
+				q.StartTimeMax = start.Add(time.Minute)
+				_, err := rw.FindTraces(ctx, q)
+				require.ErrorIs(t, err, context.Canceled)
+			})
+		}
+	})
+}
+
+// TestScanTracesMemoryDoesNotGrowWithTraceCount is not parallel because it
+// measures the live heap, which other tests would add to.
+func TestScanTracesMemoryDoesNotGrowWithTraceCount(t *testing.T) {
+	liveHeap := func() int64 {
+		runtime.GC() //nolint:revive // the live heap is only accurate right after a full collection
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	// Holding 1000 of these traces at once takes about 4.7 MiB.
+	const maxScanHeap = 1 << 20
+	for _, traces := range []int{1000, 10000} {
+		t.Run(strconv.Itoa(traces), func(t *testing.T) {
+			runWithBadger(t, func(store *badger.DB, t *testing.T) {
+				cache := NewCacheStore(store, time.Hour)
+				sw := NewSpanWriter(store, cache, time.Hour)
+				rw := NewTraceReader(store, cache, false)
+				start := time.Now().Add(-time.Minute)
+				writeScanTraces(t, sw, start, traces, 5)
+
+				base := liveHeap()
+				var peak int64
+				calls := 0
+				err := rw.ScanTraces(context.Background(), start.Add(-time.Minute), start.Add(time.Minute), func(*model.Trace) {
+					calls++
+					if calls%(traces/4) == 0 {
+						peak = max(peak, liveHeap()-base)
+					}
+				})
+				require.NoError(t, err)
+				assert.Equal(t, traces, calls)
+				assert.Less(t, peak, int64(maxScanHeap), "live heap during the scan grew by %d bytes", peak)
+			})
+		})
+	}
 }
