@@ -154,7 +154,7 @@ func (f *Factory) CreateSpanWriter() (spanstore.Writer, error) {
 
 // CreateDependencyReader creates a dependencystore.Reader.
 func (f *Factory) CreateDependencyReader() (dependencystore.Reader, error) {
-	return depstore.NewDependencyStore(badgerstore.NewTraceReader(f.store, f.cache, true)), nil
+	return depstore.NewDependencyStore(badgerstore.NewTraceReader(f.store, f.cache, false)), nil
 }
 
 // CreateSamplingStore implements storage.SamplingStoreFactory
