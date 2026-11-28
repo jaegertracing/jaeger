@@ -15,7 +15,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
-	epmocks "github.com/jaegertracing/jaeger/internal/leaderelection/mocks"
 	smocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 )
@@ -33,16 +32,11 @@ func TestProviderLoadProbabilities(t *testing.T) {
 func TestProviderRunUpdateProbabilitiesLoop(t *testing.T) {
 	mockStorage := &smocks.Store{}
 	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil)
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("Start").Return(nil)
-	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(false)
 
 	p := &Provider{
 		storage:                 mockStorage,
 		shutdown:                make(chan struct{}),
 		followerRefreshInterval: time.Millisecond,
-		electionParticipant:     mockEP,
 	}
 	defer close(p.shutdown)
 	require.Nil(t, p.probabilities)
@@ -73,10 +67,8 @@ func TestProviderRefreshesProbabilitiesWhenLeader(t *testing.T) {
 	mockStorage := &smocks.Store{}
 	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil).Once()
 	mockStorage.On("GetLatestProbabilities").Return(probabilities, nil)
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("IsLeader").Return(true)
 
-	p := NewProvider(Options{InitialSamplingProbability: 0.001}, zap.NewNop(), mockEP, mockStorage)
+	p := NewProvider(Options{InitialSamplingProbability: 0.001}, zap.NewNop(), mockStorage)
 	p.followerRefreshInterval = time.Millisecond
 	require.NoError(t, p.Start())
 	defer p.Close()
@@ -113,10 +105,6 @@ func TestProviderRealisticRunCalculationLoop(t *testing.T) {
 	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil)
 	mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.AnythingOfType("model.ServiceOperationProbabilities"),
 		mock.AnythingOfType("model.ServiceOperationQPS")).Return(nil)
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("Start").Return(nil)
-	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(true)
 	cfg := Options{
 		TargetSamplesPerSecond:     1.0,
 		DeltaTolerance:             0.2,
@@ -125,7 +113,7 @@ func TestProviderRealisticRunCalculationLoop(t *testing.T) {
 		AggregationBuckets:         1,
 		Delay:                      time.Second * 10,
 	}
-	s := NewProvider(cfg, logger, mockEP, mockStorage)
+	s := NewProvider(cfg, logger, mockStorage)
 	s.Start()
 
 	for range 100 {

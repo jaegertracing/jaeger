@@ -11,7 +11,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
-	"github.com/jaegertracing/jaeger/internal/leaderelection"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 )
@@ -26,10 +25,9 @@ const defaultFollowerProbabilityInterval = 20 * time.Second
 type Provider struct {
 	Options
 
-	mu                  sync.RWMutex
-	electionParticipant leaderelection.ElectionParticipant
-	storage             samplingstore.Store
-	logger              *zap.Logger
+	mu      sync.RWMutex
+	storage samplingstore.Store
+	logger  *zap.Logger
 
 	// probabilities contains the latest calculated sampling probabilities for service operations.
 	probabilities model.ServiceOperationProbabilities
@@ -45,14 +43,13 @@ type Provider struct {
 }
 
 // NewProvider creates a strategy store that holds adaptive sampling strategies.
-func NewProvider(options Options, logger *zap.Logger, participant leaderelection.ElectionParticipant, store samplingstore.Store) *Provider {
+func NewProvider(options Options, logger *zap.Logger, store samplingstore.Store) *Provider {
 	return &Provider{
 		Options:                 options,
 		storage:                 store,
 		probabilities:           make(model.ServiceOperationProbabilities),
 		strategyResponses:       make(map[string]*api_v2.SamplingStrategyResponse),
 		logger:                  logger,
-		electionParticipant:     participant,
 		followerRefreshInterval: defaultFollowerProbabilityInterval,
 		shutdown:                make(chan struct{}),
 	}
