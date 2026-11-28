@@ -70,7 +70,7 @@ func TestSearchCollapsedHits(t *testing.T) {
 	assert.True(t, resp.TimedOut)
 	assert.Equal(t, 1, resp.Shards.Failed)
 	require.Len(t, resp.Hits.Hits, 1)
-	assert.Equal(t, json.RawMessage(`"abc"`), resp.Hits.Hits[0].Sort[1])
+	assert.JSONEq(t, `"abc"`, string(resp.Hits.Hits[0].Sort[1]))
 }
 
 // TestSearchEmptyIndicesPath verifies that searching with no indices produces a

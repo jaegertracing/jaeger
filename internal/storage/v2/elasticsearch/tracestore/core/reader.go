@@ -442,8 +442,8 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery dbmod
 		if err != nil {
 			return nil, err
 		}
-		indices := s.spanRotation.ReadTargets(windowQuery.StartTimeMin, windowQuery.StartTimeMax)
-		result, err := s.searcher.Search(ctx, indices, buildCollapsedTraceIDRequest(q, traceQuery.SearchDepth))
+		targets := s.spanRotation.ReadTargets(windowQuery.StartTimeMin, windowQuery.StartTimeMax)
+		result, err := s.searcher.Search(ctx, targets, buildCollapsedTraceIDRequest(q, traceQuery.SearchDepth))
 		if err != nil {
 			var responseErr esclient.ResponseError
 			if errors.As(err, &responseErr) && responseErr.StatusCode == http.StatusBadRequest &&
@@ -507,12 +507,12 @@ func (s *SpanReader) findTraceIDsWithAggregation(ctx context.Context, traceQuery
 	if err != nil {
 		return nil, err
 	}
-	indices := s.spanRotation.ReadTargets(traceQuery.StartTimeMin, traceQuery.StartTimeMax)
+	targets := s.spanRotation.ReadTargets(traceQuery.StartTimeMin, traceQuery.StartTimeMax)
 	aggregation := esquery.NewTermsAggregation(traceIDField).
 		Size(uint64(traceQuery.SearchDepth)).
 		Order(startTimeField, esquery.Descending).
 		SubAggregation(startTimeField, esquery.NewMaxAggregation(startTimeField))
-	result, err := s.searcher.Search(ctx, indices, esclient.SearchRequest{
+	result, err := s.searcher.Search(ctx, targets, esclient.SearchRequest{
 		Query:        q,
 		Aggregations: map[string]esquery.Aggregation{traceIDAggregation: aggregation},
 	})

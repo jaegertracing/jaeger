@@ -390,7 +390,8 @@ type searchAfterFake struct {
 
 func (f *searchAfterFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
 	resps := make([]esclient.SearchResponse, len(reqs))
-	for i, req := range reqs {
+	for i := range reqs {
+		req := &reqs[i]
 		resps[i] = f.page(req.Search)
 	}
 	return resps, nil

@@ -212,7 +212,8 @@ type MultiSearchRequest struct {
 // previously produced.
 func (s SearchClient) MultiSearch(ctx context.Context, reqs []MultiSearchRequest) ([]SearchResponse, error) {
 	var buf bytes.Buffer
-	for _, r := range reqs {
+	for i := range reqs {
+		r := &reqs[i]
 		header := map[string]any{"ignore_unavailable": true}
 		switch len(r.Indices) {
 		case 0:
