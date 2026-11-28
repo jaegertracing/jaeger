@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
 var (
@@ -62,6 +63,116 @@ func TestSpanIDUniquifierTriggered(t *testing.T) {
 	thirdSpan := spans.At(2)
 	assert.Equal(t, anotherSpanID, thirdSpan.SpanID(), "3rd span ID should not change")
 	assert.Equal(t, serverSpan.SpanID(), thirdSpan.ParentSpanID(), "parent of 3rd span should change to new spanID")
+}
+
+// appendServiceSpans adds a resource whose service.name is service and returns its span slice.
+func appendServiceSpans(traces ptrace.Traces, service string) ptrace.SpanSlice {
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, service)
+	return rs.ScopeSpans().AppendEmpty().Spans()
+}
+
+// TestSpanIDUniquifierKeepsClientChildOnClient is the regression for a Zipkin shared
+// span whose client and server are different services. A child keeps the client span
+// as its parent when its service.name is the client's. A child of the server, or of
+// any other service, follows the server span.
+func TestSpanIDUniquifierKeepsClientChildOnClient(t *testing.T) {
+	traceID := pcommon.TraceID([]byte{0xf8, 0xb3, 0x20, 0xd7, 0xc0, 0x6d, 0x13, 0xbb, 0x67, 0x6f, 0xa7, 0x97, 0x0e, 0x78, 0x68, 0x94})
+	sharedID := pcommon.SpanID([]byte{0, 0, 0, 0, 0, 0, 0, 0x10})
+	encodeID := pcommon.SpanID([]byte{0, 0, 0, 0, 0, 0, 0, 0x30})
+	ledgerID := pcommon.SpanID([]byte{0, 0, 0, 0, 0, 0, 0, 0x40})
+	otherID := pcommon.SpanID([]byte{0, 0, 0, 0, 0, 0, 0, 0x50})
+
+	traces := ptrace.NewTraces()
+
+	checkout := appendServiceSpans(traces, "checkout")
+	clientSpan := checkout.AppendEmpty()
+	clientSpan.SetTraceID(traceID)
+	clientSpan.SetSpanID(sharedID)
+	clientSpan.SetKind(ptrace.SpanKindClient)
+	clientSpan.SetName("call-payment")
+	encodeSpan := checkout.AppendEmpty()
+	encodeSpan.SetTraceID(traceID)
+	encodeSpan.SetSpanID(encodeID)
+	encodeSpan.SetParentSpanID(sharedID)
+	encodeSpan.SetName("encode-request")
+
+	payments := appendServiceSpans(traces, "payments")
+	serverSpan := payments.AppendEmpty()
+	serverSpan.SetTraceID(traceID)
+	serverSpan.SetSpanID(sharedID)
+	serverSpan.SetKind(ptrace.SpanKindServer)
+	serverSpan.SetName("handle-payment")
+	ledgerSpan := payments.AppendEmpty()
+	ledgerSpan.SetTraceID(traceID)
+	ledgerSpan.SetSpanID(ledgerID)
+	ledgerSpan.SetParentSpanID(sharedID)
+	ledgerSpan.SetName("ledger-write")
+
+	other := appendServiceSpans(traces, "fraud")
+	otherSpan := other.AppendEmpty()
+	otherSpan.SetTraceID(traceID)
+	otherSpan.SetSpanID(otherID)
+	otherSpan.SetParentSpanID(sharedID)
+	otherSpan.SetName("check-fraud")
+
+	DeduplicateClientServerSpanIDs().Adjust(traces)
+
+	checkoutSpans := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	paymentSpans := traces.ResourceSpans().At(1).ScopeSpans().At(0).Spans()
+	otherSpans := traces.ResourceSpans().At(2).ScopeSpans().At(0).Spans()
+
+	assert.Equal(t, sharedID, checkoutSpans.At(0).SpanID(), "client span ID should not change")
+	assert.Equal(t, sharedID, checkoutSpans.At(1).ParentSpanID(), "client child should stay under the client span")
+
+	server := paymentSpans.At(0)
+	assert.NotEqual(t, sharedID, server.SpanID(), "server span ID should be reassigned")
+	assert.Equal(t, sharedID, server.ParentSpanID(), "server span should be parented to the client span")
+	assert.Equal(t, ledgerID, paymentSpans.At(1).SpanID(), "server child ID should not change")
+	assert.Equal(t, server.SpanID(), paymentSpans.At(1).ParentSpanID(), "server child should move under the server span")
+	assert.Equal(t, server.SpanID(), otherSpans.At(0).ParentSpanID(), "child of another service should follow the server span")
+}
+
+func TestSpanIDUniquifierSameServiceMovesEveryChild(t *testing.T) {
+	sharedID := clientSpanID
+	childID := anotherSpanID
+	traces := ptrace.NewTraces()
+
+	clientSpans := appendServiceSpans(traces, "api")
+	clientSpan := clientSpans.AppendEmpty()
+	clientSpan.SetSpanID(sharedID)
+	clientSpan.SetKind(ptrace.SpanKindClient)
+
+	serverSpans := appendServiceSpans(traces, "api")
+	serverSpan := serverSpans.AppendEmpty()
+	serverSpan.SetSpanID(sharedID)
+	serverSpan.SetKind(ptrace.SpanKindServer)
+
+	otherSpans := appendServiceSpans(traces, "other")
+	child := otherSpans.AppendEmpty()
+	child.SetSpanID(childID)
+	child.SetParentSpanID(sharedID)
+
+	DeduplicateClientServerSpanIDs().Adjust(traces)
+
+	server := traces.ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
+	moved := traces.ResourceSpans().At(2).ScopeSpans().At(0).Spans().At(0)
+	assert.Equal(t, sharedID, server.ParentSpanID(), "server span should be parented to the client span")
+	assert.Equal(t, server.SpanID(), moved.ParentSpanID(), "same-service client and server cannot be told apart, so every child follows the server span")
+}
+
+func TestSpanIDUniquifierMissingServiceMovesEveryChild(t *testing.T) {
+	traces := makeTraces()
+	other := appendServiceSpans(traces, "other")
+	child := other.AppendEmpty()
+	child.SetSpanID(pcommon.SpanID([]byte{0, 0, 0, 0, 0, 0, 0, 9}))
+	child.SetParentSpanID(clientSpanID)
+
+	DeduplicateClientServerSpanIDs().Adjust(traces)
+
+	server := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(1)
+	moved := traces.ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
+	assert.Equal(t, server.SpanID(), moved.ParentSpanID(), "missing service names cannot be told apart, so every child follows the server span")
 }
 
 func TestSpanIDUniquifierNotTriggered(t *testing.T) {
