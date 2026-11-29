@@ -6,6 +6,7 @@ package app
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
@@ -141,4 +142,42 @@ func TestInitFromViper_MultipleAuthMethods(t *testing.T) {
 			require.ErrorContains(t, err, "only one of")
 		})
 	}
+}
+
+func initFromFlags(t *testing.T, args ...string) (*Config, error) {
+	t.Helper()
+	v := viper.New()
+	c := &Config{}
+	command := cobra.Command{}
+	flags := &flag.FlagSet{}
+	c.AddFlags(flags)
+	command.PersistentFlags().AddGoFlagSet(flags)
+	require.NoError(t, v.BindPFlags(command.PersistentFlags()))
+	require.NoError(t, command.ParseFlags(args))
+	err := c.InitFromViper(v)
+	return c, err
+}
+
+func TestInitFromViper_IndexDateLayout(t *testing.T) {
+	c, err := initFromFlags(t)
+	require.NoError(t, err)
+	assert.Nil(t, c.IndexDateLayout)
+
+	c, err = initFromFlags(t, "--index-date-layout=2006-01")
+	require.NoError(t, err)
+	require.NotNil(t, c.IndexDateLayout)
+	end, ok := c.IndexDateLayout.periodEnd("2024-02")
+	require.True(t, ok)
+	assert.Equal(t, time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC), end)
+}
+
+func TestInitFromViper_IndexDateLayoutErrors(t *testing.T) {
+	_, err := initFromFlags(t, "--index-date-layout=2006-Jan")
+	require.ErrorContains(t, err, `date layout "2006-Jan"`)
+
+	_, err = initFromFlags(t, "--index-date-layout=2006-01", "--rollover=true")
+	require.ErrorContains(t, err, "--index-date-layout cannot be used with --rollover or --archive")
+
+	_, err = initFromFlags(t, "--index-date-layout=2006-01", "--archive=true")
+	require.ErrorContains(t, err, "--index-date-layout cannot be used with --rollover or --archive")
 }

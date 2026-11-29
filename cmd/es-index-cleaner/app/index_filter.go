@@ -22,14 +22,53 @@ type IndexFilter struct {
 	Archive bool
 	// Whether to filter rollover indices.
 	Rollover bool
-	// Indices created before this date will be deleted.
+	// Indices created before this date will be deleted. With DateLayout set,
+	// an index is deleted once the period it covers ends at or before this date.
 	DeleteBeforeThisDate time.Time
+	// DateLayout, when set, is the date layout of the periodic index names.
+	// Indices are then matched by that layout and judged by the end of the
+	// period in their name, so a monthly or yearly index is kept until all of
+	// its data is past the retention. Not used with Archive or Rollover.
+	DateLayout *DateLayout
 }
 
 // Filter filters indices.
 func (i *IndexFilter) Filter(indices []esclient.Index) []esclient.Index {
+	if i.DateLayout != nil && !i.Archive && !i.Rollover {
+		return i.filterByPeriodEnd(indices)
+	}
 	indices = i.filterByPattern(indices)
 	return filter.ByDate(indices, i.DeleteBeforeThisDate)
+}
+
+// filterByPeriodEnd returns the periodic indices whose whole period ends at or
+// before DeleteBeforeThisDate. The pattern is anchored at both ends, so a
+// monthly layout does not pick up daily indices that share the same prefix.
+func (i *IndexFilter) filterByPeriodEnd(indices []esclient.Index) []esclient.Index {
+	reg := regexp.MustCompile(fmt.Sprintf("^%sjaeger-(?:span|service|dependencies|sampling)-(%s)$",
+		regexp.QuoteMeta(i.IndexPrefix), i.DateLayout.pattern))
+	var filtered []esclient.Index
+	for _, in := range indices {
+		m := reg.FindStringSubmatch(in.Index)
+		if m == nil || i.inWriteAlias(in) {
+			continue
+		}
+		end, ok := i.DateLayout.periodEnd(m[1])
+		if ok && !end.After(i.DeleteBeforeThisDate) {
+			filtered = append(filtered, in)
+		}
+	}
+	return filtered
+}
+
+// inWriteAlias reports whether the index is behind a write alias; such an
+// index cannot be removed.
+func (i *IndexFilter) inWriteAlias(in esclient.Index) bool {
+	return in.Aliases[i.IndexPrefix+"jaeger-span-write"] ||
+		in.Aliases[i.IndexPrefix+"jaeger-service-write"] ||
+		in.Aliases[i.IndexPrefix+"jaeger-span-archive-write"] ||
+		in.Aliases[i.IndexPrefix+"jaeger-dependencies-write"] ||
+		in.Aliases[i.IndexPrefix+"jaeger-sampling-write"]
 }
 
 func (i *IndexFilter) filterByPattern(indices []esclient.Index) []esclient.Index {
@@ -49,15 +88,7 @@ func (i *IndexFilter) filterByPattern(indices []esclient.Index) []esclient.Index
 
 	var filtered []esclient.Index
 	for _, in := range indices {
-		if reg.MatchString(in.Index) {
-			// index in write alias cannot be removed
-			if in.Aliases[i.IndexPrefix+"jaeger-span-write"] ||
-				in.Aliases[i.IndexPrefix+"jaeger-service-write"] ||
-				in.Aliases[i.IndexPrefix+"jaeger-span-archive-write"] ||
-				in.Aliases[i.IndexPrefix+"jaeger-dependencies-write"] ||
-				in.Aliases[i.IndexPrefix+"jaeger-sampling-write"] {
-				continue
-			}
+		if reg.MatchString(in.Index) && !i.inWriteAlias(in) {
 			filtered = append(filtered, in)
 		}
 	}

@@ -41,7 +41,8 @@ type PeriodicRotation struct {
 	// DateLayout is the Go time format string for the date suffix.
 	// It controls index granularity: "2006-01-02" → daily, "2006-01-02-15" → hourly,
 	// "2006-01" → monthly, "2006" → yearly.
-	// Defaults to "2006-01-02".
+	// Defaults to "2006-01-02". For any other layout, run jaeger-es-index-cleaner
+	// with the same --index-date-layout so it finds and expires these indices.
 	DateLayout string `mapstructure:"date_layout"`
 	// RolloverFrequency controls how many indices are scanned during reads.
 	// Must not be longer than the period of one DateLayout index: "hour" if the layout

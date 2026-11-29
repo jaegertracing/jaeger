@@ -6,6 +6,7 @@ package app
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -21,6 +22,7 @@ const (
 	rollover           = "rollover"
 	timeout            = "timeout"
 	indexDateSeparator = "index-date-separator"
+	indexDateLayout    = "index-date-layout"
 	username           = "es.username"
 	password           = "es.password"
 	tokenFile          = "es.token-file"   //nolint:gosec // G101: flag name, not a credential
@@ -36,6 +38,7 @@ type Config struct {
 	Rollover                 bool
 	MasterNodeTimeoutSeconds int
 	IndexDateSeparator       string
+	IndexDateLayout          *DateLayout
 	Username                 string
 	Password                 string
 	TokenFilePath            string
@@ -51,6 +54,10 @@ func (*Config) AddFlags(flags *flag.FlagSet) {
 	flags.Bool(rollover, false, "Whether to remove indices created by rollover")
 	flags.Int(timeout, 120, "Number of seconds to wait for master node response")
 	flags.String(indexDateSeparator, "-", "Index date separator")
+	flags.String(indexDateLayout, "", "Go time layout of the date in periodic index names, the same as the "+
+		"storage's rotation.periodic.date_layout, e.g. 2006-01 for monthly or 2006 for yearly indices. When set, "+
+		"an index is deleted only once the whole period it covers is older than NUM_OF_DAYS, and "+
+		"--index-date-separator is not used. Not supported with --rollover or --archive")
 	flags.String(username, "", "The username required by storage")
 	flags.String(password, "", "The password required by storage")
 	flags.String(tokenFile, "", "Path to a file containing bearer token")
@@ -70,6 +77,17 @@ func (c *Config) InitFromViper(v *viper.Viper) error {
 	c.Rollover = v.GetBool(rollover)
 	c.MasterNodeTimeoutSeconds = v.GetInt(timeout)
 	c.IndexDateSeparator = v.GetString(indexDateSeparator)
+	c.IndexDateLayout = nil
+	if layout := v.GetString(indexDateLayout); layout != "" {
+		if c.Archive || c.Rollover {
+			return fmt.Errorf("--%s cannot be used with --%s or --%s", indexDateLayout, rollover, archive)
+		}
+		dateLayout, err := ParseDateLayout(layout)
+		if err != nil {
+			return err
+		}
+		c.IndexDateLayout = dateLayout
+	}
 	c.Username = v.GetString(username)
 	c.Password = v.GetString(password)
 	c.TokenFilePath = v.GetString(tokenFile)

@@ -95,6 +95,7 @@ func main() {
 				Archive:              cfg.Archive,
 				Rollover:             cfg.Rollover,
 				DeleteBeforeThisDate: deleteIndicesBefore,
+				DateLayout:           cfg.IndexDateLayout,
 			}
 			logger.Info("Queried indices", zap.Any("indices", indices))
 			indices = filter.Filter(indices)
