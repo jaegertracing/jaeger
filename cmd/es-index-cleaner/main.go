@@ -86,7 +86,11 @@ func main() {
 				return err
 			}
 
-			deleteIndicesBefore := app.CalculateDeletionCutoff(time.Now().UTC(), numOfDays, relativeIndexCleaner.IsEnabled())
+			now := time.Now().UTC()
+			deleteIndicesBefore := app.CalculateDeletionCutoff(now, numOfDays, relativeIndexCleaner.IsEnabled())
+			if cfg.IndexDateLayout != nil {
+				deleteIndicesBefore = app.CalculatePeriodEndCutoff(now, numOfDays, relativeIndexCleaner.IsEnabled())
+			}
 			logger.Info("Indices before this date will be deleted", zap.String("date", deleteIndicesBefore.Format(time.RFC3339)))
 
 			filter := &app.IndexFilter{

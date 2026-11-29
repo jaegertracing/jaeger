@@ -566,3 +566,41 @@ func TestIndexFilterDateLayoutIgnoredForRollover(t *testing.T) {
 	}
 	assert.Equal(t, []string{"jaeger-span-000001"}, indexNames(filter.Filter(indices)))
 }
+
+// With zero days and the relative cleaner off, the plain cutoff is tomorrow
+// midnight, which is the end of the current month or year on its last day.
+// The period end cutoff stops at the current time, so that index is kept.
+func TestIndexFilterByDateLayoutKeepsCurrentPeriodWithZeroDays(t *testing.T) {
+	created := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		layout   string
+		now      time.Time
+		indices  []esclient.Index
+		expected []string
+	}{
+		{
+			layout:   "2006-01",
+			now:      time.Date(2024, time.March, 31, 12, 0, 0, 0, time.UTC),
+			indices:  []esclient.Index{periodicIndex("jaeger-span-2024-02", created), periodicIndex("jaeger-span-2024-03", created)},
+			expected: []string{"jaeger-span-2024-02"},
+		},
+		{
+			layout:   "2006",
+			now:      time.Date(2024, time.December, 31, 12, 0, 0, 0, time.UTC),
+			indices:  []esclient.Index{periodicIndex("jaeger-span-2023", created), periodicIndex("jaeger-span-2024", created)},
+			expected: []string{"jaeger-span-2023"},
+		},
+	} {
+		t.Run(test.layout, func(t *testing.T) {
+			layout, err := ParseDateLayout(test.layout)
+			require.NoError(t, err)
+			for _, relative := range []bool{false, true} {
+				filter := &IndexFilter{
+					DeleteBeforeThisDate: CalculatePeriodEndCutoff(test.now, 0, relative),
+					DateLayout:           layout,
+				}
+				assert.Equal(t, test.expected, indexNames(filter.Filter(test.indices)), relative)
+			}
+		})
+	}
+}

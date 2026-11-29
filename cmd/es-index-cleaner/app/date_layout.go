@@ -51,6 +51,11 @@ func ParseDateLayout(layout string) (*DateLayout, error) {
 	if !hasYear || (hasDay && !hasMonth) || (hasHour && !hasDay) {
 		return nil, fmt.Errorf("date layout %q must have a year, and a month for a day and a day for an hour", layout)
 	}
+	if len(layout) == 6 && !strings.ContainsFunc(layout, func(r rune) bool { return r < '0' || r > '9' }) {
+		// Rollover indices are numbered with six digits (jaeger-span-000001),
+		// so such names could not be told apart from them.
+		return nil, fmt.Errorf("date layout %q needs a separator, six digit names are used by rollover indices", layout)
+	}
 	d := &DateLayout{layout: layout, pattern: pattern.String()}
 	switch {
 	case hasHour:

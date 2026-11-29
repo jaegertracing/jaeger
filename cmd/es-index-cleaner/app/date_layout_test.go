@@ -20,7 +20,7 @@ func TestParseDateLayout(t *testing.T) {
 		{"2006", "2024", time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)},
 		{"2006-01", "2024-02", time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)},
 		{"2006.01", "2024.12", time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)},
-		{"200601", "202402", time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)},
+		{"20060102", "20240229", time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)},
 		{"2006-01-02", "2024-02-29", time.Date(2024, time.March, 1, 0, 0, 0, 0, time.UTC)},
 		{"2006@01@02", "2024@12@31", time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)},
 		{"2006-01-02-15", "2024-12-31-23", time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)},
@@ -50,6 +50,8 @@ func TestParseDateLayoutRejectsUnsupportedLayouts(t *testing.T) {
 		"2006-01-01",    // month twice
 		"2006w01",       // letter separator
 		"2006é01",       // non-ASCII separator
+		"200601",        // same shape as rollover numbers
+		"012006",        // same shape as rollover numbers
 	} {
 		t.Run(layout, func(t *testing.T) {
 			_, err := ParseDateLayout(layout)
