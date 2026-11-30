@@ -1,0 +1,249 @@
+# RFC 0023: Service Hops — One Rule for Collapsing a Trace into a Service Graph
+
+- **Status:** Draft
+- **Author:** Yuri Shkuro
+- **Created:** 2026-11-30
+- **Last Updated:** 2026-11-30
+
+---
+
+## Abstract
+
+Several Jaeger views show a trace, or many traces, as a graph of services: the Trace Graph and Trace Diff pages, the Deep Dependency Graph, and the dependency graph on the System Architecture page. Each view has to decide which spans belong to one visit to a service and where the next visit starts. Separate implementations make that decision today, in three languages and four repositories. They follow different rules, and none of the rules is written down.
+
+This RFC defines the decision once. A "hop" is the set of spans that one service instance produces while it handles one inbound call. A chain of spans in services `A-A-A-B-B-B-B-B-C-D` is four hops, `A-B-C-D`. The RFC gives the rule that splits a trace into hops, the rule that adds a hop for a callee that reports no spans, and the way each view groups hops into the nodes and edges that it draws. It also defines test fixtures, shared across repositories, that every implementation runs.
+
+## 1. Motivation
+
+### 1.1 What the views are for
+
+A service graph answers two questions that a span timeline answers poorly: how a request flows through the services of a system, and how that flow differs between two requests. The second question is how a regression is found: the Trace Diff page overlays the graphs of a slow trace and a fast one. Canopy [\[1\]](https://cs.brown.edu/~jcmace/papers/kaldor2017canopy.pdf), the tracing system built at Facebook, is prior art for presenting a trace at this level of detail.
+
+Both questions need a graph in which one node is one visit to a service. The spans inside the visit, and the client-side span of each outbound call, add nodes without adding information about the flow.
+
+### 1.2 The existing implementations
+
+The table lists every place that derives service-level structure from spans.
+
+| Implementation | A boundary is | Parent and child in the same service | Callee that reports no spans |
+| --- | --- | --- | --- |
+| Trace Graph and Trace Diff in jaeger-ui [\[2\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts) | every span, minus the spans that heuristics hide | separate nodes, unless a heuristic hides one | some leaf client spans are relabelled with `peer.service` |
+| Deep Dependency Graph in jaeger-ui [\[3\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts) | a change of service name, or any `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
+| Memory storage [\[4\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go) | a change of service name | no edge | not shown |
+| Badger storage [\[5\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go), a copy of the Memory rule | a change of service name | no edge | not shown |
+| spark-dependencies [\[6\]](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java) | every parent-child pair | an edge `A→A` for every pair | an edge from any leaf span that carries the configured peer-service tag |
+| Flink dependencies job [\[7\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java) | every parent-child pair among `CLIENT` and `SERVER` spans | an edge `A→A` for every pair | not shown |
+| Flink deep-dependencies job [\[8\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java) | every `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
+
+The differences are visible to users:
+
+- The same traces produce a different dependency graph on Badger than on Elasticsearch, where the Spark job computes the graph. The Spark job counts one call for every parent-child pair of spans, so a service whose request passes through ten spans of its own reports calls to itself.
+- One of the Trace Graph heuristics hides a span only when the span has no attributes. Adding an attribute to such a span adds a node, and Trace Diff reports the new node as a change in behavior.
+- A call between two instances of one service happens, for example, when a node of a hash ring forwards a request to the node that owns the key. The Memory and Badger stores drop such a call. The two Deep Dependency Graph implementations show it only when the callee starts with a `SERVER` span, and then in the same way as a nested `SERVER` span. The remaining implementations show it in the same way as any two spans of one instance.
+- No implementation reads `service.instance.id`.
+
+No implementation has a written definition. The comments in the jaeger-ui heuristics restate the conditions of the code, and one of them contradicts the code it describes. A new implementation has nothing to follow: no code computes dependency links for the ClickHouse backend today, and whoever writes it would add one more rule.
+
+## 2. Terms
+
+- **Service instance.** One running copy of a service, identified by the `service.name` and `service.instance.id` of the resource of a span. Two spans are in different service instances when their service names differ, or when both have an instance ID and the IDs differ. Otherwise they are treated as being in the same service instance.
+- **Hop.** The set of spans that one service instance produces while it handles one inbound call. The name follows the common description of a request that "hops" from service to service. The Deep Dependency Graph page already measures the distance from its focal node in hops, and one step of that distance is one hop of this RFC. No other term covers the unit: "dependency link" names an aggregated edge between two services, and "path element" names a service and operation pair without saying which spans it covers.
+- **Entry span.** The first span of a hop: the span through which the call entered the service instance. It is usually a `SERVER` or `CONSUMER` span.
+- **Inner span.** Any span of a hop other than its entry span, whatever its kind.
+- **Operation of a hop.** The name of its entry span, which for a `SERVER` span is the endpoint that was called. "Operation" is the word that the Jaeger UI and API already use for a span name.
+- **Calling span.** The `CLIENT` or `PRODUCER` span that made the call which a hop handles. It is the parent of the entry span, when that parent has one of the two kinds. A hop whose entry span has no such parent has no calling span.
+- **Synthetic hop.** A hop that stands for a callee that reported no spans. It has no entry span and no inner spans, only the calling span that section 3.3 gives it.
+- **Hop key.** The value by which a view decides that two hops are the same node.
+
+## 3. Splitting a trace into hops
+
+### 3.1 Input
+
+The rule reads four things from each span: the parent span ID, the span kind, and the `service.name` and `service.instance.id` of its resource. It is defined on the parent relation and not on a sequence of spans, so the result does not depend on the order in which the spans are stored or returned.
+
+Only the parent relation is used. Span links do not start or join hops.
+
+### 3.2 The rule
+
+A span is an entry span when at least one of these holds:
+
+1. Its parent is not in the trace. This covers the root span and a span whose parent was not reported.
+2. It is in a different service instance from the entry span of the hop of its parent.
+3. Its kind is `SERVER` or `CONSUMER`, and the kind of its parent is `CLIENT` or `PRODUCER`.
+
+Every other span belongs to the hop of its parent. The second condition compares a span with the entry span of the hop, and not with its own parent, so that one hop cannot pass through a span without an instance ID from one instance to another. The instance of a hop is the instance ID of its entry span, which can be absent. The hops form a forest: the parent of a hop is the hop that contains the parent of its entry span, and a hop whose entry span has no parent in the trace is a root.
+
+The third condition exists because the second cannot see a call between two instances that report no instance ID. A `CLIENT` span followed by a `SERVER` span is a remote call whatever the two resources say.
+
+| Case | Result | Condition |
+| --- | --- | --- |
+| `A-A-A-B-B-B-B-B-C-D` | four hops, `A-B-C-D` | 2 |
+| Two nested `SERVER` spans in one service instance | one hop, named by the outer span | none |
+| Call between two instances of `A`, both report an instance ID | two hops | 2 |
+| Chain of three `A` spans with instance IDs `1`, none, `2` | two hops, split before the third span | 2 |
+| Call between two instances of `A`, no instance ID, a `CLIENT` span followed by a `SERVER` span | two hops | 3 |
+| Call between two instances of `A`, no instance ID, no such pair of spans | one hop (section 8) | none |
+| Callee whose first span is `INTERNAL`, in a different service | two hops | 2 |
+| A service instance that calls itself through its own RPC endpoint | two hops | 3 |
+
+### 3.3 Synthetic hops
+
+A `CLIENT` or `PRODUCER` span adds a synthetic hop when both of these hold:
+
+1. No span below it in the trace, at any depth, is an entry span.
+2. Its parent is not a `CLIENT` or `PRODUCER` span of the same hop.
+
+Such a span is a call whose callee reported nothing: the callee is not instrumented, or its spans were not sampled or were lost. The span becomes the calling span of the synthetic hop, and the synthetic hop is a child of the hop that contains the span, so that the graph shows the dependency.
+
+The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
+
+The service name of the synthetic hop is the first of these that the calling span carries [\[9\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
+
+1. `server.service.name`, then its deprecated predecessors `service.peer.name` and `peer.service`;
+2. `messaging.destination.name`;
+3. `db.system.name`, then its predecessor `db.system`;
+4. `server.address`;
+5. the name of the span.
+
+The operation of the synthetic hop is the name of the calling span.
+
+The naming has three costs:
+
+- **The last fallback can create many services.** It is the span name because a generated identifier would never be equal in two traces, and Trace Diff would report every such call as removed from one trace and added to the other. A calling span whose name contains a variable part, such as a URL path with an ID, produces one synthetic service per distinct name.
+- **A callee can appear under two names.** When the spans of an instrumented callee are lost or not sampled, its synthetic hop is named by the caller's attributes, which need not equal the `service.name` that the callee reports in other traces.
+- **Databases of one kind share a name.** `db.system.name` ranks ahead of `server.address` because an address is often an IP address or a per-replica host name. The price is that two PostgreSQL databases appear as one service.
+
+## 4. From hops to a view
+
+Section 3 is the same for every view. What differs is the hop key, and whether the view keeps the forest or aggregates it. A call from one instance of `A` to another shows the difference: it is two hops everywhere, and each view presents the two hops in its own way.
+
+| View | What the view draws | Hop key | A call from `A` to `A` |
+| --- | --- | --- | --- |
+| Trace Graph | the hops of one trace | section 4.1, combined with the keys of the ancestors of the hop | two nodes |
+| Trace Diff | the hops of two traces, overlaid | the key of the Trace Graph, without the instance | two nodes |
+| Deep Dependency Graph | root-to-leaf paths of hops, over many traces | service and operation | two consecutive path elements |
+| Dependency graph | pairs of parent hop and child hop, over many traces | service | an edge from `A` to itself |
+
+### 4.1 Levels of detail in the Trace Graph
+
+The Trace Graph has one setting with three levels, and one switch.
+
+| Level | Key of one hop | Use |
+| --- | --- | --- |
+| Service | service name | the shape of the request across services |
+| Operation (default) | service name and operation | which endpoints a request touches, regression analysis |
+| Span | not based on hops: a node is a span, keyed by service name and span name | the full structure of the trace |
+
+The switch "split by instance" adds the instance of the hop to the key at the Service and Operation levels. It is off by default. With the switch on, the graph shows uneven load across instances and calls between instances of one service. Trace Diff does not offer the switch, because two traces rarely pass through the same instances.
+
+At every level, two nodes with equal keys under the same parent node are one node with a count of two. A service that calls the same operation of `B` three times is one `B` node with a count of three, and with the switch on it is one node per instance of `B` that was reached.
+
+The Span level is the graph that the page draws today with its heuristics removed. It adds no synthetic hops, because the calling span is itself a node.
+
+### 4.2 Statistics of a node
+
+The Trace Graph shows a count, a duration, a self time and an error count for each node. At the Service and Operation levels they are defined on the hop and summed over the hops of the node:
+
+- **Count:** the number of hops.
+- **Duration:** the duration of the entry span. For a synthetic hop it is the duration of the calling span.
+- **Self time:** the duration of the hop minus the time during which it waits for its child hops. The waiting time is the union of the intervals of the child hops, each clipped to the interval of the hop. The interval of a hop is that of its entry span, or of the calling span for a synthetic hop. A child hop whose entry span is a `CONSUMER` span is not waited for and is left out, as the page does today.
+- **Errors:** a hop counts as one error when its entry span or its calling span has an error status. An error in an inner span that the service handled is not an error of the hop.
+
+The calling span is part of the error rule because it records how the call ended for the caller. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic hop of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
+
+### 4.3 The dependency graph
+
+The dependency graph emits one call from service `P` to service `C` for each hop in `C` whose parent hop is in `P`, synthetic hops included. The Memory and Badger stores gain two results from this:
+
+- A remote call inside one service appears as an edge from the service to itself, with the number of such calls. The jaeger-ui page decides whether to draw it.
+- A callee that reports no spans appears as a service, under the name from section 3.3.
+
+## 5. Test fixtures shared across repositories
+
+The implementations are in Go, Java and TypeScript, so they cannot share code. They share fixtures instead. Each fixture is a trace in OTLP JSON with two expected results:
+
+- **The hops.** For each hop: its entry span and its calling span where it has them, its inner spans, its parent hop if it has one, and its service, instance and operation.
+- **The dependency links** of section 4.3, which the dependency stores and the jobs compute.
+
+The fixtures say nothing about the keys of section 4.1, which belong to one view.
+
+The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a calling span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
+
+The fixtures live in the `jaeger-idl` repository [\[10\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+
+## 6. Alternatives considered
+
+### 6.1 The signal that marks a boundary
+
+Three of the existing rules merge spans, each by a different signal. The others treat every parent-child pair as a boundary, so they are not candidates. The fourth column is the rule of section 3.2. In the table, a "calling pair" is a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span.
+
+| Criterion | Change of service name | Any `SERVER` span | Either of the two | Service instance, or a calling pair |
+| --- | --- | --- | --- | --- |
+| Merges the inner spans of one service | 🟢 | 🟢 | 🟢 | 🟢 |
+| Splits a call between two instances of one service | ❌ | 🟢 | 🟢 | 🟢 |
+| Keeps nested `SERVER` spans of one service instance together | 🟢 | ❌ | ❌ | 🟢 |
+| Finds the boundary when a callee in another service has no `SERVER` span | 🟢 | ❌ | 🟢 | 🟢 |
+| Splits a same-service call that has neither an instance ID nor a calling pair | ❌ | 🟨¹ | 🟨¹ | ❌ |
+| Reads nothing beyond the service name and the span kind | 🟢 | 🟢 | 🟢 | 🟨² |
+
+🟢 good · 🟨 partial · ❌ poor
+
+- ¹ These two rules split such a call when the callee starts with a `SERVER` span. They do so because they split at every `SERVER` span, which is the behavior that fails the row on nested `SERVER` spans.
+- ² The rule reads `service.instance.id` when the resource has one, and works without it.
+
+This RFC recommends the fourth column. The rows that decide are the second and the third. A view of data flow that hides a call between two instances is wrong. A view that splits one visit into two nodes, because a framework emits two `SERVER` spans, adds a node to every request of that service. The fourth column is the only one that passes both rows.
+
+The fourth column fails the fifth row. That row describes a call inside one service where neither side reports an instance ID and the two spans are not a calling pair. Section 8 lists it as a limitation, and reporting `service.instance.id` removes it.
+
+### 6.2 A level between hops and spans
+
+The Trace Graph today sits between the Operation level and the Span level: it shows some inner spans and hides others. This RFC does not keep such a level, for two reasons.
+
+First, each kind of inner span is already represented without a node of its own. A `CLIENT` span to a callee that reports spans describes the same call as the entry span of the callee. A `CLIENT` span to a callee that reports none becomes a synthetic hop. An `INTERNAL` span says where the time inside a service went, which the self time of the node summarizes and the Span level shows in full.
+
+Second, a level in between needs a rule that selects the inner spans to show, and that rule has to read the data: the number of attributes, the number of children, a match between names. The shape of the graph then changes when the instrumentation changes, even if the request behaves the same, and Trace Diff shows both kinds of change in the same way.
+
+Expanding a single node into its spans, while the rest of the graph stays at the Operation level, gives the same detail under the control of the user. It needs no selection rule. It is not part of this RFC.
+
+### 6.3 A generated name for a synthetic hop
+
+A callee without any naming attribute could receive a generated identifier. Section 3.3 explains why the span name is used: a generated identifier differs between traces and defeats Trace Diff and every aggregate view.
+
+## 7. Compatibility
+
+- **Trace Graph and Trace Diff.** The default graph has fewer nodes than today, because inner spans no longer appear. The default changes on upgrade and is not opt-in: section 6.2 gives the reasons for not keeping the present graph as a level. The Span level shows every span and is the way back to that detail. Nothing is stored.
+- **Deep Dependency Graph in jaeger-ui.** Its paths change wherever section 3.2 differs from the present rule of the page. Nested `SERVER` spans of one service instance become one path element. A call inside one service becomes two path elements when the instance IDs differ or when a `PRODUCER` span is followed by a `CONSUMER` span. A callee that reports no spans becomes the last element of its path. The settings of the page that show or hide operations and that choose the density of the graph work as they do today.
+- **Dependency graph on the Memory and Badger backends.** Edges from a service to itself and synthetic services appear, as section 4.3 describes. Both backends compute the graph when it is queried and store nothing, so a rollback restores the previous output.
+- **Dependency graph on the other backends.** Nothing changes until the Spark job adopts the rule (section 9).
+
+## 8. Limitations
+
+- **A same-service call without an instance ID is merged into the caller, unless a `CLIENT` or `PRODUCER` span is directly followed by a `SERVER` or `CONSUMER` span.** A callee whose first span has another kind, or a caller without a client span, leaves nothing in the two spans that distinguishes the call from an inner span. Reporting `service.instance.id` fixes both.
+- **A hop whose entry span has no instance ID can hold spans of several instances.** The second condition of section 3.2 has nothing to compare such spans with, and the instance of the hop is absent.
+- **One client span around several calls adds at most one synthetic hop, and none when any of the calls reached a callee that reported.** Section 3.3 treats the outermost client span as one call.
+- **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent relations only.
+- **Span IDs are assumed to be unique in a trace.** The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
+- **The naming order in section 3.3 follows attribute names that the OpenTelemetry semantic conventions are still changing.** The order will need new entries when a name is replaced.
+- **The Spark and Flink jobs are not migrated by this RFC,** so the dependency graph keeps depending on the storage backend until they are.
+
+## 9. Implementation plan
+
+- **M1 — Fixtures.** The fixtures of section 5 in `jaeger-idl`, with a description of their format.
+- **M2 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes the fixtures and replaces `DenseTrace` and its heuristics; the levels of section 4.1 and the statistics of section 4.2.
+- **M3 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
+- **M4 — Memory and Badger.** A Go package that passes the fixtures; both dependency stores use it and emit the links of section 4.3.
+
+Not planned as milestones: the Spark job, the Flink jobs, a computation of dependency links for ClickHouse, and the expansion of a single node from section 6.2. Each can adopt the rule by running the fixtures.
+
+## References
+
+1. [Canopy: An End-to-End Performance Tracing And Analysis System (Kaldor et al., SOSP 2017)](https://cs.brown.edu/~jcmace/papers/kaldor2017canopy.pdf)
+2. [jaeger-ui: `denseTransforms.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts)
+3. [jaeger-ui: `transformTracesToPaths.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts)
+4. [jaeger: Memory storage, `tenant.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go)
+5. [jaeger: Badger dependency store, `storage.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go)
+6. [spark-dependencies: `SpansToDependencyLinks.java`](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java)
+7. [jaeger-analytics-flink: `TraceToDependencies.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java)
+8. [jaeger-analytics-flink: `TraceToPathMapper.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java)
+9. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
+10. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
