@@ -50,7 +50,7 @@ No implementation has a written definition. The comments in the jaeger-ui heuris
 - **Hop.** The set of spans that one service instance produces while it handles one inbound call. The name follows the common description of a request that "hops" from service to service. The Deep Dependency Graph page already measures the distance from its focal node in hops, and one step of that distance is one hop of this RFC. No other term covers the unit: "dependency link" names an aggregated edge between two services, and "path element" names a service and operation pair without saying which spans it covers.
 - **Entry span.** The first span of a hop: the span through which the call entered the service instance. It is usually a `SERVER` or `CONSUMER` span.
 - **Inner span.** Any span of a hop other than its entry span, whatever its kind.
-- **Operation of a hop.** The name of its entry span, which for a `SERVER` span is the endpoint that was called. "Operation" is the word that the Jaeger UI and API already use for a span name.
+- **Hop endpoint.** The name of the entry span of a hop, which for a `SERVER` span names the endpoint that was called. The Jaeger UI and API call every span name an "operation"; the hop endpoint is the operation of one particular span, the entry span.
 - **Calling span.** The `CLIENT` or `PRODUCER` span that made the call which a hop handles. It is the parent of the entry span, when that parent has one of the two kinds. A hop whose entry span has no such parent has no calling span.
 - **Synthetic hop.** A hop that stands for a callee that reported no spans. It has no entry span and no inner spans, only the calling span that section 3.3 gives it.
 - **Hop key.** The value by which a view decides that two hops are the same node.
@@ -105,7 +105,7 @@ The service name of the synthetic hop is the first of these that the calling spa
 4. `server.address`;
 5. the name of the span.
 
-The operation of the synthetic hop is the name of the calling span.
+The hop endpoint of the synthetic hop is the name of the calling span.
 
 The naming has three costs:
 
@@ -121,7 +121,7 @@ Section 3 is the same for every view. What differs is the hop key, and whether t
 | --- | --- | --- | --- |
 | Trace Graph | the hops of one trace | section 4.1, combined with the keys of the ancestors of the hop | two nodes |
 | Trace Diff | the hops of two traces, overlaid | the key of the Trace Graph, without the instance | two nodes |
-| Deep Dependency Graph | root-to-leaf paths of hops, over many traces | service and operation | two consecutive path elements |
+| Deep Dependency Graph | root-to-leaf paths of hops, over many traces | service and hop endpoint | two consecutive path elements |
 | Dependency graph | pairs of parent hop and child hop, over many traces | service | an edge from `A` to itself |
 
 ### 4.1 Levels of detail in the Trace Graph
@@ -131,18 +131,18 @@ The Trace Graph has one setting with three levels, and one switch.
 | Level | Key of one hop | Use |
 | --- | --- | --- |
 | Service | service name | the shape of the request across services |
-| Operation (default) | service name and operation | which endpoints a request touches, regression analysis |
+| Endpoint (default) | service name and hop endpoint | which endpoints a request touches, regression analysis |
 | Span | not based on hops: a node is a span, keyed by service name and span name | every span name on every path of the trace, with repeated siblings counted |
 
-The switch "split by instance" adds the instance of the hop to the key at the Service and Operation levels. It is off by default. With the switch on, the graph shows uneven load across instances and calls between instances of one service. Trace Diff does not offer the switch, because two traces rarely pass through the same instances.
+The switch "split by instance" adds the instance of the hop to the key at the Service and Endpoint levels. It is off by default. With the switch on, the graph shows uneven load across instances and calls between instances of one service. Trace Diff does not offer the switch, because two traces rarely pass through the same instances.
 
-At every level, two nodes with equal keys under the same parent node are one node with a count of two. A service that calls the same operation of `B` three times is one `B` node with a count of three, and with the switch on it is one node per instance of `B` that was reached.
+At every level, two nodes with equal keys under the same parent node are one node with a count of two. A service that calls the same endpoint of `B` three times is one `B` node with a count of three, and with the switch on it is one node per instance of `B` that was reached.
 
 The Span level is the graph that the page draws today with its heuristics removed. It adds no synthetic hops, because the calling span is itself a node.
 
 ### 4.2 Statistics of a node
 
-The Trace Graph shows a count, a duration, a self time and an error count for each node. At the Service and Operation levels they are defined on the hop and summed over the hops of the node:
+The Trace Graph shows a count, a duration, a self time and an error count for each node. At the Service and Endpoint levels they are defined on the hop and summed over the hops of the node:
 
 - **Count:** the number of hops.
 - **Duration:** the duration of the entry span. For a synthetic hop it is the duration of the calling span.
@@ -162,7 +162,7 @@ The dependency graph emits one call from service `P` to service `C` for each hop
 
 The implementations are in Go, Java and TypeScript, so they cannot share code. They share fixtures instead. Each fixture is a trace in OTLP JSON with two expected results:
 
-- **The hops.** For each hop: its entry span and its calling span where it has them, its inner spans, its parent hop if it has one, and its service, instance and operation.
+- **The hops.** For each hop: its entry span and its calling span where it has them, its inner spans, its parent hop if it has one, and its service, instance and hop endpoint.
 - **The dependency links** of section 4.3, which the dependency stores and the jobs compute.
 
 The fixtures say nothing about the keys of section 4.1, which belong to one view.
@@ -197,13 +197,13 @@ The fourth column fails the fifth row. That row describes a call inside one serv
 
 ### 6.2 A level between hops and spans
 
-The Trace Graph today sits between the Operation level and the Span level: it shows some inner spans and hides others. This RFC does not keep such a level, for two reasons.
+The Trace Graph today sits between the Endpoint level and the Span level: it shows some inner spans and hides others. This RFC does not keep such a level, for two reasons.
 
 First, each kind of inner span is already represented without a node of its own. A `CLIENT` span to a callee that reports spans describes the same call as the entry span of the callee. A `CLIENT` span to a callee that reports none becomes a synthetic hop. An `INTERNAL` span says where the time inside a service went, which the self time of the node summarizes and the Span level shows in full.
 
 Second, a level in between needs a rule that selects the inner spans to show, and that rule has to read the data: the number of attributes, the number of children, a match between names. The shape of the graph then changes when the instrumentation changes, even if the request behaves the same, and Trace Diff shows both kinds of change in the same way.
 
-Expanding a single node into its spans, while the rest of the graph stays at the Operation level, gives the same detail under the control of the user. It needs no selection rule. It is not part of this RFC.
+Expanding a single node into its spans, while the rest of the graph stays at the Endpoint level, gives the same detail under the control of the user. It needs no selection rule. It is not part of this RFC.
 
 ### 6.3 A generated name for a synthetic hop
 
