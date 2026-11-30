@@ -59,7 +59,7 @@ The connector differs where it works on single spans as they arrive, while the v
 - A `SERVER` span whose parent is not a `CLIENT` span produces no edge, so a caller without a client span is missing from the graph. Section 3.2 finds that boundary from the service instance.
 - The connector produces edges between pairs of services and nothing else. It has no unit that corresponds to a hop, so it cannot give the paths of the Deep Dependency Graph or the nodes of the Trace Graph.
 - A `CONSUMER` span is matched to its `PRODUCER` span through a span link when it has one. This RFC uses the parent relation only (section 8).
-- A `SERVER` span without a parent becomes an edge from a virtual node named `user`. This RFC adds no node for the origin of a request.
+- A `SERVER` span without a parent becomes an edge from a virtual node named `user`. This RFC adds no such node, because a span without a parent carries no data about what called it.
 - A virtual node without any of the configured attributes is named `unknown`, which joins unrelated callees into one node. Section 3.3 falls back to the name of the span.
 
 ## 2. Terms
@@ -83,26 +83,29 @@ Only the parent relation is used. Span links do not start or join hops.
 
 ### 3.2 The rule
 
-A span is an entry span when at least one of these holds:
+A hop starts where a request enters a service instance. A span carries two facts about where it ran: its resource says which service instance produced it, and its kind says which side of a call it is on. A span starts a new hop when either fact shows that the span received a call from its parent:
 
-1. Its parent is not in the trace. This covers the root span and a span whose parent was not reported.
-2. It is in a different service instance from the entry span of the hop of its parent.
-3. Its kind is `SERVER` or `CONSUMER`, and the kind of its parent is `CLIENT` or `PRODUCER`.
+- **The resource changes.** The span and its parent are in different service instances.
+- **The kinds form a call.** The span is a `SERVER` or `CONSUMER` span, and its parent is a `CLIENT` or `PRODUCER` span.
 
-Every other span belongs to the hop of its parent. The second condition compares a span with the entry span of the hop, and not with its own parent, so that one hop cannot pass through a span without an instance ID from one instance to another. The instance of a hop is the instance ID of its entry span, which can be absent. The hops form a forest: the parent of a hop is the hop that contains the parent of its entry span, and a hop whose entry span has no parent in the trace is a root.
+A span whose parent is not in the trace also starts a hop, because nothing in the trace precedes it. Every other span belongs to the hop of its parent. The instance of a hop is the instance ID of its entry span, which can be absent. The hops form a forest: the parent of a hop is the hop that contains the parent of its entry span.
 
-The second condition decides every case in which the two spans differ in service name or in instance ID, whatever their kinds are. The third condition matters only when the second cannot decide: the two spans have the same service name and at least one of them has no instance ID. In that case a `SERVER` span alone is not evidence of a call, because a framework can nest two `SERVER` spans in one service instance. A `SERVER` span whose parent is a `CLIENT` span is evidence, and so is a `CONSUMER` span whose parent is a `PRODUCER` span.
+The rule uses both facts because real traces often lack one of them:
 
-| Case | Result | Condition |
+- **The resource does not change** when one instance of a service calls another and the service reports no `service.instance.id`, which is an optional attribute. Only the kinds show that call.
+- **The kinds do not form a call** when the caller has no client span, or when the instrumentation of the callee sets no span kind. Only the resource shows that call.
+
+A `SERVER` span alone is not taken as a call, because a framework can nest two `SERVER` spans in one service instance.
+
+| Case | Result | Shown by |
 | --- | --- | --- |
-| `A-A-A-B-B-B-B-B-C-D` | four hops, `A-B-C-D` | 2 |
-| Two nested `SERVER` spans in one service instance | one hop, named by the outer span | none |
-| Call between two instances of `A`, both report an instance ID | two hops | 2 |
-| Chain of three `A` spans with instance IDs `1`, none, `2` | two hops, split before the third span | 2 |
-| Call between two instances of `A`, no instance ID, a `CLIENT` span followed by a `SERVER` span | two hops | 3 |
-| Call between two instances of `A`, no instance ID, no such pair of spans | one hop (section 8) | none |
-| Callee whose first span is `INTERNAL`, in a different service | two hops | 2 |
-| A service instance that calls itself through its own RPC endpoint | two hops | 3 |
+| `A-A-A-B-B-B-B-B-C-D` | four hops, `A-B-C-D` | the resource |
+| Callee whose first span is `INTERNAL`, in a different service | two hops | the resource |
+| Call between two instances of `A`, both report an instance ID | two hops | the resource |
+| Call between two instances of `A`, no instance ID, a `CLIENT` span followed by a `SERVER` span | two hops | the kinds |
+| A service instance that calls itself through its own RPC endpoint | two hops | the kinds |
+| Two nested `SERVER` spans in one service instance | one hop, named by the outer span | neither |
+| Call between two instances of `A`, no instance ID, no such pair of spans | one hop (section 8) | neither |
 
 ### 3.3 Synthetic hops
 
@@ -117,11 +120,14 @@ The first condition looks at every span below, and not only at the children, bec
 
 The service name of the synthetic hop is the first of these that the caller span carries [\[9\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
 
-1. `server.service.name`, then its deprecated predecessors `service.peer.name` and `peer.service`;
+1. the name of the peer service: `server.service.name`, `service.peer.name`, `peer.service.name`, `peer.service`;
 2. `messaging.destination.name`;
-3. `db.system.name`, then its predecessor `db.system`;
-4. `server.address`;
-5. the name of the span.
+3. the name of the database: `db.namespace`, `db.name`;
+4. the kind of the database: `db.system.name`, `db.system`;
+5. `server.address`;
+6. the name of the span.
+
+Steps 1, 3 and 4 list every name that the semantic conventions have given the attribute, newest first, so that spans from old and new instrumentation receive the same name. They include the default list of the service graph connector (section 1.3).
 
 The hop endpoint of the synthetic hop is the name of the caller span.
 
@@ -129,7 +135,7 @@ The naming has three costs:
 
 - **The last fallback can create many services.** It is the span name because a generated identifier would never be equal in two traces, and Trace Diff would report every such call as removed from one trace and added to the other. A caller span whose name contains a variable part, such as a URL path with an ID, produces one synthetic service per distinct name.
 - **A callee can appear under two names.** When the spans of an instrumented callee are lost or not sampled, its synthetic hop is named by the caller's attributes, which need not equal the `service.name` that the callee reports in other traces.
-- **Databases of one kind share a name.** `db.system.name` ranks ahead of `server.address` because an address is often an IP address or a per-replica host name. The price is that two PostgreSQL databases appear as one service.
+- **Databases of one kind can share a name.** The kind of the database ranks ahead of `server.address` because an address is often an IP address or a per-replica host name. The price is that two PostgreSQL databases appear as one service when their spans carry no database name.
 
 ## 4. From hops to a view
 
@@ -237,7 +243,7 @@ A callee without any naming attribute could receive a generated identifier. Sect
 ## 8. Limitations
 
 - **A same-service call without an instance ID is merged into the caller, unless a `CLIENT` or `PRODUCER` span is directly followed by a `SERVER` or `CONSUMER` span.** A callee whose first span has another kind, or a caller without a client span, leaves nothing in the two spans that distinguishes the call from an inner span. Reporting `service.instance.id` fixes both.
-- **A hop whose entry span has no instance ID can hold spans of several instances.** The second condition of section 3.2 has nothing to compare such spans with, and the instance of the hop is absent.
+- **A service that reports an instance ID on some spans and not on others can have a hop with spans of two instances.** Two spans of one service are treated as one service instance unless both have an instance ID.
 - **One client span around several calls adds at most one synthetic hop, and none when any of the calls reached a callee that reported.** Section 3.3 treats the outermost client span as one call.
 - **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent relations only.
 - **Span IDs are assumed to be unique in a trace.** The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
