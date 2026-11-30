@@ -17,7 +17,7 @@ This RFC defines the decision once. A "hop" is the set of spans that one service
 
 ### 1.1 What the views are for
 
-A service graph answers two questions that a span timeline answers poorly: how a request flows through the services of a system, and how that flow differs between two requests. The second question is how a regression is found: the Trace Diff page overlays the graphs of a slow trace and a fast one. Canopy [\[1\]](https://cs.brown.edu/~jcmace/papers/kaldor2017canopy.pdf), the tracing system built at Facebook, is prior art for presenting a trace at this level of detail.
+A service graph answers two questions that a span timeline answers poorly: how a request flows through the services of a system, and how that flow differs between two requests. The second question is how a regression is found: the Trace Diff page overlays the graphs of a slow trace and a fast one.
 
 Both questions need a graph in which one node is one visit to a service. The spans inside the visit, and the client-side span of each outbound call, add nodes without adding information about the flow.
 
@@ -27,13 +27,13 @@ The table lists every place that derives service-level structure from spans.
 
 | Implementation | A boundary is | Parent and child in the same service | Callee that reports no spans |
 | --- | --- | --- | --- |
-| Trace Graph and Trace Diff in jaeger-ui [\[2\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts) | every span, minus the spans that heuristics hide | separate nodes, unless a heuristic hides one | some leaf client spans are relabelled with `peer.service` |
-| Deep Dependency Graph in jaeger-ui [\[3\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts) | a change of service name, or any `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
-| Memory storage [\[4\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go) | a change of service name | no edge | not shown |
-| Badger storage [\[5\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go), a copy of the Memory rule | a change of service name | no edge | not shown |
-| spark-dependencies [\[6\]](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java) | every parent-child pair | an edge `A→A` for every pair | an edge from any leaf span that carries the configured peer-service tag |
-| Flink dependencies job [\[7\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java) | every parent-child pair among `CLIENT` and `SERVER` spans | an edge `A→A` for every pair | not shown |
-| Flink deep-dependencies job [\[8\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java) | every `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
+| Trace Graph and Trace Diff in jaeger-ui [\[1\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts) | every span, minus the spans that heuristics hide | separate nodes, unless a heuristic hides one | some leaf client spans are relabelled with `peer.service` |
+| Deep Dependency Graph in jaeger-ui [\[2\]](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts) | a change of service name, or any `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
+| Memory storage [\[3\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go) | a change of service name | no edge | not shown |
+| Badger storage [\[4\]](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go), a copy of the Memory rule | a change of service name | no edge | not shown |
+| spark-dependencies [\[5\]](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java) | every parent-child pair | an edge `A→A` for every pair | an edge from any leaf span that carries the configured peer-service tag |
+| Flink dependencies job [\[6\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java) | every parent-child pair among `CLIENT` and `SERVER` spans | an edge `A→A` for every pair | not shown |
+| Flink deep-dependencies job [\[7\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java) | every `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
 
 The differences are visible to users:
 
@@ -97,7 +97,7 @@ Such a span is a call whose callee reported nothing: the callee is not instrumen
 
 The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it at any depth, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
 
-The service name of the synthetic hop is the first of these that the calling span carries [\[9\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
+The service name of the synthetic hop is the first of these that the calling span carries [\[8\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
 
 1. `server.service.name`, then its deprecated predecessors `service.peer.name` and `peer.service`;
 2. `messaging.destination.name`;
@@ -169,7 +169,7 @@ The fixtures say nothing about the keys of section 4.1, which belong to one view
 
 The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a calling span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
 
-The fixtures live in the `jaeger-idl` repository [\[10\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+The fixtures live in the `jaeger-idl` repository [\[9\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
 
 ## 6. Alternatives considered
 
@@ -237,13 +237,12 @@ Not planned as milestones: the Spark job, the Flink jobs, a computation of depen
 
 ## References
 
-1. [Canopy: An End-to-End Performance Tracing And Analysis System (Kaldor et al., SOSP 2017)](https://cs.brown.edu/~jcmace/papers/kaldor2017canopy.pdf)
-2. [jaeger-ui: `denseTransforms.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts)
-3. [jaeger-ui: `transformTracesToPaths.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts)
-4. [jaeger: Memory storage, `tenant.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go)
-5. [jaeger: Badger dependency store, `storage.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go)
-6. [spark-dependencies: `SpansToDependencyLinks.java`](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java)
-7. [jaeger-analytics-flink: `TraceToDependencies.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java)
-8. [jaeger-analytics-flink: `TraceToPathMapper.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java)
-9. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
-10. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
+1. [jaeger-ui: `denseTransforms.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/trace-dag/denseTransforms.ts)
+2. [jaeger-ui: `transformTracesToPaths.ts`](https://github.com/jaegertracing/jaeger-ui/blob/a6933fb3/packages/jaeger-ui/src/model/ddg/transformTracesToPaths.ts)
+3. [jaeger: Memory storage, `tenant.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v2/memory/tenant.go)
+4. [jaeger: Badger dependency store, `storage.go`](https://github.com/jaegertracing/jaeger/blob/582fa31de/internal/storage/v1/badger/dependencystore/storage.go)
+5. [spark-dependencies: `SpansToDependencyLinks.java`](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java)
+6. [jaeger-analytics-flink: `TraceToDependencies.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java)
+7. [jaeger-analytics-flink: `TraceToPathMapper.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java)
+8. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
+9. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
