@@ -60,7 +60,8 @@ func newQueryServiceWithCapabilities(caps tracestore.SearchCapabilities) *querys
 
 // TestNewHandler_ListTools drives the full in-process serving stack (mcp.Server
 // + middleware + tenancy + otelhttp) over HTTP and asserts that tools/list offers
-// find_spans only when the backend declares span search.
+// find_spans only when the backend declares span search, and no
+// get_service_metrics when no metrics reader is configured.
 func TestNewHandler_ListTools(t *testing.T) {
 	for _, spanSearch := range []bool{true, false} {
 		t.Run(fmt.Sprintf("spanSearch=%t", spanSearch), func(t *testing.T) {
@@ -76,6 +77,7 @@ func TestNewHandler_ListTools(t *testing.T) {
 			}
 			assert.Contains(t, names, "find_traces")
 			assert.Equal(t, spanSearch, slices.Contains(names, findSpansToolName))
+			assert.NotContains(t, names, "get_service_metrics")
 		})
 	}
 }
