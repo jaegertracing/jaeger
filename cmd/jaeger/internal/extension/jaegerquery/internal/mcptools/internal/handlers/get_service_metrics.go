@@ -4,16 +4,17 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
@@ -22,26 +23,10 @@ const (
 	defaultQuantile = 0.95
 	defaultLookback = time.Hour
 	// The step default is coarser than the HTTP API's 5s: at 5s a 1h window is
-	// ~720 points per series, which is costly as model context (see the format
-	// benchmark on issue #8409). 1m keeps a 1h window at 60 points.
+	// 720 points per series. 1m keeps a 1h window at 60 points.
 	defaultStep    = time.Minute
 	defaultRatePer = 10 * time.Minute
-
-	// maxDataPointsPerSeries bounds lookback/step so a single call cannot
-	// request an unbounded number of points per series.
-	maxDataPointsPerSeries = 1500
 )
-
-// spanKindNames maps the accepted lowercase span kind names to the
-// SpanKind enum names the metricstore expects.
-var spanKindNames = map[string]string{
-	"unspecified": metrics.SpanKind_SPAN_KIND_UNSPECIFIED.String(),
-	"internal":    metrics.SpanKind_SPAN_KIND_INTERNAL.String(),
-	"server":      metrics.SpanKind_SPAN_KIND_SERVER.String(),
-	"client":      metrics.SpanKind_SPAN_KIND_CLIENT.String(),
-	"producer":    metrics.SpanKind_SPAN_KIND_PRODUCER.String(),
-	"consumer":    metrics.SpanKind_SPAN_KIND_CONSUMER.String(),
-}
 
 // getServiceMetricsHandler implements the get_service_metrics MCP tool. It
 // exposes the RED metrics (latency, call rate, error rate) that Service
@@ -67,16 +52,11 @@ func (h *getServiceMetricsHandler) handle(
 	_ *mcp.CallToolRequest,
 	input types.GetServiceMetricsInput,
 ) (*mcp.CallToolResult, types.GetServiceMetricsOutput, error) {
-	output := types.GetServiceMetricsOutput{
-		MetricType: input.MetricType,
-	}
+	var output types.GetServiceMetricsOutput
 	var query func(metricstore.BaseQueryParameters) (*metrics.MetricFamily, error)
 	switch input.MetricType {
 	case types.MetricTypeLatency:
-		quantile := input.Quantile
-		if quantile == 0 {
-			quantile = defaultQuantile
-		}
+		quantile := cmp.Or(input.Quantile, defaultQuantile)
 		if quantile < 0 || quantile > 1 {
 			return nil, types.GetServiceMetricsOutput{}, fmt.Errorf(
 				"invalid quantile %v: must be between 0 and 1, where 0 selects the default %v",
@@ -119,8 +99,6 @@ func (h *getServiceMetricsHandler) handle(
 	}
 
 	output.Metrics = buildSeries(family)
-	output.MetricName = family.GetName()
-	output.Description = family.GetHelp()
 	return nil, output, nil
 }
 
@@ -134,7 +112,7 @@ func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQuery
 
 	endTime := time.Now()
 	if input.EndTime != "" {
-		t, err := time.Parse(time.RFC3339, input.EndTime)
+		t, err := parseTimeParam(input.EndTime)
 		if err != nil {
 			return zero, fmt.Errorf("invalid end_time: %w", err)
 		}
@@ -149,16 +127,7 @@ func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQuery
 	if err != nil {
 		return zero, err
 	}
-	ratePer, err := parsePositiveDuration("rate_per", input.RatePer, defaultRatePer)
-	if err != nil {
-		return zero, err
-	}
-	if points := int64(lookback / step); points > maxDataPointsPerSeries {
-		return zero, fmt.Errorf(
-			"lookback/step yields %d data points per series, exceeding the limit of %d: use a coarser step or a shorter lookback",
-			points, maxDataPointsPerSeries,
-		)
-	}
+	ratePer := defaultRatePer
 
 	spanKinds, err := normalizeSpanKinds(input.SpanKinds)
 	if err != nil {
@@ -192,16 +161,16 @@ func parsePositiveDuration(name, value string, def time.Duration) (time.Duration
 	return d, nil
 }
 
-// normalizeSpanKinds maps the accepted lowercase span kind names to the enum
-// names the metricstore expects, defaulting to server, matching the HTTP API.
+// normalizeSpanKinds maps the accepted span kind names to the enum names the
+// metricstore expects, defaulting to server, matching the HTTP API.
 func normalizeSpanKinds(kinds []string) ([]string, error) {
 	if len(kinds) == 0 {
 		return []string{metrics.SpanKind_SPAN_KIND_SERVER.String()}, nil
 	}
 	normalized := make([]string, 0, len(kinds))
 	for _, kind := range kinds {
-		mapped, ok := spanKindNames[strings.ToLower(kind)]
-		if !ok {
+		mapped := jptrace.StringToProtoSpanKind(kind)
+		if mapped == "" {
 			return nil, fmt.Errorf("invalid span kind %q: must be one of unspecified, internal, server, client, producer, consumer", kind)
 		}
 		normalized = append(normalized, mapped)
@@ -216,31 +185,23 @@ func normalizeSpanKinds(kinds []string) ([]string, error) {
 func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
 	series := []types.ServiceMetricSeries{}
 	for _, metric := range family.GetMetrics() {
-		if metric == nil {
-			continue
-		}
 		s := types.ServiceMetricSeries{
 			DataPoints: []types.MetricDataPoint{},
 		}
 		for _, label := range metric.GetLabels() {
 			switch label.Name {
 			case "service_name":
-				s.ServiceName = label.Value
+				s.Services = append(s.Services, label.Value)
 			case "operation":
 				s.OperationName = label.Value
-			case "span_kind":
-				s.SpanKind = strings.ToLower(strings.TrimPrefix(label.Value, "SPAN_KIND_"))
 			default:
 				// other labels are not part of the tool's output
 			}
 		}
 		for _, point := range metric.GetMetricPoints() {
-			if point == nil {
-				continue
-			}
-			dp := types.MetricDataPoint{}
-			if ts := point.GetTimestamp(); ts != nil {
-				dp.TimestampMs = ts.Seconds*1000 + int64(ts.Nanos)/1_000_000
+			ts := point.GetTimestamp()
+			dp := types.MetricDataPoint{
+				TimestampMs: ts.GetSeconds()*1000 + int64(ts.GetNanos())/1_000_000,
 			}
 			if gauge := point.GetGaugeValue(); gauge != nil {
 				if v := gauge.GetDoubleValue(); !math.IsNaN(v) && !math.IsInf(v, 0) {

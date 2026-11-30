@@ -53,6 +53,8 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/grpctest"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
+	metricstoremocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/mocks"
 	depsmocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
@@ -1500,6 +1502,23 @@ func TestInitRouterAIHandlerRegistration(t *testing.T) {
 		assert.Empty(t, rr.Header().Get("Mcp-Session-Id"), "the endpoint issues no session id")
 		rr = post(second, listTools, "")
 		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+
+	t.Run("mcp lists get_service_metrics only with a metrics reader", func(t *testing.T) {
+		opts := DefaultQueryOptions()
+		opts.AI = configoptional.Some(jaegerai.Config{MCP: configoptional.Some(jaegerai.MCPConfig{}), MaxRequestBodySize: 1 << 20})
+		for _, reader := range []metricstore.Reader{nil, &metricstoremocks.Reader{}} {
+			handler, cs, err := initRouter(context.Background(), querySvc.qs, reader, &opts, noBackendCaps, tenancyMgr, telset)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, cs.Close()) })
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/mcp/", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			require.Equal(t, http.StatusOK, rr.Code)
+			assert.Equal(t, reader != nil, strings.Contains(rr.Body.String(), `"get_service_metrics"`), "metrics reader set: %t", reader != nil)
+		}
 	})
 
 	t.Run("mcp endpoint mounted with base path", func(t *testing.T) {

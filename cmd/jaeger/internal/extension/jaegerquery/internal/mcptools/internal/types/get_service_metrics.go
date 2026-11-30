@@ -25,7 +25,7 @@ type GetServiceMetricsInput struct {
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile between 0 and 1, e.g. 0.99 for P99. Only used when metric_type is latency. Default (unset or 0): 0.95"`
 
 	// EndTime is the end of the query range.
-	EndTime string `json:"end_time,omitempty" jsonschema:"End of the time range as RFC3339, e.g. 2026-07-28T10:00:00Z. Default: now"`
+	EndTime string `json:"end_time,omitempty" jsonschema:"End of time range (RFC3339 or relative like now). Default: now"`
 
 	// Lookback is the window ending at end_time.
 	Lookback string `json:"lookback,omitempty" jsonschema:"Query window ending at end_time, as a Go duration, e.g. 1h, 30m. Default: 1h"`
@@ -33,11 +33,8 @@ type GetServiceMetricsInput struct {
 	// Step is the interval between data points.
 	Step string `json:"step,omitempty" jsonschema:"Interval between data points, as a Go duration. Default: 1m. Smaller steps return more points and cost more context"`
 
-	// RatePer is the sliding window for rate calculations.
-	RatePer string `json:"rate_per,omitempty" jsonschema:"Sliding window over which per-second rates are computed, as a Go duration. Default: 10m"`
-
 	// GroupByOperation splits each service's series per operation.
-	GroupByOperation bool `json:"group_by_operation,omitempty" jsonschema:"If true, return one series per service+operation instead of one per service. Default: false"`
+	GroupByOperation bool `json:"group_by_operation,omitempty" jsonschema:"If true, split the series per operation. Default: false"`
 
 	// SpanKinds limits which span kinds are aggregated.
 	SpanKinds []string `json:"span_kinds,omitempty" jsonschema:"Span kinds to include: server, client, internal, producer, consumer, unspecified. Default: [server]"`
@@ -45,27 +42,17 @@ type GetServiceMetricsInput struct {
 
 // GetServiceMetricsOutput defines the output of the get_service_metrics tool.
 type GetServiceMetricsOutput struct {
-	// MetricType echoes the requested metric type.
-	MetricType MetricType `json:"metric_type" jsonschema:"The metric type that was queried"`
-
 	// Quantile echoes the applied latency quantile, when relevant.
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile applied (latency only)"`
 
-	// MetricName is the backend's name for this metric family.
-	MetricName string `json:"metric_name,omitempty" jsonschema:"Backend metric family name"`
-
-	// Description is the backend's help text, which states the metric semantics and units.
-	Description string `json:"description,omitempty" jsonschema:"Backend description of the metric, including units"`
-
 	// Metrics holds one time series per service (or service+operation).
-	Metrics []ServiceMetricSeries `json:"metrics" jsonschema:"One time series per service, or per service+operation when group_by_operation is true"`
+	Metrics []ServiceMetricSeries `json:"metrics" jsonschema:"Time series for the requested services; split per operation when group_by_operation is true"`
 }
 
 // ServiceMetricSeries is one labeled time series.
 type ServiceMetricSeries struct {
-	ServiceName   string            `json:"service_name" jsonschema:"Service the series belongs to"`
+	Services      []string          `json:"services" jsonschema:"Services this series covers; more than one when the backend aggregates the requested services into a single series"`
 	OperationName string            `json:"operation_name,omitempty" jsonschema:"Operation, set when group_by_operation is true"`
-	SpanKind      string            `json:"span_kind,omitempty" jsonschema:"Span kind the series was aggregated over, in the form span_kinds accepts, e.g. server"`
 	DataPoints    []MetricDataPoint `json:"data_points" jsonschema:"Chronological data points"`
 }
 

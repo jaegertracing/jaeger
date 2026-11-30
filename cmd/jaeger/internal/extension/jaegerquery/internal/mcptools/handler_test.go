@@ -118,7 +118,6 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 		Metrics: []*metrics.Metric{{
 			Labels: []*metrics.Label{
 				{Name: "service_name", Value: "frontend"},
-				{Name: "span_kind", Value: "SPAN_KIND_SERVER"},
 			},
 			MetricPoints: []*metrics.MetricPoint{
 				{
@@ -153,7 +152,7 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	var output types.GetServiceMetricsOutput
 	require.NoError(t, json.Unmarshal([]byte(text.Text), &output))
 	require.Len(t, output.Metrics, 1)
-	assert.Equal(t, "server", output.Metrics[0].SpanKind)
+	assert.Equal(t, []string{"frontend"}, output.Metrics[0].Services)
 	require.Len(t, output.Metrics[0].DataPoints, 2)
 	require.NotNil(t, output.Metrics[0].DataPoints[0].Value)
 	assert.InDelta(t, 42.5, *output.Metrics[0].DataPoints[0].Value, 1e-9)
