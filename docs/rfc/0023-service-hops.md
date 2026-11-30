@@ -91,11 +91,11 @@ The third condition exists because the second cannot see a call between two inst
 A `CLIENT` or `PRODUCER` span adds a synthetic hop when both of these hold:
 
 1. No span below it in the trace, at any depth, is an entry span.
-2. Its parent is not a `CLIENT` or `PRODUCER` span of the same hop.
+2. No span above it in the same hop is a `CLIENT` or `PRODUCER` span.
 
 Such a span is a call whose callee reported nothing: the callee is not instrumented, or its spans were not sampled or were lost. The span becomes the calling span of the synthetic hop, and the synthetic hop is a child of the hop that contains the span, so that the graph shows the dependency.
 
-The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
+The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it at any depth, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
 
 The service name of the synthetic hop is the first of these that the calling span carries [\[9\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
 
@@ -132,7 +132,7 @@ The Trace Graph has one setting with three levels, and one switch.
 | --- | --- | --- |
 | Service | service name | the shape of the request across services |
 | Operation (default) | service name and operation | which endpoints a request touches, regression analysis |
-| Span | not based on hops: a node is a span, keyed by service name and span name | the full structure of the trace |
+| Span | not based on hops: a node is a span, keyed by service name and span name | every span name on every path of the trace, with repeated siblings counted |
 
 The switch "split by instance" adds the instance of the hop to the key at the Service and Operation levels. It is off by default. With the switch on, the graph shows uneven load across instances and calls between instances of one service. Trace Diff does not offer the switch, because two traces rarely pass through the same instances.
 
