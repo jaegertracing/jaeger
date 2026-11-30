@@ -164,6 +164,16 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Annotations: toolAnnotations,
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
 
+	if s.params.MetricsQueryService != nil {
+		mcp.AddTool(s.mcpServer, &mcp.Tool{
+			Name: "get_service_metrics",
+			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
+				"as time series from Service Performance Monitoring. " +
+				"Each series is per-bucket data points over the query window; " +
+				"a null value means no data at that timestamp, as opposed to a measured 0.",
+		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService))
+	}
+
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_service_dependencies",
 		Description: "Get the service dependency graph showing caller-callee pairs. " +

@@ -219,13 +219,14 @@ func initRouter(
 
 	if queryOpts.AI.HasValue() {
 		aiRoutes, err := jaegerai.Register(ctx, r, jaegerai.RegisterParams{
-			Config:       queryOpts.AI.Get(),
-			BasePath:     queryOpts.BasePath,
-			HTTPEndpoint: queryOpts.HTTP.NetAddr.Endpoint,
-			TLSEnabled:   queryOpts.HTTP.TLS.HasValue(),
-			QueryService: querySvc,
-			Tenancy:      tenancyMgr,
-			Telemetry:    telset,
+			Config:              queryOpts.AI.Get(),
+			BasePath:            queryOpts.BasePath,
+			HTTPEndpoint:        queryOpts.HTTP.NetAddr.Endpoint,
+			TLSEnabled:          queryOpts.HTTP.TLS.HasValue(),
+			QueryService:        querySvc,
+			MetricsQueryService: metricsQuerySvc,
+			Tenancy:             tenancyMgr,
+			Telemetry:           telset,
 		})
 		if err != nil {
 			return nil, nil, errors.Join(err, cs.Close())

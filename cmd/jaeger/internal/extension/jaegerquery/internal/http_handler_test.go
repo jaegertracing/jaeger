@@ -393,54 +393,63 @@ func TestMetricsReaderError(t *testing.T) {
 	}
 }
 
+// TestMetricsQueryDisabled covers both ways the metrics API runs without a metrics
+// backend: the disabled reader, and no reader at all, which NewAPIHandler replaces
+// with the disabled reader.
 func TestMetricsQueryDisabled(t *testing.T) {
 	disabledReader, err := disabled.NewMetricsReader()
 	require.NoError(t, err)
 
-	ts := initializeTestServer(t, HandlerOptions.MetricsQueryService(disabledReader))
-	defer ts.server.Close()
-
-	for _, tc := range []struct {
-		name             string
-		urlPath          string
-		wantErrorMessage string
-	}{
-		{
-			name:             "metrics query disabled error returned when fetching latency metrics",
-			urlPath:          "/api/metrics/latencies?service=emailservice&quantile=0.95",
-			wantErrorMessage: disabled.ErrDisabled.Error(),
-		},
-		{
-			name:             "dimensions endpoint on disabled backend returns 501",
-			urlPath:          "/api/metrics/dimensions",
-			wantErrorMessage: disabled.ErrDisabled.Error(),
-		},
-		{
-			name:             "filtered calls on disabled backend returns 501",
-			urlPath:          "/api/metrics/calls?service=svc&filter=k8s.cluster:foo",
-			wantErrorMessage: disabled.ErrDisabled.Error(),
-		},
-		{
-			name:             "filtered latencies on disabled backend returns 501",
-			urlPath:          "/api/metrics/latencies?service=svc&quantile=0.95&filter=k8s.cluster:foo",
-			wantErrorMessage: disabled.ErrDisabled.Error(),
-		},
-		{
-			name:             "filtered errors on disabled backend returns 501",
-			urlPath:          "/api/metrics/errors?service=svc&filter=k8s.cluster:foo",
-			wantErrorMessage: disabled.ErrDisabled.Error(),
-		},
+	for name, reader := range map[string]metricstore.Reader{
+		"disabled reader": disabledReader,
+		"nil reader":      nil,
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Test
-			var response any
-			err := getJSON(ts.server.URL+tc.urlPath, &response)
+		t.Run(name, func(t *testing.T) {
+			ts := initializeTestServer(t, HandlerOptions.MetricsQueryService(reader))
 
-			// Verify
-			var httpErr *HTTPError
-			require.ErrorAs(t, err, &httpErr)
-			require.Equal(t, http.StatusNotImplemented, httpErr.StatusCode)
-			require.Contains(t, httpErr.Body, tc.wantErrorMessage)
+			for _, tc := range []struct {
+				name             string
+				urlPath          string
+				wantErrorMessage string
+			}{
+				{
+					name:             "metrics query disabled error returned when fetching latency metrics",
+					urlPath:          "/api/metrics/latencies?service=emailservice&quantile=0.95",
+					wantErrorMessage: disabled.ErrDisabled.Error(),
+				},
+				{
+					name:             "dimensions endpoint on disabled backend returns 501",
+					urlPath:          "/api/metrics/dimensions",
+					wantErrorMessage: disabled.ErrDisabled.Error(),
+				},
+				{
+					name:             "filtered calls on disabled backend returns 501",
+					urlPath:          "/api/metrics/calls?service=svc&filter=k8s.cluster:foo",
+					wantErrorMessage: disabled.ErrDisabled.Error(),
+				},
+				{
+					name:             "filtered latencies on disabled backend returns 501",
+					urlPath:          "/api/metrics/latencies?service=svc&quantile=0.95&filter=k8s.cluster:foo",
+					wantErrorMessage: disabled.ErrDisabled.Error(),
+				},
+				{
+					name:             "filtered errors on disabled backend returns 501",
+					urlPath:          "/api/metrics/errors?service=svc&filter=k8s.cluster:foo",
+					wantErrorMessage: disabled.ErrDisabled.Error(),
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					// Test
+					var response any
+					err := getJSON(ts.server.URL+tc.urlPath, &response)
+
+					// Verify
+					var httpErr *HTTPError
+					require.ErrorAs(t, err, &httpErr)
+					require.Equal(t, http.StatusNotImplemented, httpErr.StatusCode)
+					require.Contains(t, httpErr.Body, tc.wantErrorMessage)
+				})
+			}
 		})
 	}
 }
