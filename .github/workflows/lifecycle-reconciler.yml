@@ -83,7 +83,7 @@ jobs:
       statuses: read
     steps:
       # The step does not set `write`, so the action runs in shadow mode.
-      - uses: jaegertracing/maintainer-tools/lifecycle-reconciler@65f05fe4ff2bae68e93d7c53fab79679fe3a0663 # main
+      - uses: jaegertracing/maintainer-tools/lifecycle-reconciler@430561664aac14d408dd598e49052e6063189585 # main
         with:
           # A pull request gets `stale` after this many days without
           # activity by a person, while the next step is its author's.
