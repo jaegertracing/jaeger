@@ -7,6 +7,7 @@ import (
 	"context"
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	metricstoremocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/mocks"
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
@@ -40,12 +42,16 @@ var toolNamePattern = regexp.MustCompile(`^(get|find|read)_[a-z]+(_[a-z]+)*$`)
 // TestRegisterTools verifies that every registered tool reaches a client through
 // tools/list on a bare server (in-memory transport, no HTTP stack) with a name that
 // follows the convention, a description, and the read-only, closed-world annotations.
-// Registration only, so the QueryService is backed by empty mocks that are never invoked.
+// Registration only, so the QueryService and the metrics reader are backed by empty
+// mocks that are never invoked. The metrics reader is set so that the check covers
+// get_service_metrics, which is registered only with one.
 func TestRegisterTools(t *testing.T) {
 	svc := querysvc.NewQueryService(&tracestoremocks.Reader{}, &depstoremocks.Reader{}, querysvc.QueryServiceOptions{})
+	params := DefaultServerParams()
+	params.MetricsQueryService = &metricstoremocks.Reader{}
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.0"}, nil)
-	registerTools(server, svc, DefaultServerParams())
+	registerTools(server, svc, params)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -62,7 +68,9 @@ func TestRegisterTools(t *testing.T) {
 
 	listed, err := clientSession.ListTools(ctx, &mcp.ListToolsParams{})
 	require.NoError(t, err)
-	require.NotEmpty(t, listed.Tools)
+	require.True(t, slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool {
+		return tool.Name == "get_service_metrics"
+	}))
 
 	for _, tool := range listed.Tools {
 		assert.Regexp(t, toolNamePattern, tool.Name)

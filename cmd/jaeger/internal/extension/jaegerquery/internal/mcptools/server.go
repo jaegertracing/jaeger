@@ -11,6 +11,7 @@ import (
 	"embed"
 	"io/fs"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/zap"
 
@@ -165,12 +166,22 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
 
 	if s.params.MetricsQueryService != nil {
+		// error not possible: the input is a struct of plain JSON types. The
+		// jsonschema tag carries only a description, so the enum is set here.
+		metricsInputSchema, _ := jsonschema.For[types.GetServiceMetricsInput](nil)
+		metricsInputSchema.Properties["metric_type"].Enum = []any{
+			string(types.MetricTypeLatency),
+			string(types.MetricTypeCallRate),
+			string(types.MetricTypeErrorRate),
+		}
 		mcp.AddTool(s.mcpServer, &mcp.Tool{
 			Name: "get_service_metrics",
 			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
 				"as time series from Service Performance Monitoring. " +
 				"Each series is per-bucket data points over the query window; " +
 				"a null value means no data at that timestamp, as opposed to a measured 0.",
+			InputSchema: metricsInputSchema,
+			Annotations: toolAnnotations,
 		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService))
 	}
 

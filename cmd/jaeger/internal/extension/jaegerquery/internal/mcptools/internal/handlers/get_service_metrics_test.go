@@ -72,7 +72,7 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, "latency", output.MetricType)
+	assert.Equal(t, types.MetricTypeLatency, output.MetricType)
 	assert.InDelta(t, 0.95, output.Quantile, 1e-9)
 	assert.Equal(t, "service_latencies", output.MetricName)
 	assert.Equal(t, "0.95th quantile latency, grouped by service, in milliseconds", output.Description)
@@ -81,7 +81,7 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 	series := output.Metrics[0]
 	assert.Equal(t, "frontend", series.ServiceName)
 	assert.Equal(t, "GET /dispatch", series.OperationName)
-	assert.Equal(t, "SPAN_KIND_SERVER", series.SpanKind)
+	assert.Equal(t, "server", series.SpanKind, "span kind is returned in the form the input accepts")
 	require.Len(t, series.DataPoints, 3)
 	assert.Equal(t, int64(1700000000500), series.DataPoints[0].TimestampMs)
 	require.NotNil(t, series.DataPoints[0].Value)
@@ -94,14 +94,14 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 
 func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 	tests := []struct {
-		metricType string
+		metricType types.MetricType
 		mockMethod string
 	}{
-		{metricType: "call_rate", mockMethod: "GetCallRates"},
-		{metricType: "error_rate", mockMethod: "GetErrorRates"},
+		{metricType: types.MetricTypeCallRate, mockMethod: "GetCallRates"},
+		{metricType: types.MetricTypeErrorRate, mockMethod: "GetErrorRates"},
 	}
 	for _, test := range tests {
-		t.Run(test.metricType, func(t *testing.T) {
+		t.Run(string(test.metricType), func(t *testing.T) {
 			reader := metricstoremocks.NewReader(t)
 			reader.On(test.mockMethod, mock.Anything, mock.Anything).Return(makeTestMetricFamily(), nil).Once()
 
@@ -109,6 +109,8 @@ func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 				Services:   []string{"frontend"},
 				MetricType: test.metricType,
+				// quantile applies to latency only, so an out-of-range value is ignored
+				Quantile: 1.5,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, test.metricType, output.MetricType)
@@ -158,14 +160,19 @@ func TestGetServiceMetrics_InputValidation(t *testing.T) {
 			expectedErr: "at least one service is required",
 		},
 		{
-			name:        "invalid metric type",
-			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "throughput"},
-			expectedErr: "invalid metric_type",
+			name:        "invalid metric type is reported before other input",
+			input:       types.GetServiceMetricsInput{MetricType: "throughput", Quantile: 1.5},
+			expectedErr: `invalid metric_type "throughput"`,
 		},
 		{
-			name:        "invalid quantile",
+			name:        "quantile above 1",
 			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", Quantile: 1.5},
-			expectedErr: "invalid quantile",
+			expectedErr: "invalid quantile 1.5: must be between 0 and 1, where 0 selects the default 0.95",
+		},
+		{
+			name:        "negative quantile",
+			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", Quantile: -0.5},
+			expectedErr: "invalid quantile -0.5",
 		},
 		{
 			name:        "invalid end time",
@@ -180,6 +187,11 @@ func TestGetServiceMetrics_InputValidation(t *testing.T) {
 		{
 			name:        "malformed step",
 			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", Step: "fast"},
+			expectedErr: "invalid step",
+		},
+		{
+			name:        "zero step",
+			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", Step: "0s"},
 			expectedErr: "invalid step",
 		},
 		{

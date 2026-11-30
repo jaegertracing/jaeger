@@ -5,8 +5,10 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -15,13 +17,17 @@ import (
 	"testing"
 	"time"
 
+	gogotypes "github.com/gogo/protobuf/types"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
+	metricstoremocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/mocks"
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
@@ -100,6 +106,71 @@ func TestNewHandler_CallTool(t *testing.T) {
 	require.True(t, ok)
 	assert.Contains(t, text.Text, "svc-a")
 	assert.Contains(t, text.Text, "svc-b")
+}
+
+// TestNewHandler_CallServiceMetrics drives get_service_metrics through the HTTP
+// stack, where the SDK validates the arguments against the input schema and the
+// result against the output schema, which the handler's own tests bypass.
+func TestNewHandler_CallServiceMetrics(t *testing.T) {
+	reader := metricstoremocks.NewReader(t)
+	reader.On("GetLatencies", mock.Anything, mock.Anything).Return(&metrics.MetricFamily{
+		Name: "service_latencies",
+		Metrics: []*metrics.Metric{{
+			Labels: []*metrics.Label{
+				{Name: "service_name", Value: "frontend"},
+				{Name: "span_kind", Value: "SPAN_KIND_SERVER"},
+			},
+			MetricPoints: []*metrics.MetricPoint{
+				{
+					Value:     &metrics.MetricPoint_GaugeValue{GaugeValue: &metrics.GaugeValue{Value: &metrics.GaugeValue_DoubleValue{DoubleValue: 42.5}}},
+					Timestamp: &gogotypes.Timestamp{Seconds: 1700000000},
+				},
+				{
+					Value:     &metrics.MetricPoint_GaugeValue{GaugeValue: &metrics.GaugeValue{Value: &metrics.GaugeValue_DoubleValue{DoubleValue: math.NaN()}}},
+					Timestamp: &gogotypes.Timestamp{Seconds: 1700000060},
+				},
+			},
+		}},
+	}, nil).Once()
+	params := DefaultServerParams()
+	params.MetricsQueryService = reader
+	svc := querysvc.NewQueryService(&tracestoremocks.Reader{}, &depstoremocks.Reader{}, querysvc.QueryServiceOptions{})
+	handler := NewHandler(telemetry.NoopSettings(), svc, tenancy.NewManager(&tenancy.Options{}), params)
+	session := connectTestClient(t, handler)
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "get_service_metrics",
+		Arguments: map[string]any{
+			"services":    []string{"frontend"},
+			"metric_type": "latency",
+		},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError, "%v", result.Content)
+	require.NotEmpty(t, result.Content)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	var output types.GetServiceMetricsOutput
+	require.NoError(t, json.Unmarshal([]byte(text.Text), &output))
+	require.Len(t, output.Metrics, 1)
+	assert.Equal(t, "server", output.Metrics[0].SpanKind)
+	require.Len(t, output.Metrics[0].DataPoints, 2)
+	require.NotNil(t, output.Metrics[0].DataPoints[0].Value)
+	assert.InDelta(t, 42.5, *output.Metrics[0].DataPoints[0].Value, 1e-9)
+	assert.Nil(t, output.Metrics[0].DataPoints[1].Value, "NaN must reach the client as null")
+
+	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "get_service_metrics",
+		Arguments: map[string]any{
+			"services":    []string{"frontend"},
+			"metric_type": "throughput",
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	text, ok = result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Contains(t, text.Text, `validating "arguments"`, "the input schema must reject a metric_type outside the enum")
 }
 
 // TestNewHandler_ToolPanicFailsOnlyThatCall drives a panicking tool through the
