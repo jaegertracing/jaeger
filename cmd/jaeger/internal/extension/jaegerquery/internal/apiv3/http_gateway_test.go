@@ -5,17 +5,25 @@ package apiv3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"iter"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -590,6 +598,79 @@ func TestHTTPGatewayGetCapabilities(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 	gw.verifySnapshot(t, w.Body.Bytes())
 	gw.reader.AssertExpectations(t)
+}
+
+// TestHTTPGatewayGetCapabilitiesOpenAPI validates the /api/v3/capabilities HTTP
+// response against the published OpenAPI document from jaeger-idl.
+func TestHTTPGatewayGetCapabilitiesOpenAPI(t *testing.T) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "github.com/jaegertracing/jaeger-idl").Output()
+	require.NoError(t, err, "failed to locate jaeger-idl module")
+	specPath := filepath.Join(strings.TrimSpace(string(out)), "swagger", "api_v3", "query_service.openapi.json")
+
+	ctx := context.Background()
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromFile(specPath)
+	require.NoError(t, err)
+
+	router, err := gorillamux.NewRouter(doc)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		caps tracestore.SearchCapabilities
+	}{
+		{
+			name: "full capabilities",
+			caps: tracestore.SearchCapabilities{
+				WithoutServiceName:  true,
+				SameSpanConjunction: true,
+				Filter: &tracestore.FilterCapabilities{
+					Levels:    []expression.Level{expression.LevelSpan, expression.LevelResource, expression.LevelEvent},
+					Operators: []expression.Operator{expression.OpAnd, expression.OpOr, expression.OpNot, expression.OpEq},
+				},
+				Paginated:   true,
+				SpanSearch:  true,
+				SpanSorting: true,
+			},
+		},
+		{
+			name: "default empty capabilities",
+			caps: tracestore.SearchCapabilities{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := setupHTTPGatewayNoServer(t, "")
+			gw.reader.ExpectedCalls = nil
+			gw.reader.On("SearchCapabilities", mock.Anything).Return(tt.caps, nil).Once()
+
+			req, err := http.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
+
+			route, pathParams, err := router.FindRoute(req)
+			require.NoError(t, err)
+
+			reqInput := &openapi3filter.RequestValidationInput{
+				Request:    req,
+				PathParams: pathParams,
+				Route:      route,
+			}
+			require.NoError(t, openapi3filter.ValidateRequest(ctx, reqInput))
+
+			respInput := &openapi3filter.ResponseValidationInput{
+				RequestValidationInput: reqInput,
+				Status:                 w.Code,
+				Header:                 w.Header(),
+				Body:                   io.NopCloser(bytes.NewReader(w.Body.Bytes())),
+			}
+			require.NoError(t, openapi3filter.ValidateResponse(ctx, respInput))
+			gw.reader.AssertExpectations(t)
+		})
+	}
 }
 
 func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
