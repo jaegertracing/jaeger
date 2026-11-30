@@ -115,7 +115,7 @@ func (h *getTraceErrorsHandler) handle(
 	var errorSpans []types.SpanDetail
 	if input.Offset < totalErrors {
 		end := totalErrors
-		if limit > 0 && input.Offset+limit < end {
+		if limit > 0 && limit < totalErrors-input.Offset {
 			end = input.Offset + limit
 		}
 		errorSpans = make([]types.SpanDetail, 0, end-input.Offset)

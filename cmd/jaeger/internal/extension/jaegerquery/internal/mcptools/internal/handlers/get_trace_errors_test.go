@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"math"
 	"testing"
 	"time"
 
@@ -494,4 +495,27 @@ func TestGetTraceErrorsHandler_Handle_NegativeLimit(t *testing.T) {
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, input)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "limit cannot be negative")
+}
+
+func TestGetTraceErrorsHandler_Handle_LargeLimitNoOverflow(t *testing.T) {
+	traceID := testTraceID
+	spanConfigs := []spanConfig{
+		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
+		{spanID: "span002", operation: "/api/error2", hasError: true, errorMessage: "err2"},
+		{spanID: "span003", operation: "/api/error3", hasError: true, errorMessage: "err3"},
+	}
+	testTrace := createTestTraceWithSpans(traceID, spanConfigs)
+	mock := newMockYieldingTraces(testTrace)
+
+	handler := &getTraceErrorsHandler{
+		queryService:             mock,
+		maxSpanDetailsPerRequest: 0, // unlimited server cap
+	}
+
+	input := types.GetTraceErrorsInput{TraceID: traceID, Offset: 1, Limit: math.MaxInt}
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+	require.NoError(t, err)
+	assert.Equal(t, 3, output.TotalErrorCount)
+	assert.False(t, output.Truncated)
+	assert.Len(t, output.Spans, 2)
 }
