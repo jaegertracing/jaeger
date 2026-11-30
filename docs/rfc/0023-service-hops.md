@@ -44,6 +44,24 @@ The differences are visible to users:
 
 No implementation has a written definition. The comments in the jaeger-ui heuristics restate the conditions of the code, and one of them contradicts the code it describes. A new implementation has nothing to follow: no code computes dependency links for the ClickHouse backend today, and whoever writes it would add one more rule.
 
+### 1.3 Prior art: the service graph connector of the OpenTelemetry Collector
+
+The service graph connector [\[8\]](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/6478ad5ba/connector/servicegraphconnector/connector.go), which is based on the service graph processor of Grafana Tempo, turns a stream of spans into metrics that describe the edges of a service graph. It keeps each `CLIENT` and `PRODUCER` span in memory for a limited time and waits for the `SERVER` or `CONSUMER` span whose parent that span is. Each such pair is one request on the edge between the two services. The connector reads no other spans, and it does not compare service names to find a boundary.
+
+Three of its choices are the ones that this RFC makes:
+
+- A client span followed by a server span is a call, also when both spans are in the same service. The connector then emits an edge from the service to itself.
+- A client span whose server span does not arrive becomes an edge to a "virtual node", which the connector names by the first attribute that the span carries from a configured list, such as `peer.service` or `db.system`. Section 3.3 does the same, under the name synthetic hop.
+- A request has failed when the client span or the server span has an error status, which is the error rule of section 4.2.
+
+The connector differs where it works on single spans as they arrive, while the views of this RFC have the whole trace:
+
+- A `SERVER` span whose parent is not a `CLIENT` span produces no edge, so a caller without a client span is missing from the graph. Section 3.2 finds that boundary from the service instance.
+- The connector produces edges between pairs of services and nothing else. It has no unit that corresponds to a hop, so it cannot give the paths of the Deep Dependency Graph or the nodes of the Trace Graph.
+- A `CONSUMER` span is matched to its `PRODUCER` span through a span link when it has one. This RFC uses the parent relation only (section 8).
+- A `SERVER` span without a parent becomes an edge from a virtual node named `user`. This RFC adds no node for the origin of a request.
+- A virtual node without any of the configured attributes is named `unknown`, which joins unrelated callees into one node. Section 3.3 falls back to the name of the span.
+
 ## 2. Terms
 
 - **Service instance.** One running copy of a service, identified by the `service.name` and `service.instance.id` of the resource of a span. Two spans are in different service instances when their service names differ, or when both have an instance ID and the IDs differ. Otherwise they are treated as being in the same service instance.
@@ -97,7 +115,7 @@ Such a span is a call whose callee reported nothing: the callee is not instrumen
 
 The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it at any depth, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
 
-The service name of the synthetic hop is the first of these that the caller span carries [\[8\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
+The service name of the synthetic hop is the first of these that the caller span carries [\[9\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
 
 1. `server.service.name`, then its deprecated predecessors `service.peer.name` and `peer.service`;
 2. `messaging.destination.name`;
@@ -169,7 +187,7 @@ The fixtures say nothing about the keys of section 4.1, which belong to one view
 
 The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a caller span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
 
-The fixtures live in the `jaeger-idl` repository [\[9\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+The fixtures live in the `jaeger-idl` repository [\[10\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
 
 ## 6. Alternatives considered
 
@@ -244,5 +262,6 @@ Not planned as milestones: the Spark job, the Flink jobs, a computation of depen
 5. [spark-dependencies: `SpansToDependencyLinks.java`](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java)
 6. [jaeger-analytics-flink: `TraceToDependencies.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java)
 7. [jaeger-analytics-flink: `TraceToPathMapper.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java)
-8. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
-9. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
+8. [opentelemetry-collector-contrib: service graph connector, `connector.go`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/6478ad5ba/connector/servicegraphconnector/connector.go)
+9. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
+10. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
