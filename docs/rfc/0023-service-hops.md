@@ -69,7 +69,7 @@ The connector differs where it works on single spans as they arrive, while the v
 - **Entry span.** The first span of a hop: the span through which the call entered the service instance. It is usually a `SERVER` or `CONSUMER` span.
 - **Inner span.** Any span of a hop other than its entry span, whatever its kind.
 - **Hop endpoint.** The name of the entry span of a hop, which for a `SERVER` span names the endpoint that was called. The Jaeger UI and API call every span name an "operation"; the hop endpoint is the operation of one particular span, the entry span.
-- **Caller span.** The `CLIENT` or `PRODUCER` span that made the call which a hop handles. It is the parent of the entry span, when that parent has one of the two kinds. A hop whose entry span has no such parent has no caller span.
+- **Caller span.** The span from which the call that a hop handles was made: the parent of the entry span, whatever its kind. A hop whose entry span has no parent in the trace has no caller span.
 - **Synthetic hop.** A hop that stands for a callee that reported no spans. It has no entry span and no inner spans, only the caller span that section 3.3 gives it.
 - **Hop key.** The value by which a view decides that two hops are the same node.
 
@@ -171,9 +171,9 @@ The Trace Graph shows a count, a duration, a self time and an error count for ea
 - **Count:** the number of hops.
 - **Duration:** the duration of the entry span. For a synthetic hop it is the duration of the caller span.
 - **Self time:** the duration of the hop minus the time during which it waits for its child hops. The waiting time is the union of the intervals of the child hops, each clipped to the interval of the hop. The interval of a hop is that of its entry span, or of the caller span for a synthetic hop. A child hop whose entry span is a `CONSUMER` span is not waited for and is left out, as the page does today.
-- **Errors:** a hop counts as one error when its entry span or its caller span has an error status. An error in an inner span that the service handled is not an error of the hop.
+- **Errors:** a hop counts as one error when its entry span has an error status, or when its caller span is a `CLIENT` or `PRODUCER` span and has an error status. An error in an inner span that the service handled is not an error of the hop.
 
-The caller span is part of the error rule because it records how the call ended for the caller. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic hop of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
+A `CLIENT` or `PRODUCER` caller span is part of the error rule because it covers one call and records how that call ended for the caller. A caller span of another kind can cover more than the call, so its status says nothing about the call. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic hop of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
 
 ### 4.3 The dependency graph
 
