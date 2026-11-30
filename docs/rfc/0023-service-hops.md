@@ -162,6 +162,8 @@ The switch "split by instance" adds the instance of the hop to the key at the Se
 
 At every level, two nodes with equal keys under the same parent node are one node with a count of two. A service that calls the same endpoint of `B` three times is one `B` node with a count of three, and with the switch on it is one node per instance of `B` that was reached.
 
+A synthetic hop becomes part of a node by its key, like any other hop. A node whose hops are all synthetic is a synthetic node, and the page marks it so that a reader can tell a callee that reported no spans from one that did.
+
 The Span level is the graph that the page draws today with its heuristics removed. It adds no synthetic hops, because the caller span is itself a node.
 
 ### 4.2 Statistics of a node
