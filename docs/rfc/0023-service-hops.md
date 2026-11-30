@@ -23,7 +23,7 @@ Both questions need a graph in which one node is one visit to a service. The spa
 
 ### 1.2 The existing implementations
 
-The table lists every place that derives service-level structure from spans.
+The table lists every place in the Jaeger repositories that derives service-level structure from spans. Its last row is the service graph connector of the OpenTelemetry Collector, which is not part of Jaeger and solves the same problem.
 
 | Implementation | A boundary is | Parent and child in the same service | Callee that reports no spans |
 | --- | --- | --- | --- |
@@ -34,33 +34,18 @@ The table lists every place that derives service-level structure from spans.
 | spark-dependencies [\[5\]](https://github.com/jaegertracing/spark-dependencies/blob/f61c81d/jaeger-spark-dependencies-common/src/main/java/io/jaegertracing/spark/dependencies/SpansToDependencyLinks.java) | every parent-child pair | an edge `A→A` for every pair | an edge from any leaf span that carries the configured peer-service tag |
 | Flink dependencies job [\[6\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToDependencies.java) | every parent-child pair among `CLIENT` and `SERVER` spans | an edge `A→A` for every pair | not shown |
 | Flink deep-dependencies job [\[7\]](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java) | every `SERVER` span | merged, unless the child is a `SERVER` span | not shown |
+| Service graph connector of the OpenTelemetry Collector [\[8\]](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/6478ad5ba/connector/servicegraphconnector/connector.go) | a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span | an edge `A→A` when the two spans are such a pair, otherwise nothing | a "virtual node", named by the first attribute found from a configured list, or `unknown` |
 
 The differences are visible to users:
 
 - The same traces produce a different dependency graph on Badger than on Elasticsearch, where the Spark job computes the graph. The Spark job counts one call for every parent-child pair of spans, so a service whose request passes through ten spans of its own reports calls to itself.
 - One of the Trace Graph heuristics hides a span only when the span has no attributes. Adding an attribute to such a span adds a node, and Trace Diff reports the new node as a change in behavior.
-- A call between two instances of one service happens, for example, when a node of a hash ring forwards a request to the node that owns the key. The Memory and Badger stores drop such a call. The two Deep Dependency Graph implementations show it only when the callee starts with a `SERVER` span, and then in the same way as a nested `SERVER` span. The remaining implementations show it in the same way as any two spans of one instance.
+- A call between two instances of one service happens, for example, when a node of a hash ring forwards a request to the node that owns the key. The Memory and Badger stores drop such a call. The two Deep Dependency Graph implementations show it only when the callee starts with a `SERVER` span, and then in the same way as a nested `SERVER` span. The remaining Jaeger implementations show it in the same way as any two spans of one instance.
 - No implementation reads `service.instance.id`.
 
-No implementation has a written definition. The comments in the jaeger-ui heuristics restate the conditions of the code, and one of them contradicts the code it describes. A new implementation has nothing to follow: no code computes dependency links for the ClickHouse backend today, and whoever writes it would add one more rule.
+The connector is the closest to this RFC. It treats a client span followed by a server span as a call, also inside one service. It names a callee that reports no spans from the attributes of the client span. It counts a request as failed when either of the two spans has an error status. It differs because it reads one span at a time as spans arrive, and never a whole trace. A `SERVER` span whose parent is not a `CLIENT` span therefore produces no edge, and the connector has no unit like a hop from which the paths of the Deep Dependency Graph or the nodes of the Trace Graph could be built. It also adds a node named `user` as the caller of every `SERVER` span without a parent. This RFC adds no such node, because a span without a parent carries no data about what called it.
 
-### 1.3 Prior art: the service graph connector of the OpenTelemetry Collector
-
-The service graph connector [\[8\]](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/6478ad5ba/connector/servicegraphconnector/connector.go), which is based on the service graph processor of Grafana Tempo, turns a stream of spans into metrics that describe the edges of a service graph. It keeps each `CLIENT` and `PRODUCER` span in memory for a limited time and waits for the `SERVER` or `CONSUMER` span whose parent that span is. Each such pair is one request on the edge between the two services. The connector reads no other spans, and it does not compare service names to find a boundary.
-
-Three of its choices are the ones that this RFC makes:
-
-- A client span followed by a server span is a call, also when both spans are in the same service. The connector then emits an edge from the service to itself.
-- A client span whose server span does not arrive becomes an edge to a "virtual node", which the connector names by the first attribute that the span carries from a configured list, such as `peer.service` or `db.system`. Section 3.3 does the same, under the name synthetic hop.
-- A request has failed when the client span or the server span has an error status, which is the error rule of section 4.2.
-
-The connector differs where it works on single spans as they arrive, while the views of this RFC have the whole trace:
-
-- A `SERVER` span whose parent is not a `CLIENT` span produces no edge, so a caller without a client span is missing from the graph. Section 3.2 finds that boundary from the service instance.
-- The connector produces edges between pairs of services and nothing else. It has no unit that corresponds to a hop, so it cannot give the paths of the Deep Dependency Graph or the nodes of the Trace Graph.
-- A `CONSUMER` span is matched to its `PRODUCER` span through a span link when it has one. This RFC uses the parent relation only (section 8).
-- A `SERVER` span without a parent becomes an edge from a virtual node named `user`. This RFC adds no such node, because a span without a parent carries no data about what called it.
-- A virtual node without any of the configured attributes is named `unknown`, which joins unrelated callees into one node. Section 3.3 falls back to the name of the span.
+No implementation in the Jaeger repositories has a written definition. The comments in the jaeger-ui heuristics restate the conditions of the code, and one of them contradicts the code it describes. A new implementation has nothing to follow: no code computes dependency links for the ClickHouse backend today, and whoever writes it would add one more rule.
 
 ## 2. Terms
 
@@ -127,7 +112,7 @@ The service name of the synthetic hop is the first of these that the caller span
 5. `server.address`;
 6. the name of the span.
 
-Steps 1, 3 and 4 list every name that the semantic conventions have given the attribute, newest first, so that spans from old and new instrumentation receive the same name. They include the default list of the service graph connector (section 1.3).
+Steps 1, 3 and 4 list every name that the semantic conventions have given the attribute, newest first, so that spans from old and new instrumentation receive the same name. They include the default list of the service graph connector (section 1.2).
 
 The hop endpoint of the synthetic hop is the name of the caller span.
 
@@ -201,7 +186,7 @@ The fixtures live in the `jaeger-idl` repository [\[10\]](https://github.com/jae
 
 ### 6.1 The signal that marks a boundary
 
-Three of the existing rules merge spans, each by a different signal. The others treat every parent-child pair as a boundary, so they are not candidates. The fourth column is the rule of section 3.2. In the table, a "call pair" is a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span.
+Three of the existing Jaeger rules merge spans, each by a different signal. The others treat every parent-child pair as a boundary, so they are not candidates. The fourth column is the rule of section 3.2. In the table, a "call pair" is a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span.
 
 | Criterion | Change of service name | Any `SERVER` span | Either of the two | Service instance, or a call pair |
 | --- | --- | --- | --- | --- |
