@@ -4,10 +4,11 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -39,8 +40,9 @@ func NewGetTraceErrorsHandler(
 	return h.handle
 }
 
-type errorSpanItem struct {
-	detail    types.SpanDetail
+type errorSpanRef struct {
+	pos       jptrace.SpanIterPos
+	span      ptrace.Span
 	startTime pcommon.Timestamp
 	spanID    string
 }
@@ -54,6 +56,9 @@ func (h *getTraceErrorsHandler) handle(
 	if input.Offset < 0 {
 		return nil, types.GetTraceErrorsOutput{}, errors.New("offset cannot be negative")
 	}
+	if input.Limit < 0 {
+		return nil, types.GetTraceErrorsOutput{}, errors.New("limit cannot be negative")
+	}
 
 	// Build query parameters (includes validation)
 	params, err := h.buildQuery(input)
@@ -66,7 +71,7 @@ func (h *getTraceErrorsHandler) handle(
 	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
 	aggregatedIter := jptrace.AggregateTraces(tracesIter)
 
-	var allErrors []errorSpanItem
+	var allErrors []errorSpanRef
 	traceFound := false
 
 	for trace, err := range aggregatedIter {
@@ -76,13 +81,12 @@ func (h *getTraceErrorsHandler) handle(
 
 		traceFound = true
 
-		// Iterate through all spans in the trace
+		// Collect lightweight span references; full SpanDetail is built only for the returned page.
 		for pos, span := range jptrace.SpanIter(trace) {
-			// Check if span has error status
 			if span.Status().Code() == ptrace.StatusCodeError {
-				detail := buildSpanDetail(pos, span)
-				allErrors = append(allErrors, errorSpanItem{
-					detail:    detail,
+				allErrors = append(allErrors, errorSpanRef{
+					pos:       pos,
+					span:      span,
 					startTime: span.StartTimestamp(),
 					spanID:    span.SpanID().String(),
 				})
@@ -95,11 +99,11 @@ func (h *getTraceErrorsHandler) handle(
 	}
 
 	// Sort error spans deterministically by start time, then by SpanID
-	sort.Slice(allErrors, func(i, j int) bool {
-		if allErrors[i].startTime != allErrors[j].startTime {
-			return allErrors[i].startTime < allErrors[j].startTime
+	slices.SortFunc(allErrors, func(a, b errorSpanRef) int {
+		if a.startTime != b.startTime {
+			return cmp.Compare(a.startTime, b.startTime)
 		}
-		return allErrors[i].spanID < allErrors[j].spanID
+		return cmp.Compare(a.spanID, b.spanID)
 	})
 
 	totalErrors := len(allErrors)
@@ -114,8 +118,9 @@ func (h *getTraceErrorsHandler) handle(
 		if limit > 0 && input.Offset+limit < end {
 			end = input.Offset + limit
 		}
-		for i := input.Offset; i < end; i++ {
-			errorSpans = append(errorSpans, allErrors[i].detail)
+		errorSpans = make([]types.SpanDetail, 0, end-input.Offset)
+		for _, ref := range allErrors[input.Offset:end] {
+			errorSpans = append(errorSpans, buildSpanDetail(ref.pos, ref.span))
 		}
 	}
 
@@ -123,6 +128,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Offset:          input.Offset,
+		Truncated:       input.Offset+len(errorSpans) < totalErrors,
 		Spans:           errorSpans,
 	}
 

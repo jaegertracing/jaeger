@@ -8,10 +8,12 @@ import (
 	"errors"
 	"iter"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
@@ -400,6 +402,7 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	require.NoError(t, err)
 	// TotalErrorCount reflects all error spans in the full trace (unbounded aggregation).
 	assert.Equal(t, 5, output.TotalErrorCount)
+	assert.True(t, output.Truncated)
 	// Returned Spans are capped at exactly the limit (5 errors, limit=3 → exactly 3 spans).
 	assert.Len(t, output.Spans, 3)
 }
@@ -407,15 +410,25 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 func TestGetTraceErrorsHandler_Handle_PaginationOffsetAndLimit(t *testing.T) {
 	traceID := testTraceID
 
+	// Create spans in non-chronological input order so the test proves sorting by startTime
+	// (ascending) with spanID tie-breaking rather than preserving input order.
 	spanConfigs := []spanConfig{
-		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
-		{spanID: "span002", operation: "/api/error2", hasError: true, errorMessage: "err2"},
-		{spanID: "span003", operation: "/api/error3", hasError: true, errorMessage: "err3"},
-		{spanID: "span004", operation: "/api/error4", hasError: true, errorMessage: "err4"},
-		{spanID: "span005", operation: "/api/error5", hasError: true, errorMessage: "err5"},
+		{spanID: "span001", operation: "/api/error-latest", hasError: true, errorMessage: "err5"},
+		{spanID: "span003", operation: "/api/error-tie-b", hasError: true, errorMessage: "err4"},
+		{spanID: "span002", operation: "/api/error-tie-a", hasError: true, errorMessage: "err3"},
+		{spanID: "span004", operation: "/api/error-second", hasError: true, errorMessage: "err2"},
+		{spanID: "span005", operation: "/api/error-first", hasError: true, errorMessage: "err1"},
 	}
 
 	testTrace := createTestTraceWithSpans(traceID, spanConfigs)
+	spans := testTrace.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	baseTime := time.Date(2026, 8, 1, 12, 0, 0, 0, time.UTC)
+	spans.At(0).SetStartTimestamp(pcommon.NewTimestampFromTime(baseTime.Add(3 * time.Second))) // span001: 4th (latest)
+	spans.At(1).SetStartTimestamp(pcommon.NewTimestampFromTime(baseTime.Add(2 * time.Second))) // span003: tie at +2s
+	spans.At(2).SetStartTimestamp(pcommon.NewTimestampFromTime(baseTime.Add(2 * time.Second))) // span002: tie at +2s (comes before span003 by spanID)
+	spans.At(3).SetStartTimestamp(pcommon.NewTimestampFromTime(baseTime.Add(1 * time.Second))) // span004: 2nd
+	spans.At(4).SetStartTimestamp(pcommon.NewTimestampFromTime(baseTime))                      // span005: 1st (earliest)
+
 	mock := newMockYieldingTraces(testTrace)
 
 	handler := &getTraceErrorsHandler{
@@ -429,28 +442,40 @@ func TestGetTraceErrorsHandler_Handle_PaginationOffsetAndLimit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5, output1.TotalErrorCount)
 	assert.Equal(t, 0, output1.Offset)
+	assert.True(t, output1.Truncated)
 	assert.Len(t, output1.Spans, 2)
-	assert.Equal(t, "/api/error1", output1.Spans[0].SpanName)
-	assert.Equal(t, "/api/error2", output1.Spans[1].SpanName)
+	assert.Equal(t, "/api/error-first", output1.Spans[0].SpanName)
+	assert.Equal(t, "/api/error-second", output1.Spans[1].SpanName)
 
-	// Page 2: offset 2, limit 2
+	// Page 2: offset 2, limit 2 (verifies tie-breaking by spanID)
 	inputPage2 := types.GetTraceErrorsInput{TraceID: traceID, Offset: 2, Limit: 2}
 	_, output2, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, inputPage2)
 	require.NoError(t, err)
 	assert.Equal(t, 5, output2.TotalErrorCount)
 	assert.Equal(t, 2, output2.Offset)
+	assert.True(t, output2.Truncated)
 	assert.Len(t, output2.Spans, 2)
-	assert.Equal(t, "/api/error3", output2.Spans[0].SpanName)
-	assert.Equal(t, "/api/error4", output2.Spans[1].SpanName)
+	assert.Equal(t, "/api/error-tie-a", output2.Spans[0].SpanName)
+	assert.Equal(t, "/api/error-tie-b", output2.Spans[1].SpanName)
 
-	// Page 3: offset 4, limit 2
+	// Page 3: offset 4, limit 2 (final page)
 	inputPage3 := types.GetTraceErrorsInput{TraceID: traceID, Offset: 4, Limit: 2}
 	_, output3, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, inputPage3)
 	require.NoError(t, err)
 	assert.Equal(t, 5, output3.TotalErrorCount)
 	assert.Equal(t, 4, output3.Offset)
+	assert.False(t, output3.Truncated)
 	assert.Len(t, output3.Spans, 1)
-	assert.Equal(t, "/api/error5", output3.Spans[0].SpanName)
+	assert.Equal(t, "/api/error-latest", output3.Spans[0].SpanName)
+
+	// Page 4: offset beyond total
+	inputPage4 := types.GetTraceErrorsInput{TraceID: traceID, Offset: 10, Limit: 2}
+	_, output4, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, inputPage4)
+	require.NoError(t, err)
+	assert.Equal(t, 5, output4.TotalErrorCount)
+	assert.Equal(t, 10, output4.Offset)
+	assert.False(t, output4.Truncated)
+	assert.Empty(t, output4.Spans)
 }
 
 func TestGetTraceErrorsHandler_Handle_NegativeOffset(t *testing.T) {
@@ -460,4 +485,13 @@ func TestGetTraceErrorsHandler_Handle_NegativeOffset(t *testing.T) {
 	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, input)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "offset cannot be negative")
+}
+
+func TestGetTraceErrorsHandler_Handle_NegativeLimit(t *testing.T) {
+	handler := NewGetTraceErrorsHandler(nil, 10)
+	input := types.GetTraceErrorsInput{TraceID: testTraceID, Limit: -1}
+
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, input)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "limit cannot be negative")
 }

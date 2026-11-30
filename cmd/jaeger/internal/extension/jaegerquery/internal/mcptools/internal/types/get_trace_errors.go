@@ -20,5 +20,6 @@ type GetTraceErrorsOutput struct {
 	TraceID         string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
 	TotalErrorCount int          `json:"total_error_count" jsonschema:"Total number of error spans in the trace (may exceed the size of the spans list due to per-request limits)"`
 	Offset          int          `json:"offset,omitempty" jsonschema:"Zero-based starting index offset for the returned error spans"`
+	Truncated       bool         `json:"truncated" jsonschema:"True if additional error spans exist beyond the returned page; increment offset to fetch more"`
 	Spans           []SpanDetail `json:"spans,omitempty" jsonschema:"Error span details (possibly truncated to server-configured limit)"`
 }
