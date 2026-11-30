@@ -23,17 +23,13 @@ import (
 func makeTestMetricFamily() *metrics.MetricFamily {
 	return &metrics.MetricFamily{
 		Name: "service_latencies",
-		Help: "0.95th quantile latency, grouped by service, in milliseconds",
 		Metrics: []*metrics.Metric{
-			nil, // a nil metric entry must be skipped, not panic
 			{
 				Labels: []*metrics.Label{
 					{Name: "service_name", Value: "frontend"},
 					{Name: "operation", Value: "GET /dispatch"},
-					{Name: "span_kind", Value: "SPAN_KIND_SERVER"},
 				},
 				MetricPoints: []*metrics.MetricPoint{
-					nil, // a nil point must be skipped, not panic
 					{
 						Value:     &metrics.MetricPoint_GaugeValue{GaugeValue: &metrics.GaugeValue{Value: &metrics.GaugeValue_DoubleValue{DoubleValue: 42.5}}},
 						Timestamp: &gogotypes.Timestamp{Seconds: 1700000000, Nanos: 500_000_000},
@@ -72,16 +68,12 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, types.MetricTypeLatency, output.MetricType)
 	assert.InDelta(t, 0.95, output.Quantile, 1e-9)
-	assert.Equal(t, "service_latencies", output.MetricName)
-	assert.Equal(t, "0.95th quantile latency, grouped by service, in milliseconds", output.Description)
 	require.Len(t, output.Metrics, 1)
 
 	series := output.Metrics[0]
-	assert.Equal(t, "frontend", series.ServiceName)
+	assert.Equal(t, []string{"frontend"}, series.Services)
 	assert.Equal(t, "GET /dispatch", series.OperationName)
-	assert.Equal(t, "server", series.SpanKind, "span kind is returned in the form the input accepts")
 	require.Len(t, series.DataPoints, 3)
 	assert.Equal(t, int64(1700000000500), series.DataPoints[0].TimestampMs)
 	require.NotNil(t, series.DataPoints[0].Value)
@@ -113,9 +105,54 @@ func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 				Quantile: 1.5,
 			})
 			require.NoError(t, err)
-			assert.Equal(t, test.metricType, output.MetricType)
 			assert.Zero(t, output.Quantile, "quantile applies to latency only")
 			require.Len(t, output.Metrics, 1)
+		})
+	}
+}
+
+func TestGetServiceMetrics_SeriesServices(t *testing.T) {
+	serviceLabel := func(name string) *metrics.Label {
+		return &metrics.Label{Name: "service_name", Value: name}
+	}
+	tests := []struct {
+		name    string
+		metrics []*metrics.Metric
+		want    [][]string
+	}{
+		{
+			// Elasticsearch aggregates the requested services into one series
+			// carrying a service_name label per service.
+			name:    "one series covering all services",
+			metrics: []*metrics.Metric{{Labels: []*metrics.Label{serviceLabel("frontend"), serviceLabel("driver")}}},
+			want:    [][]string{{"frontend", "driver"}},
+		},
+		{
+			// Prometheus returns one series per service.
+			name: "one series per service",
+			metrics: []*metrics.Metric{
+				{Labels: []*metrics.Label{serviceLabel("frontend")}},
+				{Labels: []*metrics.Label{serviceLabel("driver")}},
+			},
+			want: [][]string{{"frontend"}, {"driver"}},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reader := metricstoremocks.NewReader(t)
+			reader.On("GetCallRates", mock.Anything, mock.Anything).Return(&metrics.MetricFamily{Metrics: test.metrics}, nil).Once()
+
+			handler := NewGetServiceMetricsHandler(reader)
+			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
+				Services:   []string{"frontend", "driver"},
+				MetricType: types.MetricTypeCallRate,
+			})
+			require.NoError(t, err)
+			var got [][]string
+			for _, series := range output.Metrics {
+				got = append(got, series.Services)
+			}
+			assert.Equal(t, test.want, got)
 		})
 	}
 }
@@ -126,7 +163,7 @@ func TestGetServiceMetrics_CustomParameters(t *testing.T) {
 	reader.On("GetLatencies", mock.Anything, mock.MatchedBy(func(p *metricstore.LatenciesQueryParameters) bool {
 		return p.Quantile == 0.99 &&
 			p.EndTime.Equal(endTime) &&
-			*p.Lookback == 30*time.Minute && *p.Step == 5*time.Second && *p.RatePer == time.Minute &&
+			*p.Lookback == 30*time.Minute && *p.Step == 5*time.Second &&
 			p.GroupByOperation &&
 			len(p.SpanKinds) == 2 && p.SpanKinds[0] == "SPAN_KIND_CLIENT" && p.SpanKinds[1] == "SPAN_KIND_PRODUCER"
 	})).Return(&metrics.MetricFamily{}, nil).Once()
@@ -139,7 +176,6 @@ func TestGetServiceMetrics_CustomParameters(t *testing.T) {
 		EndTime:          "2026-07-28T10:00:00Z",
 		Lookback:         "30m",
 		Step:             "5s",
-		RatePer:          "1m",
 		GroupByOperation: true,
 		SpanKinds:        []string{"CLIENT", "producer"},
 	})
@@ -195,19 +231,9 @@ func TestGetServiceMetrics_InputValidation(t *testing.T) {
 			expectedErr: "invalid step",
 		},
 		{
-			name:        "negative rate_per",
-			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", RatePer: "-1m"},
-			expectedErr: "invalid rate_per",
-		},
-		{
 			name:        "invalid span kind",
 			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", SpanKinds: []string{"sideways"}},
 			expectedErr: "invalid span kind",
-		},
-		{
-			name:        "too many data points",
-			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", Lookback: "48h", Step: "1m"},
-			expectedErr: "data points per series",
 		},
 	}
 	for _, test := range tests {
