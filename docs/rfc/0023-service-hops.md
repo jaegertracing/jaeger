@@ -51,8 +51,8 @@ No implementation has a written definition. The comments in the jaeger-ui heuris
 - **Entry span.** The first span of a hop: the span through which the call entered the service instance. It is usually a `SERVER` or `CONSUMER` span.
 - **Inner span.** Any span of a hop other than its entry span, whatever its kind.
 - **Hop endpoint.** The name of the entry span of a hop, which for a `SERVER` span names the endpoint that was called. The Jaeger UI and API call every span name an "operation"; the hop endpoint is the operation of one particular span, the entry span.
-- **Calling span.** The `CLIENT` or `PRODUCER` span that made the call which a hop handles. It is the parent of the entry span, when that parent has one of the two kinds. A hop whose entry span has no such parent has no calling span.
-- **Synthetic hop.** A hop that stands for a callee that reported no spans. It has no entry span and no inner spans, only the calling span that section 3.3 gives it.
+- **Caller span.** The `CLIENT` or `PRODUCER` span that made the call which a hop handles. It is the parent of the entry span, when that parent has one of the two kinds. A hop whose entry span has no such parent has no caller span.
+- **Synthetic hop.** A hop that stands for a callee that reported no spans. It has no entry span and no inner spans, only the caller span that section 3.3 gives it.
 - **Hop key.** The value by which a view decides that two hops are the same node.
 
 ## 3. Splitting a trace into hops
@@ -73,7 +73,7 @@ A span is an entry span when at least one of these holds:
 
 Every other span belongs to the hop of its parent. The second condition compares a span with the entry span of the hop, and not with its own parent, so that one hop cannot pass through a span without an instance ID from one instance to another. The instance of a hop is the instance ID of its entry span, which can be absent. The hops form a forest: the parent of a hop is the hop that contains the parent of its entry span, and a hop whose entry span has no parent in the trace is a root.
 
-The third condition exists because the second cannot see a call between two instances that report no instance ID. A `CLIENT` span followed by a `SERVER` span is a remote call whatever the two resources say.
+The second condition decides every case in which the two spans differ in service name or in instance ID, whatever their kinds are. The third condition matters only when the second cannot decide: the two spans have the same service name and at least one of them has no instance ID. In that case a `SERVER` span alone is not evidence of a call, because a framework can nest two `SERVER` spans in one service instance. A `SERVER` span whose parent is a `CLIENT` span is evidence, and so is a `CONSUMER` span whose parent is a `PRODUCER` span.
 
 | Case | Result | Condition |
 | --- | --- | --- |
@@ -93,11 +93,11 @@ A `CLIENT` or `PRODUCER` span adds a synthetic hop when both of these hold:
 1. No span below it in the trace, at any depth, is an entry span.
 2. No span above it in the same hop is a `CLIENT` or `PRODUCER` span.
 
-Such a span is a call whose callee reported nothing: the callee is not instrumented, or its spans were not sampled or were lost. The span becomes the calling span of the synthetic hop, and the synthetic hop is a child of the hop that contains the span, so that the graph shows the dependency.
+Such a span is a call whose callee reported nothing: the callee is not instrumented, or its spans were not sampled or were lost. The span becomes the caller span of the synthetic hop, and the synthetic hop is a child of the hop that contains the span, so that the graph shows the dependency.
 
 The first condition looks at every span below, and not only at the children, because a client span can have children in its own hop, such as the spans of a DNS lookup and of a connection attempt, that do not show that the callee reported. The second condition handles a client span that has other client spans below it at any depth, such as a database client span around an HTTP client span, or an HTTP client span around a DNS lookup. The outermost span describes the call that the service made, so it alone adds a synthetic hop, and one such span adds one hop however many attempts lie below it.
 
-The service name of the synthetic hop is the first of these that the calling span carries [\[8\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
+The service name of the synthetic hop is the first of these that the caller span carries [\[8\]](https://opentelemetry.io/docs/specs/semconv/registry/attributes/):
 
 1. `server.service.name`, then its deprecated predecessors `service.peer.name` and `peer.service`;
 2. `messaging.destination.name`;
@@ -105,11 +105,11 @@ The service name of the synthetic hop is the first of these that the calling spa
 4. `server.address`;
 5. the name of the span.
 
-The hop endpoint of the synthetic hop is the name of the calling span.
+The hop endpoint of the synthetic hop is the name of the caller span.
 
 The naming has three costs:
 
-- **The last fallback can create many services.** It is the span name because a generated identifier would never be equal in two traces, and Trace Diff would report every such call as removed from one trace and added to the other. A calling span whose name contains a variable part, such as a URL path with an ID, produces one synthetic service per distinct name.
+- **The last fallback can create many services.** It is the span name because a generated identifier would never be equal in two traces, and Trace Diff would report every such call as removed from one trace and added to the other. A caller span whose name contains a variable part, such as a URL path with an ID, produces one synthetic service per distinct name.
 - **A callee can appear under two names.** When the spans of an instrumented callee are lost or not sampled, its synthetic hop is named by the caller's attributes, which need not equal the `service.name` that the callee reports in other traces.
 - **Databases of one kind share a name.** `db.system.name` ranks ahead of `server.address` because an address is often an IP address or a per-replica host name. The price is that two PostgreSQL databases appear as one service.
 
@@ -138,18 +138,18 @@ The switch "split by instance" adds the instance of the hop to the key at the Se
 
 At every level, two nodes with equal keys under the same parent node are one node with a count of two. A service that calls the same endpoint of `B` three times is one `B` node with a count of three, and with the switch on it is one node per instance of `B` that was reached.
 
-The Span level is the graph that the page draws today with its heuristics removed. It adds no synthetic hops, because the calling span is itself a node.
+The Span level is the graph that the page draws today with its heuristics removed. It adds no synthetic hops, because the caller span is itself a node.
 
 ### 4.2 Statistics of a node
 
 The Trace Graph shows a count, a duration, a self time and an error count for each node. At the Service and Endpoint levels they are defined on the hop and summed over the hops of the node:
 
 - **Count:** the number of hops.
-- **Duration:** the duration of the entry span. For a synthetic hop it is the duration of the calling span.
-- **Self time:** the duration of the hop minus the time during which it waits for its child hops. The waiting time is the union of the intervals of the child hops, each clipped to the interval of the hop. The interval of a hop is that of its entry span, or of the calling span for a synthetic hop. A child hop whose entry span is a `CONSUMER` span is not waited for and is left out, as the page does today.
-- **Errors:** a hop counts as one error when its entry span or its calling span has an error status. An error in an inner span that the service handled is not an error of the hop.
+- **Duration:** the duration of the entry span. For a synthetic hop it is the duration of the caller span.
+- **Self time:** the duration of the hop minus the time during which it waits for its child hops. The waiting time is the union of the intervals of the child hops, each clipped to the interval of the hop. The interval of a hop is that of its entry span, or of the caller span for a synthetic hop. A child hop whose entry span is a `CONSUMER` span is not waited for and is left out, as the page does today.
+- **Errors:** a hop counts as one error when its entry span or its caller span has an error status. An error in an inner span that the service handled is not an error of the hop.
 
-The calling span is part of the error rule because it records how the call ended for the caller. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic hop of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
+The caller span is part of the error rule because it records how the call ended for the caller. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic hop of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
 
 ### 4.3 The dependency graph
 
@@ -162,12 +162,12 @@ The dependency graph emits one call from service `P` to service `C` for each hop
 
 The implementations are in Go, Java and TypeScript, so they cannot share code. They share fixtures instead. Each fixture is a trace in OTLP JSON with two expected results:
 
-- **The hops.** For each hop: its entry span and its calling span where it has them, its inner spans, its parent hop if it has one, and its service, instance and hop endpoint.
+- **The hops.** For each hop: its entry span and its caller span where it has them, its inner spans, its parent hop if it has one, and its service, instance and hop endpoint.
 - **The dependency links** of section 4.3, which the dependency stores and the jobs compute.
 
 The fixtures say nothing about the keys of section 4.1, which belong to one view.
 
-The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a calling span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
+The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a caller span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
 
 The fixtures live in the `jaeger-idl` repository [\[9\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
 
@@ -175,15 +175,15 @@ The fixtures live in the `jaeger-idl` repository [\[9\]](https://github.com/jaeg
 
 ### 6.1 The signal that marks a boundary
 
-Three of the existing rules merge spans, each by a different signal. The others treat every parent-child pair as a boundary, so they are not candidates. The fourth column is the rule of section 3.2. In the table, a "calling pair" is a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span.
+Three of the existing rules merge spans, each by a different signal. The others treat every parent-child pair as a boundary, so they are not candidates. The fourth column is the rule of section 3.2. In the table, a "call pair" is a `CLIENT` or `PRODUCER` span directly followed by a `SERVER` or `CONSUMER` span.
 
-| Criterion | Change of service name | Any `SERVER` span | Either of the two | Service instance, or a calling pair |
+| Criterion | Change of service name | Any `SERVER` span | Either of the two | Service instance, or a call pair |
 | --- | --- | --- | --- | --- |
 | Merges the inner spans of one service | 🟢 | 🟢 | 🟢 | 🟢 |
 | Splits a call between two instances of one service | ❌ | 🟢 | 🟢 | 🟢 |
 | Keeps nested `SERVER` spans of one service instance together | 🟢 | ❌ | ❌ | 🟢 |
 | Finds the boundary when a callee in another service has no `SERVER` span | 🟢 | ❌ | 🟢 | 🟢 |
-| Splits a same-service call that has neither an instance ID nor a calling pair | ❌ | 🟨¹ | 🟨¹ | ❌ |
+| Splits a same-service call that has neither an instance ID nor a call pair | ❌ | 🟨¹ | 🟨¹ | ❌ |
 | Reads nothing beyond the service name and the span kind | 🟢 | 🟢 | 🟢 | 🟨² |
 
 🟢 good · 🟨 partial · ❌ poor
@@ -193,7 +193,7 @@ Three of the existing rules merge spans, each by a different signal. The others 
 
 This RFC recommends the fourth column. The rows that decide are the second and the third. A view of data flow that hides a call between two instances is wrong. A view that splits one visit into two nodes, because a framework emits two `SERVER` spans, adds a node to every request of that service. The fourth column is the only one that passes both rows.
 
-The fourth column fails the fifth row. That row describes a call inside one service where neither side reports an instance ID and the two spans are not a calling pair. Section 8 lists it as a limitation, and reporting `service.instance.id` removes it.
+The fourth column fails the fifth row. That row describes a call inside one service where neither side reports an instance ID and the two spans are not a call pair. Section 8 lists it as a limitation, and reporting `service.instance.id` removes it.
 
 ### 6.2 A level between hops and spans
 
