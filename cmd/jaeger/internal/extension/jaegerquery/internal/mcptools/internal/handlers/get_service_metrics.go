@@ -19,10 +19,6 @@ import (
 )
 
 const (
-	metricTypeLatency   = "latency"
-	metricTypeCallRate  = "call_rate"
-	metricTypeErrorRate = "error_rate"
-
 	defaultQuantile = 0.95
 	defaultLookback = time.Hour
 	// The step default is coarser than the HTTP API's 5s: at 5s a 1h window is
@@ -71,89 +67,94 @@ func (h *getServiceMetricsHandler) handle(
 	_ *mcp.CallToolRequest,
 	input types.GetServiceMetricsInput,
 ) (*mcp.CallToolResult, types.GetServiceMetricsOutput, error) {
-	params, quantile, err := buildQueryParams(input)
-	if err != nil {
-		return nil, types.GetServiceMetricsOutput{}, err
+	output := types.GetServiceMetricsOutput{
+		MetricType: input.MetricType,
 	}
-
-	var family *metrics.MetricFamily
+	var query func(metricstore.BaseQueryParameters) (*metrics.MetricFamily, error)
 	switch input.MetricType {
-	case metricTypeLatency:
-		family, err = h.metricsReader.GetLatencies(ctx, &metricstore.LatenciesQueryParameters{
-			BaseQueryParameters: params,
-			Quantile:            quantile,
-		})
-	case metricTypeCallRate:
-		family, err = h.metricsReader.GetCallRates(ctx, &metricstore.CallRateQueryParameters{
-			BaseQueryParameters: params,
-		})
-	case metricTypeErrorRate:
-		family, err = h.metricsReader.GetErrorRates(ctx, &metricstore.ErrorRateQueryParameters{
-			BaseQueryParameters: params,
-		})
+	case types.MetricTypeLatency:
+		quantile := input.Quantile
+		if quantile == 0 {
+			quantile = defaultQuantile
+		}
+		if quantile < 0 || quantile > 1 {
+			return nil, types.GetServiceMetricsOutput{}, fmt.Errorf(
+				"invalid quantile %v: must be between 0 and 1, where 0 selects the default %v",
+				quantile, defaultQuantile,
+			)
+		}
+		output.Quantile = quantile
+		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
+			return h.metricsReader.GetLatencies(ctx, &metricstore.LatenciesQueryParameters{
+				BaseQueryParameters: params,
+				Quantile:            quantile,
+			})
+		}
+	case types.MetricTypeCallRate:
+		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
+			return h.metricsReader.GetCallRates(ctx, &metricstore.CallRateQueryParameters{
+				BaseQueryParameters: params,
+			})
+		}
+	case types.MetricTypeErrorRate:
+		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
+			return h.metricsReader.GetErrorRates(ctx, &metricstore.ErrorRateQueryParameters{
+				BaseQueryParameters: params,
+			})
+		}
 	default:
 		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf(
 			"invalid metric_type %q: must be one of %s, %s, %s",
-			input.MetricType, metricTypeLatency, metricTypeCallRate, metricTypeErrorRate,
+			input.MetricType, types.MetricTypeLatency, types.MetricTypeCallRate, types.MetricTypeErrorRate,
 		)
 	}
+
+	params, err := buildQueryParams(input)
+	if err != nil {
+		return nil, types.GetServiceMetricsOutput{}, err
+	}
+	family, err := query(params)
 	if err != nil {
 		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("failed to get %s metrics: %w", input.MetricType, err)
 	}
 
-	output := types.GetServiceMetricsOutput{
-		MetricType: input.MetricType,
-		Metrics:    buildSeries(family),
-	}
-	if input.MetricType == metricTypeLatency {
-		output.Quantile = quantile
-	}
-	if family != nil {
-		output.MetricName = family.Name
-		output.Description = family.Help
-	}
+	output.Metrics = buildSeries(family)
+	output.MetricName = family.GetName()
+	output.Description = family.GetHelp()
 	return nil, output, nil
 }
 
-// buildQueryParams validates the input and assembles the metricstore query
-// parameters, returning the effective latency quantile alongside them.
-func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQueryParameters, float64, error) {
+// buildQueryParams validates the input other than metric_type and quantile, and
+// assembles the metricstore query parameters.
+func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQueryParameters, error) {
 	var zero metricstore.BaseQueryParameters
 	if len(input.Services) == 0 {
-		return zero, 0, errors.New("at least one service is required")
-	}
-
-	quantile := input.Quantile
-	if quantile == 0 {
-		quantile = defaultQuantile
-	}
-	if quantile < 0 || quantile > 1 {
-		return zero, 0, fmt.Errorf("invalid quantile %v: must be in (0, 1]", input.Quantile)
+		return zero, errors.New("at least one service is required")
 	}
 
 	endTime := time.Now()
 	if input.EndTime != "" {
 		t, err := time.Parse(time.RFC3339, input.EndTime)
 		if err != nil {
-			return zero, 0, fmt.Errorf("invalid end_time: %w", err)
+			return zero, fmt.Errorf("invalid end_time: %w", err)
 		}
 		endTime = t
 	}
 
 	lookback, err := parsePositiveDuration("lookback", input.Lookback, defaultLookback)
 	if err != nil {
-		return zero, 0, err
+		return zero, err
 	}
 	step, err := parsePositiveDuration("step", input.Step, defaultStep)
 	if err != nil {
-		return zero, 0, err
+		return zero, err
 	}
 	ratePer, err := parsePositiveDuration("rate_per", input.RatePer, defaultRatePer)
 	if err != nil {
-		return zero, 0, err
+		return zero, err
 	}
 	if points := int64(lookback / step); points > maxDataPointsPerSeries {
-		return zero, 0, fmt.Errorf(
+		return zero, fmt.Errorf(
 			"lookback/step yields %d data points per series, exceeding the limit of %d: use a coarser step or a shorter lookback",
 			points, maxDataPointsPerSeries,
 		)
@@ -161,7 +162,7 @@ func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQuery
 
 	spanKinds, err := normalizeSpanKinds(input.SpanKinds)
 	if err != nil {
-		return zero, 0, err
+		return zero, err
 	}
 
 	return metricstore.BaseQueryParameters{
@@ -172,7 +173,7 @@ func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQuery
 		Step:             &step,
 		RatePer:          &ratePer,
 		SpanKinds:        spanKinds,
-	}, quantile, nil
+	}, nil
 }
 
 // parsePositiveDuration parses value as a Go duration, applying def when value
@@ -214,10 +215,7 @@ func normalizeSpanKinds(kinds []string) ([]string, error) {
 // calculations; neither is JSON-encodable, and a fake number would be worse.
 func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
 	series := []types.ServiceMetricSeries{}
-	if family == nil {
-		return series
-	}
-	for _, metric := range family.Metrics {
+	for _, metric := range family.GetMetrics() {
 		if metric == nil {
 			continue
 		}
@@ -231,7 +229,7 @@ func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
 			case "operation":
 				s.OperationName = label.Value
 			case "span_kind":
-				s.SpanKind = label.Value
+				s.SpanKind = strings.ToLower(strings.TrimPrefix(label.Value, "SPAN_KIND_"))
 			default:
 				// other labels are not part of the tool's output
 			}

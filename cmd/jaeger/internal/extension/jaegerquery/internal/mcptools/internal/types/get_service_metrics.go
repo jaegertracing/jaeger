@@ -3,16 +3,26 @@
 
 package types
 
+// MetricType selects which RED metric get_service_metrics returns.
+type MetricType string
+
+// The metric types get_service_metrics accepts.
+const (
+	MetricTypeLatency   MetricType = "latency"
+	MetricTypeCallRate  MetricType = "call_rate"
+	MetricTypeErrorRate MetricType = "error_rate"
+)
+
 // GetServiceMetricsInput defines the input parameters for the get_service_metrics tool.
 type GetServiceMetricsInput struct {
 	// Services to fetch metrics for.
 	Services []string `json:"services" jsonschema:"One or more service names to fetch metrics for"`
 
 	// MetricType selects which RED metric to fetch.
-	MetricType string `json:"metric_type" jsonschema:"Metric to fetch. One of: latency, call_rate, error_rate"`
+	MetricType MetricType `json:"metric_type" jsonschema:"RED metric to fetch"`
 
 	// Quantile applies to latency only.
-	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile in (0, 1], e.g. 0.95 for P95. Only used when metric_type is latency. Default: 0.95"`
+	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile between 0 and 1, e.g. 0.99 for P99. Only used when metric_type is latency. Default (unset or 0): 0.95"`
 
 	// EndTime is the end of the query range.
 	EndTime string `json:"end_time,omitempty" jsonschema:"End of the time range as RFC3339, e.g. 2026-07-28T10:00:00Z. Default: now"`
@@ -36,7 +46,7 @@ type GetServiceMetricsInput struct {
 // GetServiceMetricsOutput defines the output of the get_service_metrics tool.
 type GetServiceMetricsOutput struct {
 	// MetricType echoes the requested metric type.
-	MetricType string `json:"metric_type" jsonschema:"The metric type that was queried"`
+	MetricType MetricType `json:"metric_type" jsonschema:"The metric type that was queried"`
 
 	// Quantile echoes the applied latency quantile, when relevant.
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile applied (latency only)"`
@@ -55,7 +65,7 @@ type GetServiceMetricsOutput struct {
 type ServiceMetricSeries struct {
 	ServiceName   string            `json:"service_name" jsonschema:"Service the series belongs to"`
 	OperationName string            `json:"operation_name,omitempty" jsonschema:"Operation, set when group_by_operation is true"`
-	SpanKind      string            `json:"span_kind,omitempty" jsonschema:"Span kind the series was aggregated over"`
+	SpanKind      string            `json:"span_kind,omitempty" jsonschema:"Span kind the series was aggregated over, in the form span_kinds accepts, e.g. server"`
 	DataPoints    []MetricDataPoint `json:"data_points" jsonschema:"Chronological data points"`
 }
 
