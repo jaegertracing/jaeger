@@ -1,11 +1,12 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# The lifecycle reconciler of this repository, in shadow mode: every run of
-# the `reconcile` job reports in its job summary what a run in write mode
-# would change, and changes nothing.
+# Applies the contribution policy to the open pull requests: their labels,
+# the notice comment and the closing of an abandoned one. This is a dry run:
+# every run of the `reconcile` job reports in its job summary what it would
+# change, and changes nothing.
 
-name: 'Lifecycle Reconciler'
+name: 'PR Lifecycle (dry run)'
 
 on:
   # Every event below runs the workflow file of the default branch. The
@@ -35,7 +36,8 @@ on:
     # The daily run covers what no event reports, such as a deadline that
     # expires.
     - cron: '23 5 * * *'
-  # The `dispatch-reconcile-job` job starts the reconciler through this event.
+  # The `dispatch-reconcile-job` job starts the `reconcile` job through this
+  # event.
   # A manual run of a branch runs the workflow file of that branch.
   workflow_dispatch:
 
@@ -54,13 +56,13 @@ jobs:
     permissions:
       actions: write
     steps:
-      - name: Dispatch the reconciler
+      - name: Dispatch the reconcile job
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # The file name is the name of this file.
-        run: gh workflow run lifecycle-reconciler.yml --ref "$DEFAULT_BRANCH"
+        run: gh workflow run pr-lifecycle.yml --ref "$DEFAULT_BRANCH"
 
   reconcile:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
@@ -69,10 +71,10 @@ jobs:
     # nothing. A skipped job does not enter the group, so a run that only
     # dispatches cancels no pending run.
     concurrency:
-      group: lifecycle-reconciler
+      group: pr-lifecycle
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # The permissions of a shadow run. A run with `write: true` needs
+    # The permissions of a dry run. A run with `write: true` needs
     # `issues: write` and `pull-requests: write`.
     permissions:
       actions: read # to restore the cache of the previous run
@@ -82,7 +84,7 @@ jobs:
       pull-requests: read
       statuses: read
     steps:
-      # The step does not set `write`, so the action runs in shadow mode.
+      # The step does not set `write`, so the action changes nothing.
       - uses: jaegertracing/maintainer-tools/lifecycle-reconciler@430561664aac14d408dd598e49052e6063189585 # main
         with:
           # A pull request gets `stale` after this many days without
