@@ -533,17 +533,14 @@ func TestIndexFilterByDateLayoutWithDeletionCutoff(t *testing.T) {
 	}
 	for _, test := range []struct {
 		now      time.Time
-		relative bool
 		expected []string
 	}{
-		{time.Date(2024, time.January, 20, 3, 0, 0, 0, time.UTC), false, nil},
-		{time.Date(2024, time.February, 6, 3, 0, 0, 0, time.UTC), false, nil},
-		{time.Date(2024, time.February, 7, 3, 0, 0, 0, time.UTC), false, []string{"jaeger-span-2024-01"}},
-		{time.Date(2024, time.February, 7, 23, 0, 0, 0, time.UTC), true, nil},
-		{time.Date(2024, time.February, 8, 0, 0, 0, 0, time.UTC), true, []string{"jaeger-span-2024-01"}},
+		{time.Date(2024, time.January, 20, 3, 0, 0, 0, time.UTC), nil},
+		{time.Date(2024, time.February, 7, 23, 0, 0, 0, time.UTC), nil},
+		{time.Date(2024, time.February, 8, 0, 0, 0, 0, time.UTC), []string{"jaeger-span-2024-01"}},
 	} {
 		filter := &IndexFilter{
-			DeleteBeforeThisDate: CalculateDeletionCutoff(test.now, 7, test.relative),
+			DeleteBeforeThisDate: CalculateDeletionCutoff(test.now, 7),
 			DateLayout:           layout,
 		}
 		assert.Equal(t, test.expected, indexNames(filter.Filter(indices)), test.now)
@@ -567,9 +564,8 @@ func TestIndexFilterDateLayoutIgnoredForRollover(t *testing.T) {
 	assert.Equal(t, []string{"jaeger-span-000001"}, indexNames(filter.Filter(indices)))
 }
 
-// With zero days and the relative cleaner off, the plain cutoff is tomorrow
-// midnight, which is the end of the current month or year on its last day.
-// The period end cutoff stops at the current time, so that index is kept.
+// With zero days the cutoff is the current time, so on the last day of a month
+// or year the index of that period is still kept while it can be written to.
 func TestIndexFilterByDateLayoutKeepsCurrentPeriodWithZeroDays(t *testing.T) {
 	created := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
 	for _, test := range []struct {
@@ -594,13 +590,11 @@ func TestIndexFilterByDateLayoutKeepsCurrentPeriodWithZeroDays(t *testing.T) {
 		t.Run(test.layout, func(t *testing.T) {
 			layout, err := ParseDateLayout(test.layout)
 			require.NoError(t, err)
-			for _, relative := range []bool{false, true} {
-				filter := &IndexFilter{
-					DeleteBeforeThisDate: CalculatePeriodEndCutoff(test.now, 0, relative),
-					DateLayout:           layout,
-				}
-				assert.Equal(t, test.expected, indexNames(filter.Filter(test.indices)), relative)
+			filter := &IndexFilter{
+				DeleteBeforeThisDate: CalculateDeletionCutoff(test.now, 0),
+				DateLayout:           layout,
 			}
+			assert.Equal(t, test.expected, indexNames(filter.Filter(test.indices)))
 		})
 	}
 }
