@@ -181,7 +181,9 @@ The fixtures say nothing about the keys of section 4.1, which belong to one view
 
 The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a caller span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
 
-The fixtures live in the `jaeger-idl` repository [\[10\]](https://github.com/jaegertracing/jaeger-idl), which already holds the contracts that the other repositories share. The `jaeger` repository reads them through its existing `idl` submodule, and every other repository keeps a copy taken from a stated commit. This has two costs. A change to the rule needs a pull request in `jaeger-idl` before the pull request in each implementation. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+The fixtures live in the `jaeger-ui` repository, next to the first implementation that runs them. A fixture is trusted only once an implementation has passed it, and the Trace Graph is the first one to be built (section 9). The `jaeger` repository already includes `jaeger-ui` as a submodule, so the Go implementation reads the same files at the commit that the submodule points to, without a copy. The Spark and Flink repositories include neither, and keep a copy taken from a stated commit.
+
+This has two costs. A change to the rule reaches the Go implementation only when the `jaeger-ui` submodule is updated. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
 
 ## 6. Alternatives considered
 
@@ -258,8 +260,8 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 
 ## 9. Implementation plan
 
-- **M1 — Fixtures.** The fixtures of section 5 in `jaeger-idl`, with a description of their format.
-- **M2 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes the fixtures and replaces `DenseTrace` and its heuristics; the levels of section 4.1 and the statistics of section 4.2.
+- **M1 — Hop module and fixtures.** A hop module in jaeger-ui, and the fixtures of section 5 that it passes, with a description of their format. No page uses the module yet.
+- **M2 — Trace Graph and Trace Diff.** The two pages use the hop module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
 - **M3 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
 - **M4 — Memory and Badger.** A Go package that passes the fixtures; both dependency stores use it and emit the links of section 4.3.
 
@@ -276,4 +278,3 @@ Not planned as milestones: the Spark job, the Flink jobs, a computation of depen
 7. [jaeger-analytics-flink: `TraceToPathMapper.java`](https://github.com/jaegertracing/jaeger-analytics-flink/blob/2e7d9a3/deep-dependencies-job/src/main/java/io/jaegertracing/dependencies/TraceToPathMapper.java)
 8. [opentelemetry-collector-contrib: service graph connector, `connector.go`](https://github.com/open-telemetry/opentelemetry-collector-contrib/blob/6478ad5ba/connector/servicegraphconnector/connector.go)
 9. [OpenTelemetry semantic conventions: attribute registry](https://opentelemetry.io/docs/specs/semconv/registry/attributes/)
-10. [jaegertracing/jaeger-idl](https://github.com/jaegertracing/jaeger-idl)
