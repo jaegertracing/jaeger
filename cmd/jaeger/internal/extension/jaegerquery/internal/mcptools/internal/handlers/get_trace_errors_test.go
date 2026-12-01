@@ -422,7 +422,7 @@ func TestGetTraceErrorsHandler_Handle_RootCausePrioritized(t *testing.T) {
 	frontendID := "frontend"
 	ordersID := "orders00"
 	paymentsID := "payments"
-	inventoryID := "inventry"
+	inventoryID := "stockerr"
 
 	forwardOrder := []spanConfig{
 		{spanID: frontendID, operation: "/checkout", hasError: true, errorMessage: "downstream error"},
@@ -498,7 +498,12 @@ func TestSpanDepth(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, spanDepth(tt.spanID, tt.parentOf, make(map[string]int)))
+			assert.Equal(t, tt.want, spanDepth(
+				tt.spanID,
+				tt.parentOf,
+				make(map[string]int),
+				make(map[string]struct{}),
+			))
 		})
 	}
 }
