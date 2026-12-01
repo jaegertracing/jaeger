@@ -25,38 +25,40 @@
   },
   "nodes": [
     {
-      "entry": "08b01707b555f4fd",
+      "entry": "af63ef4c86020cd5",
       "spans": [
-        "08b01407b555efe4",
-        "08b01707b555f4fd"
+        "af63ef4c86020cd5",
+        "3da39219363abc07",
+        "3da39319363abdba",
+        "89fdef196105be69",
+        "3db48e193649286e",
+        "3dee9619367aae4d",
+        "20fc0b19253e64d5",
+        "56d0f51944430403",
+        "08b70307b55bf1af"
       ],
       "service": "A",
-      "endpoint": "o1"
+      "endpoint": "GET /"
     },
     {
-      "entry": "08b6fe07b55be930",
+      "entry": "89fdec196105b950",
       "spans": [
-        "08b6fe07b55be930",
-        "08b6ff07b55beae3",
-        "08b70007b55bec96"
-      ],
-      "parent": "08b70407b55bf362",
-      "caller": "08b70507b55bf515",
-      "service": "A",
-      "instance": "2",
-      "endpoint": "i4"
-    },
-    {
-      "entry": "08b70407b55bf362",
-      "spans": [
-        "08b70407b55bf362",
-        "08b70507b55bf515"
+        "89fdec196105b950"
       ],
       "parent": "af63ef4c86020cd5",
-      "caller": "08b70307b55bf1af",
-      "service": "A",
-      "instance": "2",
-      "endpoint": "i2"
+      "caller": "89fdef196105be69",
+      "service": "B",
+      "endpoint": "rc2"
+    },
+    {
+      "entry": "89c76f1960d75579",
+      "spans": [
+        "89c76f1960d75579"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "af63ef4c86020cd5",
+      "service": "B",
+      "endpoint": "rs1"
     },
     {
       "entry": "3db48d19364926bb",
@@ -99,40 +101,38 @@
       "endpoint": "tc3"
     },
     {
-      "entry": "89c76f1960d75579",
+      "entry": "08b70407b55bf362",
       "spans": [
-        "89c76f1960d75579"
+        "08b70407b55bf362",
+        "08b70507b55bf515"
       ],
       "parent": "af63ef4c86020cd5",
-      "caller": "af63ef4c86020cd5",
-      "service": "B",
-      "endpoint": "rs1"
+      "caller": "08b70307b55bf1af",
+      "service": "A",
+      "instance": "2",
+      "endpoint": "i2"
     },
     {
-      "entry": "89fdec196105b950",
+      "entry": "08b6fe07b55be930",
       "spans": [
-        "89fdec196105b950"
+        "08b6fe07b55be930",
+        "08b6ff07b55beae3",
+        "08b70007b55bec96"
       ],
-      "parent": "af63ef4c86020cd5",
-      "caller": "89fdef196105be69",
-      "service": "B",
-      "endpoint": "rc2"
+      "parent": "08b70407b55bf362",
+      "caller": "08b70507b55bf515",
+      "service": "A",
+      "instance": "2",
+      "endpoint": "i4"
     },
     {
-      "entry": "af63ef4c86020cd5",
+      "entry": "08b01707b555f4fd",
       "spans": [
-        "08b70307b55bf1af",
-        "20fc0b19253e64d5",
-        "3da39219363abc07",
-        "3da39319363abdba",
-        "3db48e193649286e",
-        "3dee9619367aae4d",
-        "56d0f51944430403",
-        "89fdef196105be69",
-        "af63ef4c86020cd5"
+        "08b01707b555f4fd",
+        "08b01407b555efe4"
       ],
       "service": "A",
-      "endpoint": "GET /"
+      "endpoint": "o1"
     }
   ],
   "links": [

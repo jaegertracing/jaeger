@@ -74,7 +74,7 @@ expect:
 			"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "A"}}]},
 			"scopeSpans": [{"scope": {}, "spans": [{
 				"traceId": "69d061a9c5757277b806e99413dd99a5", "spanId": "` + a1 + `",
-				"name": "GET /b", "kind": 3, "status": {}
+				"name": "GET /b", "kind": 3, "startTimeUnixNano": "1767225600000000000", "status": {}
 			}]}]
 		},
 		{
@@ -84,7 +84,7 @@ expect:
 			]},
 			"scopeSpans": [{"scope": {}, "spans": [{
 				"traceId": "69d061a9c5757277b806e99413dd99a5", "spanId": "` + b1 + `", "parentSpanId": "` + a1 + `",
-				"name": "b1", "status": {}
+				"name": "b1", "startTimeUnixNano": "1767225600001000000", "status": {}
 			}]}]
 		}
 	]}`

@@ -13,16 +13,6 @@
   },
   "nodes": [
     {
-      "entry": "08917f07b53bf526",
-      "spans": [
-        "08917f07b53bf526"
-      ],
-      "parent": "08a27f07b54a6859",
-      "caller": "08a27f07b54a6859",
-      "service": "D",
-      "endpoint": "d1"
-    },
-    {
       "entry": "089c1307b5454527",
       "spans": [
         "089c1307b5454527",
@@ -31,6 +21,20 @@
       ],
       "service": "A",
       "endpoint": "GET /checkout"
+    },
+    {
+      "entry": "08a60307b54d7e7c",
+      "spans": [
+        "08a60307b54d7e7c",
+        "08a60607b54d8395",
+        "08a60507b54d81e2",
+        "08a60007b54d7963",
+        "08a5ff07b54d77b0"
+      ],
+      "parent": "089c1307b5454527",
+      "caller": "089c1507b545488d",
+      "service": "B",
+      "endpoint": "POST /charge"
     },
     {
       "entry": "08a27f07b54a6859",
@@ -43,18 +47,14 @@
       "endpoint": "c1"
     },
     {
-      "entry": "08a60307b54d7e7c",
+      "entry": "08917f07b53bf526",
       "spans": [
-        "08a5ff07b54d77b0",
-        "08a60007b54d7963",
-        "08a60307b54d7e7c",
-        "08a60507b54d81e2",
-        "08a60607b54d8395"
+        "08917f07b53bf526"
       ],
-      "parent": "089c1307b5454527",
-      "caller": "089c1507b545488d",
-      "service": "B",
-      "endpoint": "POST /charge"
+      "parent": "08a27f07b54a6859",
+      "caller": "08a27f07b54a6859",
+      "service": "D",
+      "endpoint": "d1"
     }
   ],
   "links": [

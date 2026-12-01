@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -35,6 +36,9 @@ const (
 
 //go:embed *.yaml *.json
 var files embed.FS
+
+// traceStart is the time at which the trace of every fixture starts.
+var traceStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 // spanKinds maps the kind of a span in a trace spec to the OTLP span kind.
 var spanKinds = map[string]ptrace.SpanKind{
@@ -62,6 +66,9 @@ type spanSpec struct {
 	Instance string `yaml:"instance"`
 	// Kind is empty for a span of unspecified kind.
 	Kind string `yaml:"kind"`
+	// Start is the start time in milliseconds from the start of the trace. It
+	// defaults to one millisecond after the start of the span listed before.
+	Start *int `yaml:"start"`
 	// Name defaults to the ID.
 	Name string `yaml:"name"`
 }
@@ -73,7 +80,8 @@ type Expected struct {
 	// SpanIDs maps each readable span ID to its OTLP span ID in hex, so that a
 	// failure can be traced back to a line of the YAML file.
 	SpanIDs map[string]string `yaml:"-" json:"spanIds"`
-	// Nodes is sorted by entry span ID.
+	// Nodes is in the order that servicehops.Split documents. The YAML file
+	// states the nodes in that order.
 	Nodes []Node `yaml:"nodes" json:"nodes"`
 	// Links is sorted by caller and then by callee.
 	Links []Link `yaml:"links" json:"links,omitempty"`
@@ -82,7 +90,8 @@ type Expected struct {
 // Node is the expected output of the nodes derivation for one node.
 type Node struct {
 	Entry string `yaml:"entry" json:"entry"`
-	// Spans holds every span of the node, the entry span included, sorted.
+	// Spans holds every span of the node, the entry span included, sorted by
+	// start time and then by ID. The YAML file states the spans in that order.
 	Spans []string `yaml:"spans" json:"spans"`
 	// Parent is the entry span of the parent node.
 	Parent     string `yaml:"parent" json:"parent,omitempty"`
@@ -199,6 +208,9 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 	type instanceKey struct{ service, instance string }
 	traces := ptrace.NewTraces()
 	spansByInstance := make(map[instanceKey]ptrace.SpanSlice)
+	// startMillis is the start time of the span listed before, so the first
+	// span starts at zero by default.
+	startMillis := -1
 	for _, spanSpec := range s.Trace {
 		kind, ok := spanKinds[spanSpec.Kind]
 		if !ok {
@@ -227,6 +239,12 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 		}
 		span.SetKind(kind)
 		span.SetName(spanSpec.name())
+		startMillis++
+		if spanSpec.Start != nil {
+			startMillis = *spanSpec.Start
+		}
+		start := traceStart.Add(time.Duration(startMillis) * time.Millisecond)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
 	}
 	return traces, nil
 }
@@ -267,12 +285,8 @@ func (s spec) expected() Expected {
 		for _, readableID := range node.Spans {
 			derivedNode.Spans = append(derivedNode.Spans, derivedID(readableID))
 		}
-		slices.Sort(derivedNode.Spans)
 		expected.Nodes = append(expected.Nodes, derivedNode)
 	}
-	slices.SortFunc(expected.Nodes, func(a, b Node) int {
-		return cmp.Compare(a.Entry, b.Entry)
-	})
 	expected.Links = append(expected.Links, s.Expect.Links...)
 	slices.SortFunc(expected.Links, func(a, b Link) int {
 		return cmp.Or(cmp.Compare(a.Caller, b.Caller), cmp.Compare(a.Callee, b.Callee))

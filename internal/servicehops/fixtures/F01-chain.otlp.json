@@ -21,6 +21,7 @@
               "parentSpanId": "08a27f07b54a6859",
               "name": "d1",
               "kind": 2,
+              "startTimeUnixNano": "1767225600009000000",
               "status": {}
             }
           ]
@@ -48,6 +49,7 @@
               "parentSpanId": "08a5ff07b54d77b0",
               "name": "c1",
               "kind": 2,
+              "startTimeUnixNano": "1767225600008000000",
               "status": {}
             }
           ]
@@ -75,6 +77,7 @@
               "parentSpanId": "08a60007b54d7963",
               "name": "b5",
               "kind": 3,
+              "startTimeUnixNano": "1767225600007000000",
               "status": {}
             },
             {
@@ -82,6 +85,7 @@
               "spanId": "08a60007b54d7963",
               "parentSpanId": "08a60507b54d81e2",
               "name": "b4",
+              "startTimeUnixNano": "1767225600006000000",
               "status": {}
             },
             {
@@ -89,6 +93,7 @@
               "spanId": "08a60507b54d81e2",
               "parentSpanId": "08a60607b54d8395",
               "name": "b3",
+              "startTimeUnixNano": "1767225600005000000",
               "status": {}
             },
             {
@@ -96,6 +101,7 @@
               "spanId": "08a60607b54d8395",
               "parentSpanId": "08a60307b54d7e7c",
               "name": "b2",
+              "startTimeUnixNano": "1767225600004000000",
               "status": {}
             },
             {
@@ -104,6 +110,7 @@
               "parentSpanId": "089c1507b545488d",
               "name": "POST /charge",
               "kind": 2,
+              "startTimeUnixNano": "1767225600003000000",
               "status": {}
             }
           ]
@@ -131,6 +138,7 @@
               "parentSpanId": "089c1407b54546da",
               "name": "a3",
               "kind": 3,
+              "startTimeUnixNano": "1767225600002000000",
               "status": {}
             },
             {
@@ -138,6 +146,7 @@
               "spanId": "089c1407b54546da",
               "parentSpanId": "089c1307b5454527",
               "name": "a2",
+              "startTimeUnixNano": "1767225600001000000",
               "status": {}
             },
             {
@@ -145,6 +154,7 @@
               "spanId": "089c1307b5454527",
               "name": "GET /checkout",
               "kind": 2,
+              "startTimeUnixNano": "1767225600000000000",
               "status": {}
             }
           ]

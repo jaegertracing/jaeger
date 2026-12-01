@@ -9,6 +9,7 @@ package servicehops
 
 import (
 	"bytes"
+	"cmp"
 	"slices"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -33,7 +34,8 @@ const (
 type Node struct {
 	// Entry is the span through which the call entered the service instance.
 	Entry pcommon.SpanID
-	// Spans holds every span of the node, the entry span included, sorted by ID.
+	// Spans holds every span of the node, the entry span included, sorted by
+	// start time and then by ID.
 	Spans []pcommon.SpanID
 	// Parent is the index of the parent node in the slice that Split returns,
 	// or NoParent.
@@ -53,6 +55,7 @@ type Node struct {
 type span struct {
 	id       pcommon.SpanID
 	parentID pcommon.SpanID
+	start    pcommon.Timestamp
 	kind     ptrace.SpanKind
 	service  string
 	instance string
@@ -60,7 +63,9 @@ type span struct {
 }
 
 // Split splits a trace into nodes by the rule of RFC 0023, section 3.2. The
-// nodes are sorted by the ID of their entry span. For a trace with unique span
+// nodes are in depth-first order: a node comes before its child nodes, and the
+// root nodes and the child nodes of one node are sorted by the start time of
+// their entry span and then by its ID. For a trace with unique span
 // IDs and no cycle of parent span IDs, the result does not depend on the order
 // of the spans in the trace.
 func Split(traces ptrace.Traces) []Node {
@@ -100,17 +105,33 @@ func Split(traces ptrace.Traces) []Node {
 		}
 	}
 
-	for i, s := range spans {
-		node := &nodes[nodeOf[i]]
-		node.Spans = append(node.Spans, s.id)
+	// spansOf[n] holds the indexes of the spans of node n.
+	spansOf := make([][]int, len(nodes))
+	for i := range spans {
+		node := nodeOf[i]
+		spansOf[node] = append(spansOf[node], i)
 		// The entry span is found by index and not by ID, because a malformed
 		// trace can repeat a span ID inside one node.
-		if parent := parentOf[i]; i == entryOf[nodeOf[i]] && parent != noSpan {
-			node.Parent = nodeOf[parent]
-			node.CallerSpan = spans[parent].id
+		if parent := parentOf[i]; i == entryOf[node] && parent != noSpan {
+			nodes[node].Parent = nodeOf[parent]
+			nodes[node].CallerSpan = spans[parent].id
 		}
 	}
-	return sortNodes(nodes)
+	compareSpans := func(a, b int) int {
+		return cmp.Or(
+			cmp.Compare(spans[a].start, spans[b].start),
+			bytes.Compare(spans[a].id[:], spans[b].id[:]),
+		)
+	}
+	for node, spanIndexes := range spansOf {
+		slices.SortFunc(spanIndexes, compareSpans)
+		for _, i := range spanIndexes {
+			nodes[node].Spans = append(nodes[node].Spans, spans[i].id)
+		}
+	}
+	return depthFirstOrder(nodes, func(a, b int) int {
+		return compareSpans(entryOf[a], entryOf[b])
+	})
 }
 
 // readSpans returns the spans of the trace with the fields that Split reads.
@@ -120,6 +141,7 @@ func readSpans(traces ptrace.Traces) []span {
 		s := span{
 			id:       otelSpan.SpanID(),
 			parentID: otelSpan.ParentSpanID(),
+			start:    otelSpan.StartTimestamp(),
 			kind:     otelSpan.Kind(),
 			name:     otelSpan.Name(),
 		}
@@ -207,30 +229,42 @@ func kindsFormCall(child, parent span) bool {
 	return childReceives && parentSends
 }
 
-// sortNodes sorts the nodes by entry span ID and the spans of each node by ID,
-// and rewrites the Parent indexes to the new order.
-func sortNodes(nodes []Node) []Node {
-	order := make([]int, len(nodes))
-	for i := range order {
-		order[i] = i
-	}
-	slices.SortFunc(order, func(a, b int) int {
-		return bytes.Compare(nodes[a].Entry[:], nodes[b].Entry[:])
-	})
-	newIndex := make([]int, len(nodes))
-	for sortedIndex, oldIndex := range order {
-		newIndex[oldIndex] = sortedIndex
-	}
-	sortedNodes := make([]Node, len(nodes))
-	for sortedIndex, oldIndex := range order {
-		node := nodes[oldIndex]
-		if node.Parent != NoParent {
-			node.Parent = newIndex[node.Parent]
+// depthFirstOrder returns the nodes in depth-first order, with a node before
+// its child nodes and with the root nodes and the child nodes of one node in
+// the order of compareNodes, which compares two nodes by their indexes. It
+// rewrites the Parent indexes to the new order.
+func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
+	var roots []int
+	childrenOf := make([][]int, len(nodes))
+	for i, node := range nodes {
+		if node.Parent == NoParent {
+			roots = append(roots, i)
+		} else {
+			childrenOf[node.Parent] = append(childrenOf[node.Parent], i)
 		}
-		slices.SortFunc(node.Spans, func(a, b pcommon.SpanID) int {
-			return bytes.Compare(a[:], b[:])
-		})
-		sortedNodes[sortedIndex] = node
 	}
-	return sortedNodes
+
+	// pending is a stack with the next node to visit on top, so each group of
+	// siblings is pushed in reverse order.
+	slices.SortFunc(roots, compareNodes)
+	slices.Reverse(roots)
+	pending := roots
+	newIndexOf := make([]int, len(nodes))
+	orderedNodes := make([]Node, 0, len(nodes))
+	for len(pending) > 0 {
+		current := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		newIndexOf[current] = len(orderedNodes)
+		node := nodes[current]
+		if node.Parent != NoParent {
+			// The parent was visited first, so its new index is known.
+			node.Parent = newIndexOf[node.Parent]
+		}
+		orderedNodes = append(orderedNodes, node)
+		children := childrenOf[current]
+		slices.SortFunc(children, compareNodes)
+		slices.Reverse(children)
+		pending = append(pending, children...)
+	}
+	return orderedNodes
 }
