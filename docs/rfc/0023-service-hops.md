@@ -196,68 +196,68 @@ A "derivation" is one way to turn the hops of a trace into an output: a hop key 
 
 A fixture is a trace in OTLP JSON and one file of expected output for each derivation. The reference implementation writes the expected output, and a person reviews it in the pull request that adds or changes a fixture. A test in the `jaeger` repository fails when the output of the reference implementation differs from the files.
 
-Each fixture is small and shows one behavior, so that a failure names the rule that an implementation got wrong. The tables list the fixtures. In the traces, `A`, `B` and `C` are services, an arrow points from a parent span to its child, and a span kind is given only where the rule reads it.
+Each fixture is small and shows one behavior, so that a failure names the rule that an implementation got wrong. The tables list the fixtures. Each fixture has an identifier, which is also the name of its directory. An identifier is never reused, and a new fixture takes the next number. In the traces, `A`, `B` and `C` are services, an arrow points from a parent span to its child, and a span kind is given only where the rule reads it.
 
 **Where a hop starts (section 3.2)**
 
 | Fixture | Trace | Expected hops |
 | --- | --- | --- |
-| Chain | `A→A→A→B→B→B→B→B→C→D` | four: `A`, `B`, `C`, `D` |
-| Fan-out | `A` calls `B` twice and `C` once | four, three of them children of `A` |
-| Callee without a `SERVER` span | `A` `CLIENT` → `B` `INTERNAL` | two |
-| Caller without a `CLIENT` span | `A` `SERVER` → `B` `SERVER` | two |
-| Nested `SERVER` spans | `A` `SERVER` → `A` `SERVER`, no instance ID | one, with the hop endpoint of the outer span |
-| Two instances with IDs | `A` (ID `1`) `INTERNAL` → `A` (ID `2`) `INTERNAL` | two |
-| Two instances without IDs | `A` `CLIENT` → `A` `SERVER`, no instance ID | two |
-| Call to itself | `A` (ID `1`) `CLIENT` → `A` (ID `1`) `SERVER` | two |
-| Same service, no evidence of a call | `A` `INTERNAL` → `A` `INTERNAL`, no instance ID | one |
-| Instance ID on some spans | `A` (ID `1`) → `A` (no ID) → `A` (ID `2`), all `INTERNAL` | one |
-| Messaging | `A` `PRODUCER` → `B` `CONSUMER`, and `A` `PRODUCER` → `A` `CONSUMER` | two in each |
-| One caller span, two callees | `A` `CLIENT` with two `B` `SERVER` children | three, two of them with the same caller span |
-| Missing parents | two spans whose parents are not in the trace | two roots |
-| Child listed first | the Chain trace with its spans in reverse order | the output of Chain |
-| Single span, and no spans | one span; an empty trace | one hop; no hops |
+| `F01-chain` | `A→A→A→B→B→B→B→B→C→D` | four: `A`, `B`, `C`, `D` |
+| `F02-fan-out` | `A` calls `B` twice and `C` once | four, three of them children of `A` |
+| `F03-callee-without-server-span` | `A` `CLIENT` → `B` `INTERNAL` | two |
+| `F04-caller-without-client-span` | `A` `SERVER` → `B` `SERVER` | two |
+| `F05-nested-server-spans` | `A` `SERVER` → `A` `SERVER`, no instance ID | one, with the hop endpoint of the outer span |
+| `F06-two-instances-with-ids` | `A` (ID `1`) `INTERNAL` → `A` (ID `2`) `INTERNAL` | two |
+| `F07-two-instances-without-ids` | `A` `CLIENT` → `A` `SERVER`, no instance ID | two |
+| `F08-call-to-itself` | `A` (ID `1`) `CLIENT` → `A` (ID `1`) `SERVER` | two |
+| `F09-same-service-no-evidence` | `A` `INTERNAL` → `A` `INTERNAL`, no instance ID | one |
+| `F10-instance-id-on-some-spans` | `A` (ID `1`) → `A` (no ID) → `A` (ID `2`), all `INTERNAL` | one |
+| `F11-messaging` | `A` `PRODUCER` → `B` `CONSUMER`, and `A` `PRODUCER` → `A` `CONSUMER` | two in each |
+| `F12-one-caller-two-callees` | `A` `CLIENT` with two `B` `SERVER` children | three, two of them with the same caller span |
+| `F13-missing-parents` | two spans whose parents are not in the trace | two roots |
+| `F14-child-listed-first` | the trace of `F01-chain` with its spans in reverse order | the output of `F01-chain` |
+| `F15-single-span-and-no-spans` | one span; an empty trace | one hop; no hops |
 
 **Synthetic hops (section 3.3)**
 
 | Fixture | Trace | Expected |
 | --- | --- | --- |
-| Leaf client span | `A` `CLIENT` with `peer.service=B`, no children | a synthetic hop `B` under `A` |
-| Leaf producer span | `A` `PRODUCER` with `messaging.destination.name=orders`, no children | a synthetic hop `orders` |
-| Leaf span of another kind | `A` `INTERNAL`, no children | no synthetic hop |
-| Naming order | one trace per pair of neighboring steps, with a caller span that carries an attribute of each | the name from the earlier step |
-| Old and new attribute names | a caller span with `peer.service` and one with `server.service.name`, the same value | the same service name |
-| No naming attribute | `A` `CLIENT` named `SELECT orders`, no attributes, twice in one trace | one name `synthetic-` and eight digits for both, equal to the value in the file |
-| Children in its own hop | `A` `CLIENT` → `A` `INTERNAL` (a DNS lookup) | one synthetic hop, from the `CLIENT` span |
-| Client span around a client span | `A` `CLIENT` (database) → `A` `CLIENT` (HTTP) | one synthetic hop, from the outer span |
-| Client spans with a span between them | `A` `CLIENT` → `A` `INTERNAL` → `A` `CLIENT` | one synthetic hop, from the outer span |
-| Name from a span below | outer `CLIENT` without attributes → inner `CLIENT` with `peer.service=B` | a synthetic hop `B`, with the hop endpoint of the outer span |
-| One of several calls answered | `A` `CLIENT` → two `A` `CLIENT` spans, one with a `B` `SERVER` child | the hop `B` and no synthetic hop |
+| `F16-leaf-client-span` | `A` `CLIENT` with `peer.service=B`, no children | a synthetic hop `B` under `A` |
+| `F17-leaf-producer-span` | `A` `PRODUCER` with `messaging.destination.name=orders`, no children | a synthetic hop `orders` |
+| `F18-leaf-span-of-another-kind` | `A` `INTERNAL`, no children | no synthetic hop |
+| `F19-naming-order` | one trace per pair of neighboring steps, with a caller span that carries an attribute of each | the name from the earlier step |
+| `F20-old-and-new-attribute-names` | a caller span with `peer.service` and one with `server.service.name`, the same value | the same service name |
+| `F21-no-naming-attribute` | `A` `CLIENT` named `SELECT orders`, no attributes, twice in one trace | one name `synthetic-` and eight digits for both, equal to the value in the file |
+| `F22-children-in-own-hop` | `A` `CLIENT` → `A` `INTERNAL` (a DNS lookup) | one synthetic hop, from the `CLIENT` span |
+| `F23-client-around-client` | `A` `CLIENT` (database) → `A` `CLIENT` (HTTP) | one synthetic hop, from the outer span |
+| `F24-client-spans-with-span-between` | `A` `CLIENT` → `A` `INTERNAL` → `A` `CLIENT` | one synthetic hop, from the outer span |
+| `F25-name-from-span-below` | outer `CLIENT` without attributes → inner `CLIENT` with `peer.service=B` | a synthetic hop `B`, with the hop endpoint of the outer span |
+| `F26-one-of-several-calls-answered` | `A` `CLIENT` → two `A` `CLIENT` spans, one with a `B` `SERVER` child | the hop `B` and no synthetic hop |
 
 **Keys and aggregation (sections 4.1 and 4.3)**
 
 | Fixture | Trace | Expected |
 | --- | --- | --- |
-| Repeated call | `A` calls the same endpoint of `B` three times | one `B` node with a count of three, at the service and endpoint levels |
-| Two endpoints | `A` calls two endpoints of `B` | one node by service, two by endpoint |
-| Two paths to one service | `A→B→D` and `A→C→D` | two `D` nodes, one under `B` and one under `C`; two paths; four links, `A→B`, `A→C`, `B→D` and `C→D` |
-| Three instances | `A` calls one endpoint on three instances of `B` | one `B` node, and three with the instance in the key |
-| Call inside one service | the Two instances with IDs trace | a link from `A` to `A`; two path elements |
-| Synthetic callee in the links | the Leaf client span trace | a link from `A` to `B` |
+| `F27-repeated-call` | `A` calls the same endpoint of `B` three times | one `B` node with a count of three, at the service and endpoint levels |
+| `F28-two-endpoints` | `A` calls two endpoints of `B` | one node by service, two by endpoint |
+| `F29-two-paths-to-one-service` | `A→B→D` and `A→C→D` | two `D` nodes, one under `B` and one under `C`; two paths; four links, `A→B`, `A→C`, `B→D` and `C→D` |
+| `F30-three-instances` | `A` calls one endpoint on three instances of `B` | one `B` node, and three with the instance in the key |
+| `F31-call-inside-one-service` | the trace of `F06-two-instances-with-ids` | a link from `A` to `A`; two path elements |
+| `F32-synthetic-callee-in-links` | the trace of `F16-leaf-client-span` | a link from `A` to `B` |
 
 **Statistics (section 4.2)**
 
 | Fixture | Trace | Expected |
 | --- | --- | --- |
-| Sequential children | `A` for 100 ms calls `B` for 20 ms, then `C` for 30 ms | self time of `A` is 50 ms |
-| Concurrent children | `A` for 100 ms calls `B` and `C`, which overlap for 10 ms of their 20 ms and 30 ms | self time of `A` is 60 ms |
-| Child that outlives its parent | `A` for 100 ms calls `B`, which ends 20 ms after `A` does | the interval of `B` is clipped to that of `A` |
-| Consumer child | `A` `PRODUCER` → `B` `CONSUMER` | `B` does not reduce the self time of `A` |
-| Synthetic child | `A` for 100 ms with a leaf `CLIENT` span of 40 ms | self time of `A` is 60 ms, duration of the synthetic node is 40 ms |
-| Handled inner error | `A` with an inner span in error, entry span without error | no error on `A` |
-| Client timeout | `A` `CLIENT` in error → `B` `SERVER` without error | one error on `B`, none on `A` |
-| Failed call to a synthetic callee | `A` leaf `CLIENT` in error | one error on the synthetic node, none on `A` |
-| Caller span of another kind in error | `A` `INTERNAL` in error → `B` `SERVER` without error | no error on `B` |
+| `F33-sequential-children` | `A` for 100 ms calls `B` for 20 ms, then `C` for 30 ms | self time of `A` is 50 ms |
+| `F34-concurrent-children` | `A` for 100 ms calls `B` and `C`, which overlap for 10 ms of their 20 ms and 30 ms | self time of `A` is 60 ms |
+| `F35-child-outlives-parent` | `A` for 100 ms calls `B`, which ends 20 ms after `A` does | the interval of `B` is clipped to that of `A` |
+| `F36-consumer-child` | `A` `PRODUCER` → `B` `CONSUMER` | `B` does not reduce the self time of `A` |
+| `F37-synthetic-child` | `A` for 100 ms with a leaf `CLIENT` span of 40 ms | self time of `A` is 60 ms, duration of the synthetic node is 40 ms |
+| `F38-handled-inner-error` | `A` with an inner span in error, entry span without error | no error on `A` |
+| `F39-client-timeout` | `A` `CLIENT` in error → `B` `SERVER` without error | one error on `B`, none on `A` |
+| `F40-failed-call-to-synthetic-callee` | `A` leaf `CLIENT` in error | one error on the synthetic node, none on `A` |
+| `F41-caller-span-of-another-kind-in-error` | `A` `INTERNAL` in error → `B` `SERVER` without error | no error on `B` |
 
 ### 5.4 Copies in other repositories
 
