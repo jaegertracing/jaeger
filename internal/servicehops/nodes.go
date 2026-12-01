@@ -22,17 +22,15 @@ import (
 // NoParent is the value of Node.Parent for a node that no hop leads to.
 const NoParent = -1
 
-const (
-	// noSpan is the index of the parent of a span whose parent is not in the trace.
-	noSpan = -1
-	// nodeUnknown marks a span whose node is not yet known.
-	nodeUnknown = -1
-)
+// noSpan is the index of the parent of a span whose parent is not in the trace.
+const noSpan = -1
 
 // Node is the set of spans that one service instance produces while it handles
-// one inbound call.
+// one inbound call. A synthetic node stands for a callee that reported no
+// spans, so it has no spans.
 type Node struct {
 	// Entry is the span through which the call entered the service instance.
+	// It is empty for a synthetic node.
 	Entry pcommon.SpanID
 	// Spans holds every span of the node, the entry span included, sorted by
 	// start time and then by ID.
@@ -40,90 +38,99 @@ type Node struct {
 	// Parent is the index of the parent node in the slice that Split returns,
 	// or NoParent.
 	Parent int
-	// CallerSpan is the parent of the entry span, which is a span of the parent
-	// node. It is empty when Parent is NoParent.
+	// CallerSpan is the span of the parent node from which the hop to this
+	// node was made. It is empty when Parent is NoParent.
 	CallerSpan pcommon.SpanID
 	// Service and Instance are the service.name and service.instance.id of the
 	// resource of the entry span. Instance is empty when the resource has none.
+	// For a synthetic node, Service is the name that RFC 0023, section 3.3
+	// gives the callee and Instance is empty.
 	Service  string
 	Instance string
-	// Endpoint is the name of the entry span.
+	// Endpoint is the name of the entry span, or the name of the caller span
+	// for a synthetic node.
 	Endpoint string
+	// Synthetic reports whether the node stands for a callee that reported no
+	// spans.
+	Synthetic bool
 }
 
 // span holds what Split reads from a span of the trace.
 type span struct {
-	id       pcommon.SpanID
-	parentID pcommon.SpanID
-	start    pcommon.Timestamp
-	kind     ptrace.SpanKind
-	service  string
-	instance string
-	name     string
+	id         pcommon.SpanID
+	parentID   pcommon.SpanID
+	start      pcommon.Timestamp
+	kind       ptrace.SpanKind
+	service    string
+	instance   string
+	name       string
+	attributes pcommon.Map
 }
 
-// Split splits a trace into nodes by the rule of RFC 0023, section 3.2. The
-// nodes are in depth-first order: a node comes before its child nodes, and the
-// nodes without a parent node and the child nodes of one node are sorted by the start time of
-// their entry span and then by its ID. For a trace with unique span
+// spanForest is the spans of a trace with their parent relation.
+type spanForest struct {
+	spans []span
+	// parentOf[i] is the index of the parent of span i, or noSpan. It has no cycle.
+	parentOf []int
+	// parentsFirst lists the indexes of all spans with every span after its parent.
+	parentsFirst []int
+}
+
+// Split splits a trace into nodes by the rules of RFC 0023, sections 3.2 and
+// 3.3. The nodes are in depth-first order: a node comes before its child
+// nodes, and the nodes without a parent node and the child nodes of one node
+// are sorted by the start time of their entry span and then by its ID. A
+// synthetic node is sorted by its caller span. For a trace with unique span
 // IDs and no cycle of parent span IDs, the result does not depend on the order
 // of the spans in the trace.
 //
 // Split does not recurse, so the depth of the trace does not grow the stack.
 func Split(traces ptrace.Traces) []Node {
-	spans := readSpans(traces)
-	parentOf := parentIndexes(spans)
+	forest := newSpanForest(readSpans(traces))
+	spans, parentOf := forest.spans, forest.parentOf
 
 	var nodes []Node
-	// entryOf[n] is the index of the entry span of node n.
-	var entryOf []int
+	// orderingSpanOf[n] is the index of the span that gives node n its place
+	// among its siblings: the entry span, or the caller span of a synthetic node.
+	var orderingSpanOf []int
 	nodeOf := make([]int, len(spans))
-	for i := range nodeOf {
-		nodeOf[i] = nodeUnknown
+	for _, i := range forest.parentsFirst {
+		if !startsNode(spans, parentOf, i) {
+			nodeOf[i] = nodeOf[parentOf[i]]
+			continue
+		}
+		nodeOf[i] = len(nodes)
+		orderingSpanOf = append(orderingSpanOf, i)
+		node := Node{
+			Entry:    spans[i].id,
+			Parent:   NoParent,
+			Service:  spans[i].service,
+			Instance: spans[i].instance,
+			Endpoint: spans[i].name,
+		}
+		if parent := parentOf[i]; parent != noSpan {
+			node.Parent = nodeOf[parent]
+			node.CallerSpan = spans[parent].id
+		}
+		nodes = append(nodes, node)
 	}
-	var path []int
-	for i := range spans {
-		// Walk toward the root until a span whose node is known, or a span
-		// that starts a node. Every span on the way belongs to that node.
-		path = path[:0]
-		current := i
-		for nodeOf[current] == nodeUnknown && !startsNode(spans, parentOf, current) {
-			path = append(path, current)
-			current = parentOf[current]
-		}
-		if nodeOf[current] == nodeUnknown {
-			nodeOf[current] = len(nodes)
-			entryOf = append(entryOf, current)
-			nodes = append(nodes, Node{
-				Entry:    spans[current].id,
-				Parent:   NoParent,
-				Service:  spans[current].service,
-				Instance: spans[current].instance,
-				Endpoint: spans[current].name,
-			})
-		}
-		for _, onPath := range path {
-			nodeOf[onPath] = nodeOf[current]
-		}
+	// isEntry is built before the synthetic nodes are added, while every node
+	// has an entry span.
+	isEntry := make([]bool, len(spans))
+	for _, entry := range orderingSpanOf {
+		isEntry[entry] = true
 	}
 
-	// spansOf[n] holds the indexes of the spans of node n.
-	spansOf := make([][]int, len(nodes))
-	for i := range spans {
-		nodeIndex := nodeOf[i]
-		spansOf[nodeIndex] = append(spansOf[nodeIndex], i)
-		// The entry span is found by index and not by ID, because a malformed
-		// trace can repeat a span ID inside one node.
-		if parent := parentOf[i]; i == entryOf[nodeIndex] && parent != noSpan {
-			nodes[nodeIndex].Parent = nodeOf[parent]
-			nodes[nodeIndex].CallerSpan = spans[parent].id
-		}
-	}
 	compareSpans := func(a, b int) int {
 		return cmp.Or(
 			cmp.Compare(spans[a].start, spans[b].start),
 			bytes.Compare(spans[a].id[:], spans[b].id[:]),
 		)
+	}
+	// spansOf[n] holds the indexes of the spans of node n.
+	spansOf := make([][]int, len(nodes))
+	for i := range spans {
+		spansOf[nodeOf[i]] = append(spansOf[nodeOf[i]], i)
 	}
 	for nodeIndex, spanIndexes := range spansOf {
 		slices.SortFunc(spanIndexes, compareSpans)
@@ -131,8 +138,19 @@ func Split(traces ptrace.Traces) []Node {
 			nodes[nodeIndex].Spans = append(nodes[nodeIndex].Spans, spans[i].id)
 		}
 	}
+
+	for _, caller := range syntheticNodeCallers(forest, isEntry, compareSpans) {
+		orderingSpanOf = append(orderingSpanOf, caller.index)
+		nodes = append(nodes, Node{
+			Parent:     nodeOf[caller.index],
+			CallerSpan: spans[caller.index].id,
+			Service:    caller.calleeService,
+			Endpoint:   spans[caller.index].name,
+			Synthetic:  true,
+		})
+	}
 	return depthFirstOrder(nodes, func(a, b int) int {
-		return compareSpans(entryOf[a], entryOf[b])
+		return compareSpans(orderingSpanOf[a], orderingSpanOf[b])
 	})
 }
 
@@ -141,11 +159,12 @@ func readSpans(traces ptrace.Traces) []span {
 	spans := make([]span, 0, traces.SpanCount())
 	for pos, otelSpan := range jptrace.SpanIter(traces) {
 		s := span{
-			id:       otelSpan.SpanID(),
-			parentID: otelSpan.ParentSpanID(),
-			start:    otelSpan.StartTimestamp(),
-			kind:     otelSpan.Kind(),
-			name:     otelSpan.Name(),
+			id:         otelSpan.SpanID(),
+			parentID:   otelSpan.ParentSpanID(),
+			start:      otelSpan.StartTimestamp(),
+			kind:       otelSpan.Kind(),
+			name:       otelSpan.Name(),
+			attributes: otelSpan.Attributes(),
 		}
 		attributes := pos.Resource.Resource().Attributes()
 		if service, ok := attributes.Get(otelsemconv.ServiceNameKey); ok {
@@ -159,12 +178,10 @@ func readSpans(traces ptrace.Traces) []span {
 	return spans
 }
 
-// parentIndexes returns, for each span, the index of its parent, or noSpan
-// when the parent is not in the trace. The result has no cycle: where the
-// parent span IDs of a malformed trace form one, the span at which the cycle
-// is found is treated as a span without a parent, so that the nodes form a
-// forest.
-func parentIndexes(spans []span) []int {
+// newSpanForest finds the parent of each span. Where the parent span IDs of a
+// malformed trace form a cycle, the span at which the cycle is found is
+// treated as a span without a parent, so that the spans form a forest.
+func newSpanForest(spans []span) spanForest {
 	indexByID := make(map[pcommon.SpanID]int, len(spans))
 	for i, s := range spans {
 		indexByID[s.id] = i
@@ -184,8 +201,10 @@ func parentIndexes(spans []span) []int {
 		acyclic
 	)
 	state := make([]int, len(spans))
+	parentsFirst := make([]int, 0, len(spans))
 	var path []int
 	for i := range spans {
+		// Walk toward the root over the spans that no earlier walk visited.
 		path = path[:0]
 		current := i
 		for current != noSpan && state[current] == unvisited {
@@ -195,12 +214,24 @@ func parentIndexes(spans []span) []int {
 		}
 		if current != noSpan && state[current] == onCurrentPath {
 			parentOf[current] = noSpan
+			// The span at which the cycle closed now has no parent. The path is
+			// rotated to end at it, so that the reversed path below still lists
+			// every span after its parent.
+			cycleClosedAt := slices.Index(path, current)
+			path = append(path[cycleClosedAt+1:], path[:cycleClosedAt+1]...)
 		}
-		for _, onPath := range path {
+		// The walk went from child to parent, and the parent of its last span
+		// is already listed, so the path is listed in reverse.
+		for _, onPath := range slices.Backward(path) {
 			state[onPath] = acyclic
+			parentsFirst = append(parentsFirst, onPath)
 		}
 	}
-	return parentOf
+	return spanForest{
+		spans:        spans,
+		parentOf:     parentOf,
+		parentsFirst: parentsFirst,
+	}
 }
 
 // startsNode reports whether the span at index i received a call from its
@@ -227,14 +258,18 @@ func inDifferentInstances(child, parent span) bool {
 // sides of one call.
 func kindsFormCall(child, parent span) bool {
 	childReceives := child.kind == ptrace.SpanKindServer || child.kind == ptrace.SpanKindConsumer
-	parentSends := parent.kind == ptrace.SpanKindClient || parent.kind == ptrace.SpanKindProducer
-	return childReceives && parentSends
+	return childReceives && parent.makesCall()
+}
+
+// makesCall reports whether the span is the caller side of a call.
+func (s span) makesCall() bool {
+	return s.kind == ptrace.SpanKindClient || s.kind == ptrace.SpanKindProducer
 }
 
 // depthFirstOrder returns the nodes in depth-first order, with a node before
-// its child nodes and with the nodes without a parent node and the child nodes of one node in
-// the order of compareNodes, which compares two nodes by their indexes. It
-// rewrites the Parent indexes to the new order.
+// its child nodes and with the nodes without a parent node and the child nodes
+// of one node in the order of compareNodes, which compares two nodes by their
+// indexes. It rewrites the Parent indexes to the new order.
 func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 	var roots []int
 	childrenOf := make([][]int, len(nodes))
@@ -246,8 +281,8 @@ func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 		}
 	}
 
-	// nodesToVisit is a stack with the next node to visit on top, so each group of
-	// siblings is pushed in reverse order.
+	// nodesToVisit is a stack with the next node to visit on top, so each
+	// group of siblings is pushed in reverse order.
 	slices.SortFunc(roots, compareNodes)
 	slices.Reverse(roots)
 	nodesToVisit := roots

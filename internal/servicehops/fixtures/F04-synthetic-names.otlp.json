@@ -1,0 +1,446 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "A"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "af63ef4c86020cd5",
+              "name": "GET /",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600000000000",
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d8ff07b578d149",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "s1",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600001000000",
+              "attributes": [
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "database"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "messaging.destination.name",
+                  "value": {
+                    "stringValue": "topic"
+                  }
+                },
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "peer"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "host.example"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d8fc07b578cc30",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "s2",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600002000000",
+              "attributes": [
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "database"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "messaging.destination.name",
+                  "value": {
+                    "stringValue": "topic"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "host.example"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d8fd07b578cde3",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "s3",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600003000000",
+              "attributes": [
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "database"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "host.example"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d90207b578d662",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "s4",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600004000000",
+              "attributes": [
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "host.example"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d90307b578d815",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "s5",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600005000000",
+              "attributes": [
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "host.example"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d59707b575eaba",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "p1",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600006000000",
+              "attributes": [
+                {
+                  "key": "server.service.name",
+                  "value": {
+                    "stringValue": "peer"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d59607b575e907",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "p2",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600007000000",
+              "attributes": [
+                {
+                  "key": "service.peer.name",
+                  "value": {
+                    "stringValue": "peer"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d59507b575e754",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "p3",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600008000000",
+              "attributes": [
+                {
+                  "key": "peer.service.name",
+                  "value": {
+                    "stringValue": "peer"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08d59407b575e5a1",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "p4",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600009000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "peer"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08917f07b53bf526",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "d1",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600010000000",
+              "attributes": [
+                {
+                  "key": "db.name",
+                  "value": {
+                    "stringValue": "database"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08917e07b53bf373",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "d2",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600011000000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "postgresql"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08b37b07b558d4c0",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "n1",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600012000000",
+              "attributes": [
+                {
+                  "key": "db.name",
+                  "value": {
+                    "stringValue": "old-name"
+                  }
+                },
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "new-name"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08b37e07b558d9d9",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "n2",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600013000000",
+              "attributes": [
+                {
+                  "key": "db.system",
+                  "value": {
+                    "stringValue": "old-kind"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "new-kind"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08b37d07b558d826",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "n3",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600014000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "name-4"
+                  }
+                },
+                {
+                  "key": "peer.service.name",
+                  "value": {
+                    "stringValue": "name-3"
+                  }
+                },
+                {
+                  "key": "server.service.name",
+                  "value": {
+                    "stringValue": "name-1"
+                  }
+                },
+                {
+                  "key": "service.peer.name",
+                  "value": {
+                    "stringValue": "name-2"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08b38007b558dd3f",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "n4",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600015000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "name-4"
+                  }
+                },
+                {
+                  "key": "peer.service.name",
+                  "value": {
+                    "stringValue": "name-3"
+                  }
+                },
+                {
+                  "key": "service.peer.name",
+                  "value": {
+                    "stringValue": "name-2"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08b37f07b558db8c",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "n5",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600016000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "name-4"
+                  }
+                },
+                {
+                  "key": "peer.service.name",
+                  "value": {
+                    "stringValue": "name-3"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08ba8707b55f07d2",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "SELECT orders",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600017000000",
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08ba8607b55f061f",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "SELECT orders",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600018000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": ""
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "4f5f97da5b4bd9a0ebeddfc55c8f3afe",
+              "spanId": "08ba8507b55f046c",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "SELECT users",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600019000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

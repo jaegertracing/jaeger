@@ -41,6 +41,13 @@
       "endpoint": "GET /"
     },
     {
+      "parent": "af63ef4c86020cd5",
+      "caller": "3da39219363abc07",
+      "synthetic": true,
+      "service": "E",
+      "endpoint": "kn1"
+    },
+    {
       "entry": "89fdec196105b950",
       "spans": [
         "89fdec196105b950"
@@ -150,6 +157,11 @@
       "caller": "A",
       "callee": "C",
       "hops": 2
+    },
+    {
+      "caller": "A",
+      "callee": "E",
+      "hops": 1
     }
   ]
 }

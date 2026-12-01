@@ -15,8 +15,9 @@ trace:
 
   - {id: r, service: A, kind: server, name: GET /, start: 0}
 
-  # An INTERNAL span below a CLIENT span of the same service: no new node.
-  - {id: kn1, parent: r, service: A, kind: client}
+  # An INTERNAL span below a CLIENT span of the same service: no new node. No
+  # callee reported for the call, so the CLIENT span adds a synthetic node.
+  - {id: kn1, parent: r, service: A, kind: client, attributes: {peer.service: E}}
   - {id: kn2, parent: kn1, service: A, kind: internal}
 
   # The resource changes and the callee has no SERVER span: a new node.
@@ -56,6 +57,7 @@ trace:
 expect:
   nodes:
     - {entry: r, spans: [r, kn1, kn2, rc1, kc1, kp1, ns1, tc1, i1]}
+    - {synthetic: true, service: E, parent: r, caller: kn1}
     - {entry: rc2, spans: [rc2], parent: r, caller: rc1}
     - {entry: rs1, spans: [rs1], parent: r, caller: r}
     - {entry: kc2, spans: [kc2], parent: r, caller: kc1}
@@ -67,5 +69,6 @@ expect:
     - {entry: o1, spans: [o1, o2]}
   links:
     - {caller: A, callee: C, hops: 2}
+    - {caller: A, callee: E, hops: 1}
     - {caller: A, callee: B, hops: 2}
     - {caller: A, callee: A, hops: 4}
