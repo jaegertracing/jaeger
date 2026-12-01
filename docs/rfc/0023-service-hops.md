@@ -49,8 +49,6 @@ No implementation in the Jaeger repositories has a written definition. The comme
 
 ## 2. Terms
 
-The terms are listed so that each definition uses only the terms above it: the hop, then the three kinds of span that a hop has, then the properties of a hop.
-
 - **Service instance.** One running copy of a service, identified by the `service.name` and `service.instance.id` of the resource of a span. Two spans are in different service instances when their service names differ, or when both have an instance ID and the IDs differ. Otherwise they are treated as being in the same service instance.
 - **Hop.** The set of spans that one service instance produces while it handles one inbound call. The name follows the common description of a request that "hops" from service to service. The Deep Dependency Graph page already measures the distance from its focal node in hops, and one step of that distance is one hop of this RFC. No other term covers the unit: "dependency link" names an aggregated edge between two services, and "path element" names a service and operation pair without saying which spans it covers.
 - **Entry span.** The first span of a hop: the span through which the call entered the service instance. It is usually a `SERVER` or `CONSUMER` span.
