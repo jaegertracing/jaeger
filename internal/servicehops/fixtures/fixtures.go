@@ -1,0 +1,278 @@
+// Copyright (c) 2026 The Jaeger Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+// Package fixtures holds the test fixtures of RFC 0023. A fixture is a YAML
+// file that people edit, and two files generated from it that implementations
+// in any language read: the trace in OTLP JSON and the expected output in JSON.
+package fixtures
+
+import (
+	"bytes"
+	"cmp"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"hash/fnv"
+	"io/fs"
+	"slices"
+	"strings"
+
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.yaml.in/yaml/v3"
+)
+
+//go:generate go run ./materialize
+
+const (
+	specSuffix     = ".yaml"
+	tracesSuffix   = ".otlp.json"
+	expectedSuffix = ".expected.json"
+)
+
+//go:embed *.yaml *.json
+var files embed.FS
+
+// spec is the content of the YAML file of a fixture.
+type spec struct {
+	Trace  []spanSpec `yaml:"trace"`
+	Expect Expected   `yaml:"expect"`
+}
+
+// spanSpec is one span of a trace spec. It has only the fields that the rules
+// of RFC 0023 read.
+type spanSpec struct {
+	// ID is a short readable string, from which SpanID derives the OTLP span ID.
+	ID       string `yaml:"id"`
+	Parent   string `yaml:"parent"`
+	Service  string `yaml:"service"`
+	Instance string `yaml:"instance"`
+	// Kind is empty for a span of unspecified kind.
+	Kind string `yaml:"kind"`
+	// Name defaults to the ID.
+	Name string `yaml:"name"`
+}
+
+// Expected is the expected output of the derivations that a fixture states.
+// In the YAML file its span IDs are readable IDs. In the generated file and in
+// the value that ReadExpected returns they are OTLP span IDs in hex.
+type Expected struct {
+	// SpanIDs maps each readable span ID to its OTLP span ID in hex, so that a
+	// failure can be traced back to a line of the YAML file.
+	SpanIDs map[string]string `yaml:"-" json:"spanIds"`
+	// Nodes is sorted by entry span ID.
+	Nodes []Node `yaml:"nodes" json:"nodes"`
+	// Links is sorted by caller and then by callee.
+	Links []Link `yaml:"links" json:"links,omitempty"`
+}
+
+// Node is the expected output of the nodes derivation for one node.
+type Node struct {
+	Entry string `yaml:"entry" json:"entry"`
+	// Spans holds every span of the node, the entry span included, sorted.
+	Spans []string `yaml:"spans" json:"spans"`
+	// Parent is the entry span of the parent node.
+	Parent string `yaml:"parent" json:"parent,omitempty"`
+	Caller string `yaml:"caller" json:"caller,omitempty"`
+	// Service, Instance and Endpoint are copied from the entry span when the
+	// fixture is materialized, so the YAML file does not state them.
+	Service  string `yaml:"-" json:"service"`
+	Instance string `yaml:"-" json:"instance,omitempty"`
+	Endpoint string `yaml:"-" json:"endpoint"`
+}
+
+// Link is the expected output of the links derivation for one pair of services.
+type Link struct {
+	Caller string `yaml:"caller" json:"caller"`
+	Callee string `yaml:"callee" json:"callee"`
+	Hops   int    `yaml:"hops" json:"hops"`
+}
+
+var spanKinds = map[string]ptrace.SpanKind{
+	"":         ptrace.SpanKindUnspecified,
+	"internal": ptrace.SpanKindInternal,
+	"server":   ptrace.SpanKindServer,
+	"client":   ptrace.SpanKindClient,
+	"producer": ptrace.SpanKindProducer,
+	"consumer": ptrace.SpanKindConsumer,
+}
+
+// Names returns the identifiers of all fixtures, sorted.
+func Names() []string {
+	var names []string
+	entries, _ := fs.ReadDir(files, ".") // the root of an embed.FS can always be read
+	for _, entry := range entries {
+		if name, ok := strings.CutSuffix(entry.Name(), specSuffix); ok {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// ReadTraces returns the trace of a fixture from its generated OTLP JSON file.
+func ReadTraces(name string) (ptrace.Traces, error) {
+	data, err := files.ReadFile(name + tracesSuffix)
+	if err != nil {
+		return ptrace.Traces{}, err
+	}
+	return (&ptrace.JSONUnmarshaler{}).UnmarshalTraces(data)
+}
+
+// ReadExpected returns the expected output of a fixture from its generated JSON file.
+func ReadExpected(name string) (Expected, error) {
+	var expected Expected
+	data, err := files.ReadFile(name + expectedSuffix)
+	if err != nil {
+		return expected, err
+	}
+	err = json.Unmarshal(data, &expected)
+	return expected, err
+}
+
+// SpanID derives an OTLP span ID from the readable span ID of a trace spec.
+func SpanID(readableID string) pcommon.SpanID {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(readableID)) // a hash.Hash never returns an error
+	return pcommon.SpanID(h.Sum(nil))
+}
+
+// Generate materializes the YAML file of every fixture and returns the content
+// of the generated files by file name.
+func Generate() (map[string][]byte, error) {
+	generated := make(map[string][]byte)
+	for _, name := range Names() {
+		data, err := files.ReadFile(name + specSuffix)
+		if err != nil {
+			return nil, err
+		}
+		traces, expected, err := materialize(name, data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+		generated[name+tracesSuffix] = traces
+		generated[name+expectedSuffix] = expected
+	}
+	return generated, nil
+}
+
+// materialize turns the YAML file of one fixture into the content of its two
+// generated files.
+func materialize(name string, specYAML []byte) (tracesJSON []byte, expectedJSON []byte, err error) {
+	var s spec
+	decoder := yaml.NewDecoder(bytes.NewReader(specYAML))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&s); err != nil {
+		return nil, nil, err
+	}
+	traces, err := s.traces(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	compactJSON, err := (&ptrace.JSONMarshaler{}).MarshalTraces(traces)
+	if err != nil {
+		return nil, nil, err
+	}
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, compactJSON, "", "  "); err != nil {
+		return nil, nil, err
+	}
+	indented.WriteByte('\n')
+
+	expectedJSON, err = json.MarshalIndent(s.expected(), "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	return indented.Bytes(), append(expectedJSON, '\n'), nil
+}
+
+// traces renders the trace spec as OTLP, with one resource for each service
+// instance in the order of first appearance.
+func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
+	h := fnv.New128a()
+	_, _ = h.Write([]byte(fixtureName)) // a hash.Hash never returns an error
+	traceID := pcommon.TraceID(h.Sum(nil))
+
+	type instanceKey struct{ service, instance string }
+	traces := ptrace.NewTraces()
+	spansByInstance := make(map[instanceKey]ptrace.SpanSlice)
+	for _, spanSpec := range s.Trace {
+		kind, ok := spanKinds[spanSpec.Kind]
+		if !ok {
+			return traces, fmt.Errorf("span %s has unknown kind %q", spanSpec.ID, spanSpec.Kind)
+		}
+		key := instanceKey{
+			service:  spanSpec.Service,
+			instance: spanSpec.Instance,
+		}
+		spans, ok := spansByInstance[key]
+		if !ok {
+			resourceSpans := traces.ResourceSpans().AppendEmpty()
+			attributes := resourceSpans.Resource().Attributes()
+			attributes.PutStr("service.name", spanSpec.Service)
+			if spanSpec.Instance != "" {
+				attributes.PutStr("service.instance.id", spanSpec.Instance)
+			}
+			spans = resourceSpans.ScopeSpans().AppendEmpty().Spans()
+			spansByInstance[key] = spans
+		}
+		span := spans.AppendEmpty()
+		span.SetTraceID(traceID)
+		span.SetSpanID(SpanID(spanSpec.ID))
+		if spanSpec.Parent != "" {
+			span.SetParentSpanID(SpanID(spanSpec.Parent))
+		}
+		span.SetKind(kind)
+		span.SetName(spanSpec.name())
+	}
+	return traces, nil
+}
+
+func (s spanSpec) name() string {
+	if s.Name == "" {
+		return s.ID
+	}
+	return s.Name
+}
+
+// expected returns the expected output of the spec with every readable span ID
+// replaced by its OTLP span ID, and in the order that Expected documents.
+func (s spec) expected() Expected {
+	wireID := func(readableID string) string {
+		if readableID == "" {
+			return ""
+		}
+		spanID := SpanID(readableID)
+		return hex.EncodeToString(spanID[:])
+	}
+	spansByID := make(map[string]spanSpec)
+	expected := Expected{SpanIDs: make(map[string]string)}
+	for _, spanSpec := range s.Trace {
+		spansByID[spanSpec.ID] = spanSpec
+		expected.SpanIDs[spanSpec.ID] = wireID(spanSpec.ID)
+	}
+	for _, node := range s.Expect.Nodes {
+		entry := spansByID[node.Entry]
+		wireNode := Node{
+			Entry:    wireID(node.Entry),
+			Parent:   wireID(node.Parent),
+			Caller:   wireID(node.Caller),
+			Service:  entry.Service,
+			Instance: entry.Instance,
+			Endpoint: entry.name(),
+		}
+		for _, readableID := range node.Spans {
+			wireNode.Spans = append(wireNode.Spans, wireID(readableID))
+		}
+		slices.Sort(wireNode.Spans)
+		expected.Nodes = append(expected.Nodes, wireNode)
+	}
+	slices.SortFunc(expected.Nodes, func(a, b Node) int {
+		return cmp.Compare(a.Entry, b.Entry)
+	})
+	expected.Links = append(expected.Links, s.Expect.Links...)
+	slices.SortFunc(expected.Links, func(a, b Link) int {
+		return cmp.Or(cmp.Compare(a.Caller, b.Caller), cmp.Compare(a.Callee, b.Callee))
+	})
+	return expected
+}
