@@ -195,76 +195,43 @@ A "derivation" is one way to turn the nodes of a trace into an output: a node ke
 
 ### 5.3 Fixtures
 
-A fixture is a trace in OTLP JSON and one file of expected output for each derivation. The reference implementation writes the expected output, and a person reviews it in the pull request that adds or changes a fixture. A test in the `jaeger` repository fails when the output of the reference implementation differs from the files.
+A fixture is one YAML file that a person can read and check by hand. It holds a trace and the expected output. The trace is written as a "trace spec", which gives one line to each span and names only the fields that the rule reads: an ID, the ID of the parent, the service, the instance, the kind, the span name, the attributes, the start time, the duration and the error status. A span ID is a short readable string such as `a1`. The spec leaves out trace IDs, timestamps in nanoseconds and the nesting of OTLP, because none of them changes the result. The test helper `specToTrace` in jaeger-ui describes traces in the same way.
 
-Each fixture is small and shows one behavior, so that a failure names the rule that an implementation got wrong. The tables list the fixtures. Each fixture has an identifier, which is also the name of its directory. An identifier is never reused, and a new fixture takes the next number. In the traces, `A`, `B` and `C` are services, an arrow points from a parent span to its child, and a span kind is given only where the rule reads it.
+```yaml
+# The spans of one visit to a service form one node.
+trace:
+  - {id: a1, service: A, kind: server, name: GET /checkout}
+  - {id: a2, parent: a1, service: A, name: authorize}
+  - {id: a3, parent: a2, service: A, kind: client, name: POST /charge}
+  - {id: b1, parent: a3, service: B, kind: server, name: POST /charge}
+expect:
+  nodes:
+    - {entry: a1, spans: [a1, a2, a3]}
+    - {entry: b1, spans: [b1], parent: a1, caller: a3}
+  links:
+    - {caller: A, callee: B, hops: 1}
+```
 
-**Where a node starts (section 3.2)**
+A fixture states the expected output of the nodes derivation, and of each other derivation that its behaviors concern. The expected output is written by hand and refers to spans by their IDs, so a reviewer can check it against the trace without running code. A test in the `jaeger` repository fails when the output of the reference implementation differs from it.
 
-| Fixture | Trace | Expected nodes |
+The rule has few branches, so a few fixtures cover it. Each fixture is one trace of ten to thirty spans, in which each branch below the root shows one behavior and a comment above the branch names that behavior. When an implementation fails a fixture, the difference in the output names the entry span of the node that is wrong, and the comment above that span names the behavior. Each fixture has an identifier, which is also the name of its file.
+
+| Fixture | Trace | Behaviors that it covers |
 | --- | --- | --- |
-| `F01-chain` | `A→A→A→B→B→B→B→B→C→D` | four, `A`, `B`, `C`, `D`, joined by three hops |
-| `F02-fan-out` | `A` calls `B` twice and `C` once | four, three of them children of `A` |
-| `F03-callee-without-server-span` | `A` `CLIENT` → `B` `INTERNAL` | two |
-| `F04-caller-without-client-span` | `A` `SERVER` → `B` `SERVER` | two |
-| `F05-nested-server-spans` | `A` `SERVER` → `A` `SERVER`, no instance ID | one, with the node endpoint of the outer span |
-| `F06-two-instances-with-ids` | `A` (ID `1`) `INTERNAL` → `A` (ID `2`) `INTERNAL` | two |
-| `F07-two-instances-without-ids` | `A` `CLIENT` → `A` `SERVER`, no instance ID | two |
-| `F08-call-to-itself` | `A` (ID `1`) `CLIENT` → `A` (ID `1`) `SERVER` | two |
-| `F09-same-service-no-evidence` | `A` `INTERNAL` → `A` `INTERNAL`, no instance ID | one |
-| `F10-instance-id-on-some-spans` | `A` (ID `1`) → `A` (no ID) → `A` (ID `2`), all `INTERNAL` | one |
-| `F11-messaging` | `A` `PRODUCER` → `B` `CONSUMER`, and `A` `PRODUCER` → `A` `CONSUMER` | two in each |
-| `F12-one-caller-two-callees` | `A` `CLIENT` with two `B` `SERVER` children | three, two of them with the same caller span |
-| `F13-missing-parents` | two spans whose parents are not in the trace | two roots |
-| `F14-child-listed-first` | the trace of `F01-chain` with its spans in reverse order | the output of `F01-chain` |
-| `F15-single-span-and-no-spans` | one span; an empty trace | one node; no nodes |
+| `F01-chain` | `A→A→A→B→B→B→B→B→C→D`, with the spans listed child first | the inner spans join the node of their parent; the order of the spans does not change the result |
+| `F02-boundaries` | a root in `A` with one branch for each case of section 3.2 | a change of service name with and without a `SERVER` span; a `CLIENT` or `PRODUCER` parent of a `SERVER` or `CONSUMER` span in the same service; nested `SERVER` spans; two instance IDs that differ; an instance ID on only one of the two spans; two callees of one caller span; a span whose parent is not in the trace |
+| `F03-synthetic-nodes` | a root in `A` with one branch for each case of section 3.3 | a leaf `CLIENT` and a leaf `PRODUCER` span; a leaf span of another kind; a `CLIENT` span above spans of its own node; a `CLIENT` span above another `CLIENT` span, with and without a span between them; a name taken from the span below; a call that a callee answered on one of several branches |
+| `F04-synthetic-names` | a root in `A` with leaf `CLIENT` spans that carry different naming attributes | each step of the naming order wins over the steps after it; the old and the new attribute name of one step give the same service name; two spans with no naming attribute and the same span name get the same `synthetic-` name, which the fixture states |
+| `F05-merging` | `A` calls one endpoint of `B` on three instances and a second endpoint once, reaches `D` through `B` and through `C`, and calls another instance of `A` | the merged nodes and their counts under each of the four graph keys; the paths; the links, with a link from `A` to `A` |
+| `F06-statistics` | a root in `A` with children that have set start times, durations and error statuses | self time with sequential children, with overlapping children, with a child that ends after its parent, with a `CONSUMER` child and with a synthetic child; an error on the entry span, on an inner span, on a `CLIENT` caller span and on a caller span of another kind |
 
-**Synthetic nodes (section 3.3)**
-
-| Fixture | Trace | Expected |
-| --- | --- | --- |
-| `F16-leaf-client-span` | `A` `CLIENT` with `peer.service=B`, no children | a synthetic node `B` under `A` |
-| `F17-leaf-producer-span` | `A` `PRODUCER` with `messaging.destination.name=orders`, no children | a synthetic node `orders` |
-| `F18-leaf-span-of-another-kind` | `A` `INTERNAL`, no children | no synthetic node |
-| `F19-naming-order` | one trace per pair of neighboring steps, with a caller span that carries an attribute of each | the name from the earlier step |
-| `F20-old-and-new-attribute-names` | a caller span with `peer.service` and one with `server.service.name`, the same value | the same service name |
-| `F21-no-naming-attribute` | `A` `CLIENT` named `SELECT orders`, no attributes, twice in one trace | one name `synthetic-` and eight digits for both, equal to the value in the file |
-| `F22-children-in-own-node` | `A` `CLIENT` → `A` `INTERNAL` (a DNS lookup) | one synthetic node, from the `CLIENT` span |
-| `F23-client-around-client` | `A` `CLIENT` (database) → `A` `CLIENT` (HTTP) | one synthetic node, from the outer span |
-| `F24-client-spans-with-span-between` | `A` `CLIENT` → `A` `INTERNAL` → `A` `CLIENT` | one synthetic node, from the outer span |
-| `F25-name-from-span-below` | outer `CLIENT` without attributes → inner `CLIENT` with `peer.service=B` | a synthetic node `B`, with the node endpoint of the outer span |
-| `F26-one-of-several-calls-answered` | `A` `CLIENT` → two `A` `CLIENT` spans, one with a `B` `SERVER` child | the node `B` and no synthetic node |
-
-**Keys and aggregation (sections 4.1 and 4.3)**
-
-| Fixture | Trace | Expected |
-| --- | --- | --- |
-| `F27-repeated-call` | `A` calls the same endpoint of `B` three times | one merged `B` node with a count of three, at the service and endpoint levels |
-| `F28-two-endpoints` | `A` calls two endpoints of `B` | one merged node by service, two by endpoint |
-| `F29-two-paths-to-one-service` | `A→B→D` and `A→C→D` | two `D` nodes, one under `B` and one under `C`; two paths; four links, `A→B`, `A→C`, `B→D` and `C→D` |
-| `F30-three-instances` | `A` calls one endpoint on three instances of `B` | one merged `B` node, and three with the instance in the key |
-| `F31-call-inside-one-service` | the trace of `F06-two-instances-with-ids` | a link from `A` to `A`; two path elements |
-| `F32-synthetic-callee-in-links` | the trace of `F16-leaf-client-span` | a link from `A` to `B` |
-
-**Statistics (section 4.2)**
-
-| Fixture | Trace | Expected |
-| --- | --- | --- |
-| `F33-sequential-children` | `A` for 100 ms calls `B` for 20 ms, then `C` for 30 ms | self time of `A` is 50 ms |
-| `F34-concurrent-children` | `A` for 100 ms calls `B` and `C`, which overlap for 10 ms of their 20 ms and 30 ms | self time of `A` is 60 ms |
-| `F35-child-outlives-parent` | `A` for 100 ms calls `B`, which ends 20 ms after `A` does | the interval of `B` is clipped to that of `A` |
-| `F36-consumer-child` | `A` `PRODUCER` → `B` `CONSUMER` | `B` does not reduce the self time of `A` |
-| `F37-synthetic-child` | `A` for 100 ms with a leaf `CLIENT` span of 40 ms | self time of `A` is 60 ms, duration of the synthetic node is 40 ms |
-| `F38-handled-inner-error` | `A` with an inner span in error, entry span without error | no error on `A` |
-| `F39-client-timeout` | `A` `CLIENT` in error → `B` `SERVER` without error | one error on `B`, none on `A` |
-| `F40-failed-call-to-synthetic-callee` | `A` leaf `CLIENT` in error | one error on the synthetic node, none on `A` |
-| `F41-caller-span-of-another-kind-in-error` | `A` `INTERNAL` in error → `B` `SERVER` without error | no error on `B` |
+A behavior that involves no rule of section 3 or 4, such as an empty trace, is tested by each implementation in its own unit tests.
 
 ### 5.4 Copies in other repositories
 
-Every other repository keeps a copy of the fixtures and of the derivations file, and a script that refreshes the copy from the `jaeger` repository. Its tests run its own implementation on each trace, for the derivations that it implements, and compare the output with the files.
+Every other repository keeps a copy of the fixtures and of the derivations file, and a script that refreshes the copy from the `jaeger` repository. Its tests run its own implementation on each trace, for the derivations that it implements, and compare the output with the expected output in the fixture.
 
-This has two costs. A copy is as old as the last run of the script, so an implementation can pass an outdated rule until someone refreshes it. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+This has two costs. A copy is as old as the last run of the script, so an implementation can pass an outdated rule until someone refreshes it. Each implementation also needs a loader, in its tests, that turns a trace spec into the span model that the implementation reads: OTLP in jaeger-ui and in the Memory store, and the Jaeger span model in the Badger store and in the Spark and Flink jobs. A fixture in OTLP JSON would need no loader in the implementations that read OTLP, but OTLP JSON spends many lines on each span, and a reviewer cannot check a trace of thirty spans in it by hand.
 
 ## 6. Alternatives considered
 
@@ -344,23 +311,23 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 Each milestone lists the conditions under which it is done.
 
 - **M1 — Reference implementation and fixtures.** The Go package of section 5.1, the derivations file and the fixtures, in the `jaeger` repository. Nothing calls the package yet.
-  - The fixtures include every case that section 5.3 lists.
-  - The package produces the committed output of every derivation for every fixture, and a test fails when one byte differs.
+  - The fixtures cover every behavior that section 5.3 lists.
+  - The package produces the expected output that each fixture states, and a test fails when the two differ.
   - The package reads the node keys from the derivations file and does not repeat them in code.
   - A benchmark shows that the time to split a trace grows in proportion to the number of spans, up to 80,000 spans.
 - **M2 — Memory and Badger.** Both dependency stores call the package and emit the links of section 4.3.
-  - For every fixture, each store that holds the trace of the fixture returns the links of the fixture.
+  - For every fixture that states links, each store that holds the trace of the fixture returns those links.
   - Neither store keeps a boundary rule of its own.
   - The time to compute the links of a trace grows in proportion to the number of spans. The present Memory store searches the whole trace for the parent of every span.
 - **M3 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes a copy of the fixtures, with the script that refreshes the copy. The two pages use the module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
-  - The module produces the committed output of the nodes derivation and of the four graph derivations for every fixture.
+  - The module produces the expected output of the nodes derivation and of the four graph derivations for every fixture that states it.
   - The script reproduces the copy from a stated commit of the `jaeger` repository without a difference.
   - `DenseTrace` and its heuristics are deleted.
   - The Trace Graph offers the three levels and the switch, and opens at the Endpoint level.
   - Trace Diff shows no difference between two traces that differ only in the attributes of an inner span.
   - On a trace of 80,000 spans, the Trace Graph takes no longer to build than it does today.
 - **M4 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
-  - The transform produces the committed output of the paths derivation for every fixture.
+  - The transform produces the expected output of the paths derivation for every fixture that states it.
   - jaeger-ui has no boundary rule outside the hop module.
 
 Not planned as milestones: the Spark job, the Flink jobs, a computation of dependency links for ClickHouse, and the expansion of a single node from section 6.2. Each can adopt the rule by running the fixtures.
