@@ -231,6 +231,13 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.In("unspecified", "server"),
 		},
 		{
+			// The absence rule follows the word rather than the operator: a pattern that matches
+			// the word the IDL names the zero kind by reaches the spans recorded without the tag
+			// too, so the query is the pattern over the tag or the tag's absence.
+			name:   "a regex on span.kind that matches unspecified reaches the spans recorded without the tag",
+			filter: p.Span().Kind.Matches("unspec.*"),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},

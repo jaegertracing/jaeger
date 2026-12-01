@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -335,9 +336,9 @@ const spanKindUnspecified = "unspecified"
 // the built-in field and an attribute of the same key share. The value is one of a closed set of
 // lowercase words with no order (RFC 0005 §5.2), so the ordered operators are refused while the
 // rest reuse the attribute lowering. The one word the writer never stores is read as the tag's
-// absence, so that naming it finds the spans recorded without a kind; every other operator keeps
-// the literal tag comparison, which is what makes `ne` and `not_in` on that word ask for a
-// recorded kind.
+// absence, so that naming it — as eq or as a pattern that matches it — finds the spans recorded
+// without a kind; every other operator keeps the literal tag comparison, which is what makes `ne`
+// and `not_in` on that word ask for a recorded kind.
 func (s *SpanReader) buildSpanKindComparison(
 	op expression.Operator,
 	ref reference,
@@ -353,7 +354,29 @@ func (s *SpanReader) buildSpanKindComparison(
 		}
 		return esquery.NewBoolQuery().MustNot(recorded), nil
 	}
-	return s.buildAttributeComparison(op, spanKindAsAttribute, value)
+	match, err := s.buildAttributeComparison(op, spanKindAsAttribute, value)
+	if err != nil {
+		return nil, err
+	}
+	if op != expression.OpRegex {
+		return match, nil
+	}
+	// A pattern selects the absent kind by the same rule eq does: it names the word when the
+	// virtual value would be the word, so `=~ "unspec.*"` reaches the spans recorded without a
+	// kind while `=~ "^server$"` does not. The absence is spelled out, because a regexp over the
+	// tag field cannot match a tag that is not there.
+	matchesUnspecified, err := regexp.MatchString(value, spanKindUnspecified)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+	}
+	if !matchesUnspecified {
+		return match, nil
+	}
+	recorded, err := s.buildAttributeExists(spanKindAsAttribute)
+	if err != nil {
+		return nil, err
+	}
+	return anyOf([]esquery.Query{match, esquery.NewBoolQuery().MustNot(recorded)}), nil
 }
 
 // lowercaseHex makes a constant match an identifier, which is a keyword holding the lowercase hex
