@@ -112,6 +112,8 @@ The service name of the synthetic hop is the first of these that the caller span
 
 Steps 1, 3 and 4 list every name that the semantic conventions have given the attribute, newest first, so that spans from old and new instrumentation receive the same name. They include the default list of the service graph connector (section 1.2).
 
+The caller span can lack every attribute of steps 1 to 5 while a client span below it has one. A database client span without database attributes, around an HTTP client span that names the peer service, is such a case. Steps 1 to 5 are therefore tried on the caller span first, and then on each `CLIENT` or `PRODUCER` span below it in the same hop, the nearest first and, at equal depth, the earliest first. Step 6 applies only when none of these spans has a name to give. The spans below are consulted second because a span such as a DNS lookup names a service other than the callee.
+
 The hop endpoint of the synthetic hop is the name of the caller span.
 
 The naming has three costs:
