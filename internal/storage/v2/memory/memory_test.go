@@ -214,8 +214,11 @@ func TestStoreRejectsUnlistedTenantsWithoutAllocatingRings(t *testing.T) {
 	})
 
 	t.Run("untenanted writes share one ring", func(t *testing.T) {
+		store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}})
+		require.NoError(t, err)
 		require.NoError(t, store.WriteTraces(context.Background(), newTrace()))
-		require.Len(t, store.perTenant, 2)
+		require.NoError(t, store.WriteTraces(context.Background(), newTrace()))
+		require.Len(t, store.perTenant, 1)
 		require.Contains(t, store.perTenant, "")
 	})
 }
