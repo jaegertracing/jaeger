@@ -58,7 +58,7 @@ func TestSplit_RepeatedSpanID(t *testing.T) {
 	nodes := Split(traces)
 	require.Len(t, nodes, 1)
 	assert.Equal(t, NoParent, nodes[0].Parent)
-	assert.Empty(t, Links(nodes))
+	assert.Empty(t, Links(nodes, DerivationByName(LinksByService)))
 }
 
 // A cycle of parent span IDs that crosses services must not become a cycle of
@@ -87,5 +87,6 @@ func TestSplit_ParentCycleAcrossServices(t *testing.T) {
 	assert.Equal(t, NoParent, nodes[0].Parent)
 	assert.Equal(t, 0, nodes[1].Parent)
 	assert.Equal(t, id1, nodes[1].CallerSpan)
-	assert.Equal(t, []Link{{Caller: "A", Callee: "B", Hops: 1}}, Links(nodes))
+	links := Links(nodes, DerivationByName(LinksByService))
+	assert.Equal(t, []Link{{Caller: NodeKey{"A"}, Callee: NodeKey{"B"}, Hops: 1}}, links)
 }

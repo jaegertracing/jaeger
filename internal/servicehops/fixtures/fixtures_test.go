@@ -53,7 +53,7 @@ expect:
     - {entry: a1, spans: [a1]}
     - {entry: b1, spans: [b1], parent: a1, caller: a1}
   links:
-    - {caller: A, callee: B, hops: 1}
+    - {caller: [A], callee: [B], hops: 1}
 `
 	tracesJSON, expectedJSON, err := materialize("test", []byte(specYAML))
 	require.NoError(t, err)
@@ -66,7 +66,7 @@ expect:
 			{"entry": "` + b1 + `", "spans": ["` + b1 + `"], "parent": "` + a1 + `", "caller": "` + a1 + `",
 			 "service": "B", "instance": "7", "endpoint": "b1"}
 		],
-		"links": [{"caller": "A", "callee": "B", "hops": 1}]
+		"links": [{"caller": ["A"], "callee": ["B"], "hops": 1}]
 	}`
 	assert.JSONEq(t, wantExpectedJSON, string(expectedJSON))
 	wantTracesJSON := `{"resourceSpans": [

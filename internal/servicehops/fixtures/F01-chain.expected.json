@@ -59,18 +59,30 @@
   ],
   "links": [
     {
-      "caller": "A",
-      "callee": "B",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "B"
+      ],
       "hops": 1
     },
     {
-      "caller": "B",
-      "callee": "C",
+      "caller": [
+        "B"
+      ],
+      "callee": [
+        "C"
+      ],
       "hops": 1
     },
     {
-      "caller": "C",
-      "callee": "D",
+      "caller": [
+        "C"
+      ],
+      "callee": [
+        "D"
+      ],
       "hops": 1
     }
   ]

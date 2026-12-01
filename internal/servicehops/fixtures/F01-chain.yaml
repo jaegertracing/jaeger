@@ -22,6 +22,6 @@ expect:
     - {entry: c1, spans: [c1], parent: b1, caller: b5}
     - {entry: d1, spans: [d1], parent: c1, caller: c1}
   links:
-    - {caller: A, callee: B, hops: 1}
-    - {caller: B, callee: C, hops: 1}
-    - {caller: C, callee: D, hops: 1}
+    - {caller: [A], callee: [B], hops: 1}
+    - {caller: [B], callee: [C], hops: 1}
+    - {caller: [C], callee: [D], hops: 1}

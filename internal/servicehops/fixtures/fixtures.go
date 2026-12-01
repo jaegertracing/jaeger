@@ -89,6 +89,12 @@ type Expected struct {
 	Nodes []Node `yaml:"nodes" json:"nodes"`
 	// Links is sorted by caller and then by callee.
 	Links []Link `yaml:"links" json:"links,omitempty"`
+	// Graphs holds the expected output of the graph derivations that the
+	// fixture states, by derivation name.
+	Graphs map[string][]MergedNode `yaml:"graphs" json:"graphs,omitempty"`
+	// Paths holds the expected output of the paths derivation: each path is a
+	// list of node keys, and a node key is a list of values.
+	Paths [][][]string `yaml:"paths" json:"paths,omitempty"`
 }
 
 // Node is the expected output of the nodes derivation for one node.
@@ -113,11 +119,23 @@ type Node struct {
 	Endpoint string `yaml:"-" json:"endpoint"`
 }
 
-// Link is the expected output of the links derivation for one pair of services.
+// MergedNode is the expected output of a graph derivation for one merged node.
+type MergedNode struct {
+	// Key is the node key, which is a list of values.
+	Key []string `yaml:"key" json:"key"`
+	// Parent is the position of the parent merged node in the list, counted
+	// from zero. It is absent for a merged node without a parent.
+	Parent    *int `yaml:"parent" json:"parent,omitempty"`
+	Count     int  `yaml:"count" json:"count"`
+	Synthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
+}
+
+// Link is the expected output of the links derivation for one pair of node keys.
 type Link struct {
-	Caller string `yaml:"caller" json:"caller"`
-	Callee string `yaml:"callee" json:"callee"`
-	Hops   int    `yaml:"hops" json:"hops"`
+	// Caller and Callee are node keys, which are lists of values.
+	Caller []string `yaml:"caller" json:"caller"`
+	Callee []string `yaml:"callee" json:"callee"`
+	Hops   int      `yaml:"hops" json:"hops"`
 }
 
 // Names returns the identifiers of all fixtures, sorted.
@@ -309,7 +327,9 @@ func (s spec) expected() Expected {
 	}
 	expected.Links = append(expected.Links, s.Expect.Links...)
 	slices.SortFunc(expected.Links, func(a, b Link) int {
-		return cmp.Or(cmp.Compare(a.Caller, b.Caller), cmp.Compare(a.Callee, b.Callee))
+		return cmp.Or(slices.Compare(a.Caller, b.Caller), slices.Compare(a.Callee, b.Callee))
 	})
+	expected.Graphs = s.Expect.Graphs
+	expected.Paths = s.Expect.Paths
 	return expected
 }

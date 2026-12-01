@@ -181,7 +181,9 @@ A Go package in the `jaeger` repository splits a trace into nodes as section 3 d
 
 ### 5.2 Derivations
 
-A "derivation" is one way to turn the nodes of a trace into an output: a node key and the shape of the output. Each view of section 4 uses one or more derivations. A file next to the fixtures lists them, so that the policy of every view is stated once as data, and not once in the code of each implementation. An entry of the file gives the name of the derivation, the fields of the node key, whether the key includes the keys of the ancestors of the node, and the shape of the output.
+A "derivation" is one way to turn the nodes of a trace into an output: a node key and the shape of the output. Each view of section 4 uses one or more derivations. The file `derivations.json` in the package lists them, so that the policy of every view is stated once as data, and not once in the code of each implementation. An entry of the file gives the name of the derivation, the fields of the node key, and the shape of the output. The shape decides whether the key includes the keys of the ancestors of the node: a graph merges two nodes with equal keys when their parents are in one merged node or when neither has a parent node, and the paths and links derivations compare nodes by the key alone.
+
+The outputs have a fixed order, so that two outputs can be compared without sorting. The merged nodes of a graph are in the order of their first members in the nodes derivation. The distinct paths are sorted by the first node that ends each of them: the path whose first ending node comes earlier in the nodes derivation is listed earlier. The links are sorted by the caller key and then by the callee key. Two keys are compared value by value, and two values byte by byte in UTF-8. A node key is written as the list of its values, and a node without an instance ID has an empty instance in its key.
 
 | Derivation | Node key | Output | Used by |
 | --- | --- | --- | --- |
@@ -190,8 +192,8 @@ A "derivation" is one way to turn the nodes of a trace into an output: a node ke
 | Graph by endpoint | service and node endpoint, with ancestors | the same | Trace Graph, Trace Diff |
 | Graph by service and instance | service and instance, with ancestors | the same | Trace Graph |
 | Graph by endpoint and instance | service, instance and node endpoint, with ancestors | the same | Trace Graph |
-| Paths | service and node endpoint | root-to-leaf paths | Deep Dependency Graph |
-| Links | service | pairs of caller and callee service with the number of hops between them | dependency graph |
+| Paths | service and node endpoint | the distinct paths from a node without a parent node to a node without child nodes | Deep Dependency Graph |
+| Links | service | pairs of caller and callee key with the number of hops between them | dependency graph |
 
 ### 5.3 Fixtures
 
@@ -209,7 +211,7 @@ expect:
     - {entry: a1, spans: [a1, a2, a3]}
     - {entry: b1, spans: [b1], parent: a1, caller: a3}
   links:
-    - {caller: A, callee: B, hops: 1}
+    - {caller: [A], callee: [B], hops: 1}
 ```
 
 A fixture states the expected output of the nodes derivation, and of each other derivation that its behaviors concern. The expected output is written by hand and refers to spans by their IDs, so a reviewer can check it against the trace without running code. A test in the `jaeger` repository fails when the output of the reference implementation differs from it.
@@ -226,7 +228,7 @@ The rule has few branches, so a few fixtures cover it. Each fixture is one trace
 | `F02-boundaries` | a root in `A` with one branch for each case of section 3.2 | a change of service name with and without a `SERVER` span; a `CLIENT` or `PRODUCER` parent of a `SERVER` or `CONSUMER` span in the same service; nested `SERVER` spans; two instance IDs that differ; an instance ID on only one of the two spans; two callees of one caller span; a span whose parent is not in the trace |
 | `F03-synthetic-nodes` | a root in `A` with one branch for each case of section 3.3 | a leaf `CLIENT` and a leaf `PRODUCER` span; a leaf span of another kind; a `CLIENT` span above spans of its own node; a `CLIENT` span above another `CLIENT` span, with and without a span between them; a name taken from the span below; a call that a callee answered on one of several branches |
 | `F04-synthetic-names` | a root in `A` with leaf `CLIENT` spans that carry different naming attributes | each step of the naming order wins over the steps after it; the old and the new attribute name of one step give the same service name; two spans with no naming attribute and the same span name get the same `synthetic-` name, which the fixture states |
-| `F05-merging` | `A` calls one endpoint of `B` on three instances and a second endpoint once, reaches `D` through `B` and through `C`, and calls another instance of `A` | the merged nodes and their counts under each of the four graph keys; the paths; the links, with a link from `A` to `A` |
+| `F05-merging` | `A` calls one endpoint of `B` on three instances and a second endpoint once, reaches `D` through `B` and through `C`, calls another instance of `A`, calls a database that reports no spans, and calls `E`, which reports spans for one of three calls | the merged nodes and their counts under each of the four graph keys; nodes whose parents are in one merged node; a merged node whose members are all synthetic, and one with synthetic and other members; the paths; the links, with a link from `A` to `A` |
 | `F06-statistics` | a root in `A` with children that have set start times, durations and error statuses | self time with sequential children, with overlapping children, with a child that ends after its parent, with a `CONSUMER` child and with a synthetic child; an error on the entry span, on an inner span, on a `CLIENT` caller span and on a caller span of another kind |
 
 A behavior that involves no rule of section 3 or 4, such as an empty trace, is tested by each implementation in its own unit tests.

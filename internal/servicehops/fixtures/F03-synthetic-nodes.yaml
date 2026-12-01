@@ -68,12 +68,12 @@ expect:
     - {entry: h1, spans: [h1, h2], parent: r, caller: hc}
     - {synthetic: true, service: I, parent: h1, caller: h2}
   links:
-    - {caller: A, callee: B, hops: 1}
-    - {caller: A, callee: C, hops: 1}
-    - {caller: A, callee: D, hops: 1}
-    - {caller: A, callee: E, hops: 1}
-    - {caller: A, callee: G, hops: 1}
-    - {caller: A, callee: H, hops: 1}
-    - {caller: A, callee: db.example, hops: 1}
-    - {caller: A, callee: orders, hops: 1}
-    - {caller: H, callee: I, hops: 1}
+    - {caller: [A], callee: [B], hops: 1}
+    - {caller: [A], callee: [C], hops: 1}
+    - {caller: [A], callee: [D], hops: 1}
+    - {caller: [A], callee: [E], hops: 1}
+    - {caller: [A], callee: [G], hops: 1}
+    - {caller: [A], callee: [H], hops: 1}
+    - {caller: [A], callee: [db.example], hops: 1}
+    - {caller: [A], callee: [orders], hops: 1}
+    - {caller: [H], callee: [I], hops: 1}
