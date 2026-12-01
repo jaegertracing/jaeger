@@ -487,7 +487,7 @@ func TestSpanDepth(t *testing.T) {
 				"a": "b",
 				"b": "a",
 			},
-			want: 2,
+			want: 0,
 		},
 		{
 			name:   "missing parent",
@@ -507,6 +507,48 @@ func TestSpanDepth(t *testing.T) {
 			)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, depth)
+		})
+	}
+}
+
+func TestGetTraceErrorsHandler_Handle_CycleOrderIndependent(t *testing.T) {
+	spanA := spanConfig{
+		spanID:       "aaaa0000",
+		parentSpanID: "bbbb0000",
+		operation:    "/a",
+		hasError:     true,
+		errorMessage: "a failed",
+	}
+	spanB := spanConfig{
+		spanID:       "bbbb0000",
+		parentSpanID: "aaaa0000",
+		operation:    "/b",
+		hasError:     true,
+		errorMessage: "b failed",
+	}
+
+	for _, tc := range []struct {
+		name    string
+		configs []spanConfig
+	}{
+		{name: "a first", configs: []spanConfig{spanA, spanB}},
+		{name: "b first", configs: []spanConfig{spanB, spanA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := &getTraceErrorsHandler{
+				queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, tc.configs)),
+				maxSpanDetailsPerRequest: 1,
+			}
+
+			_, output, err := handler.handle(
+				context.Background(),
+				&mcp.CallToolRequest{},
+				types.GetTraceErrorsInput{TraceID: testTraceID},
+			)
+
+			require.NoError(t, err)
+			require.Len(t, output.Spans, 1)
+			assert.Equal(t, spanIDToHex(spanA.spanID), output.Spans[0].SpanID)
 		})
 	}
 }

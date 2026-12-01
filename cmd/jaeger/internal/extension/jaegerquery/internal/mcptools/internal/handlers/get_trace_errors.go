@@ -100,12 +100,9 @@ func (h *getTraceErrorsHandler) handle(
 	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
 	aggregatedIter := jptrace.AggregateTraces(tracesIter)
 
-	// Pass 1: collect all error candidates and a full parent map for depth computation.
+	// Pass 1: collect all error candidates.
 	var candidates []errorCandidate
-	// parentOf maps spanID → parentSpanID for every span in the trace (not just errors),
-	// so that the depth of a deep error span is computed correctly even when its ancestors
-	// are not themselves in error.
-	parentOf := make(map[string]string)
+	var parentOf map[string]string
 	traceFound := false
 
 	for trace, err := range aggregatedIter {
@@ -114,25 +111,36 @@ func (h *getTraceErrorsHandler) handle(
 		}
 
 		traceFound = true
-
+		traceHasErrors := false
 		for pos, span := range jptrace.SpanIter(trace) {
 			if err := ctx.Err(); err != nil {
 				return nil, types.GetTraceErrorsOutput{}, err
 			}
-			sid := span.SpanID().String()
-			pid := ""
-			if !span.ParentSpanID().IsEmpty() {
-				pid = span.ParentSpanID().String()
-			}
-			parentOf[sid] = pid
-
 			if span.Status().Code() == ptrace.StatusCodeError {
+				traceHasErrors = true
 				candidates = append(candidates, errorCandidate{
 					pos:    pos,
 					span:   span,
-					spanID: sid,
+					spanID: span.SpanID().String(),
 				})
 			}
+		}
+		if !traceHasErrors {
+			continue
+		}
+
+		if parentOf == nil {
+			parentOf = make(map[string]string)
+		}
+		for _, span := range jptrace.SpanIter(trace) {
+			if err := ctx.Err(); err != nil {
+				return nil, types.GetTraceErrorsOutput{}, err
+			}
+			parentID := ""
+			if !span.ParentSpanID().IsEmpty() {
+				parentID = span.ParentSpanID().String()
+			}
+			parentOf[span.SpanID().String()] = parentID
 		}
 	}
 
@@ -262,9 +270,10 @@ func spanDepth(
 	cache map[string]int,
 ) (int, error) {
 	path := make([]string, 0)
-	visited := make(map[string]struct{})
+	pathIndex := make(map[string]int)
 	current := spanID
 	depth := 0
+	cycleStart := -1
 	for {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -273,20 +282,33 @@ func spanDepth(
 			depth = cachedDepth
 			break
 		}
-		if _, ok := visited[current]; ok {
+		if i, ok := pathIndex[current]; ok {
+			cycleStart = i
 			break
 		}
 		parentID, ok := parentOf[current]
 		if !ok {
 			break
 		}
-		visited[current] = struct{}{}
+		pathIndex[current] = len(path)
 		path = append(path, current)
 		if parentID == "" {
 			depth = -1
 			break
 		}
 		current = parentID
+	}
+
+	if cycleStart >= 0 {
+		for i := cycleStart; i < len(path); i++ {
+			cache[path[i]] = 0
+		}
+		depth = 0
+		for i := cycleStart - 1; i >= 0; i-- {
+			depth++
+			cache[path[i]] = depth
+		}
+		return cache[spanID], nil
 	}
 
 	for i := len(path) - 1; i >= 0; i-- {
