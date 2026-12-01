@@ -326,10 +326,18 @@ func (s *SpanReader) buildComparison(
 	}
 }
 
+// spanKindUnspecified is the word the IDL's span-kind vocabulary names the zero kind by
+// (expression.SpanKinds). The write path stores no tag for that kind (getTagFromSpanKind), so
+// the built-in field reads the word as the tag's absence rather than as a value nothing carries.
+const spanKindUnspecified = "unspecified"
+
 // buildSpanKindComparison serves span.kind from the span tag the write path stores it in, which
 // the built-in field and an attribute of the same key share. The value is one of a closed set of
 // lowercase words with no order (RFC 0005 §5.2), so the ordered operators are refused while the
-// rest reuse the attribute lowering.
+// rest reuse the attribute lowering. The one word the writer never stores is read as the tag's
+// absence, so that naming it finds the spans recorded without a kind; every other operator keeps
+// the literal tag comparison, which is what makes `ne` and `not_in` on that word ask for a
+// recorded kind.
 func (s *SpanReader) buildSpanKindComparison(
 	op expression.Operator,
 	ref reference,
@@ -337,6 +345,13 @@ func (s *SpanReader) buildSpanKindComparison(
 ) (esquery.Query, error) {
 	if ordersValues(op) {
 		return nil, errUnorderedValue(op, ref)
+	}
+	if op == expression.OpEq && value == spanKindUnspecified {
+		recorded, err := s.buildAttributeExists(spanKindAsAttribute)
+		if err != nil {
+			return nil, err
+		}
+		return esquery.NewBoolQuery().MustNot(recorded), nil
 	}
 	return s.buildAttributeComparison(op, spanKindAsAttribute, value)
 }

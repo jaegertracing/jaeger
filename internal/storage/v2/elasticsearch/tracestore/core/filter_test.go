@@ -219,6 +219,18 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.Matches("serv.*"),
 		},
 		{
+			// The writer stores no tag for SPAN_KIND_UNSPECIFIED, so the word the IDL names that
+			// kind by is lowered as the tag's absence rather than as a term nothing carries.
+			name:   "eq on span.kind for unspecified matches the spans recorded without the tag",
+			filter: p.Span().Kind.Eq("unspecified"),
+		},
+		{
+			// A list naming the absent kind beside a recorded one is the disjunction of the two
+			// lowerings, so membership reaches the spans the writer omitted the tag for as well.
+			name:   "in on span.kind combines the omitted kind with a named one",
+			filter: p.Span().Kind.In("unspecified", "server"),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},
