@@ -214,6 +214,8 @@ expect:
 
 A fixture states the expected output of the nodes derivation, and of each other derivation that its behaviors concern. The expected output is written by hand and refers to spans by their IDs, so a reviewer can check it against the trace without running code. A test in the `jaeger` repository fails when the output of the reference implementation differs from it.
 
+The YAML file is the source that people edit. A Go utility in the `jaeger` repository materializes each fixture into two generated files that are committed next to it: the trace in OTLP JSON, and the expected output in JSON. The utility derives a valid OTLP span ID from each readable ID, and writes the expected output with the derived IDs, each beside its readable ID, so that a failure can be traced back to a line of the YAML file. An implementation in any language therefore reads a fixture with the OTLP parser that it already has, and needs neither a YAML parser nor a loader for the trace spec. A test in the `jaeger` repository fails when a generated file differs from what the utility produces from the YAML file.
+
 The rule has few branches, so a few fixtures cover it. Each fixture is one trace of ten to thirty spans, in which each branch below the root shows one behavior and a comment above the branch names that behavior. When an implementation fails a fixture, the difference in the output names the entry span of the node that is wrong, and the comment above that span names the behavior. Each fixture has an identifier, which is also the name of its file.
 
 | Fixture | Trace | Behaviors that it covers |
@@ -229,9 +231,9 @@ A behavior that involves no rule of section 3 or 4, such as an empty trace, is t
 
 ### 5.4 Copies in other repositories
 
-Every other repository keeps a copy of the fixtures and of the derivations file, and a script that refreshes the copy from the `jaeger` repository. Its tests run its own implementation on each trace, for the derivations that it implements, and compare the output with the expected output in the fixture.
+Every other repository keeps a copy of the generated files of the fixtures and of the derivations file, and a script that refreshes the copy from the `jaeger` repository. Its tests run its own implementation on each trace, for the derivations that it implements, and compare the output with the expected output in the fixture.
 
-This has two costs. A copy is as old as the last run of the script, so an implementation can pass an outdated rule until someone refreshes it. Each implementation also needs a loader, in its tests, that turns a trace spec into the span model that the implementation reads: OTLP in jaeger-ui and in the Memory store, and the Jaeger span model in the Badger store and in the Spark and Flink jobs. A fixture in OTLP JSON would need no loader in the implementations that read OTLP, but OTLP JSON spends many lines on each span, and a reviewer cannot check a trace of thirty spans in it by hand.
+This has two costs. A copy is as old as the last run of the script, so an implementation can pass an outdated rule until someone refreshes it. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the traces from OTLP in its tests.
 
 ## 6. Alternatives considered
 
