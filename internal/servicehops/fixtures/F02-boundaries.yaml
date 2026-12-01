@@ -1,7 +1,13 @@
-# Where a node starts (RFC 0023, section 3.2). Each group of spans below the
-# root r shows one case.
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Where a node starts (RFC 0023, section 3.2). Each group of spans shows one case.
 trace:
   - {id: r, service: A, kind: server, name: GET /}
+
+  # A span below a CLIENT span that is not a SERVER or CONSUMER span: no new node.
+  - {id: kn1, parent: r, service: A, kind: client}
+  - {id: kn2, parent: kn1, service: A, kind: internal}
 
   # The resource changes and the callee has no SERVER span: a new node.
   - {id: rc1, parent: r, service: A, kind: client}
@@ -43,7 +49,7 @@ trace:
   - {id: o2, parent: o1, service: A}
 expect:
   nodes:
-    - {entry: r, spans: [r, rc1, kc1, kp1, ns1, tc1, i1]}
+    - {entry: r, spans: [r, kn1, kn2, rc1, kc1, kp1, ns1, tc1, i1]}
     - {entry: rc2, spans: [rc2], parent: r, caller: rc1}
     - {entry: rs1, spans: [rs1], parent: r, caller: r}
     - {entry: kc2, spans: [kc2], parent: r, caller: kc1}
@@ -54,6 +60,6 @@ expect:
     - {entry: i4, spans: [i4, i5, i6], parent: i2, caller: i3}
     - {entry: o1, spans: [o1, o2]}
   links:
-    - {caller: A, callee: A, hops: 4}
-    - {caller: A, callee: B, hops: 2}
     - {caller: A, callee: C, hops: 2}
+    - {caller: A, callee: B, hops: 2}
+    - {caller: A, callee: A, hops: 4}

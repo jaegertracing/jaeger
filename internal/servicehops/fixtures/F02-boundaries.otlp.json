@@ -24,6 +24,22 @@
             },
             {
               "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
+              "spanId": "3da39219363abc07",
+              "parentSpanId": "af63ef4c86020cd5",
+              "name": "kn1",
+              "kind": 3,
+              "status": {}
+            },
+            {
+              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
+              "spanId": "3da39319363abdba",
+              "parentSpanId": "3da39219363abc07",
+              "name": "kn2",
+              "kind": 1,
+              "status": {}
+            },
+            {
+              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
               "spanId": "89fdef196105be69",
               "parentSpanId": "af63ef4c86020cd5",
               "name": "rc1",

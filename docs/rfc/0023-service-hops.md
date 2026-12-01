@@ -63,7 +63,7 @@ No implementation in the Jaeger repositories has a written definition. The comme
 
 ### 3.1 Input
 
-The rule reads four things from each span: the parent span ID, the span kind, and the `service.name` and `service.instance.id` of its resource. It reads nothing else: span links do not start or join nodes, and the order in which the spans are stored or returned does not change the result.
+The rule reads four things from each span: the parent span ID, the span kind, and the `service.name` and `service.instance.id` of its resource. It reads nothing else: span links do not start or join nodes, and the order in which the spans are stored or returned does not change the result, except for the malformed traces that section 8 lists.
 
 ### 3.2 The rule
 
@@ -112,7 +112,7 @@ The service name of the synthetic node is the first of these that the caller spa
 
 Steps 1, 3 and 4 list every name that the semantic conventions have given the attribute, newest first, so that spans from old and new instrumentation receive the same name. They include the default list of the service graph connector (section 1.2).
 
-The caller span can lack every one of these attributes while a client span below it has one. A database client span without database attributes, around an HTTP client span that names the peer service, is such a case. The steps are therefore tried on the caller span first, and then on each `CLIENT` or `PRODUCER` span below it in the same node, the nearest first and, at equal depth, the earliest first. The spans below are consulted second because a span such as a DNS lookup names a service other than the callee.
+The caller span can lack every one of these attributes while a client span below it has one. A database client span without database attributes, around an HTTP client span that names the peer service, is such a case. The steps are therefore tried on the caller span first, and then on each `CLIENT` or `PRODUCER` span below it in the same node, the nearest first, at equal depth the earliest first, and at equal start time the one with the lower span ID first. The spans below are consulted second because a span such as a DNS lookup names a service other than the callee.
 
 When none of these spans carries any of the attributes, the service name is `synthetic-` followed by a number that is computed from the caller: the 32-bit FNV-1a hash of the service name of the caller, a zero byte, and the name of the caller span, all in UTF-8, written as eight hexadecimal digits. An example is `synthetic-3fa91c2e`. A node needs a service name, because a graph cannot draw a node without one and a node written out as an OTLP span needs a `service.name`. The number is computed and not counted or random, so that the same call from the same service has the same name in every trace and in every implementation.
 
@@ -162,7 +162,7 @@ The Trace Graph shows a count, a duration, a self time and an error count for ea
 - **Self time:** the duration of the node minus the time during which it waits for its child nodes. The waiting time is the union of the intervals of the child nodes, each clipped to the interval of the node. The interval of a node is that of its entry span, or of the caller span for a synthetic node. A child node whose entry span is a `CONSUMER` span is not waited for and is left out, as the page does today.
 - **Errors:** a node counts as one error when its entry span has an error status, or when its caller span is a `CLIENT` or `PRODUCER` span and has an error status. An error in an inner span that the service handled is not an error of the node.
 
-A `CLIENT` or `PRODUCER` caller span is part of the error rule because it covers one call and records how that call ended for the caller. A caller span of another kind can cover more than the call, so its status says nothing about the call. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic node of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
+A `CLIENT` or `PRODUCER` caller span is part of the error rule because it covers the call and records how the call ended for the caller. When one caller span has several callee nodes, its error counts for each of them. A caller span of another kind can cover more than the call, so its status says nothing about the call. A call that timed out on the client while the server completed it is an error of the callee node. A failed call to a database that reports no spans is an error of the synthetic node of the database. Neither is an error of the caller, unless the entry span of the caller also has an error status.
 
 ### 4.3 The dependency graph
 
@@ -185,7 +185,7 @@ A "derivation" is one way to turn the nodes of a trace into an output: a node ke
 
 | Derivation | Node key | Output | Used by |
 | --- | --- | --- | --- |
-| Nodes | none | every node: its entry span and caller span where it has them, its inner spans, its parent node if it has one, and its service, instance and node endpoint | every other derivation |
+| Nodes | none | every node: its entry span and caller span where it has them, all its spans, its parent node if it has one, and its service, instance and node endpoint | every other derivation |
 | Graph by service | service, with ancestors | merged nodes with their parent and the statistics of section 4.2 | Trace Graph, Trace Diff |
 | Graph by endpoint | service and node endpoint, with ancestors | the same | Trace Graph, Trace Diff |
 | Graph by service and instance | service and instance, with ancestors | the same | Trace Graph |
@@ -195,7 +195,7 @@ A "derivation" is one way to turn the nodes of a trace into an output: a node ke
 
 ### 5.3 Fixtures
 
-A fixture is one YAML file that a person can read and check by hand. It holds a trace and the expected output. The trace is written as a "trace spec", which gives one line to each span and names only the fields that the rule reads: an ID, the ID of the parent, the service, the instance, the kind, the span name, the attributes, the start time, the duration and the error status. A span ID is a short readable string such as `a1`. The spec leaves out trace IDs, timestamps in nanoseconds and the nesting of OTLP, because none of them changes the result. The test helper `specToTrace` in jaeger-ui describes traces in the same way.
+A fixture is written as one YAML file that a person can read and check by hand. It holds a trace and the expected output. The trace is written as a "trace spec", which gives one line to each span and names only the fields that the rule reads: an ID, the ID of the parent, the service, the instance, the kind, the span name, the attributes, the start time, the duration and the error status. A span ID is a short readable string such as `a1`. The spec leaves out trace IDs, timestamps in nanoseconds and the nesting of OTLP, because none of them changes the result. The test helper `specToTrace` in jaeger-ui describes traces in the same way.
 
 ```yaml
 # The spans of one visit to a service form one node.
@@ -304,7 +304,10 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 - **A service that reports an instance ID on some spans and not on others can have a node with spans of two instances.** Two spans of one service are treated as one service instance unless both have an instance ID.
 - **One client span around several calls adds at most one synthetic node, and none when any of the calls reached a callee that reported.** Section 3.3 treats the outermost client span as one call.
 - **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent span IDs only.
-- **A cycle of parent span IDs is malformed input, and its result depends on the order of the spans.** One span of the cycle becomes an entry span so that every span is in a node, and which span that is depends on the order in which the trace lists them.
+- **A cycle of parent span IDs is malformed input, and its result depends on the order of the spans.** One span of the cycle is treated as a span without a parent, so that the nodes still form a forest, and which span that is depends on the order in which the trace lists them.
+- **A trace that lost the entry span of a node shows that node as several.** Each child of the lost span has no parent in the trace, so each starts a node of its own, named by a span that was an inner span.
+- **`service.namespace` is not read.** Two services with one name in different namespaces are treated as one service.
+- **Self time compares timestamps from two hosts.** The interval of a child node is that of its entry span, which the callee recorded. When the clocks of the caller and the callee differ by more than the call took, clipping removes the interval and the caller is charged the whole time.
 - **Span IDs are assumed to be unique in a trace.** The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
 - **The naming order in section 3.3 follows attribute names that the OpenTelemetry semantic conventions are still changing.** The order will need new entries when a name is replaced.
 - **The Spark and Flink jobs are not migrated by this RFC,** so the dependency graph keeps depending on the storage backend until they are.

@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	generated, err := fixtures.Generate()
+	generated, err := fixtures.GeneratedFiles()
 	if err != nil {
 		log.Fatal(err)
 	}

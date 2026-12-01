@@ -21,6 +21,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
 //go:generate go run ./materialize
@@ -34,6 +36,16 @@ const (
 //go:embed *.yaml *.json
 var files embed.FS
 
+// spanKinds maps the kind of a span in a trace spec to the OTLP span kind.
+var spanKinds = map[string]ptrace.SpanKind{
+	"":         ptrace.SpanKindUnspecified,
+	"internal": ptrace.SpanKindInternal,
+	"server":   ptrace.SpanKindServer,
+	"client":   ptrace.SpanKindClient,
+	"producer": ptrace.SpanKindProducer,
+	"consumer": ptrace.SpanKindConsumer,
+}
+
 // spec is the content of the YAML file of a fixture.
 type spec struct {
 	Trace  []spanSpec `yaml:"trace"`
@@ -43,7 +55,7 @@ type spec struct {
 // spanSpec is one span of a trace spec. It has only the fields that the rules
 // of RFC 0023 read.
 type spanSpec struct {
-	// ID is a short readable string, from which SpanID derives the OTLP span ID.
+	// ID is a short readable string, from which derivedSpanID derives the OTLP span ID.
 	ID       string `yaml:"id"`
 	Parent   string `yaml:"parent"`
 	Service  string `yaml:"service"`
@@ -73,8 +85,8 @@ type Node struct {
 	// Spans holds every span of the node, the entry span included, sorted.
 	Spans []string `yaml:"spans" json:"spans"`
 	// Parent is the entry span of the parent node.
-	Parent string `yaml:"parent" json:"parent,omitempty"`
-	Caller string `yaml:"caller" json:"caller,omitempty"`
+	Parent     string `yaml:"parent" json:"parent,omitempty"`
+	CallerSpan string `yaml:"caller" json:"caller,omitempty"`
 	// Service, Instance and Endpoint are copied from the entry span when the
 	// fixture is materialized, so the YAML file does not state them.
 	Service  string `yaml:"-" json:"service"`
@@ -87,15 +99,6 @@ type Link struct {
 	Caller string `yaml:"caller" json:"caller"`
 	Callee string `yaml:"callee" json:"callee"`
 	Hops   int    `yaml:"hops" json:"hops"`
-}
-
-var spanKinds = map[string]ptrace.SpanKind{
-	"":         ptrace.SpanKindUnspecified,
-	"internal": ptrace.SpanKindInternal,
-	"server":   ptrace.SpanKindServer,
-	"client":   ptrace.SpanKindClient,
-	"producer": ptrace.SpanKindProducer,
-	"consumer": ptrace.SpanKindConsumer,
 }
 
 // Names returns the identifiers of all fixtures, sorted.
@@ -130,16 +133,16 @@ func ReadExpected(name string) (Expected, error) {
 	return expected, err
 }
 
-// SpanID derives an OTLP span ID from the readable span ID of a trace spec.
-func SpanID(readableID string) pcommon.SpanID {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(readableID)) // a hash.Hash never returns an error
-	return pcommon.SpanID(h.Sum(nil))
+// derivedSpanID derives an OTLP span ID from the readable span ID of a trace spec.
+func derivedSpanID(readableID string) pcommon.SpanID {
+	idHash := fnv.New64a()
+	_, _ = idHash.Write([]byte(readableID)) // a hash.Hash never returns an error
+	return pcommon.SpanID(idHash.Sum(nil))
 }
 
-// Generate materializes the YAML file of every fixture and returns the content
+// GeneratedFiles materializes the YAML file of every fixture and returns the content
 // of the generated files by file name.
-func Generate() (map[string][]byte, error) {
+func GeneratedFiles() (map[string][]byte, error) {
 	generated := make(map[string][]byte)
 	for _, name := range Names() {
 		data, err := files.ReadFile(name + specSuffix)
@@ -159,13 +162,13 @@ func Generate() (map[string][]byte, error) {
 // materialize turns the YAML file of one fixture into the content of its two
 // generated files.
 func materialize(name string, specYAML []byte) (tracesJSON []byte, expectedJSON []byte, err error) {
-	var s spec
+	var fixtureSpec spec
 	decoder := yaml.NewDecoder(bytes.NewReader(specYAML))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&s); err != nil {
+	if err := decoder.Decode(&fixtureSpec); err != nil {
 		return nil, nil, err
 	}
-	traces, err := s.traces(name)
+	traces, err := fixtureSpec.traces(name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -179,7 +182,7 @@ func materialize(name string, specYAML []byte) (tracesJSON []byte, expectedJSON 
 	}
 	indented.WriteByte('\n')
 
-	expectedJSON, err = json.MarshalIndent(s.expected(), "", "  ")
+	expectedJSON, err = json.MarshalIndent(fixtureSpec.expected(), "", "  ")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -189,9 +192,9 @@ func materialize(name string, specYAML []byte) (tracesJSON []byte, expectedJSON 
 // traces renders the trace spec as OTLP, with one resource for each service
 // instance in the order of first appearance.
 func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
-	h := fnv.New128a()
-	_, _ = h.Write([]byte(fixtureName)) // a hash.Hash never returns an error
-	traceID := pcommon.TraceID(h.Sum(nil))
+	idHash := fnv.New128a()
+	_, _ = idHash.Write([]byte(fixtureName)) // a hash.Hash never returns an error
+	traceID := pcommon.TraceID(idHash.Sum(nil))
 
 	type instanceKey struct{ service, instance string }
 	traces := ptrace.NewTraces()
@@ -209,18 +212,18 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 		if !ok {
 			resourceSpans := traces.ResourceSpans().AppendEmpty()
 			attributes := resourceSpans.Resource().Attributes()
-			attributes.PutStr("service.name", spanSpec.Service)
+			attributes.PutStr(otelsemconv.ServiceNameKey, spanSpec.Service)
 			if spanSpec.Instance != "" {
-				attributes.PutStr("service.instance.id", spanSpec.Instance)
+				attributes.PutStr(otelsemconv.ServiceInstanceIDKey, spanSpec.Instance)
 			}
 			spans = resourceSpans.ScopeSpans().AppendEmpty().Spans()
 			spansByInstance[key] = spans
 		}
 		span := spans.AppendEmpty()
 		span.SetTraceID(traceID)
-		span.SetSpanID(SpanID(spanSpec.ID))
+		span.SetSpanID(derivedSpanID(spanSpec.ID))
 		if spanSpec.Parent != "" {
-			span.SetParentSpanID(SpanID(spanSpec.Parent))
+			span.SetParentSpanID(derivedSpanID(spanSpec.Parent))
 		}
 		span.SetKind(kind)
 		span.SetName(spanSpec.name())
@@ -238,34 +241,34 @@ func (s spanSpec) name() string {
 // expected returns the expected output of the spec with every readable span ID
 // replaced by its OTLP span ID, and in the order that Expected documents.
 func (s spec) expected() Expected {
-	wireID := func(readableID string) string {
+	derivedID := func(readableID string) string {
 		if readableID == "" {
 			return ""
 		}
-		spanID := SpanID(readableID)
+		spanID := derivedSpanID(readableID)
 		return hex.EncodeToString(spanID[:])
 	}
 	spansByID := make(map[string]spanSpec)
 	expected := Expected{SpanIDs: make(map[string]string)}
 	for _, spanSpec := range s.Trace {
 		spansByID[spanSpec.ID] = spanSpec
-		expected.SpanIDs[spanSpec.ID] = wireID(spanSpec.ID)
+		expected.SpanIDs[spanSpec.ID] = derivedID(spanSpec.ID)
 	}
 	for _, node := range s.Expect.Nodes {
 		entry := spansByID[node.Entry]
-		wireNode := Node{
-			Entry:    wireID(node.Entry),
-			Parent:   wireID(node.Parent),
-			Caller:   wireID(node.Caller),
-			Service:  entry.Service,
-			Instance: entry.Instance,
-			Endpoint: entry.name(),
+		derivedNode := Node{
+			Entry:      derivedID(node.Entry),
+			Parent:     derivedID(node.Parent),
+			CallerSpan: derivedID(node.CallerSpan),
+			Service:    entry.Service,
+			Instance:   entry.Instance,
+			Endpoint:   entry.name(),
 		}
 		for _, readableID := range node.Spans {
-			wireNode.Spans = append(wireNode.Spans, wireID(readableID))
+			derivedNode.Spans = append(derivedNode.Spans, derivedID(readableID))
 		}
-		slices.Sort(wireNode.Spans)
-		expected.Nodes = append(expected.Nodes, wireNode)
+		slices.Sort(derivedNode.Spans)
+		expected.Nodes = append(expected.Nodes, derivedNode)
 	}
 	slices.SortFunc(expected.Nodes, func(a, b Node) int {
 		return cmp.Compare(a.Entry, b.Entry)

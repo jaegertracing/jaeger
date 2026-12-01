@@ -37,5 +37,34 @@ func TestSplit_ParentCycle(t *testing.T) {
 	require.Len(t, nodes, 1)
 	assert.Equal(t, []pcommon.SpanID{id1, id2, id3}, nodes[0].Spans)
 	assert.Equal(t, NoParent, nodes[0].Parent)
-	assert.True(t, nodes[0].Caller.IsEmpty())
+	assert.True(t, nodes[0].CallerSpan.IsEmpty())
+}
+
+// A cycle of parent span IDs that crosses services must not become a cycle of
+// nodes: one of the two spans is treated as a span without a parent.
+func TestSplit_ParentCycleAcrossServices(t *testing.T) {
+	id1, id2 := pcommon.SpanID{1}, pcommon.SpanID{2}
+	traces := ptrace.NewTraces()
+	for _, spec := range []struct {
+		service  string
+		id       pcommon.SpanID
+		parentID pcommon.SpanID
+	}{
+		{service: "A", id: id1, parentID: id2},
+		{service: "B", id: id2, parentID: id1},
+	} {
+		resourceSpans := traces.ResourceSpans().AppendEmpty()
+		resourceSpans.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, spec.service)
+		span := resourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetSpanID(spec.id)
+		span.SetParentSpanID(spec.parentID)
+	}
+
+	nodes := Split(traces)
+	require.Len(t, nodes, 2)
+	// Span 1 is read first, so the cycle is found when the walk returns to it.
+	assert.Equal(t, NoParent, nodes[0].Parent)
+	assert.Equal(t, 0, nodes[1].Parent)
+	assert.Equal(t, id1, nodes[1].CallerSpan)
+	assert.Equal(t, []Link{{Caller: "A", Callee: "B", Hops: 1}}, Links(nodes))
 }

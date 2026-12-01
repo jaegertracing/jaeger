@@ -13,7 +13,7 @@ import (
 )
 
 func TestGeneratedFilesAreCurrent(t *testing.T) {
-	generated, err := Generate()
+	generated, err := GeneratedFiles()
 	require.NoError(t, err)
 	require.Len(t, generated, 2*len(Names()))
 	for fileName, content := range generated {

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
 # A chain of spans in services A-A-A-B-B-B-B-B-C-D is four nodes joined by
 # three hops. The spans are listed child first, because the order of the spans
 # does not change the result.

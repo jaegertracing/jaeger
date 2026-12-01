@@ -21,6 +21,13 @@ import (
 // NoParent is the value of Node.Parent for a node that no hop leads to.
 const NoParent = -1
 
+const (
+	// noSpan is the index of the parent of a span whose parent is not in the trace.
+	noSpan = -1
+	// nodeUnknown marks a span whose node is not yet known.
+	nodeUnknown = -1
+)
+
 // Node is the set of spans that one service instance produces while it handles
 // one inbound call.
 type Node struct {
@@ -31,9 +38,9 @@ type Node struct {
 	// Parent is the index of the parent node in the slice that Split returns,
 	// or NoParent.
 	Parent int
-	// Caller is the parent of the entry span, which is a span of the parent
+	// CallerSpan is the parent of the entry span, which is a span of the parent
 	// node. It is empty when Parent is NoParent.
-	Caller pcommon.SpanID
+	CallerSpan pcommon.SpanID
 	// Service and Instance are the service.name and service.instance.id of the
 	// resource of the entry span. Instance is empty when the resource has none.
 	Service  string
@@ -42,7 +49,7 @@ type Node struct {
 	Endpoint string
 }
 
-// span holds what section 3 of the RFC reads from a span.
+// span holds what Split reads from a span of the trace.
 type span struct {
 	id       pcommon.SpanID
 	parentID pcommon.SpanID
@@ -52,32 +59,13 @@ type span struct {
 	name     string
 }
 
-const (
-	// nodeUnknown marks a span whose node is not yet known.
-	nodeUnknown = -1
-	// nodePending marks a span on the path that Split is walking toward the root.
-	nodePending = -2
-)
-
 // Split splits a trace into nodes by the rule of RFC 0023, section 3.2. The
-// nodes are sorted by the ID of their entry span, so the result does not
-// depend on the order of the spans in the trace.
+// nodes are sorted by the ID of their entry span. For a trace with unique span
+// IDs and no cycle of parent span IDs, the result does not depend on the order
+// of the spans in the trace.
 func Split(traces ptrace.Traces) []Node {
 	spans := readSpans(traces)
-	indexByID := make(map[pcommon.SpanID]int, len(spans))
-	for i, s := range spans {
-		indexByID[s.id] = i
-	}
-	// parentOf[i] is the index of the parent of span i, or -1 when the parent
-	// is not in the trace.
-	parentOf := make([]int, len(spans))
-	for i, s := range spans {
-		parent, ok := indexByID[s.parentID]
-		if !ok {
-			parent = -1
-		}
-		parentOf[i] = parent
-	}
+	parentOf := parentIndexes(spans)
 
 	var nodes []Node
 	nodeOf := make([]int, len(spans))
@@ -91,17 +79,14 @@ func Split(traces ptrace.Traces) []Node {
 		path = path[:0]
 		current := i
 		for nodeOf[current] == nodeUnknown && !startsNode(spans, parentOf, current) {
-			nodeOf[current] = nodePending
 			path = append(path, current)
 			current = parentOf[current]
 		}
-		if nodeOf[current] < 0 {
-			// The span starts a node. It can also be nodePending, when the
-			// parent IDs form a cycle and the walk came back to its own path;
-			// that span is made an entry span so that the walk ends.
+		if nodeOf[current] == nodeUnknown {
 			nodeOf[current] = len(nodes)
 			nodes = append(nodes, Node{
 				Entry:    spans[current].id,
+				Parent:   NoParent,
 				Service:  spans[current].service,
 				Instance: spans[current].instance,
 				Endpoint: spans[current].name,
@@ -115,20 +100,15 @@ func Split(traces ptrace.Traces) []Node {
 	for i, s := range spans {
 		node := &nodes[nodeOf[i]]
 		node.Spans = append(node.Spans, s.id)
-		if s.id != node.Entry {
-			continue
-		}
-		node.Parent = NoParent
-		// The entry span of a cycle has a parent in its own node, which is not a hop.
-		if parent := parentOf[i]; parent >= 0 && nodeOf[parent] != nodeOf[i] {
+		if parent := parentOf[i]; s.id == node.Entry && parent != noSpan {
 			node.Parent = nodeOf[parent]
-			node.Caller = spans[parent].id
+			node.CallerSpan = spans[parent].id
 		}
 	}
 	return sortNodes(nodes)
 }
 
-// readSpans returns the spans of the trace with the fields that the rule reads.
+// readSpans returns the spans of the trace with the fields that Split reads.
 func readSpans(traces ptrace.Traces) []span {
 	spans := make([]span, 0, traces.SpanCount())
 	for pos, otelSpan := range jptrace.SpanIter(traces) {
@@ -150,32 +130,76 @@ func readSpans(traces ptrace.Traces) []span {
 	return spans
 }
 
+// parentIndexes returns, for each span, the index of its parent, or noSpan
+// when the parent is not in the trace. The result has no cycle: where the
+// parent span IDs of a malformed trace form one, the span at which the cycle
+// is found is treated as a span without a parent, so that the nodes form a
+// forest.
+func parentIndexes(spans []span) []int {
+	indexByID := make(map[pcommon.SpanID]int, len(spans))
+	for i, s := range spans {
+		indexByID[s.id] = i
+	}
+	parentOf := make([]int, len(spans))
+	for i, s := range spans {
+		parent, ok := indexByID[s.parentID]
+		if !ok {
+			parent = noSpan
+		}
+		parentOf[i] = parent
+	}
+
+	const (
+		unvisited = iota
+		onCurrentPath
+		acyclic
+	)
+	state := make([]int, len(spans))
+	var path []int
+	for i := range spans {
+		path = path[:0]
+		current := i
+		for current != noSpan && state[current] == unvisited {
+			state[current] = onCurrentPath
+			path = append(path, current)
+			current = parentOf[current]
+		}
+		if current != noSpan && state[current] == onCurrentPath {
+			parentOf[current] = noSpan
+		}
+		for _, onPath := range path {
+			state[onPath] = acyclic
+		}
+	}
+	return parentOf
+}
+
 // startsNode reports whether the span at index i received a call from its
 // parent, or has no parent in the trace.
 func startsNode(spans []span, parentOf []int, i int) bool {
-	if parentOf[i] < 0 {
+	if parentOf[i] == noSpan {
 		return true
 	}
 	child, parent := spans[i], spans[parentOf[i]]
 	return inDifferentInstances(child, parent) || kindsFormCall(child, parent)
 }
 
-// inDifferentInstances reports whether the resources of two spans show that
-// different service instances produced them. A span without an instance ID
-// shows nothing about its instance.
-func inDifferentInstances(a, b span) bool {
-	if a.service != b.service {
+// inDifferentInstances reports whether the resources of a span and its parent
+// show that different service instances produced them. A span without an
+// instance ID shows nothing about its instance.
+func inDifferentInstances(child, parent span) bool {
+	if child.service != parent.service {
 		return true
 	}
-	return a.instance != "" && b.instance != "" && a.instance != b.instance
+	return child.instance != "" && parent.instance != "" && child.instance != parent.instance
 }
 
 // kindsFormCall reports whether the kinds of a span and its parent are the two
 // sides of one call.
 func kindsFormCall(child, parent span) bool {
-	receives := child.kind == ptrace.SpanKindServer || child.kind == ptrace.SpanKindConsumer
-	sends := parent.kind == ptrace.SpanKindClient || parent.kind == ptrace.SpanKindProducer
-	return receives && sends
+	childReceives := child.kind == ptrace.SpanKindServer || child.kind == ptrace.SpanKindConsumer
+	parentSends := parent.kind == ptrace.SpanKindClient || parent.kind == ptrace.SpanKindProducer
+	return childReceives && parentSends
 }
 
 // sortNodes sorts the nodes by entry span ID and the spans of each node by ID,
@@ -192,7 +216,7 @@ func sortNodes(nodes []Node) []Node {
 	for sortedIndex, oldIndex := range order {
 		newIndex[oldIndex] = sortedIndex
 	}
-	sorted := make([]Node, len(nodes))
+	sortedNodes := make([]Node, len(nodes))
 	for sortedIndex, oldIndex := range order {
 		node := nodes[oldIndex]
 		if node.Parent != NoParent {
@@ -201,7 +225,7 @@ func sortNodes(nodes []Node) []Node {
 		slices.SortFunc(node.Spans, func(a, b pcommon.SpanID) int {
 			return bytes.Compare(a[:], b[:])
 		})
-		sorted[sortedIndex] = node
+		sortedNodes[sortedIndex] = node
 	}
-	return sorted
+	return sortedNodes
 }
