@@ -279,10 +279,27 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 
 ## 9. Implementation plan
 
+Each milestone lists the conditions under which it is done.
+
 - **M1 — Reference implementation and fixtures.** The Go package of section 5.1, the derivations file and the fixtures, in the `jaeger` repository. Nothing calls the package yet.
+  - The fixtures include every case that section 5.3 lists.
+  - The package produces the committed output of every derivation for every fixture, and a test fails when one byte differs.
+  - The package reads the hop keys from the derivations file and does not repeat them in code.
+  - A benchmark shows that the time to split a trace grows in proportion to the number of spans, up to 80,000 spans.
 - **M2 — Memory and Badger.** Both dependency stores call the package and emit the links of section 4.3.
+  - For every fixture, each store that holds the trace of the fixture returns the links of the fixture.
+  - Neither store keeps a boundary rule of its own.
+  - The time to compute the links of a trace grows in proportion to the number of spans. The present Memory store searches the whole trace for the parent of every span.
 - **M3 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes a copy of the fixtures, with the script that refreshes the copy. The two pages use the module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
+  - The module produces the committed output of the hops and of the four graph derivations for every fixture.
+  - The script reproduces the copy from a stated commit of the `jaeger` repository without a difference.
+  - `DenseTrace` and its heuristics are deleted.
+  - The Trace Graph offers the three levels and the switch, and opens at the Endpoint level.
+  - Trace Diff shows no difference between two traces that differ only in the attributes of an inner span.
+  - On a trace of 80,000 spans, the Trace Graph takes no longer to build than it does today.
 - **M4 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
+  - The transform produces the committed output of the paths derivation for every fixture.
+  - jaeger-ui has no boundary rule outside the hop module.
 
 Not planned as milestones: the Spark job, the Flink jobs, a computation of dependency links for ClickHouse, and the expansion of a single node from section 6.2. Each can adopt the rule by running the fixtures.
 
