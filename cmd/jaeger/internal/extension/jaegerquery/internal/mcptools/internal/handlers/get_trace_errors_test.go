@@ -4,6 +4,7 @@
 package handlers
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"iter"
@@ -498,14 +499,49 @@ func TestSpanDepth(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, spanDepth(
+			depth, err := spanDepth(
+				context.Background(),
 				tt.spanID,
 				tt.parentOf,
 				make(map[string]int),
-				make(map[string]struct{}),
-			))
+			)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, depth)
 		})
 	}
+}
+
+func TestSpanDepth_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := spanDepth(ctx, "child", map[string]string{"child": "parent"}, make(map[string]int))
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestGetTraceErrorsHandler_Handle_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	handler := &getTraceErrorsHandler{}
+	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID})
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestPrioritizeErrorCandidates_Canceled(t *testing.T) {
+	for _, limit := range []int{0, 1} {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := prioritizeErrorCandidates(ctx, []errorCandidate{{spanID: "a"}, {spanID: "b"}}, limit)
+		assert.ErrorIs(t, err, context.Canceled)
+	}
+}
+
+func TestErrorCandidateHeap_Pop(t *testing.T) {
+	h := errorCandidateHeap{{spanID: "a"}}
+	heap.Init(&h)
+	assert.Equal(t, "a", heap.Pop(&h).(errorCandidate).spanID)
 }
 
 // TestGetTraceErrorsHandler_Handle_DeterministicTieBreaking verifies that when two error
