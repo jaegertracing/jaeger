@@ -219,6 +219,8 @@ Expanding a single node into its spans, while the rest of the graph stays at the
 
 ### 6.3 The service name of a callee without naming attributes
 
+A synthetic hop takes its service name from the attributes of the caller span, and some caller spans carry none of them. The table compares five ways to name the hop in that case.
+
 | Criterion | Random or counted number | Name of the caller span | A constant such as `unknown` | No service name | Number computed from the caller |
 | --- | --- | --- | --- | --- | --- |
 | The same call has the same name in two traces | ❌¹ | 🟢 | 🟢 | 🟢 | 🟢 |
