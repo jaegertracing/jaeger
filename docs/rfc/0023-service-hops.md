@@ -240,7 +240,7 @@ Each fixture is small and shows one behavior, so that a failure names the rule t
 | --- | --- | --- |
 | Repeated call | `A` calls the same endpoint of `B` three times | one `B` node with a count of three, at the service and endpoint levels |
 | Two endpoints | `A` calls two endpoints of `B` | one node by service, two by endpoint |
-| Two paths to one service | `A→B→D` and `A→C→D` | two `D` nodes, one under `B` and one under `C`; two paths; three links to and from `B`, `C`, `D` |
+| Two paths to one service | `A→B→D` and `A→C→D` | two `D` nodes, one under `B` and one under `C`; two paths; four links, `A→B`, `A→C`, `B→D` and `C→D` |
 | Three instances | `A` calls one endpoint on three instances of `B` | one `B` node, and three with the instance in the key |
 | Call inside one service | the Two instances with IDs trace | a link from `A` to `A`; two path elements |
 | Synthetic callee in the links | the Leaf client span trace | a link from `A` to `B` |
