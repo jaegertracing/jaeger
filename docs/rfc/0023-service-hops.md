@@ -305,10 +305,10 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 - **One client span around several calls adds at most one synthetic node, and none when any of the calls reached a callee that reported.** Section 3.3 treats the outermost client span as one call.
 - **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent span IDs only.
 - **A cycle of parent span IDs is malformed input, and its result depends on the order of the spans.** One span of the cycle is treated as a span without a parent, so that the nodes still form a forest, and which span that is depends on the order in which the trace lists them.
-- **A trace that lost the entry span of a node shows that node as several.** Each child of the lost span has no parent in the trace, so each starts a node of its own, named by a span that was an inner span.
+- **A trace that lost the entry span of a node shows one node for each child of the lost span.** Each child has no parent in the trace, so it starts a node that has no parent node, and the node endpoint is the name of a span that was an inner span.
 - **`service.namespace` is not read.** Two services with one name in different namespaces are treated as one service.
-- **Self time compares timestamps from two hosts.** The interval of a child node is that of its entry span, which the callee recorded. When the clocks of the caller and the callee differ by more than the call took, clipping removes the interval and the caller is charged the whole time.
-- **Span IDs are assumed to be unique in a trace.** The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
+- **Self time compares timestamps from two hosts.** The interval of a child node is that of its entry span, which the callee recorded. A difference between the clocks of the caller and the callee moves that interval. Clipping then removes a part of it, or all of it when it falls outside the interval of the node, and the self time of the node is too long by the part removed.
+- **Span IDs are assumed to be unique in a trace.** When two spans share an ID, the result depends on the order of the spans. The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
 - **The naming order in section 3.3 follows attribute names that the OpenTelemetry semantic conventions are still changing.** The order will need new entries when a name is replaced.
 - **The Spark and Flink jobs are not migrated by this RFC,** so the dependency graph keeps depending on the storage backend until they are.
 

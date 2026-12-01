@@ -42,7 +42,7 @@ func fixtureNodes(nodes []Node) []fixtures.Node {
 		}
 		return id.String()
 	}
-	var converted []fixtures.Node
+	var convertedNodes []fixtures.Node
 	for _, node := range nodes {
 		fixtureNode := fixtures.Node{
 			Entry:      hexID(node.Entry),
@@ -57,22 +57,22 @@ func fixtureNodes(nodes []Node) []fixtures.Node {
 		for _, spanID := range node.Spans {
 			fixtureNode.Spans = append(fixtureNode.Spans, hexID(spanID))
 		}
-		converted = append(converted, fixtureNode)
+		convertedNodes = append(convertedNodes, fixtureNode)
 	}
-	return converted
+	return convertedNodes
 }
 
 // fixtureLinks renders links in the form of the expected output of a fixture.
 func fixtureLinks(links []Link) []fixtures.Link {
-	var converted []fixtures.Link
+	var convertedLinks []fixtures.Link
 	for _, link := range links {
-		converted = append(converted, fixtures.Link{
+		convertedLinks = append(convertedLinks, fixtures.Link{
 			Caller: link.Caller,
 			Callee: link.Callee,
 			Hops:   link.Hops,
 		})
 	}
-	return converted
+	return convertedLinks
 }
 
 func TestMain(m *testing.M) {

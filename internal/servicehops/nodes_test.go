@@ -20,7 +20,7 @@ func TestSplit_EmptyTrace(t *testing.T) {
 
 // A cycle of parent span IDs is malformed input that no fixture covers. The
 // test checks that Split ends and puts every span in a node.
-func TestSplit_ParentCycle(t *testing.T) {
+func TestSplit_ParentCycleInOneService(t *testing.T) {
 	id1, id2, id3 := pcommon.SpanID{1}, pcommon.SpanID{2}, pcommon.SpanID{3}
 	traces := ptrace.NewTraces()
 	resourceSpans := traces.ResourceSpans().AppendEmpty()
@@ -38,6 +38,27 @@ func TestSplit_ParentCycle(t *testing.T) {
 	assert.Equal(t, []pcommon.SpanID{id1, id2, id3}, nodes[0].Spans)
 	assert.Equal(t, NoParent, nodes[0].Parent)
 	assert.True(t, nodes[0].CallerSpan.IsEmpty())
+}
+
+// A span that repeats the ID of the entry span of its node must not make the
+// node its own parent.
+func TestSplit_RepeatedSpanID(t *testing.T) {
+	id1, id2 := pcommon.SpanID{1}, pcommon.SpanID{2}
+	traces := ptrace.NewTraces()
+	resourceSpans := traces.ResourceSpans().AppendEmpty()
+	resourceSpans.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, "A")
+	spans := resourceSpans.ScopeSpans().AppendEmpty().Spans()
+	// The last span, which has no parent, is the one that the ID 1 resolves to.
+	for _, ids := range [][2]pcommon.SpanID{{id1, id2}, {id2, id1}, {id1, {}}} {
+		span := spans.AppendEmpty()
+		span.SetSpanID(ids[0])
+		span.SetParentSpanID(ids[1])
+	}
+
+	nodes := Split(traces)
+	require.Len(t, nodes, 1)
+	assert.Equal(t, NoParent, nodes[0].Parent)
+	assert.Empty(t, Links(nodes))
 }
 
 // A cycle of parent span IDs that crosses services must not become a cycle of

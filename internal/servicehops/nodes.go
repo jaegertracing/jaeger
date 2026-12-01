@@ -68,6 +68,8 @@ func Split(traces ptrace.Traces) []Node {
 	parentOf := parentIndexes(spans)
 
 	var nodes []Node
+	// entryOf[n] is the index of the entry span of node n.
+	var entryOf []int
 	nodeOf := make([]int, len(spans))
 	for i := range nodeOf {
 		nodeOf[i] = nodeUnknown
@@ -84,6 +86,7 @@ func Split(traces ptrace.Traces) []Node {
 		}
 		if nodeOf[current] == nodeUnknown {
 			nodeOf[current] = len(nodes)
+			entryOf = append(entryOf, current)
 			nodes = append(nodes, Node{
 				Entry:    spans[current].id,
 				Parent:   NoParent,
@@ -100,7 +103,9 @@ func Split(traces ptrace.Traces) []Node {
 	for i, s := range spans {
 		node := &nodes[nodeOf[i]]
 		node.Spans = append(node.Spans, s.id)
-		if parent := parentOf[i]; s.id == node.Entry && parent != noSpan {
+		// The entry span is found by index and not by ID, because a malformed
+		// trace can repeat a span ID inside one node.
+		if parent := parentOf[i]; i == entryOf[nodeOf[i]] && parent != noSpan {
 			node.Parent = nodeOf[parent]
 			node.CallerSpan = spans[parent].id
 		}
