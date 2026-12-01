@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,12 +29,20 @@ var eventNameAsAttribute = reference{
 	attribute: true,
 }
 
-// spanKindAsAttribute reads span.kind from the tag the write path creates for the OTLP span kind.
-// The read path promotes that tag back to the built-in field, so both spellings share one lowering.
+// spanKindAsAttribute reads span.kind from the tag the write path creates for a known OTLP span
+// kind. A missing or unrecognized tag is read as the built-in value "unspecified".
 var spanKindAsAttribute = reference{
 	name:      model.SpanKindKey,
 	level:     expression.LevelSpan,
 	attribute: true,
+}
+
+var indexedSpanKinds = []string{
+	string(model.SpanKindInternal),
+	string(model.SpanKindServer),
+	string(model.SpanKindClient),
+	string(model.SpanKindProducer),
+	string(model.SpanKindConsumer),
 }
 
 // reference is what a lowering needs to know about a reference term: the level it names, the key or
@@ -310,7 +319,7 @@ func (s *SpanReader) buildComparison(
 	case ref.isField(expression.LevelSpan, expression.SpanFieldName):
 		return buildOrderedTextComparison(operationNameField, op, ref, text)
 	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
-		return s.buildAttributeComparison(op, spanKindAsAttribute, text)
+		return s.buildSpanKindComparison(op, text)
 	case ref.isField(expression.LevelResource, expression.ResourceFieldService):
 		return buildTextComparison(serviceNameField, op, ref, text)
 	// The identifiers are keywords holding the lowercase hex that pcommon.TraceID.String() and
@@ -407,7 +416,7 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 	case ref.isField(expression.LevelSpan, expression.SpanFieldName):
 		return esquery.NewExistsQuery(operationNameField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
-		return s.buildAttributeExists(spanKindAsAttribute)
+		return esquery.NewMatchAllQuery(), nil
 	case ref.isField(expression.LevelResource, expression.ResourceFieldService):
 		return esquery.NewExistsQuery(serviceNameField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldDuration):
@@ -423,6 +432,62 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 	default:
 		return nil, errUnsupportedField(ref)
 	}
+}
+
+func (s *SpanReader) buildSpanKindComparison(op expression.Operator, value string) (esquery.Query, error) {
+	switch op {
+	case expression.OpEq:
+		if value == expression.SpanKinds()[0] {
+			return s.unspecifiedSpanKindQuery(), nil
+		}
+		if !isIndexedSpanKind(value) {
+			return nil, fmt.Errorf("%w: %q is not a span.kind word", tracestore.ErrFilterInvalid, value)
+		}
+		return s.spanKindAttributeQuery(termMatch(value)), nil
+	case expression.OpRegex:
+		pattern, err := regexp.Compile(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+		}
+		matches := make([]esquery.Query, 0, len(indexedSpanKinds)+1)
+		for _, kind := range indexedSpanKinds {
+			if pattern.MatchString(kind) {
+				matches = append(matches, s.spanKindAttributeQuery(termMatch(kind)))
+			}
+		}
+		if pattern.MatchString(expression.SpanKinds()[0]) {
+			matches = append(matches, s.unspecifiedSpanKindQuery())
+		}
+		if len(matches) == 0 {
+			return esquery.NewMatchNoneQuery(), nil
+		}
+		return anyOf(matches), nil
+	default:
+		return nil, errUnorderedValue(op, spanKindAsAttribute)
+	}
+}
+
+func (s *SpanReader) spanKindAttributeQuery(match valueMatch) esquery.Query {
+	return s.attributeQuery(attributeLocations[expression.LevelSpan], model.SpanKindKey, match)
+}
+
+func (s *SpanReader) unspecifiedSpanKindQuery() esquery.Query {
+	return esquery.NewBoolQuery().MustNot(s.spanKindAttributeQuery(func(field string) esquery.Query {
+		values := make([]any, len(indexedSpanKinds))
+		for i, kind := range indexedSpanKinds {
+			values[i] = kind
+		}
+		return esquery.NewTermsQuery(field, values...)
+	}))
+}
+
+func isIndexedSpanKind(value string) bool {
+	for _, kind := range indexedSpanKinds {
+		if value == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *SpanReader) buildAttributeComparison(

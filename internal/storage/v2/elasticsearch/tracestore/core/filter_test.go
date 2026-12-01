@@ -67,6 +67,10 @@ func TestFilterCapabilities(t *testing.T) {
 	assert.False(t, caps.SupportsLevel(expression.LevelLink))
 }
 
+func TestIndexedSpanKindsMatchFilterVocabulary(t *testing.T) {
+	assert.Equal(t, expression.SpanKinds()[1:], indexedSpanKinds)
+}
+
 // filterSnapshots is where the lowered form of each accepted case is committed, one file per case
 // named after it, so a case that is renamed or deleted shows up as a snapshot nothing claims.
 const filterSnapshots = "testdata/filter"
@@ -113,6 +117,10 @@ func TestBuildFilterQuery(t *testing.T) {
 		{
 			name:   "span.kind reads the attribute the write path stores",
 			filter: p.Span().Kind.Eq(p.String("server")),
+		},
+		{
+			name:   "span.kind unspecified includes a missing or unrecognized stored tag",
+			filter: p.Span().Kind.Eq("unspecified"),
 		},
 		{
 			name:   "gt on the span name compares lexicographically",
@@ -257,8 +265,20 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Attr("http.route").Matches("/api/.*"),
 		},
 		{
-			name:   "regex on span.kind reads the stored attribute",
+			name:   "regex on span.kind reads only recognized stored kinds",
 			filter: p.Span().Kind.Matches("serv.*"),
+		},
+		{
+			name:   "regex on span.kind can match several recognized words",
+			filter: p.Span().Kind.Matches("er"),
+		},
+		{
+			name:   "regex matching unspecified includes a missing or unrecognized stored tag",
+			filter: p.Span().Kind.Matches("unspec.*"),
+		},
+		{
+			name:   "regex matching no span.kind word matches nothing",
+			filter: p.Span().Kind.Matches("database"),
 		},
 		{
 			name:   "an escaped punctuation character, which both dialects read the same way",
@@ -293,7 +313,7 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Name.Exists(),
 		},
 		{
-			name:   "exists on span.kind reads the stored attribute",
+			name:   "exists on span.kind matches every span",
 			filter: p.Span().Kind.Exists(),
 		},
 		{
@@ -342,7 +362,7 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Resource().Service.Ne("cart"),
 		},
 		{
-			name:   "ne on span.kind requires the stored attribute to be present",
+			name:   "ne on span.kind includes unspecified",
 			filter: p.Span().Kind.Ne("server"),
 		},
 		{
@@ -362,7 +382,11 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.In("server", "client"),
 		},
 		{
-			name:   "not_in on span.kind requires the stored attribute to be present",
+			name:   "membership on span.kind includes unspecified",
+			filter: p.Span().Kind.In("unspecified", "server"),
+		},
+		{
+			name:   "not_in on span.kind includes unspecified",
 			filter: p.Span().Kind.NotIn("server", "client"),
 		},
 		{
@@ -530,6 +554,18 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			filter:  p.Span().Status.Eq("ok"),
 			wantErr: tracestore.ErrFilterUnsupported,
 			wantMsg: `built-in field "status" of the "span" level`,
+		},
+		{
+			name:    "an unknown span.kind word from an unfinalized filter",
+			filter:  p.Span().Kind.Eq("unknown"),
+			wantErr: tracestore.ErrFilterInvalid,
+			wantMsg: `"unknown" is not a span.kind word`,
+		},
+		{
+			name:    "an invalid pattern on span.kind",
+			filter:  p.Span().Kind.Matches("["),
+			wantErr: tracestore.ErrFilterInvalid,
+			wantMsg: "missing closing ]",
 		},
 		{
 			name:    "the trace identifier is a keyword, so it carries no order",

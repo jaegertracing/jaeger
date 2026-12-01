@@ -2,11 +2,8 @@
   "bool": {
     "should": [
       {
-        "regexp": {
-          "tag.span@kind": {
-            "flags": "NONE",
-            "value": ".*(serv.*).*"
-          }
+        "term": {
+          "tag.span@kind": "server"
         }
       },
       {
@@ -21,11 +18,8 @@
                   }
                 },
                 {
-                  "regexp": {
-                    "tags.value": {
-                      "flags": "NONE",
-                      "value": ".*(serv.*).*"
-                    }
+                  "term": {
+                    "tags.value": "server"
                   }
                 }
               ]
