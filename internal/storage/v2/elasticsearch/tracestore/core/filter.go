@@ -28,6 +28,16 @@ var eventNameAsAttribute = reference{
 	attribute: true,
 }
 
+// spanKindAsAttribute reads span.kind as the span tag the write path stores it in
+// (getTagFromSpanKind in to_dbmodel.go), which is the location span.attr("span.kind")
+// searches. ensureRequiredFields elevates that tag to a keyword field in every configuration,
+// so the built-in field needs no schema change to be served.
+var spanKindAsAttribute = reference{
+	name:      model.SpanKindKey,
+	level:     expression.LevelSpan,
+	attribute: true,
+}
+
 // reference is what a lowering needs to know about a reference term: the level it names, the key or
 // field name under it, and whether it is an attribute. The AST has a distinct type per kind
 // (RFC 0005 §5.1); reading one into this shape once keeps every lowering below from switching on
@@ -307,11 +317,28 @@ func (s *SpanReader) buildComparison(
 		return buildTextComparison(traceIDField, op, ref, lowercaseHex(op, text))
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return buildTextComparison(spanIDField, op, ref, lowercaseHex(op, text))
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
+		return s.buildSpanKindComparison(op, ref, text)
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildEventNameComparison(op, ref, text)
 	default:
 		return nil, errUnsupportedField(ref)
 	}
+}
+
+// buildSpanKindComparison serves span.kind from the span tag the write path stores it in, which
+// the built-in field and an attribute of the same key share. The value is one of a closed set of
+// lowercase words with no order (RFC 0005 §5.2), so the ordered operators are refused while the
+// rest reuse the attribute lowering.
+func (s *SpanReader) buildSpanKindComparison(
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	if ordersValues(op) {
+		return nil, errUnorderedValue(op, ref)
+	}
+	return s.buildAttributeComparison(op, spanKindAsAttribute, value)
 }
 
 // lowercaseHex makes a constant match an identifier, which is a keyword holding the lowercase hex
@@ -416,6 +443,8 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return esquery.NewExistsQuery(traceIDField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
+		return s.buildAttributeExists(spanKindAsAttribute)
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
