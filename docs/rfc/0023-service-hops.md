@@ -11,7 +11,7 @@
 
 Several Jaeger views show a trace, or many traces, as a graph of services: the Trace Graph and Trace Diff pages, the Deep Dependency Graph, and the dependency graph on the System Architecture page. Each view has to decide which spans belong to one visit to a service and where the next visit starts. Separate implementations make that decision today, in three languages and four repositories. They follow different rules, and none of the rules is written down.
 
-This RFC defines the decision once. A "hop" is the set of spans that one service instance produces while it handles one inbound call. A chain of spans in services `A-A-A-B-B-B-B-B-C-D` is four hops, `A-B-C-D`. The RFC gives the rule that splits a trace into hops, the rule that adds a hop for a callee that reports no spans, and the way each view groups hops into the nodes and edges that it draws. It also defines test fixtures, shared across repositories, that every implementation runs.
+This RFC defines the decision once. A "hop" is the set of spans that one service instance produces while it handles one inbound call. A chain of spans in services `A-A-A-B-B-B-B-B-C-D` is four hops, `A-B-C-D`. The RFC gives the rule that splits a trace into hops, the rule that adds a hop for a callee that reports no spans, and the way each view groups hops into the nodes and edges that it draws. It also plans a reference implementation in Go and test fixtures that every other implementation runs.
 
 ## 1. Motivation
 
@@ -170,20 +170,39 @@ The dependency graph emits one call from service `P` to service `C` for each hop
 - A remote call inside one service appears as an edge from the service to itself, with the number of such calls. The jaeger-ui page decides whether to draw it.
 - A callee that reports no spans appears as a service, under the name from section 3.3.
 
-## 5. Test fixtures shared across repositories
+## 5. Reference implementation and fixtures
 
-The implementations are in Go, Java and TypeScript, so they cannot share code. They share fixtures instead. Each fixture is a trace in OTLP JSON with two expected results:
+The implementations are in Go, Java and TypeScript, so they cannot all share code. The main `jaeger` repository holds what they share: a reference implementation in Go, a file that describes each derivation, and fixtures with the expected output of each derivation.
 
-- **The hops.** For each hop: its entry span and its caller span where it has them, its inner spans, its parent hop if it has one, and its service, instance and hop endpoint.
-- **The dependency links** of section 4.3, which the dependency stores and the jobs compute.
+### 5.1 Reference implementation
 
-The fixtures say nothing about the keys of section 4.1, which belong to one view.
+A Go package in the `jaeger` repository splits a trace into hops as section 3 describes, and computes every derivation of section 5.2. The Memory and Badger stores call it directly. An implementation in another language is written by hand and checked against the fixtures. Translating the Go package into another language with a tool would remove that work, and this RFC does not plan it.
+
+### 5.2 Derivations
+
+A "derivation" is one way to turn the hops of a trace into an output: a hop key and the shape of the output. Each view of section 4 uses one or more derivations. A file next to the fixtures lists them, so that the policy of every view is stated once as data, and not once in the code of each implementation. An entry of the file gives the name of the derivation, the fields of the hop key, whether the key includes the keys of the ancestors of the hop, and the shape of the output.
+
+| Derivation | Hop key | Output | Used by |
+| --- | --- | --- | --- |
+| Hops | none | every hop: its entry span and caller span where it has them, its inner spans, its parent hop if it has one, and its service, instance and hop endpoint | every other derivation |
+| Graph by service | service, with ancestors | nodes with their parent node and the statistics of section 4.2 | Trace Graph, Trace Diff |
+| Graph by endpoint | service and hop endpoint, with ancestors | the same | Trace Graph, Trace Diff |
+| Graph by service and instance | service and instance, with ancestors | the same | Trace Graph |
+| Graph by endpoint and instance | service, instance and hop endpoint, with ancestors | the same | Trace Graph |
+| Paths | service and hop endpoint | root-to-leaf paths | Deep Dependency Graph |
+| Links | service | pairs of caller and callee service with a call count | dependency graph |
+
+### 5.3 Fixtures
+
+A fixture is a trace in OTLP JSON and one file of expected output for each derivation. The reference implementation writes the expected output, and a person reviews it in the pull request that adds or changes a fixture. A test in the `jaeger` repository fails when the output of the reference implementation differs from the files.
 
 The fixtures cover every row of the table in section 3.2, every step of the naming order in section 3.3, a caller span whose only children are in its own hop, a client span around another client span, a trace whose spans are listed child before parent, a trace with two spans whose parents are missing, and a `CLIENT` span with two `SERVER` children.
 
-The fixtures live in the `jaeger-ui` repository, next to the first implementation that runs them. A fixture is trusted only once an implementation has passed it, and the Trace Graph is the first one to be built (section 9). The `jaeger` repository already includes `jaeger-ui` as a submodule, so the Go implementation reads the same files at the commit that the submodule points to, without a copy. The Spark and Flink repositories include neither, and keep a copy taken from a stated commit.
+### 5.4 Copies in other repositories
 
-This has two costs. A change to the rule reaches the Go implementation only when the `jaeger-ui` submodule is updated. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
+Every other repository keeps a copy of the fixtures and of the derivations file, and a script that refreshes the copy from the `jaeger` repository. Its tests run its own implementation on each trace, for the derivations that it implements, and compare the output with the files.
+
+This has two costs. A copy is as old as the last run of the script, so an implementation can pass an outdated rule until someone refreshes it. An implementation that reads the Jaeger span model, as the Badger store and the Spark and Flink jobs do, has to convert the fixtures from OTLP in its tests.
 
 ## 6. Alternatives considered
 
@@ -260,10 +279,10 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 
 ## 9. Implementation plan
 
-- **M1 — Hop module and fixtures.** A hop module in jaeger-ui, and the fixtures of section 5 that it passes, with a description of their format. No page uses the module yet.
-- **M2 — Trace Graph and Trace Diff.** The two pages use the hop module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
-- **M3 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
-- **M4 — Memory and Badger.** A Go package that passes the fixtures; both dependency stores use it and emit the links of section 4.3.
+- **M1 — Reference implementation and fixtures.** The Go package of section 5.1, the derivations file and the fixtures, in the `jaeger` repository. Nothing calls the package yet.
+- **M2 — Memory and Badger.** Both dependency stores call the package and emit the links of section 4.3.
+- **M3 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes a copy of the fixtures, with the script that refreshes the copy. The two pages use the module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
+- **M4 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
 
 Not planned as milestones: the Spark job, the Flink jobs, a computation of dependency links for ClickHouse, and the expansion of a single node from section 6.2. Each can adopt the rule by running the fixtures.
 
