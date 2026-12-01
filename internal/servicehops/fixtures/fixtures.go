@@ -71,6 +71,10 @@ type spanSpec struct {
 	// first span starts at zero by default, and each later span
 	// one millisecond after the start of the span listed before it.
 	Start *int `yaml:"start"`
+	// Duration is the duration in milliseconds. It defaults to zero.
+	Duration int `yaml:"duration"`
+	// Error reports whether the span has an error status.
+	Error bool `yaml:"error"`
 	// Name defaults to the ID.
 	Name string `yaml:"name"`
 	// Attributes holds the string attributes of the span.
@@ -128,6 +132,11 @@ type MergedNode struct {
 	Parent    *int `yaml:"parent" json:"parent,omitempty"`
 	Count     int  `yaml:"count" json:"count"`
 	Synthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
+	// Duration and SelfTime are in milliseconds in the YAML file and in
+	// nanoseconds in the generated file.
+	Duration int64 `yaml:"duration" json:"durationNanos,omitempty"`
+	SelfTime int64 `yaml:"selfTime" json:"selfTimeNanos,omitempty"`
+	Errors   int   `yaml:"errors" json:"errors,omitempty"`
 }
 
 // Link is the expected output of the links derivation for one pair of node keys.
@@ -239,7 +248,8 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 	// startMillis is the start time of the span listed before, so the first
 	// span starts at zero by default.
 	startMillis := -1
-	for _, spanSpec := range s.Trace {
+	for i := range s.Trace {
+		spanSpec := &s.Trace[i]
 		kind, ok := spanKinds[spanSpec.Kind]
 		if !ok {
 			return traces, fmt.Errorf("span %s has unknown kind %q", spanSpec.ID, spanSpec.Kind)
@@ -276,6 +286,11 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 		}
 		start := traceStart.Add(time.Duration(startMillis) * time.Millisecond)
 		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		end := start.Add(time.Duration(spanSpec.Duration) * time.Millisecond)
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(end))
+		if spanSpec.Error {
+			span.Status().SetCode(ptrace.StatusCodeError)
+		}
 	}
 	return traces, nil
 }
@@ -299,8 +314,9 @@ func (s spec) expected() Expected {
 	}
 	spansByID := make(map[string]spanSpec)
 	expected := Expected{SpanIDs: make(map[string]string)}
-	for _, spanSpec := range s.Trace {
-		spansByID[spanSpec.ID] = spanSpec
+	for i := range s.Trace {
+		spanSpec := &s.Trace[i]
+		spansByID[spanSpec.ID] = *spanSpec
 		expected.SpanIDs[spanSpec.ID] = derivedID(spanSpec.ID)
 	}
 	for i := range s.Expect.Nodes {
@@ -329,7 +345,18 @@ func (s spec) expected() Expected {
 	slices.SortFunc(expected.Links, func(a, b Link) int {
 		return cmp.Or(slices.Compare(a.Caller, b.Caller), slices.Compare(a.Callee, b.Callee))
 	})
-	expected.Graphs = s.Expect.Graphs
+	for name, mergedNodes := range s.Expect.Graphs {
+		if expected.Graphs == nil {
+			expected.Graphs = make(map[string][]MergedNode)
+		}
+		// The YAML file states durations in milliseconds.
+		derivedNodes := slices.Clone(mergedNodes)
+		for i := range derivedNodes {
+			derivedNodes[i].Duration *= int64(time.Millisecond)
+			derivedNodes[i].SelfTime *= int64(time.Millisecond)
+		}
+		expected.Graphs[name] = derivedNodes
+	}
 	expected.Paths = s.Expect.Paths
 	return expected
 }

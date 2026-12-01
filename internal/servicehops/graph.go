@@ -3,6 +3,8 @@
 
 package servicehops
 
+import "time"
+
 // MergedNode is the nodes that a graph derivation draws as one: the nodes with
 // equal keys below the same merged parent.
 type MergedNode struct {
@@ -15,6 +17,11 @@ type MergedNode struct {
 	Count int
 	// Synthetic reports whether every member is a synthetic node.
 	Synthetic bool
+	// Duration and SelfTime are the sums of those of the members.
+	Duration time.Duration
+	SelfTime time.Duration
+	// Errors is the number of members that count as an error.
+	Errors int
 }
 
 // Graph is a graph derivation of RFC 0023, section 4.1: the forest of merged
@@ -58,6 +65,11 @@ func Graph(nodes []Node, derivation Derivation) []MergedNode {
 		}
 		mergedIndexOf[i] = mergedIndex
 		mergedNodes[mergedIndex].Count++
+		mergedNodes[mergedIndex].Duration += node.Duration
+		mergedNodes[mergedIndex].SelfTime += node.SelfTime
+		if node.HasError {
+			mergedNodes[mergedIndex].Errors++
+		}
 		mergedNodes[mergedIndex].Synthetic = mergedNodes[mergedIndex].Synthetic && node.Synthetic
 	}
 	return mergedNodes

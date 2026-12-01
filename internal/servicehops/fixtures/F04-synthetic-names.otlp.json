@@ -21,6 +21,7 @@
               "name": "GET /",
               "kind": 2,
               "startTimeUnixNano": "1767225600000000000",
+              "endTimeUnixNano": "1767225600000000000",
               "status": {}
             },
             {
@@ -30,6 +31,7 @@
               "name": "s1",
               "kind": 3,
               "startTimeUnixNano": "1767225600001000000",
+              "endTimeUnixNano": "1767225600001000000",
               "attributes": [
                 {
                   "key": "db.namespace",
@@ -71,6 +73,7 @@
               "name": "s2",
               "kind": 3,
               "startTimeUnixNano": "1767225600002000000",
+              "endTimeUnixNano": "1767225600002000000",
               "attributes": [
                 {
                   "key": "db.namespace",
@@ -106,6 +109,7 @@
               "name": "s3",
               "kind": 3,
               "startTimeUnixNano": "1767225600003000000",
+              "endTimeUnixNano": "1767225600003000000",
               "attributes": [
                 {
                   "key": "db.namespace",
@@ -135,6 +139,7 @@
               "name": "s4",
               "kind": 3,
               "startTimeUnixNano": "1767225600004000000",
+              "endTimeUnixNano": "1767225600004000000",
               "attributes": [
                 {
                   "key": "db.system.name",
@@ -158,6 +163,7 @@
               "name": "s5",
               "kind": 3,
               "startTimeUnixNano": "1767225600005000000",
+              "endTimeUnixNano": "1767225600005000000",
               "attributes": [
                 {
                   "key": "server.address",
@@ -175,6 +181,7 @@
               "name": "p1",
               "kind": 3,
               "startTimeUnixNano": "1767225600006000000",
+              "endTimeUnixNano": "1767225600006000000",
               "attributes": [
                 {
                   "key": "server.service.name",
@@ -192,6 +199,7 @@
               "name": "p2",
               "kind": 3,
               "startTimeUnixNano": "1767225600007000000",
+              "endTimeUnixNano": "1767225600007000000",
               "attributes": [
                 {
                   "key": "service.peer.name",
@@ -209,6 +217,7 @@
               "name": "p3",
               "kind": 3,
               "startTimeUnixNano": "1767225600008000000",
+              "endTimeUnixNano": "1767225600008000000",
               "attributes": [
                 {
                   "key": "peer.service.name",
@@ -226,6 +235,7 @@
               "name": "p4",
               "kind": 3,
               "startTimeUnixNano": "1767225600009000000",
+              "endTimeUnixNano": "1767225600009000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -243,6 +253,7 @@
               "name": "d1",
               "kind": 3,
               "startTimeUnixNano": "1767225600010000000",
+              "endTimeUnixNano": "1767225600010000000",
               "attributes": [
                 {
                   "key": "db.name",
@@ -260,6 +271,7 @@
               "name": "d2",
               "kind": 3,
               "startTimeUnixNano": "1767225600011000000",
+              "endTimeUnixNano": "1767225600011000000",
               "attributes": [
                 {
                   "key": "db.system",
@@ -277,6 +289,7 @@
               "name": "n1",
               "kind": 3,
               "startTimeUnixNano": "1767225600012000000",
+              "endTimeUnixNano": "1767225600012000000",
               "attributes": [
                 {
                   "key": "db.name",
@@ -300,6 +313,7 @@
               "name": "n2",
               "kind": 3,
               "startTimeUnixNano": "1767225600013000000",
+              "endTimeUnixNano": "1767225600013000000",
               "attributes": [
                 {
                   "key": "db.system",
@@ -323,6 +337,7 @@
               "name": "n3",
               "kind": 3,
               "startTimeUnixNano": "1767225600014000000",
+              "endTimeUnixNano": "1767225600014000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -358,6 +373,7 @@
               "name": "n4",
               "kind": 3,
               "startTimeUnixNano": "1767225600015000000",
+              "endTimeUnixNano": "1767225600015000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -387,6 +403,7 @@
               "name": "n5",
               "kind": 3,
               "startTimeUnixNano": "1767225600016000000",
+              "endTimeUnixNano": "1767225600016000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -410,6 +427,7 @@
               "name": "SELECT orders",
               "kind": 3,
               "startTimeUnixNano": "1767225600017000000",
+              "endTimeUnixNano": "1767225600017000000",
               "status": {}
             },
             {
@@ -419,6 +437,7 @@
               "name": "SELECT orders",
               "kind": 3,
               "startTimeUnixNano": "1767225600018000000",
+              "endTimeUnixNano": "1767225600018000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -436,6 +455,7 @@
               "name": "SELECT users",
               "kind": 3,
               "startTimeUnixNano": "1767225600019000000",
+              "endTimeUnixNano": "1767225600019000000",
               "status": {}
             }
           ]

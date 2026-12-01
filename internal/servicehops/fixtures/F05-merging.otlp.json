@@ -27,6 +27,7 @@
               "name": "GET /",
               "kind": 2,
               "startTimeUnixNano": "1767225600000000000",
+              "endTimeUnixNano": "1767225600000000000",
               "status": {}
             },
             {
@@ -36,6 +37,7 @@
               "name": "SELECT",
               "kind": 3,
               "startTimeUnixNano": "1767225600012000000",
+              "endTimeUnixNano": "1767225600012000000",
               "attributes": [
                 {
                   "key": "db.namespace",
@@ -53,6 +55,7 @@
               "name": "SELECT",
               "kind": 3,
               "startTimeUnixNano": "1767225600013000000",
+              "endTimeUnixNano": "1767225600013000000",
               "attributes": [
                 {
                   "key": "db.namespace",
@@ -70,6 +73,7 @@
               "name": "GET /e",
               "kind": 3,
               "startTimeUnixNano": "1767225600014000000",
+              "endTimeUnixNano": "1767225600014000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -87,6 +91,7 @@
               "name": "GET /e",
               "kind": 3,
               "startTimeUnixNano": "1767225600016000000",
+              "endTimeUnixNano": "1767225600016000000",
               "attributes": [
                 {
                   "key": "peer.service",
@@ -129,6 +134,7 @@
               "name": "GET /x",
               "kind": 2,
               "startTimeUnixNano": "1767225600001000000",
+              "endTimeUnixNano": "1767225600001000000",
               "status": {}
             },
             {
@@ -138,6 +144,7 @@
               "name": "GET /x",
               "kind": 2,
               "startTimeUnixNano": "1767225600006000000",
+              "endTimeUnixNano": "1767225600006000000",
               "status": {}
             },
             {
@@ -147,6 +154,7 @@
               "name": "GET /y",
               "kind": 2,
               "startTimeUnixNano": "1767225600007000000",
+              "endTimeUnixNano": "1767225600007000000",
               "status": {}
             }
           ]
@@ -175,6 +183,7 @@
               "name": "GET /e",
               "kind": 2,
               "startTimeUnixNano": "1767225600002000000",
+              "endTimeUnixNano": "1767225600002000000",
               "status": {}
             },
             {
@@ -184,6 +193,7 @@
               "name": "GET /e",
               "kind": 2,
               "startTimeUnixNano": "1767225600004000000",
+              "endTimeUnixNano": "1767225600004000000",
               "status": {}
             },
             {
@@ -193,6 +203,7 @@
               "name": "GET /d",
               "kind": 2,
               "startTimeUnixNano": "1767225600008000000",
+              "endTimeUnixNano": "1767225600008000000",
               "status": {}
             },
             {
@@ -202,6 +213,7 @@
               "name": "GET /d",
               "kind": 2,
               "startTimeUnixNano": "1767225600010000000",
+              "endTimeUnixNano": "1767225600010000000",
               "status": {}
             }
           ]
@@ -236,6 +248,7 @@
               "name": "GET /x",
               "kind": 2,
               "startTimeUnixNano": "1767225600003000000",
+              "endTimeUnixNano": "1767225600003000000",
               "status": {}
             }
           ]
@@ -270,6 +283,7 @@
               "name": "GET /x",
               "kind": 2,
               "startTimeUnixNano": "1767225600005000000",
+              "endTimeUnixNano": "1767225600005000000",
               "status": {}
             }
           ]
@@ -298,6 +312,7 @@
               "name": "GET /c",
               "kind": 2,
               "startTimeUnixNano": "1767225600009000000",
+              "endTimeUnixNano": "1767225600009000000",
               "status": {}
             }
           ]
@@ -332,6 +347,7 @@
               "name": "GET /internal",
               "kind": 2,
               "startTimeUnixNano": "1767225600011000000",
+              "endTimeUnixNano": "1767225600011000000",
               "status": {}
             }
           ]
@@ -360,6 +376,7 @@
               "name": "GET /e",
               "kind": 2,
               "startTimeUnixNano": "1767225600015000000",
+              "endTimeUnixNano": "1767225600015000000",
               "status": {}
             }
           ]

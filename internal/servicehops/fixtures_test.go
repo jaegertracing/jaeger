@@ -64,7 +64,8 @@ func fixtureNodes(nodes []Node) []fixtures.Node {
 		return id.String()
 	}
 	var convertedNodes []fixtures.Node
-	for _, node := range nodes {
+	for i := range nodes {
+		node := &nodes[i]
 		fixtureNode := fixtures.Node{
 			Entry:      hexID(node.Entry),
 			CallerSpan: hexID(node.CallerSpan),
@@ -105,6 +106,9 @@ func fixtureGraph(mergedNodes []MergedNode) []fixtures.MergedNode {
 			Key:       mergedNode.Key,
 			Count:     mergedNode.Count,
 			Synthetic: mergedNode.Synthetic,
+			Duration:  mergedNode.Duration.Nanoseconds(),
+			SelfTime:  mergedNode.SelfTime.Nanoseconds(),
+			Errors:    mergedNode.Errors,
 		}
 		if mergedNode.Parent != NoParent {
 			fixtureNode.Parent = &mergedNode.Parent
