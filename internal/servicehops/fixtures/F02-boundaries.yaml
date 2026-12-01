@@ -2,8 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Where a node starts (RFC 0023, section 3.2). Each group of spans shows one case.
+#
+# The start times also show the order of the nodes. Node o1 is listed first and
+# starts after r, so it comes after r. Node i4 starts after o1 and still comes
+# before it, because i4 is below r and every node below r comes before the next
+# node without a parent. Nodes tc2 and tc3 start at the same time, so their
+# span IDs decide.
 trace:
-  - {id: r, service: A, kind: server, name: GET /}
+  # A span whose parent is not in the trace: a node that no hop leads to.
+  - {id: o1, parent: missing, service: A, start: 50}
+  - {id: o2, parent: o1, service: A}
+
+  - {id: r, service: A, kind: server, name: GET /, start: 0}
 
   # An INTERNAL span below a CLIENT span of the same service: no new node.
   - {id: kn1, parent: r, service: A, kind: client}
@@ -29,8 +39,8 @@ trace:
 
   # One caller span with two callees: two nodes with the same caller span.
   - {id: tc1, parent: r, service: A, kind: client}
-  - {id: tc2, parent: tc1, service: C, kind: server}
-  - {id: tc3, parent: tc1, service: C, kind: server}
+  - {id: tc3, parent: tc1, service: C, kind: server, start: 20}
+  - {id: tc2, parent: tc1, service: C, kind: server, start: 20}
 
   # An instance ID on only one of the two spans: no new node.
   - {id: i1, parent: r, service: A, instance: "1"}
@@ -38,15 +48,11 @@ trace:
   - {id: i2, parent: i1, service: A, instance: "2"}
   # A service instance that calls itself, shown by the kinds: a new node.
   - {id: i3, parent: i2, service: A, instance: "2", kind: client}
-  - {id: i4, parent: i3, service: A, instance: "2", kind: server}
+  - {id: i4, parent: i3, service: A, instance: "2", kind: server, start: 60}
   # A span is compared with its parent and not with the entry span: i5 has no
   # instance ID, so neither i5 nor i6 starts a node.
   - {id: i5, parent: i4, service: A}
   - {id: i6, parent: i5, service: A, instance: "3"}
-
-  # A span whose parent is not in the trace: a node that no hop leads to.
-  - {id: o1, parent: missing, service: A}
-  - {id: o2, parent: o1, service: A}
 expect:
   nodes:
     - {entry: r, spans: [r, kn1, kn2, rc1, kc1, kp1, ns1, tc1, i1]}

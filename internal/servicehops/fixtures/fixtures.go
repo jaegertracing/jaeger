@@ -66,8 +66,9 @@ type spanSpec struct {
 	Instance string `yaml:"instance"`
 	// Kind is empty for a span of unspecified kind.
 	Kind string `yaml:"kind"`
-	// Start is the start time in milliseconds from the start of the trace. It
-	// defaults to one millisecond after the start of the span listed before.
+	// Start is the start time in milliseconds from the start of the trace. The
+	// first span starts at zero by default, and each later span
+	// one millisecond after the start of the span listed before it.
 	Start *int `yaml:"start"`
 	// Name defaults to the ID.
 	Name string `yaml:"name"`
@@ -80,7 +81,7 @@ type Expected struct {
 	// SpanIDs maps each readable span ID to its OTLP span ID in hex, so that a
 	// failure can be traced back to a line of the YAML file.
 	SpanIDs map[string]string `yaml:"-" json:"spanIds"`
-	// Nodes is in the order that servicehops.Split documents. The YAML file
+	// Nodes is in the order that RFC 0023, section 5.3 gives. The YAML file
 	// states the nodes in that order.
 	Nodes []Node `yaml:"nodes" json:"nodes"`
 	// Links is sorted by caller and then by callee.

@@ -17,6 +17,22 @@
           "spans": [
             {
               "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
+              "spanId": "08b01707b555f4fd",
+              "parentSpanId": "8a56a8c8bd19c9c7",
+              "name": "o1",
+              "startTimeUnixNano": "1767225600050000000",
+              "status": {}
+            },
+            {
+              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
+              "spanId": "08b01407b555efe4",
+              "parentSpanId": "08b01707b555f4fd",
+              "name": "o2",
+              "startTimeUnixNano": "1767225600051000000",
+              "status": {}
+            },
+            {
+              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
               "spanId": "af63ef4c86020cd5",
               "name": "GET /",
               "kind": 2,
@@ -109,23 +125,7 @@
               "spanId": "08b6ff07b55beae3",
               "parentSpanId": "08b6fe07b55be930",
               "name": "i5",
-              "startTimeUnixNano": "1767225600018000000",
-              "status": {}
-            },
-            {
-              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
-              "spanId": "08b01707b555f4fd",
-              "parentSpanId": "8a56a8c8bd19c9c7",
-              "name": "o1",
-              "startTimeUnixNano": "1767225600020000000",
-              "status": {}
-            },
-            {
-              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
-              "spanId": "08b01407b555efe4",
-              "parentSpanId": "08b01707b555f4fd",
-              "name": "o2",
-              "startTimeUnixNano": "1767225600021000000",
+              "startTimeUnixNano": "1767225600061000000",
               "status": {}
             }
           ]
@@ -186,20 +186,20 @@
           "spans": [
             {
               "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
-              "spanId": "56d0f619444305b6",
-              "parentSpanId": "56d0f51944430403",
-              "name": "tc2",
-              "kind": 2,
-              "startTimeUnixNano": "1767225600012000000",
-              "status": {}
-            },
-            {
-              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
               "spanId": "56d0f71944430769",
               "parentSpanId": "56d0f51944430403",
               "name": "tc3",
               "kind": 2,
-              "startTimeUnixNano": "1767225600013000000",
+              "startTimeUnixNano": "1767225600020000000",
+              "status": {}
+            },
+            {
+              "traceId": "9f41a490f90b8d902d1ad5213d3ab7ec",
+              "spanId": "56d0f619444305b6",
+              "parentSpanId": "56d0f51944430403",
+              "name": "tc2",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600020000000",
               "status": {}
             }
           ]
@@ -232,7 +232,7 @@
               "spanId": "08b70307b55bf1af",
               "parentSpanId": "af63ef4c86020cd5",
               "name": "i1",
-              "startTimeUnixNano": "1767225600014000000",
+              "startTimeUnixNano": "1767225600021000000",
               "status": {}
             }
           ]
@@ -265,7 +265,7 @@
               "spanId": "08b70407b55bf362",
               "parentSpanId": "08b70307b55bf1af",
               "name": "i2",
-              "startTimeUnixNano": "1767225600015000000",
+              "startTimeUnixNano": "1767225600022000000",
               "status": {}
             },
             {
@@ -274,7 +274,7 @@
               "parentSpanId": "08b70407b55bf362",
               "name": "i3",
               "kind": 3,
-              "startTimeUnixNano": "1767225600016000000",
+              "startTimeUnixNano": "1767225600023000000",
               "status": {}
             },
             {
@@ -283,7 +283,7 @@
               "parentSpanId": "08b70507b55bf515",
               "name": "i4",
               "kind": 2,
-              "startTimeUnixNano": "1767225600017000000",
+              "startTimeUnixNano": "1767225600060000000",
               "status": {}
             }
           ]
@@ -316,7 +316,7 @@
               "spanId": "08b70007b55bec96",
               "parentSpanId": "08b6ff07b55beae3",
               "name": "i6",
-              "startTimeUnixNano": "1767225600019000000",
+              "startTimeUnixNano": "1767225600062000000",
               "status": {}
             }
           ]

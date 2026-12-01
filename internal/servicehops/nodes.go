@@ -64,10 +64,12 @@ type span struct {
 
 // Split splits a trace into nodes by the rule of RFC 0023, section 3.2. The
 // nodes are in depth-first order: a node comes before its child nodes, and the
-// root nodes and the child nodes of one node are sorted by the start time of
+// nodes without a parent node and the child nodes of one node are sorted by the start time of
 // their entry span and then by its ID. For a trace with unique span
 // IDs and no cycle of parent span IDs, the result does not depend on the order
 // of the spans in the trace.
+//
+// Split does not recurse, so the depth of the trace does not grow the stack.
 func Split(traces ptrace.Traces) []Node {
 	spans := readSpans(traces)
 	parentOf := parentIndexes(spans)
@@ -108,13 +110,13 @@ func Split(traces ptrace.Traces) []Node {
 	// spansOf[n] holds the indexes of the spans of node n.
 	spansOf := make([][]int, len(nodes))
 	for i := range spans {
-		node := nodeOf[i]
-		spansOf[node] = append(spansOf[node], i)
+		nodeIndex := nodeOf[i]
+		spansOf[nodeIndex] = append(spansOf[nodeIndex], i)
 		// The entry span is found by index and not by ID, because a malformed
 		// trace can repeat a span ID inside one node.
-		if parent := parentOf[i]; i == entryOf[node] && parent != noSpan {
-			nodes[node].Parent = nodeOf[parent]
-			nodes[node].CallerSpan = spans[parent].id
+		if parent := parentOf[i]; i == entryOf[nodeIndex] && parent != noSpan {
+			nodes[nodeIndex].Parent = nodeOf[parent]
+			nodes[nodeIndex].CallerSpan = spans[parent].id
 		}
 	}
 	compareSpans := func(a, b int) int {
@@ -123,10 +125,10 @@ func Split(traces ptrace.Traces) []Node {
 			bytes.Compare(spans[a].id[:], spans[b].id[:]),
 		)
 	}
-	for node, spanIndexes := range spansOf {
+	for nodeIndex, spanIndexes := range spansOf {
 		slices.SortFunc(spanIndexes, compareSpans)
 		for _, i := range spanIndexes {
-			nodes[node].Spans = append(nodes[node].Spans, spans[i].id)
+			nodes[nodeIndex].Spans = append(nodes[nodeIndex].Spans, spans[i].id)
 		}
 	}
 	return depthFirstOrder(nodes, func(a, b int) int {
@@ -230,7 +232,7 @@ func kindsFormCall(child, parent span) bool {
 }
 
 // depthFirstOrder returns the nodes in depth-first order, with a node before
-// its child nodes and with the root nodes and the child nodes of one node in
+// its child nodes and with the nodes without a parent node and the child nodes of one node in
 // the order of compareNodes, which compares two nodes by their indexes. It
 // rewrites the Parent indexes to the new order.
 func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
@@ -244,16 +246,16 @@ func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 		}
 	}
 
-	// pending is a stack with the next node to visit on top, so each group of
+	// nodesToVisit is a stack with the next node to visit on top, so each group of
 	// siblings is pushed in reverse order.
 	slices.SortFunc(roots, compareNodes)
 	slices.Reverse(roots)
-	pending := roots
+	nodesToVisit := roots
 	newIndexOf := make([]int, len(nodes))
 	orderedNodes := make([]Node, 0, len(nodes))
-	for len(pending) > 0 {
-		current := pending[len(pending)-1]
-		pending = pending[:len(pending)-1]
+	for len(nodesToVisit) > 0 {
+		current := nodesToVisit[len(nodesToVisit)-1]
+		nodesToVisit = nodesToVisit[:len(nodesToVisit)-1]
 		newIndexOf[current] = len(orderedNodes)
 		node := nodes[current]
 		if node.Parent != NoParent {
@@ -264,7 +266,7 @@ func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 		children := childrenOf[current]
 		slices.SortFunc(children, compareNodes)
 		slices.Reverse(children)
-		pending = append(pending, children...)
+		nodesToVisit = append(nodesToVisit, children...)
 	}
 	return orderedNodes
 }
