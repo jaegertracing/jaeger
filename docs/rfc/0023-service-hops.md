@@ -113,11 +113,13 @@ Steps 1, 3 and 4 list every name that the semantic conventions have given the at
 
 The caller span can lack every one of these attributes while a client span below it has one. A database client span without database attributes, around an HTTP client span that names the peer service, is such a case. The steps are therefore tried on the caller span first, and then on each `CLIENT` or `PRODUCER` span below it in the same hop, the nearest first and, at equal depth, the earliest first. The spans below are consulted second because a span such as a DNS lookup names a service other than the callee.
 
-When none of these spans carries any of the attributes, the synthetic hop has no service name. The hop endpoint of a synthetic hop is always the name of the caller span, for example `SELECT orders`.
+When none of these spans carries any of the attributes, the service name is `synthetic-` followed by a number that is computed from the caller: the 32-bit FNV-1a hash of the service name of the caller, a zero byte, and the name of the caller span, all in UTF-8, written as eight hexadecimal digits. An example is `synthetic-3fa91c2e`. A hop needs a service name, because a graph cannot draw a node without one and a hop written out as an OTLP span needs a `service.name`. The number is computed and not counted or random, so that the same call from the same service has the same name in every trace and in every implementation.
+
+The hop endpoint of a synthetic hop is always the name of the caller span, for example `SELECT orders`.
 
 The naming has three costs:
 
-- **A callee without a naming attribute has no service name.** The Trace Graph and the Deep Dependency Graph show such a hop under its hop endpoint. The dependency graph draws services and leaves the hop out. Section 6.3 compares this with the other ways to name such a callee.
+- **A callee without a naming attribute gets one service per caller and span name.** A service that sends `SELECT orders` and `SELECT users` to one database without naming attributes shows two synthetic services. Section 6.3 compares this with the other ways to name such a callee.
 - **A callee can appear under two names.** When the spans of an instrumented callee are lost or not sampled, its synthetic hop is named by the caller's attributes, which need not equal the `service.name` that the callee reports in other traces.
 - **Databases of one kind can share a name.** The kind of the database ranks ahead of `server.address` because an address is often an IP address or a per-replica host name. The price is that two PostgreSQL databases appear as one service when their spans carry no database name.
 
@@ -166,7 +168,7 @@ A `CLIENT` or `PRODUCER` caller span is part of the error rule because it covers
 The dependency graph emits one call from service `P` to service `C` for each hop in `C` whose parent hop is in `P`, synthetic hops included. The Memory and Badger stores gain two results from this:
 
 - A remote call inside one service appears as an edge from the service to itself, with the number of such calls. The jaeger-ui page decides whether to draw it.
-- A callee that reports no spans appears as a service, when section 3.3 finds a service name for it.
+- A callee that reports no spans appears as a service, under the name from section 3.3.
 
 ## 5. Test fixtures shared across repositories
 
@@ -217,19 +219,23 @@ Expanding a single node into its spans, while the rest of the graph stays at the
 
 ### 6.3 The service name of a callee without naming attributes
 
-| Criterion | Generated identifier | Name of the caller span | A constant such as `unknown` | No service name |
-| --- | --- | --- | --- | --- |
-| The same call has the same name in two traces | ❌ | 🟢 | 🟢 | 🟢 |
-| Presents only a service name from the data as a service name | 🟢 | ❌¹ | 🟢 | 🟢 |
-| Keeps unrelated callees apart in a view of services | 🟢 | 🟢 | ❌² | 🟢 |
-| The callee appears in the dependency graph | 🟢 | 🟢 | 🟢 | ❌ |
+| Criterion | Random or counted number | Name of the caller span | A constant such as `unknown` | No service name | Number computed from the caller |
+| --- | --- | --- | --- | --- | --- |
+| The same call has the same name in two traces | ❌¹ | 🟢 | 🟢 | 🟢 | 🟢 |
+| Does not present an operation as a service | 🟢 | ❌² | 🟢 | 🟢 | 🟢 |
+| Keeps unrelated callees apart in a view of services | 🟢 | 🟢 | ❌³ | 🟢 | 🟢 |
+| Gives every hop a service name | 🟢 | 🟢 | 🟢 | ❌⁴ | 🟢 |
+| Adds few services | ❌ | 🟨⁵ | 🟢 | 🟢 | 🟨⁵ |
 
-🟢 good · ❌ poor
+🟢 good · 🟨 partial · ❌ poor
 
-- ¹ A span name is the name of an operation, such as a SQL statement. Used as a service name, it also gives one service per distinct span name.
-- ² Every such callee of every service becomes one node, which reads as a dependency that the services share.
+- ¹ A random number differs in every trace. A number counted within a trace shifts when one trace has one more such call than the other. Trace Diff then reports calls as removed and added, and a graph over many traces joins unrelated callees that share a number.
+- ² A span name is the name of an operation, such as a SQL statement.
+- ³ Every such callee of every service becomes one node, which reads as a dependency that the services share.
+- ⁴ A graph cannot draw a node without a name, and a hop written out as an OTLP span needs a `service.name`.
+- ⁵ One service per distinct span name of each caller.
 
-This RFC recommends the last column. The first three rows each describe a view that shows something false: a call that differs between two equal traces, an operation presented as a service, or a shared dependency that does not exist. The last row is an omission, and the views of a single trace still show the call under its hop endpoint.
+This RFC recommends the last column, which is the rule of section 3.3. It is the only column without a ❌. Its cost is the fifth row, which it shares with the span name: a caller that uses many span names for one callee shows as many synthetic services.
 
 ## 7. Compatibility
 
