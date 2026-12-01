@@ -62,9 +62,7 @@ No implementation in the Jaeger repositories has a written definition. The comme
 
 ### 3.1 Input
 
-The rule reads four things from each span: the parent span ID, the span kind, and the `service.name` and `service.instance.id` of its resource. It is defined on the parent relation and not on a sequence of spans, so the result does not depend on the order in which the spans are stored or returned.
-
-Only the parent relation is used. Span links do not start or join hops.
+The rule reads four things from each span: the parent span ID, the span kind, and the `service.name` and `service.instance.id` of its resource. It reads nothing else: span links do not start or join hops, and the order in which the spans are stored or returned does not change the result.
 
 ### 3.2 The rule
 
@@ -232,7 +230,7 @@ A callee without any naming attribute could receive a generated identifier. Sect
 - **A same-service call without an instance ID is merged into the caller, unless a `CLIENT` or `PRODUCER` span is directly followed by a `SERVER` or `CONSUMER` span.** A callee whose first span has another kind, or a caller without a client span, leaves nothing in the two spans that distinguishes the call from an inner span. Reporting `service.instance.id` fixes both.
 - **A service that reports an instance ID on some spans and not on others can have a hop with spans of two instances.** Two spans of one service are treated as one service instance unless both have an instance ID.
 - **One client span around several calls adds at most one synthetic hop, and none when any of the calls reached a callee that reported.** Section 3.3 treats the outermost client span as one call.
-- **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent relations only.
+- **Span links are ignored.** A trace whose structure is carried by links, as in some batch and messaging instrumentation, is split by its parent span IDs only.
 - **Span IDs are assumed to be unique in a trace.** The Zipkin convention of one span ID shared by the client and the server is not handled; the Spark job has code for it today.
 - **The naming order in section 3.3 follows attribute names that the OpenTelemetry semantic conventions are still changing.** The order will need new entries when a name is replaced.
 - **The Spark and Flink jobs are not migrated by this RFC,** so the dependency graph keeps depending on the storage backend until they are.
