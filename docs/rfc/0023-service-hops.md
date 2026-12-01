@@ -330,6 +330,7 @@ Each milestone lists the conditions under which it is done.
   - For every fixture that states links, each store that holds the trace of the fixture returns those links.
   - Neither store keeps a boundary rule of its own, except behind the feature gate of section 7. That rule is deleted when the gate becomes Stable.
   - The time to compute the links of a trace grows in proportion to the number of spans. The present Memory store searches the whole trace for the parent of every span.
+  - ✅ Delivered: the Memory store in [#10327](https://github.com/jaegertracing/jaeger/pull/10327) and the Badger store in [#10328](https://github.com/jaegertracing/jaeger/pull/10328).
 - **M3 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes a copy of the fixtures, with the script that refreshes the copy. The two pages use the module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
   - The module produces the expected output of the nodes derivation and of the four graph derivations for every fixture that states it.
   - The script reproduces the copy from a stated commit of the `jaeger` repository without a difference.
