@@ -41,18 +41,20 @@ func NewGetTraceErrorsHandler(
 
 // errorCandidate holds raw data for a single error span before prioritization.
 type errorCandidate struct {
-	pos    jptrace.SpanIterPos
-	span   ptrace.Span
-	spanID string
-	depth  int
+	pos                  jptrace.SpanIterPos
+	span                 ptrace.Span
+	spanID               string
+	depth                int
+	hasErroredDescendant bool
 }
 
 // handle processes the get_trace_errors tool request.
 //
 // The response returns at most maxSpanDetailsPerRequest error spans, prioritized by tree
-// depth (deepest first) so that the originating root-cause span is included even when the
-// trace has more errors than the configured limit. Tie-breaking is by span ID (ascending)
-// to make the selected subset deterministic regardless of storage or aggregation order.
+// error leaves first, then by depth (deepest first). This favors independent failures over
+// their propagated ancestors when the trace has more errors than the configured limit.
+// Tie-breaking is by span ID (ascending) to make the selected subset deterministic regardless
+// of storage or aggregation order.
 func (h *getTraceErrorsHandler) handle(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
@@ -109,14 +111,36 @@ func (h *getTraceErrorsHandler) handle(
 	// TotalErrorCount is the full count before any limit is applied.
 	totalErrors := len(candidates)
 
-	// Pass 2: compute depth for each error candidate using the full span tree.
-	depthCache := make(map[string]int, len(parentOf))
-	for i := range candidates {
-		candidates[i].depth = spanDepth(candidates[i].spanID, parentOf, depthCache, 0)
+	// Pass 2: identify propagated errors and compute depth using the full span tree.
+	candidateByID := make(map[string]int, len(candidates))
+	for i, candidate := range candidates {
+		candidateByID[candidate.spanID] = i
+	}
+	for _, candidate := range candidates {
+		for spanID, visited := parentOf[candidate.spanID], map[string]struct{}{}; spanID != ""; spanID = parentOf[spanID] {
+			if _, ok := visited[spanID]; ok {
+				break
+			}
+			visited[spanID] = struct{}{}
+			if i, ok := candidateByID[spanID]; ok {
+				candidates[i].hasErroredDescendant = true
+			}
+		}
 	}
 
-	// Sort deepest first; break ties by span ID (ascending) for determinism.
+	depthCache := make(map[string]int, len(parentOf))
+	for i := range candidates {
+		candidates[i].depth = spanDepth(candidates[i].spanID, parentOf, depthCache)
+	}
+
+	// Sort error leaves first, then deepest first; break ties by span ID for determinism.
 	slices.SortStableFunc(candidates, func(a, b errorCandidate) int {
+		if a.hasErroredDescendant != b.hasErroredDescendant {
+			if a.hasErroredDescendant {
+				return 1
+			}
+			return -1
+		}
 		if a.depth != b.depth {
 			return cmp.Compare(b.depth, a.depth) // descending depth
 		}
@@ -143,26 +167,47 @@ func (h *getTraceErrorsHandler) handle(
 }
 
 // spanDepth returns the distance from the trace root to the span identified by spanID.
-// Root spans (empty or absent parent) have depth 0. A visited counter guards against
-// cycles in malformed traces; once the recursion depth exceeds the number of known spans,
-// the span is treated as a root.
-func spanDepth(spanID string, parentOf map[string]string, cache map[string]int, visited int) int {
+// Root spans (empty or absent parent) have depth 0. A visited set guards against cycles in
+// malformed traces; the cycle is treated as the root of the traversed path.
+func spanDepth(spanID string, parentOf map[string]string, cache map[string]int) int {
 	if d, ok := cache[spanID]; ok {
 		return d
 	}
-	// Guard against cycles in malformed traces.
-	if visited > len(parentOf) {
-		cache[spanID] = 0
-		return 0
+
+	path := make([]string, 0)
+	visited := make(map[string]struct{})
+	current := spanID
+	depth := 0
+	for {
+		if cachedDepth, ok := cache[current]; ok {
+			depth = cachedDepth
+			break
+		}
+		if _, ok := visited[current]; ok {
+			break
+		}
+		parentID, ok := parentOf[current]
+		if !ok {
+			break
+		}
+		visited[current] = struct{}{}
+		path = append(path, current)
+
+		if parentID == "" {
+			depth = -1
+			break
+		}
+		current = parentID
 	}
-	pid, ok := parentOf[spanID]
-	if !ok || pid == "" {
-		cache[spanID] = 0
-		return 0
+
+	for i := len(path) - 1; i >= 0; i-- {
+		depth++
+		cache[path[i]] = depth
 	}
-	d := 1 + spanDepth(pid, parentOf, cache, visited+1)
-	cache[spanID] = d
-	return d
+	if len(path) == 0 {
+		return depth
+	}
+	return cache[spanID]
 }
 
 // buildQuery converts GetTraceErrorsInput to querysvc.GetTraceParams.

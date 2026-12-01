@@ -407,35 +407,38 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	assert.Len(t, output.Spans, 3)
 }
 
-// TestGetTraceErrorsHandler_Handle_RootCausePrioritized is the regression test for the
-// exact scenario described in the issue: a propagated failure chain where the originating
-// error is on the deepest span. It verifies that the deepest error span is always present
-// in the truncated response regardless of the order spans arrive from storage.
+// TestGetTraceErrorsHandler_Handle_RootCausePrioritized verifies that independent error
+// leaves are selected before propagated errors, even when the propagated errors are deeper.
 func TestGetTraceErrorsHandler_Handle_RootCausePrioritized(t *testing.T) {
 	traceID := testTraceID
 
-	// Chain: frontend (root, depth 0) → orders (depth 1) → payments (depth 2, originating error)
-	// All three spans are in error. With limit=2, payments must always be included.
+	// Chain: frontend (root, depth 0) → orders (depth 1) → payments (depth 2)
+	// All three spans are errors, so payments is the only error leaf in the chain. inventory is
+	// an independent error leaf. With limit=2, payments and inventory must be selected; orders
+	// is a propagated error and must be omitted despite being deeper than inventory.
 	//
 	// spanID strings are 8 bytes max (pcommon.SpanID is [8]byte).
 	// createTestTraceWithSpans copies the string bytes directly into the array.
 	frontendID := "frontend"
 	ordersID := "orders00"
 	paymentsID := "payments"
+	inventoryID := "inventry"
 
 	forwardOrder := []spanConfig{
 		{spanID: frontendID, operation: "/checkout", hasError: true, errorMessage: "downstream error"},
 		{spanID: ordersID, parentSpanID: frontendID, operation: "/place-order", hasError: true, errorMessage: "downstream error"},
 		{spanID: paymentsID, parentSpanID: ordersID, operation: "/charge", hasError: true, errorMessage: "payment declined"},
+		{spanID: inventoryID, operation: "/reserve", hasError: true, errorMessage: "out of stock"},
 	}
 	reversedOrder := []spanConfig{
 		{spanID: paymentsID, parentSpanID: ordersID, operation: "/charge", hasError: true, errorMessage: "payment declined"},
 		{spanID: ordersID, parentSpanID: frontendID, operation: "/place-order", hasError: true, errorMessage: "downstream error"},
 		{spanID: frontendID, operation: "/checkout", hasError: true, errorMessage: "downstream error"},
+		{spanID: inventoryID, operation: "/reserve", hasError: true, errorMessage: "out of stock"},
 	}
 
 	paymentsHex := spanIDToHex(paymentsID)
-	ordersHex := spanIDToHex(ordersID)
+	inventoryHex := spanIDToHex(inventoryID)
 
 	for _, tc := range []struct {
 		name    string
@@ -457,17 +460,45 @@ func TestGetTraceErrorsHandler_Handle_RootCausePrioritized(t *testing.T) {
 			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
 
 			require.NoError(t, err)
-			assert.Equal(t, 3, output.TotalErrorCount)
+			assert.Equal(t, 4, output.TotalErrorCount)
 			require.Len(t, output.Spans, 2)
 
-			// The deepest error (payments, depth 2) must always be first.
-			assert.Equal(t, paymentsHex, output.Spans[0].SpanID, "payments span should be first (deepest)")
-			// The next deepest (orders, depth 1) must always be second.
-			assert.Equal(t, ordersHex, output.Spans[1].SpanID, "orders span should be second")
-			// The root (frontend, depth 0) must be dropped.
+			assert.Equal(t, paymentsHex, output.Spans[0].SpanID, "deepest error leaf should be first")
+			assert.Equal(t, inventoryHex, output.Spans[1].SpanID, "independent error leaf should be selected")
 			for _, s := range output.Spans {
-				assert.NotEqual(t, spanIDToHex(frontendID), s.SpanID, "frontend root span should be dropped")
+				assert.NotEqual(t, spanIDToHex(ordersID), s.SpanID, "propagated error should be dropped")
 			}
+		})
+	}
+}
+
+func TestSpanDepth(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		spanID   string
+		parentOf map[string]string
+		want     int
+	}{
+		{
+			name:   "cycle",
+			spanID: "a",
+			parentOf: map[string]string{
+				"a": "b",
+				"b": "a",
+			},
+			want: 2,
+		},
+		{
+			name:   "missing parent",
+			spanID: "child",
+			parentOf: map[string]string{
+				"child": "missing",
+			},
+			want: 1,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, spanDepth(tt.spanID, tt.parentOf, make(map[string]int)))
 		})
 	}
 }
