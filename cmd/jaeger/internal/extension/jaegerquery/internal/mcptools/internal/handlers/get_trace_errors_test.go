@@ -490,12 +490,28 @@ func TestSpanDepth(t *testing.T) {
 			want: 0,
 		},
 		{
+			name:   "path into cycle",
+			spanID: "child",
+			parentOf: map[string]string{
+				"child": "a",
+				"a":     "b",
+				"b":     "a",
+			},
+			want: 1,
+		},
+		{
 			name:   "missing parent",
 			spanID: "child",
 			parentOf: map[string]string{
 				"child": "missing",
 			},
 			want: 1,
+		},
+		{
+			name:     "unknown span",
+			spanID:   "missing",
+			parentOf: map[string]string{},
+			want:     0,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -568,6 +584,77 @@ func TestGetTraceErrorsHandler_Handle_Canceled(t *testing.T) {
 	handler := &getTraceErrorsHandler{}
 	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID})
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+type cancelAfterChecksContext struct {
+	context.Context
+	cancel          context.CancelFunc
+	remainingChecks int
+}
+
+func newCancelAfterChecksContext(checks int) *cancelAfterChecksContext {
+	ctx, cancel := context.WithCancel(context.Background())
+	return &cancelAfterChecksContext{
+		Context:         ctx,
+		cancel:          cancel,
+		remainingChecks: checks,
+	}
+}
+
+func (c *cancelAfterChecksContext) Err() error {
+	if c.remainingChecks == 0 {
+		c.cancel()
+	} else {
+		c.remainingChecks--
+	}
+	return c.Context.Err()
+}
+
+func TestGetTraceErrorsHandler_Handle_CanceledDuringRanking(t *testing.T) {
+	rootError := []spanConfig{{
+		spanID:       "rooterr0",
+		operation:    "/root",
+		hasError:     true,
+		errorMessage: "failed",
+	}}
+	childError := []spanConfig{
+		{spanID: "root0000", operation: "/root"},
+		{
+			spanID:       "childerr",
+			parentSpanID: "root0000",
+			operation:    "/child",
+			hasError:     true,
+			errorMessage: "failed",
+		},
+	}
+
+	for _, tc := range []struct {
+		name            string
+		remainingChecks int
+		configs         []spanConfig
+	}{
+		{name: "collect candidates", remainingChecks: 1, configs: rootError},
+		{name: "build parent index", remainingChecks: 2, configs: rootError},
+		{name: "index candidates", remainingChecks: 3, configs: rootError},
+		{name: "walk ancestors", remainingChecks: 6, configs: childError},
+		{name: "calculate depth", remainingChecks: 4, configs: rootError},
+		{name: "prioritize candidates", remainingChecks: 5, configs: rootError},
+		{name: "build details", remainingChecks: 7, configs: rootError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := &getTraceErrorsHandler{
+				queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, tc.configs)),
+				maxSpanDetailsPerRequest: 1,
+			}
+
+			_, _, err := handler.handle(
+				newCancelAfterChecksContext(tc.remainingChecks),
+				&mcp.CallToolRequest{},
+				types.GetTraceErrorsInput{TraceID: testTraceID},
+			)
+			assert.ErrorIs(t, err, context.Canceled)
+		})
+	}
 }
 
 func TestPrioritizeErrorCandidates_Canceled(t *testing.T) {
