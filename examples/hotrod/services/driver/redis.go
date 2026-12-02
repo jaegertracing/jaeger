@@ -26,22 +26,23 @@ import (
 
 // Redis is a simulator of remote Redis cache
 type Redis struct {
-	tracer trace.Tracer // simulate redis as a separate process
+	// The tracer reports as the redis service, so its spans are the server side of a call from the driver service.
+	tracer trace.Tracer
 	logger log.Factory
 	errorSimulator
 }
 
 func newRedis(otelExporter string, metricsFactory metrics.Factory, logger log.Factory) *Redis {
-	tp := tracing.InitOTEL("redis-manual", otelExporter, metricsFactory, logger)
+	tp := tracing.InitOTEL("redis", otelExporter, metricsFactory, logger)
 	return &Redis{
-		tracer: tp.Tracer("redis-manual"),
+		tracer: tp.Tracer("redis"),
 		logger: logger,
 	}
 }
 
 // FindDriverIDs finds IDs of drivers who are near the location.
 func (r *Redis) FindDriverIDs(ctx context.Context, location string) []string {
-	ctx, span := r.tracer.Start(ctx, "FindDriverIDs", trace.WithSpanKind(trace.SpanKindClient))
+	ctx, span := r.tracer.Start(ctx, "FindDriverIDs", trace.WithSpanKind(trace.SpanKindServer))
 	span.SetAttributes(
 		otelsemconv.DBSystemAttribute("redis"),
 		otelsemconv.DBOperationNameAttribute("GET"),
@@ -63,7 +64,7 @@ func (r *Redis) FindDriverIDs(ctx context.Context, location string) []string {
 
 // GetDriver returns driver and the current car location
 func (r *Redis) GetDriver(ctx context.Context, driverID string) (Driver, error) {
-	ctx, span := r.tracer.Start(ctx, "GetDriver", trace.WithSpanKind(trace.SpanKindClient))
+	ctx, span := r.tracer.Start(ctx, "GetDriver", trace.WithSpanKind(trace.SpanKindServer))
 	span.SetAttributes(
 		otelsemconv.DBSystemAttribute("redis"),
 		otelsemconv.DBOperationNameAttribute("GET"),
