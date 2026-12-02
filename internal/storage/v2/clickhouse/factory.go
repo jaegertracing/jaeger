@@ -319,9 +319,16 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 	}), nil
 }
 
+// maxQuerySizeTimeout bounds the max_query_size lookup, which runs for every factory,
+// including one used only for metrics, while the storage extension holds its lock.
+var maxQuerySizeTimeout = 5 * time.Second
+
 // readMaxQuerySize returns the server's max_query_size for the connected user. A user who may
-// not read the setting gets its default, with a warning, rather than a failed startup.
+// not read the setting, or a lookup that times out, gets its default, with a warning, rather
+// than a failed startup.
 func readMaxQuerySize(ctx context.Context, conn driver.Conn, logger *zap.Logger) uint64 {
+	ctx, cancel := context.WithTimeout(ctx, maxQuerySizeTimeout)
+	defer cancel()
 	var size uint64
 	if err := conn.QueryRow(ctx, sql.SelectMaxQuerySize).Scan(&size); err != nil || size == 0 {
 		logger.Warn("Failed to read max_query_size from ClickHouse, assuming the default",
