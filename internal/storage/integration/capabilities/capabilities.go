@@ -10,6 +10,9 @@ const (
 	structuredFilterTest   = "FindTracesWithFilter"
 	paginationTest         = "Pagination"
 	spanOrderingTest       = "SpanOrdering"
+	// dependenciesFromTracesTest writes traces and expects the dependency graph that RFC 0023
+	// derives from them. Only a backend that computes the graph from the traces it holds runs it.
+	dependenciesFromTracesTest = "GetDependenciesFromTraces"
 	// spanAttributeOrderingTest orders spans by an attribute, which no backend supports yet: the
 	// ordering contract admits only intrinsic span fields. Every backend that runs the ordering
 	// battery lists it, so the incomplete functionality is recorded here rather than silently
@@ -231,6 +234,8 @@ func Cassandra() Capabilities {
 			findTraceSummariesTest,
 			// The reader declares no filter levels or operators.
 			structuredFilterTest,
+			// The dependency reader returns the links that a batch job wrote.
+			dependenciesFromTracesTest,
 		},
 	}
 }
@@ -270,6 +275,8 @@ func ClickHouse() Capabilities {
 			// The direct suite has no sampling store for ClickHouse.
 			"GetThroughput",
 			"GetLatestProbability",
+			// The dependency reader returns stored links, and nothing computes them from the traces.
+			dependenciesFromTracesTest,
 		),
 	}
 }
@@ -331,6 +338,8 @@ func Elasticsearch() Capabilities {
 			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
 			filterSpanKindTest,
 			filterSpanStatusTest,
+			// The dependency reader returns the links that a batch job wrote.
+			dependenciesFromTracesTest,
 		},
 	}
 }

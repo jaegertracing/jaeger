@@ -1,0 +1,27 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# A chain of spans in services A-A-A-B-B-B-B-B-C-D is four nodes joined by
+# three hops. The spans are listed child first, because the order of the spans
+# does not change the result.
+trace:
+  - {id: d1, parent: c1, service: D, kind: server, start: 9}
+  - {id: c1, parent: b5, service: C, kind: server, start: 8}
+  - {id: b5, parent: b4, service: B, kind: client, start: 7}
+  - {id: b4, parent: b3, service: B, start: 6}
+  - {id: b3, parent: b2, service: B, start: 5}
+  - {id: b2, parent: b1, service: B, start: 4}
+  - {id: b1, parent: a3, service: B, kind: server, name: POST /charge, start: 3}
+  - {id: a3, parent: a2, service: A, kind: client, start: 2}
+  - {id: a2, parent: a1, service: A, start: 1}
+  - {id: a1, service: A, kind: server, name: GET /checkout, start: 0}
+expect:
+  nodes:
+    - {entry: a1, spans: [a1, a2, a3]}
+    - {entry: b1, spans: [b1, b2, b3, b4, b5], parent: a1, caller: a3}
+    - {entry: c1, spans: [c1], parent: b1, caller: b5}
+    - {entry: d1, spans: [d1], parent: c1, caller: c1}
+  links:
+    - {caller: [A], callee: [B], hops: 1}
+    - {caller: [B], callee: [C], hops: 1}
+    - {caller: [C], callee: [D], hops: 1}
