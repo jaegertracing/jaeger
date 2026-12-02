@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -209,7 +210,9 @@ type Factory struct {
 	// hoistedColumns.
 	attributeLayout chtracestore.AttributeLayout
 	// maxQuerySize is the server's max_query_size, or its default when it cannot be read.
-	maxQuerySize uint64
+	// Only trace readers need it, so it is read once, by the first CreateTraceReader.
+	maxQuerySize     uint64
+	maxQuerySizeOnce sync.Once
 }
 
 func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Settings) (*Factory, error) {
@@ -292,17 +295,8 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
-	maxQuerySize := readMaxQuerySize(ctx, conn, telset.Logger)
-	chunkSizes := chtracestore.NewSearchChunkSizes(layout, maxQuerySize)
-	telset.Logger.Info("Trace searches split their statements to fit max_query_size",
-		zap.Uint64("max_query_size", maxQuerySize),
-		zap.Int("trace_ids_per_bounds_lookup", chunkSizes.Bounds),
-		zap.Int("traces_per_span_fetch", chunkSizes.Spans),
-	)
-
 	success = true
 	f.conn = conn
-	f.maxQuerySize = maxQuerySize
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
 	return f, nil
@@ -315,12 +309,26 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
-		MaxQuerySize:                  f.maxQuerySize,
+		MaxQuerySize:                  f.readMaxQuerySizeOnce(),
 	}), nil
 }
 
-// maxQuerySizeTimeout bounds the max_query_size lookup, which runs for every factory,
-// including one used only for metrics, while the storage extension holds its lock.
+// readMaxQuerySizeOnce reads max_query_size on its first call and logs the chunk sizes
+// trace searches derive from it.
+func (f *Factory) readMaxQuerySizeOnce() uint64 {
+	f.maxQuerySizeOnce.Do(func() {
+		f.maxQuerySize = readMaxQuerySize(context.Background(), f.conn, f.telset.Logger)
+		chunkSizes := chtracestore.NewSearchChunkSizes(f.attributeLayout, f.maxQuerySize)
+		f.telset.Logger.Info("Trace searches split their statements to fit max_query_size",
+			zap.Uint64("max_query_size", f.maxQuerySize),
+			zap.Int("trace_ids_per_bounds_lookup", chunkSizes.Bounds),
+			zap.Int("traces_per_span_fetch", chunkSizes.Spans),
+		)
+	})
+	return f.maxQuerySize
+}
+
+// maxQuerySizeTimeout bounds the max_query_size lookup.
 var maxQuerySizeTimeout = 5 * time.Second
 
 // readMaxQuerySize returns the server's max_query_size for the connected user. A user who may

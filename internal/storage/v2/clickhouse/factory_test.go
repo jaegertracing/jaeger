@@ -978,8 +978,8 @@ func TestSchemaTemplateFunctions_UnknownValue(t *testing.T) {
 }
 
 // maxQuerySizeServer is a test server that answers the max_query_size lookup with size, and
-// every other query as clickhousetest.NewServer does.
-func maxQuerySizeServer(t *testing.T, size uint64) *httptest.Server {
+// every other query as clickhousetest.NewServer does. lookups counts the max_query_size lookups.
+func maxQuerySizeServer(t *testing.T, size uint64, lookups *atomic.Int32) *httptest.Server {
 	fakeServer := clickhousetest.NewServer(clickhousetest.FailureConfig{})
 	t.Cleanup(fakeServer.Close)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -989,6 +989,7 @@ func maxQuerySizeServer(t *testing.T, size uint64) *httptest.Server {
 			fakeServer.Config.Handler.ServeHTTP(w, r)
 			return
 		}
+		lookups.Add(1)
 		block := chproto.NewBlock()
 		block.AddColumn("size", "UInt64")
 		block.Append(size)
@@ -1002,7 +1003,8 @@ func maxQuerySizeServer(t *testing.T, size uint64) *httptest.Server {
 }
 
 func TestNewFactory_MaxQuerySize(t *testing.T) {
-	srv := maxQuerySizeServer(t, 64<<10)
+	var lookups atomic.Int32
+	srv := maxQuerySizeServer(t, 64<<10, &lookups)
 	core, logs := observer.New(zap.InfoLevel)
 	telset := telemetry.NoopSettings()
 	telset.Logger = zap.New(core)
@@ -1014,6 +1016,19 @@ func TestNewFactory_MaxQuerySize(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 
+	// A factory used only for metrics or writes never reads the setting.
+	_, err = f.CreateMetricsReader()
+	require.NoError(t, err)
+	_, err = f.CreateTraceWriter()
+	require.NoError(t, err)
+	assert.Zero(t, lookups.Load())
+	assert.Empty(t, logs.FilterMessageSnippet("max_query_size").AllUntimed())
+
+	for range 2 {
+		_, err = f.CreateTraceReader()
+		require.NoError(t, err)
+	}
+	assert.Equal(t, int32(1), lookups.Load())
 	assert.Equal(t, uint64(64<<10), f.maxQuerySize)
 	want := chtracestore.NewSearchChunkSizes(chtracestore.NestedLayout{}, 64<<10)
 	entries := logs.FilterMessageSnippet("max_query_size").AllUntimed()
@@ -1040,6 +1055,8 @@ func TestNewFactory_MaxQuerySizeFallback(t *testing.T) {
 	f, err := NewFactory(context.Background(), cfg, telset)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	_, err = f.CreateTraceReader()
+	require.NoError(t, err)
 
 	assert.Equal(t, uint64(chtracestore.DefaultMaxQuerySize), f.maxQuerySize)
 	warnings := logs.FilterLevelExact(zap.WarnLevel).AllUntimed()
@@ -1075,6 +1092,8 @@ func TestNewFactory_MaxQuerySizeTimeout(t *testing.T) {
 	f, err := NewFactory(context.Background(), cfg, telset)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
+	_, err = f.CreateTraceReader()
+	require.NoError(t, err)
 
 	assert.Equal(t, uint64(chtracestore.DefaultMaxQuerySize), f.maxQuerySize)
 	warnings := logs.FilterLevelExact(zap.WarnLevel).AllUntimed()
