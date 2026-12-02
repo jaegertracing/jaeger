@@ -1,0 +1,173 @@
+{
+  "spanIds": {
+    "an1": "e6f76c19051fa975",
+    "an2": "e6f76919051fa45c",
+    "an3": "e6f76a19051fa60f",
+    "an4": "e6f76719051fa0f6",
+    "cc1": "f5dc36190cded456",
+    "cc2": "f5dc35190cded2a3",
+    "ci1": "f5fe32190cfbb3f0",
+    "ci2": "f5fe35190cfbb909",
+    "ci3": "f5fe34190cfbb756",
+    "h1": "08ba8707b55f07d2",
+    "h2": "08ba8607b55f061f",
+    "hc": "08ba5507b55eb2dc",
+    "lc": "08ad3d07b553ffb8",
+    "li": "08ad3707b553f586",
+    "lp": "08ad5007b5542001",
+    "nb1": "21360f19256fe3e8",
+    "nb2": "21361219256fe901",
+    "nb3": "21361119256fe74e",
+    "nb4": "21361419256fec67",
+    "nb5": "21361319256feab4",
+    "oc1": "1a35621921f0d042",
+    "oc2": "1a35611921f0ce8f",
+    "r": "af63ef4c86020cd5"
+  },
+  "nodes": [
+    {
+      "entry": "af63ef4c86020cd5",
+      "spans": [
+        "af63ef4c86020cd5",
+        "08ad3d07b553ffb8",
+        "08ad5007b5542001",
+        "08ad3707b553f586",
+        "1a35621921f0d042",
+        "1a35611921f0ce8f",
+        "f5dc36190cded456",
+        "f5dc35190cded2a3",
+        "f5fe32190cfbb3f0",
+        "f5fe35190cfbb909",
+        "f5fe34190cfbb756",
+        "21360f19256fe3e8",
+        "21361119256fe74e",
+        "21361419256fec67",
+        "21361219256fe901",
+        "21361319256feab4",
+        "e6f76c19051fa975",
+        "e6f76919051fa45c",
+        "e6f76a19051fa60f",
+        "08ba5507b55eb2dc"
+      ],
+      "service": "A",
+      "endpoint": "GET /"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ad3d07b553ffb8",
+      "synthetic": true,
+      "service": "B",
+      "endpoint": "GET /b"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ad5007b5542001",
+      "synthetic": true,
+      "service": "orders",
+      "endpoint": "send"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "1a35621921f0d042",
+      "synthetic": true,
+      "service": "C",
+      "endpoint": "GET /c"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "f5dc36190cded456",
+      "synthetic": true,
+      "service": "db.example",
+      "endpoint": "SELECT"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "f5fe32190cfbb3f0",
+      "synthetic": true,
+      "service": "D",
+      "endpoint": "GET /d"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "21360f19256fe3e8",
+      "synthetic": true,
+      "service": "E",
+      "endpoint": "query"
+    },
+    {
+      "entry": "e6f76719051fa0f6",
+      "spans": [
+        "e6f76719051fa0f6"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "e6f76a19051fa60f",
+      "service": "G",
+      "endpoint": "GET /g"
+    },
+    {
+      "entry": "08ba8707b55f07d2",
+      "spans": [
+        "08ba8707b55f07d2",
+        "08ba8607b55f061f"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ba5507b55eb2dc",
+      "service": "H",
+      "endpoint": "GET /h"
+    },
+    {
+      "parent": "08ba8707b55f07d2",
+      "caller": "08ba8607b55f061f",
+      "synthetic": true,
+      "service": "I",
+      "endpoint": "GET /i"
+    }
+  ],
+  "links": [
+    {
+      "caller": "A",
+      "callee": "B",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "C",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "D",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "E",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "G",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "H",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "db.example",
+      "hops": 1
+    },
+    {
+      "caller": "A",
+      "callee": "orders",
+      "hops": 1
+    },
+    {
+      "caller": "H",
+      "callee": "I",
+      "hops": 1
+    }
+  ]
+}

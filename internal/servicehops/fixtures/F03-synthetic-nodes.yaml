@@ -1,0 +1,79 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Which spans add a synthetic node (RFC 0023, section 3.3). Each group of spans
+# shows one case. All spans are in service A unless the line says otherwise.
+trace:
+  - {id: r, service: A, kind: server, name: GET /}
+
+  # A leaf CLIENT span: a synthetic node.
+  - {id: lc, parent: r, service: A, kind: client, name: GET /b, attributes: {peer.service: B}}
+
+  # A leaf PRODUCER span: a synthetic node.
+  - {id: lp, parent: r, service: A, kind: producer, name: send, attributes: {messaging.destination.name: orders}}
+
+  # A leaf span of another kind: no synthetic node.
+  - {id: li, parent: r, service: A, kind: internal}
+
+  # A CLIENT span above spans of its own node, here a DNS lookup: one synthetic
+  # node, from the CLIENT span.
+  - {id: oc1, parent: r, service: A, kind: client, name: GET /c, attributes: {peer.service: C}}
+  - {id: oc2, parent: oc1, service: A, kind: internal, name: dns.lookup}
+
+  # A CLIENT span directly above another CLIENT span: one synthetic node, from
+  # the outer span. The outer span names the callee by the weakest attribute and
+  # still wins over the inner span.
+  - {id: cc1, parent: r, service: A, kind: client, name: SELECT, attributes: {server.address: db.example}}
+  - {id: cc2, parent: cc1, service: A, kind: client, name: POST, attributes: {peer.service: proxy}}
+
+  # Two CLIENT spans with a span of another kind between them: one synthetic
+  # node, from the outer span.
+  - {id: ci1, parent: r, service: A, kind: client, name: GET /d, attributes: {peer.service: D}}
+  - {id: ci2, parent: ci1, service: A, kind: internal}
+  - {id: ci3, parent: ci2, service: A, kind: client, name: connect, attributes: {peer.service: proxy}}
+
+  # The outer CLIENT span names no callee: the name comes from a CLIENT span
+  # below it. The nearest span wins: nb2 is nearer than nb4, which starts first,
+  # and nb2 starts before nb5, which is as near. The node endpoint is still
+  # the name of the outer span.
+  - {id: nb1, parent: r, service: A, kind: client, name: query}
+  - {id: nb3, parent: nb1, service: A, kind: internal}
+  - {id: nb4, parent: nb3, service: A, kind: client, name: POST, attributes: {peer.service: F}}
+  - {id: nb5, parent: nb1, service: A, kind: client, name: POST, attributes: {peer.service: X}, start: 15}
+  - {id: nb2, parent: nb1, service: A, kind: client, name: POST, attributes: {peer.service: E}, start: 14}
+
+  # One of the calls below a CLIENT span reached a callee that reported: the
+  # node of that callee and no synthetic node.
+  - {id: an1, parent: r, service: A, kind: client, name: retry, start: 20}
+  - {id: an2, parent: an1, service: A, kind: client, name: attempt 1}
+  - {id: an3, parent: an1, service: A, kind: client, name: attempt 2}
+  - {id: an4, parent: an3, service: G, kind: server, name: GET /g}
+
+  # A callee node below a CLIENT span makes a call of its own that no callee
+  # reported: a synthetic node below the callee node. The CLIENT span hc is in
+  # another node, so it does not count as a CLIENT span above h2.
+  - {id: hc, parent: r, service: A, kind: client, name: GET /h}
+  - {id: h1, parent: hc, service: H, kind: server, name: GET /h}
+  - {id: h2, parent: h1, service: H, kind: client, name: GET /i, attributes: {peer.service: I}}
+expect:
+  nodes:
+    - {entry: r, spans: [r, lc, lp, li, oc1, oc2, cc1, cc2, ci1, ci2, ci3, nb1, nb3, nb4, nb2, nb5, an1, an2, an3, hc]}
+    - {synthetic: true, service: B, parent: r, caller: lc}
+    - {synthetic: true, service: orders, parent: r, caller: lp}
+    - {synthetic: true, service: C, parent: r, caller: oc1}
+    - {synthetic: true, service: db.example, parent: r, caller: cc1}
+    - {synthetic: true, service: D, parent: r, caller: ci1}
+    - {synthetic: true, service: E, parent: r, caller: nb1}
+    - {entry: an4, spans: [an4], parent: r, caller: an3}
+    - {entry: h1, spans: [h1, h2], parent: r, caller: hc}
+    - {synthetic: true, service: I, parent: h1, caller: h2}
+  links:
+    - {caller: A, callee: B, hops: 1}
+    - {caller: A, callee: C, hops: 1}
+    - {caller: A, callee: D, hops: 1}
+    - {caller: A, callee: E, hops: 1}
+    - {caller: A, callee: G, hops: 1}
+    - {caller: A, callee: H, hops: 1}
+    - {caller: A, callee: db.example, hops: 1}
+    - {caller: A, callee: orders, hops: 1}
+    - {caller: H, callee: I, hops: 1}

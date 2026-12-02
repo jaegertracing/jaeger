@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +73,8 @@ type spanSpec struct {
 	Start *int `yaml:"start"`
 	// Name defaults to the ID.
 	Name string `yaml:"name"`
+	// Attributes holds the string attributes of the span.
+	Attributes map[string]string `yaml:"attributes"`
 }
 
 // Expected is the expected output of the derivations that a fixture states.
@@ -90,16 +93,22 @@ type Expected struct {
 
 // Node is the expected output of the nodes derivation for one node.
 type Node struct {
-	Entry string `yaml:"entry" json:"entry"`
+	// Entry is empty for a synthetic node.
+	Entry string `yaml:"entry" json:"entry,omitempty"`
 	// Spans holds every span of the node, the entry span included, sorted by
 	// start time and then by ID. The YAML file states the spans in that order.
-	Spans []string `yaml:"spans" json:"spans"`
+	Spans []string `yaml:"spans" json:"spans,omitempty"`
 	// Parent is the entry span of the parent node.
 	Parent     string `yaml:"parent" json:"parent,omitempty"`
 	CallerSpan string `yaml:"caller" json:"caller,omitempty"`
-	// Service, Instance and Endpoint are copied from the entry span when the
-	// fixture is materialized, so the YAML file does not state them.
-	Service  string `yaml:"-" json:"service"`
+	// Synthetic reports whether the node stands for a callee that reported no
+	// spans. The YAML file states the service of such a node.
+	Synthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
+	// For a node with an entry span, Service, Instance and Endpoint are copied
+	// from the entry span when the fixture is materialized, and the YAML file
+	// does not state them. For a synthetic node, the YAML file states Service,
+	// and Endpoint is copied from the caller span.
+	Service  string `yaml:"service" json:"service"`
 	Instance string `yaml:"-" json:"instance,omitempty"`
 	Endpoint string `yaml:"-" json:"endpoint"`
 }
@@ -240,6 +249,9 @@ func (s spec) traces(fixtureName string) (ptrace.Traces, error) {
 		}
 		span.SetKind(kind)
 		span.SetName(spanSpec.name())
+		for _, key := range slices.Sorted(maps.Keys(spanSpec.Attributes)) {
+			span.Attributes().PutStr(key, spanSpec.Attributes[key])
+		}
 		startMillis++
 		if spanSpec.Start != nil {
 			startMillis = *spanSpec.Start
@@ -273,15 +285,22 @@ func (s spec) expected() Expected {
 		spansByID[spanSpec.ID] = spanSpec
 		expected.SpanIDs[spanSpec.ID] = derivedID(spanSpec.ID)
 	}
-	for _, node := range s.Expect.Nodes {
-		entry := spansByID[node.Entry]
+	for i := range s.Expect.Nodes {
+		node := &s.Expect.Nodes[i]
 		derivedNode := Node{
 			Entry:      derivedID(node.Entry),
 			Parent:     derivedID(node.Parent),
 			CallerSpan: derivedID(node.CallerSpan),
-			Service:    entry.Service,
-			Instance:   entry.Instance,
-			Endpoint:   entry.name(),
+			Synthetic:  node.Synthetic,
+		}
+		if node.Synthetic {
+			derivedNode.Service = node.Service
+			derivedNode.Endpoint = spansByID[node.CallerSpan].name()
+		} else {
+			entry := spansByID[node.Entry]
+			derivedNode.Service = entry.Service
+			derivedNode.Instance = entry.Instance
+			derivedNode.Endpoint = entry.name()
 		}
 		for _, readableID := range node.Spans {
 			derivedNode.Spans = append(derivedNode.Spans, derivedID(readableID))

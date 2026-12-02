@@ -46,6 +46,14 @@
               "name": "kn1",
               "kind": 3,
               "startTimeUnixNano": "1767225600001000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "E"
+                  }
+                }
+              ],
               "status": {}
             },
             {

@@ -50,6 +50,7 @@ func fixtureNodes(nodes []Node) []fixtures.Node {
 			Service:    node.Service,
 			Instance:   node.Instance,
 			Endpoint:   node.Endpoint,
+			Synthetic:  node.Synthetic,
 		}
 		if node.Parent != NoParent {
 			fixtureNode.Parent = hexID(nodes[node.Parent].Entry)
