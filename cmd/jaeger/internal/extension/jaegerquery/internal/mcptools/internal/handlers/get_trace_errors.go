@@ -152,34 +152,8 @@ func (h *getTraceErrorsHandler) handle(
 	totalErrors := len(candidates)
 
 	// Pass 2: identify propagated errors and compute depth using the full span tree.
-	candidateByID := make(map[string]int, len(candidates))
-	for i, candidate := range candidates {
-		if err := ctx.Err(); err != nil {
-			return nil, types.GetTraceErrorsOutput{}, err
-		}
-		candidateByID[candidate.spanID] = i
-	}
-	processed := make(map[string]struct{}, len(parentOf))
-	for _, candidate := range candidates {
-		visited := make(map[string]struct{})
-		for spanID := parentOf[candidate.spanID]; spanID != ""; spanID = parentOf[spanID] {
-			if err := ctx.Err(); err != nil {
-				return nil, types.GetTraceErrorsOutput{}, err
-			}
-			if _, ok := processed[spanID]; ok {
-				break
-			}
-			if _, ok := visited[spanID]; ok {
-				break
-			}
-			visited[spanID] = struct{}{}
-			if i, ok := candidateByID[spanID]; ok {
-				candidates[i].hasErroredDescendant = true
-			}
-		}
-		for spanID := range visited {
-			processed[spanID] = struct{}{}
-		}
+	if err := markErroredDescendants(ctx, candidates, parentOf); err != nil {
+		return nil, types.GetTraceErrorsOutput{}, err
 	}
 
 	depthCache := make(map[string]int, len(parentOf))
@@ -211,6 +185,44 @@ func (h *getTraceErrorsHandler) handle(
 	}
 
 	return nil, output, nil
+}
+
+func markErroredDescendants(
+	ctx context.Context,
+	candidates []errorCandidate,
+	parentOf map[string]string,
+) error {
+	candidateByID := make(map[string]int, len(candidates))
+	for i, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		candidateByID[candidate.spanID] = i
+	}
+
+	processed := make(map[string]struct{}, len(parentOf))
+	for _, candidate := range candidates {
+		visited := make(map[string]struct{})
+		for spanID := parentOf[candidate.spanID]; spanID != ""; spanID = parentOf[spanID] {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if _, ok := processed[spanID]; ok {
+				break
+			}
+			if _, ok := visited[spanID]; ok {
+				break
+			}
+			visited[spanID] = struct{}{}
+			if i, ok := candidateByID[spanID]; ok {
+				candidates[i].hasErroredDescendant = true
+			}
+		}
+		for spanID := range visited {
+			processed[spanID] = struct{}{}
+		}
+	}
+	return nil
 }
 
 // compareErrorCandidates orders error leaves first, then deepest first, and finally by span ID.
