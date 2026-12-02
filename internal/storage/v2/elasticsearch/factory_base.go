@@ -209,7 +209,6 @@ func (f *FactoryBase) CreateSamplingStore(int /* maxBuckets */) (samplingstore.S
 	params := essamplestore.Params{
 		Searcher:    f.searcher,
 		BatchWriter: f.asyncBulkWriter,
-		IndexClient: &esclient.IndicesClient{Client: f.esClient},
 		Logger:      f.logger,
 		Lookback:    f.config.AdaptiveSamplingLookback,
 		MaxDocCount: f.config.MaxDocCount,
@@ -273,13 +272,21 @@ func (f *FactoryBase) Purge(ctx context.Context) error {
 	return err
 }
 
-// TODO: Support RemoteClusters for sampling via a feature flag.
+// buildSamplingRotation builds the rotation for the adaptive sampling indices.
+// Sampling writes always target the local cluster. Remote clusters are added to
+// the read targets only when explicitly opted in through
+// adaptive_sampling_remote_read_clusters, because GetThroughput aggregates the
+// throughput of every read cluster into this deployment's sampling calculation.
 func (f *FactoryBase) buildSamplingRotation() indices.Rotation {
+	var remoteClusters []string
+	if f.config.AdaptiveSamplingRemoteReadClusters {
+		remoteClusters = f.config.RemoteReadClusters
+	}
 	return indices.BuildRotation(
 		f.config.Indices.IndexPrefix,
 		config.SamplingIndexName,
 		f.config.ResolvedSamplingRotation(),
-		nil,
+		remoteClusters,
 		f.logger,
 	)
 }
