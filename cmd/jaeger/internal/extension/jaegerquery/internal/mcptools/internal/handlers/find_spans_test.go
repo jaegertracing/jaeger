@@ -8,12 +8,15 @@ import (
 	"errors"
 	"iter"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
@@ -253,6 +256,83 @@ func TestFindSpansHandler_Handle_ServedByMemoryStore(t *testing.T) {
 	require.Len(t, output.Spans, 1)
 	assert.Equal(t, "/ok", output.Spans[0].SpanName)
 	assert.Empty(t, output.Error)
+}
+
+// TestFindSpansHandler_Handle_NotBetweenAgainstMemoryStore pins the semantics of NOT BETWEEN
+// against a real backend. The complement of the range is or(lt, gt), so a span whose attribute
+// is absent or holds a boolean does not match, a value inside the range or on either bound does
+// not match, and only a value outside it does. A boolean `not` around and(gte, lte) would
+// instead match the absent and boolean spans, which is the regression this test guards.
+func TestFindSpansHandler_Handle_NotBetweenAgainstMemoryStore(t *testing.T) {
+	store, err := memory.NewStore(memory.Configuration{MaxTraces: 10})
+	require.NoError(t, err)
+
+	traces := ptrace.NewTraces()
+	resourceSpans := traces.ResourceSpans().AppendEmpty()
+	resourceSpans.Resource().Attributes().PutStr("service.name", "test-service")
+	scopeSpans := resourceSpans.ScopeSpans().AppendEmpty()
+	traceID := pcommon.TraceID{}
+	copy(traceID[:], "trace111")
+
+	spans := []struct {
+		name string
+		set  func(attributes pcommon.Map)
+	}{
+		{name: "absent"},
+		{name: "boolean", set: func(attributes pcommon.Map) { attributes.PutBool("retries", true) }},
+		{name: "inside", set: func(attributes pcommon.Map) { attributes.PutInt("retries", 2) }},
+		{name: "lower-bound", set: func(attributes pcommon.Map) { attributes.PutInt("retries", 1) }},
+		{name: "upper-bound", set: func(attributes pcommon.Map) { attributes.PutInt("retries", 3) }},
+		{name: "outside", set: func(attributes pcommon.Map) { attributes.PutInt("retries", 4) }},
+	}
+	for i, cfg := range spans {
+		span := scopeSpans.Spans().AppendEmpty()
+		span.SetTraceID(traceID)
+		span.SetSpanID(pcommon.SpanID([8]byte{0, 0, 0, 0, 0, 0, 0, byte(i + 1)}))
+		span.SetName(cfg.name)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(-5 * time.Second)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+		span.Status().SetCode(ptrace.StatusCodeOk)
+		if cfg.set != nil {
+			cfg.set(span.Attributes())
+		}
+	}
+	require.NoError(t, store.WriteTraces(t.Context(), traces))
+
+	handler := &findSpansHandler{
+		queryService: querysvc.NewQueryService(store, store, querysvc.QueryServiceOptions{}),
+		maxResults:   100,
+	}
+
+	tests := []struct {
+		name string
+		sql  string
+		want []string
+	}{
+		{
+			name: "not between selects only the value outside the range",
+			sql:  "SELECT * FROM spans " + findSpansWindow + " AND attributes['retries'] NOT BETWEEN 1 AND 3",
+			want: []string{"outside"},
+		},
+		{
+			name: "between includes both bounds",
+			sql:  "SELECT * FROM spans " + findSpansWindow + " AND attributes['retries'] BETWEEN 1 AND 3",
+			want: []string{"inside", "lower-bound", "upper-bound"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, output, err := handler.handle(t.Context(), &mcp.CallToolRequest{}, types.FindSpansInput{SQL: tt.sql})
+			require.NoError(t, err)
+			require.Empty(t, output.Error)
+			names := make([]string, 0, len(output.Spans))
+			for _, span := range output.Spans {
+				names = append(names, span.SpanName)
+			}
+			slices.Sort(names)
+			assert.Equal(t, tt.want, names)
+		})
+	}
 }
 
 // TestFindSpansHandler_ColumnListSchemaMatchesBehavior ties the NoColumnList sentence in the
