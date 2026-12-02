@@ -299,7 +299,7 @@ This RFC recommends the last column, which is the rule of section 3.3. It is the
 
 - **Trace Graph and Trace Diff.** The default graph has fewer nodes than today, because inner spans no longer appear. The default changes on upgrade and is not opt-in: section 6.2 gives the reasons for not keeping the present graph as a level. The Span level shows every span and is the way back to that detail. Nothing is stored.
 - **Deep Dependency Graph in jaeger-ui.** Its paths change wherever section 3.2 differs from the present rule of the page. Nested `SERVER` spans of one service instance become one path element. A call inside one service becomes two path elements when the instance IDs differ or when a `PRODUCER` span is followed by a `CONSUMER` span. A callee that reports no spans becomes the last element of its path. The settings of the page that show or hide operations and that choose the density of the graph work as they do today.
-- **Dependency graph on the Memory and Badger backends.** Edges from a service to itself and synthetic services appear, as section 4.3 describes. Both backends compute the graph when it is queried and store nothing, so a rollback restores the previous output.
+- **Dependency graph on the Memory and Badger backends.** Edges from a service to itself and synthetic services appear, as section 4.3 describes. The feature gate `jaeger.storage.dependencies.serviceHops` selects the rule. It starts in Beta, so the new graph is the default, and `--feature-gates=-jaeger.storage.dependencies.serviceHops` restores the previous one. Both backends compute the graph when it is queried and store nothing, so after a restart with the changed gate every query uses the chosen rule, also for the traces that Badger stored before.
 - **Dependency graph on the other backends.** Nothing changes until the Spark job adopts the rule (section 9).
 
 ## 8. Limitations
@@ -328,7 +328,7 @@ Each milestone lists the conditions under which it is done.
   - ✅ Delivered: the rule of section 3.2, the nodes and links derivations and the utility that materializes the fixtures in [#10320](https://github.com/jaegertracing/jaeger/pull/10320), synthetic nodes in [#10324](https://github.com/jaegertracing/jaeger/pull/10324), the derivations file with the graph and paths derivations in [#10325](https://github.com/jaegertracing/jaeger/pull/10325), and the statistics and the benchmark in [#10326](https://github.com/jaegertracing/jaeger/pull/10326).
 - **M2 — Memory and Badger.** Both dependency stores call the package and emit the links of section 4.3.
   - For every fixture that states links, each store that holds the trace of the fixture returns those links.
-  - Neither store keeps a boundary rule of its own.
+  - Neither store keeps a boundary rule of its own, except behind the feature gate of section 7. That rule is deleted when the gate becomes Stable.
   - The time to compute the links of a trace grows in proportion to the number of spans. The present Memory store searches the whole trace for the parent of every span.
 - **M3 — Trace Graph and Trace Diff.** A hop module in jaeger-ui that passes a copy of the fixtures, with the script that refreshes the copy. The two pages use the module in place of `DenseTrace` and its heuristics, with the levels of section 4.1 and the statistics of section 4.2.
   - The module produces the expected output of the nodes derivation and of the four graph derivations for every fixture that states it.
