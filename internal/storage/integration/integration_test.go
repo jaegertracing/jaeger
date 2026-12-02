@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"iter"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -14,7 +15,9 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	builder "github.com/jaegertracing/jaeger/internal/expression"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
@@ -24,6 +27,18 @@ import (
 // store refuses a depth above its MaxTraces, which every memory-backed harness sets to 10000,
 // and ClickHouse refuses one above its own MaxSearchDepth, which defaults to the same number.
 const maxSearchDepth uint32 = 10_000
+
+func TestElasticsearchSpanKindFilterSkips(t *testing.T) {
+	var p builder.Predicate
+	for _, testCase := range filterTestCases(p) {
+		if !strings.Contains(testCase.caption, "span kind") {
+			continue
+		}
+		name := "TestStorageIntegration/FindTracesWithFilter/" + strings.ReplaceAll(testCase.caption, " ", "_")
+		wantSkip := testCase.caption == "the consumer span kind" || testCase.caption == "the span kind exists"
+		assert.Equal(t, wantSkip, skipsTest(capabilities.Elasticsearch(), name), name)
+	}
+}
 
 // TestGetServicesUnexpectedServiceDiagnostic drives testGetServices into the branch that only
 // runs when the backend reports more services than the corpus wrote, which is where the

@@ -107,7 +107,7 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_get"},
 		},
 		{
-			caption:  "the span kind",
+			caption:  "the consumer span kind",
 			filter:   p.Span().Kind.Eq("consumer"),
 			expected: []string{"worker"},
 		},
