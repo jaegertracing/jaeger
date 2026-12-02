@@ -26,6 +26,8 @@ import (
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
@@ -862,4 +864,75 @@ func TestSchemaTemplateFunctions_UnknownValue(t *testing.T) {
 		_, err := loadTemplate("test", template, params)
 		require.ErrorContains(t, err, wantErr)
 	}
+}
+
+// maxQuerySizeServer is a test server that answers the max_query_size lookup with size, and
+// every other query as clickhousetest.NewServer does.
+func maxQuerySizeServer(t *testing.T, size uint64) *httptest.Server {
+	fakeServer := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(fakeServer.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if string(body) != sql.SelectMaxQuerySize {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			fakeServer.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		block := chproto.NewBlock()
+		block.AddColumn("size", "UInt64")
+		block.Append(size)
+		var buf proto.Buffer
+		block.Encode(&buf, clickhouse.ClientTCPProtocolVersion)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(buf.Buf)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestNewFactory_MaxQuerySize(t *testing.T) {
+	srv := maxQuerySizeServer(t, 64<<10)
+	core, logs := observer.New(zap.InfoLevel)
+	telset := telemetry.NoopSettings()
+	telset.Logger = zap.New(core)
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+
+	f, err := NewFactory(context.Background(), cfg, telset)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+
+	assert.Equal(t, uint64(64<<10), f.maxQuerySize)
+	want := chtracestore.NewSearchChunkSizes(chtracestore.NestedLayout{}, 64<<10)
+	entries := logs.FilterMessageSnippet("max_query_size").AllUntimed()
+	require.Len(t, entries, 1)
+	assert.Equal(t, zap.InfoLevel, entries[0].Level)
+	fields := entries[0].ContextMap()
+	assert.Equal(t, uint64(64<<10), fields["max_query_size"])
+	assert.Equal(t, int64(want.Bounds), fields["trace_ids_per_bounds_lookup"])
+	assert.Equal(t, int64(want.Spans), fields["traces_per_span_fetch"])
+}
+
+func TestNewFactory_MaxQuerySizeFallback(t *testing.T) {
+	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{
+		sql.SelectMaxQuerySize: assert.AnError,
+	})
+	t.Cleanup(srv.Close)
+	core, logs := observer.New(zap.InfoLevel)
+	telset := telemetry.NoopSettings()
+	telset.Logger = zap.New(core)
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+
+	f, err := NewFactory(context.Background(), cfg, telset)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+
+	assert.Equal(t, uint64(chtracestore.DefaultMaxQuerySize), f.maxQuerySize)
+	warnings := logs.FilterLevelExact(zap.WarnLevel).AllUntimed()
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, "Failed to read max_query_size")
+	assert.Equal(t, uint64(chtracestore.DefaultMaxQuerySize), warnings[0].ContextMap()["max_query_size"])
 }

@@ -460,6 +460,9 @@ SELECT type
 FROM system.columns
 WHERE database = currentDatabase() AND table = 'spans' AND name IN ('str_attributes', 'str_attributes.key')`
 
+// SelectMaxQuerySize returns the max_query_size that applies to the connected user.
+const SelectMaxQuerySize = `SELECT toUInt64(getSetting('max_query_size'))`
+
 // SelectSpansTable returns one row when the current database has a spans table.
 const SelectSpansTable = `SELECT 1 FROM system.tables WHERE database = currentDatabase() AND name = 'spans'`
 

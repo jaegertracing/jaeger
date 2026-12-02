@@ -13,6 +13,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"go.uber.org/zap"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v1"
@@ -153,6 +154,8 @@ type Factory struct {
 	// attributeLayout is the configured layout of the typed attribute groups, set with
 	// hoistedColumns.
 	attributeLayout chtracestore.AttributeLayout
+	// maxQuerySize is the server's max_query_size, or its default when it cannot be read.
+	maxQuerySize uint64
 }
 
 func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Settings) (*Factory, error) {
@@ -231,8 +234,17 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
+	maxQuerySize := readMaxQuerySize(ctx, conn, telset.Logger)
+	chunkSizes := chtracestore.NewSearchChunkSizes(layout, maxQuerySize)
+	telset.Logger.Info("Trace searches split their statements to fit max_query_size",
+		zap.Uint64("max_query_size", maxQuerySize),
+		zap.Int("trace_ids_per_bounds_lookup", chunkSizes.Bounds),
+		zap.Int("traces_per_span_fetch", chunkSizes.Spans),
+	)
+
 	success = true
 	f.conn = conn
+	f.maxQuerySize = maxQuerySize
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
 	return f, nil
@@ -245,7 +257,22 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
+		MaxQuerySize:                  f.maxQuerySize,
 	}), nil
+}
+
+// readMaxQuerySize returns the server's max_query_size for the connected user. A user who may
+// not read the setting gets its default, with a warning, rather than a failed startup.
+func readMaxQuerySize(ctx context.Context, conn driver.Conn, logger *zap.Logger) uint64 {
+	var size uint64
+	if err := conn.QueryRow(ctx, sql.SelectMaxQuerySize).Scan(&size); err != nil || size == 0 {
+		logger.Warn("Failed to read max_query_size from ClickHouse, assuming the default",
+			zap.Uint64("max_query_size", chtracestore.DefaultMaxQuerySize),
+			zap.Error(err),
+		)
+		return chtracestore.DefaultMaxQuerySize
+	}
+	return size
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
