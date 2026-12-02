@@ -26,3 +26,11 @@ func TestTermsAggregationOmitsUnsetSize(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"terms":{"field":"operationName"}}`, string(b))
 }
+
+func TestTermsAggregationWithMissing(t *testing.T) {
+	src, err := NewTermsAggregation("spanKind").Size(10).Missing("").Source()
+	require.NoError(t, err)
+	b, err := json.Marshal(src)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"terms":{"field":"spanKind","missing":"","size":10}}`, string(b))
+}

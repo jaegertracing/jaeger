@@ -146,6 +146,7 @@ type KeyValue struct {
 type Service struct {
 	ServiceName   string `json:"serviceName"`
 	OperationName string `json:"operationName"`
+	SpanKind      string `json:"spanKind,omitempty"`
 }
 
 // Operation is the struct for span operation properties.
