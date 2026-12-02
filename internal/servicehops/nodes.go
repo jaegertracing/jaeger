@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"cmp"
 	"slices"
+	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -53,13 +54,26 @@ type Node struct {
 	// Synthetic reports whether the node stands for a callee that reported no
 	// spans.
 	Synthetic bool
+	// Duration is the duration of the entry span, or of the caller span for a
+	// synthetic node.
+	Duration time.Duration
+	// SelfTime is Duration minus the time during which the node waits for its
+	// child nodes, by RFC 0023, section 4.2.
+	SelfTime time.Duration
+	// HasError reports whether the node counts as an error: its entry span has
+	// an error status, or its caller span is a CLIENT or PRODUCER span with an
+	// error status.
+	HasError bool
 }
 
 // span holds what Split reads from a span of the trace.
 type span struct {
-	id         pcommon.SpanID
-	parentID   pcommon.SpanID
-	start      pcommon.Timestamp
+	id       pcommon.SpanID
+	parentID pcommon.SpanID
+	start    pcommon.Timestamp
+	end      pcommon.Timestamp
+	// hasError reports whether the span has an error status.
+	hasError   bool
 	kind       ptrace.SpanKind
 	service    string
 	instance   string
@@ -90,9 +104,10 @@ func Split(traces ptrace.Traces) []Node {
 	spans, parentOf := forest.spans, forest.parentOf
 
 	var nodes []Node
-	// orderingSpanOf[n] is the index of the span that gives node n its place
-	// among its siblings: the entry span, or the caller span of a synthetic node.
-	var orderingSpanOf []int
+	// timingSpanOf[n] is the index of the span that gives node n its interval
+	// and its place among its siblings: the entry span, or the caller span of
+	// a synthetic node.
+	var timingSpanOf []int
 	nodeOf := make([]int, len(spans))
 	for _, i := range forest.parentsFirst {
 		if !startsNode(spans, parentOf, i) {
@@ -100,7 +115,7 @@ func Split(traces ptrace.Traces) []Node {
 			continue
 		}
 		nodeOf[i] = len(nodes)
-		orderingSpanOf = append(orderingSpanOf, i)
+		timingSpanOf = append(timingSpanOf, i)
 		node := Node{
 			Entry:    spans[i].id,
 			Parent:   NoParent,
@@ -117,7 +132,7 @@ func Split(traces ptrace.Traces) []Node {
 	// isEntry is built before the synthetic nodes are added, while every node
 	// has an entry span.
 	isEntry := make([]bool, len(spans))
-	for _, entry := range orderingSpanOf {
+	for _, entry := range timingSpanOf {
 		isEntry[entry] = true
 	}
 
@@ -140,7 +155,7 @@ func Split(traces ptrace.Traces) []Node {
 	}
 
 	for _, caller := range syntheticNodeCallers(forest, isEntry, compareSpans) {
-		orderingSpanOf = append(orderingSpanOf, caller.index)
+		timingSpanOf = append(timingSpanOf, caller.index)
 		nodes = append(nodes, Node{
 			Parent:     nodeOf[caller.index],
 			CallerSpan: spans[caller.index].id,
@@ -149,8 +164,9 @@ func Split(traces ptrace.Traces) []Node {
 			Synthetic:  true,
 		})
 	}
+	setStatistics(nodes, forest, timingSpanOf)
 	return depthFirstOrder(nodes, func(a, b int) int {
-		return compareSpans(orderingSpanOf[a], orderingSpanOf[b])
+		return compareSpans(timingSpanOf[a], timingSpanOf[b])
 	})
 }
 
@@ -162,6 +178,8 @@ func readSpans(traces ptrace.Traces) []span {
 			id:         otelSpan.SpanID(),
 			parentID:   otelSpan.ParentSpanID(),
 			start:      otelSpan.StartTimestamp(),
+			end:        otelSpan.EndTimestamp(),
+			hasError:   otelSpan.Status().Code() == ptrace.StatusCodeError,
 			kind:       otelSpan.Kind(),
 			name:       otelSpan.Name(),
 			attributes: otelSpan.Attributes(),
@@ -273,11 +291,12 @@ func (s span) makesCall() bool {
 func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 	var roots []int
 	childrenOf := make([][]int, len(nodes))
-	for i, node := range nodes {
-		if node.Parent == NoParent {
+	for i := range nodes {
+		parent := nodes[i].Parent
+		if parent == NoParent {
 			roots = append(roots, i)
 		} else {
-			childrenOf[node.Parent] = append(childrenOf[node.Parent], i)
+			childrenOf[parent] = append(childrenOf[parent], i)
 		}
 	}
 
