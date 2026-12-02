@@ -125,48 +125,84 @@
   ],
   "links": [
     {
-      "caller": "A",
-      "callee": "B",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "B"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "C",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "C"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "D",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "D"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "E",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "E"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "G",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "G"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "H",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "H"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "db.example",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "db.example"
+      ],
       "hops": 1
     },
     {
-      "caller": "A",
-      "callee": "orders",
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "orders"
+      ],
       "hops": 1
     },
     {
-      "caller": "H",
-      "callee": "I",
+      "caller": [
+        "H"
+      ],
+      "callee": [
+        "I"
+      ],
       "hops": 1
     }
   ]

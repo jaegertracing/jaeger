@@ -68,7 +68,7 @@ expect:
     - {entry: i4, spans: [i4, i5, i6], parent: i2, caller: i3}
     - {entry: o1, spans: [o1, o2]}
   links:
-    - {caller: A, callee: C, hops: 2}
-    - {caller: A, callee: E, hops: 1}
-    - {caller: A, callee: B, hops: 2}
-    - {caller: A, callee: A, hops: 4}
+    - {caller: [A], callee: [C], hops: 2}
+    - {caller: [A], callee: [E], hops: 1}
+    - {caller: [A], callee: [B], hops: 2}
+    - {caller: [A], callee: [A], hops: 4}

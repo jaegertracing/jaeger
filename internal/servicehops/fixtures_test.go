@@ -26,9 +26,30 @@ func TestFixtures(t *testing.T) {
 			require.NoError(t, err)
 
 			nodes := Split(traces)
-			assert.Equal(t, expected.Nodes, fixtureNodes(nodes))
-			if expected.Links != nil {
-				assert.Equal(t, expected.Links, fixtureLinks(Links(nodes)))
+			// A misspelled name under "graphs" would never be compared.
+			for graphName := range expected.Graphs {
+				assert.Equal(t, OutputGraph, DerivationByName(DerivationName(graphName)).Output)
+			}
+			for _, derivation := range Derivations() {
+				switch derivation.Output {
+				case OutputNodes:
+					assert.Equal(t, expected.Nodes, fixtureNodes(nodes))
+				case OutputGraph:
+					if expectedGraph, ok := expected.Graphs[string(derivation.Name)]; ok {
+						graph := fixtureGraph(Graph(nodes, derivation))
+						assert.Equal(t, expectedGraph, graph, string(derivation.Name))
+					}
+				case OutputPaths:
+					if expected.Paths != nil {
+						assert.Equal(t, expected.Paths, fixturePaths(Paths(nodes, derivation)))
+					}
+				case OutputLinks:
+					if expected.Links != nil {
+						assert.Equal(t, expected.Links, fixtureLinks(Links(nodes, derivation)))
+					}
+				default:
+					t.Fatalf("no test for the output shape %q", derivation.Output)
+				}
 			}
 		})
 	}
@@ -74,6 +95,36 @@ func fixtureLinks(links []Link) []fixtures.Link {
 		})
 	}
 	return convertedLinks
+}
+
+// fixtureGraph renders merged nodes in the form of the expected output of a fixture.
+func fixtureGraph(mergedNodes []MergedNode) []fixtures.MergedNode {
+	var convertedNodes []fixtures.MergedNode
+	for _, mergedNode := range mergedNodes {
+		fixtureNode := fixtures.MergedNode{
+			Key:       mergedNode.Key,
+			Count:     mergedNode.Count,
+			Synthetic: mergedNode.Synthetic,
+		}
+		if mergedNode.Parent != NoParent {
+			fixtureNode.Parent = &mergedNode.Parent
+		}
+		convertedNodes = append(convertedNodes, fixtureNode)
+	}
+	return convertedNodes
+}
+
+// fixturePaths renders paths in the form of the expected output of a fixture.
+func fixturePaths(paths []Path) [][][]string {
+	var convertedPaths [][][]string
+	for _, path := range paths {
+		var convertedPath [][]string
+		for _, key := range path {
+			convertedPath = append(convertedPath, key)
+		}
+		convertedPaths = append(convertedPaths, convertedPath)
+	}
+	return convertedPaths
 }
 
 func TestMain(m *testing.M) {

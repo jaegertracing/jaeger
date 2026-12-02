@@ -88,15 +88,15 @@ expect:
     - {synthetic: true, service: synthetic-f9ef13ed, parent: r, caller: h2}
     - {synthetic: true, service: synthetic-9d2edfac, parent: r, caller: h3}
   links:
-    - {caller: A, callee: database, hops: 2}
-    - {caller: A, callee: host.example, hops: 1}
-    - {caller: A, callee: name-1, hops: 1}
-    - {caller: A, callee: name-2, hops: 1}
-    - {caller: A, callee: name-3, hops: 1}
-    - {caller: A, callee: new-kind, hops: 1}
-    - {caller: A, callee: new-name, hops: 1}
-    - {caller: A, callee: peer, hops: 5}
-    - {caller: A, callee: postgresql, hops: 2}
-    - {caller: A, callee: synthetic-9d2edfac, hops: 1}
-    - {caller: A, callee: synthetic-f9ef13ed, hops: 2}
-    - {caller: A, callee: topic, hops: 1}
+    - {caller: [A], callee: [database], hops: 2}
+    - {caller: [A], callee: [host.example], hops: 1}
+    - {caller: [A], callee: [name-1], hops: 1}
+    - {caller: [A], callee: [name-2], hops: 1}
+    - {caller: [A], callee: [name-3], hops: 1}
+    - {caller: [A], callee: [new-kind], hops: 1}
+    - {caller: [A], callee: [new-name], hops: 1}
+    - {caller: [A], callee: [peer], hops: 5}
+    - {caller: [A], callee: [postgresql], hops: 2}
+    - {caller: [A], callee: [synthetic-9d2edfac], hops: 1}
+    - {caller: [A], callee: [synthetic-f9ef13ed], hops: 2}
+    - {caller: [A], callee: [topic], hops: 1}
