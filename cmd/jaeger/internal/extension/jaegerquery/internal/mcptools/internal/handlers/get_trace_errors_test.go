@@ -657,6 +657,16 @@ func TestGetTraceErrorsHandler_Handle_CanceledDuringRanking(t *testing.T) {
 	}
 }
 
+func TestMarkErroredDescendants_CanceledDuringAncestorWalk(t *testing.T) {
+	candidates := []errorCandidate{{spanID: "child"}}
+	err := markErroredDescendants(
+		newCancelAfterChecksContext(1),
+		candidates,
+		map[string]string{"child": "parent", "parent": ""},
+	)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
 func TestPrioritizeErrorCandidates_Canceled(t *testing.T) {
 	for _, limit := range []int{0, 1} {
 		ctx, cancel := context.WithCancel(context.Background())
