@@ -207,13 +207,13 @@ func (f *FactoryBase) GetDependencyStoreParams() esdepstorev2.Params {
 
 func (f *FactoryBase) CreateSamplingStore(int /* maxBuckets */) (samplingstore.Store, error) {
 	params := essamplestore.Params{
-		Searcher:    f.searcher,
-		BatchWriter: f.asyncBulkWriter,
-		IndexClient: &esclient.IndicesClient{Client: f.esClient},
-		Logger:      f.logger,
-		Lookback:    f.config.AdaptiveSamplingLookback,
-		MaxDocCount: f.config.MaxDocCount,
-		Rotation:    f.buildSamplingRotation(),
+		Searcher:           f.searcher,
+		BatchWriter:        f.asyncBulkWriter,
+		Logger:             f.logger,
+		Lookback:           f.config.AdaptiveSamplingLookback,
+		MaxDocCount:        f.config.MaxDocCount,
+		Rotation:           f.buildSamplingRotation(),
+		RemoteReadClusters: f.samplingRemoteReadClusters(),
 	}
 	store := essamplestore.NewSamplingStore(params)
 
@@ -273,8 +273,16 @@ func (f *FactoryBase) Purge(ctx context.Context) error {
 	return err
 }
 
-// TODO: Support RemoteClusters for sampling via a feature flag.
+// buildSamplingRotation builds the rotation for the adaptive sampling indices.
+// Sampling writes always target the local cluster. Remote clusters are added to
+// the read targets only when explicitly opted in through
+// adaptive_sampling_remote_read_clusters, because GetThroughput aggregates the
+// throughput of every read cluster into this deployment's sampling calculation.
 func (f *FactoryBase) buildSamplingRotation() indices.Rotation {
+	// Deliberately local. This rotation also serves GetThroughput, and the
+	// throughput search shares one MaxDocCount budget: federating it would spread
+	// that budget over every cluster and fold foreign rates into the snapshot the
+	// leader saves. The opt-in read is scoped to the probabilities lookup instead.
 	return indices.BuildRotation(
 		f.config.Indices.IndexPrefix,
 		config.SamplingIndexName,
@@ -282,6 +290,15 @@ func (f *FactoryBase) buildSamplingRotation() indices.Rotation {
 		nil,
 		f.logger,
 	)
+}
+
+// samplingRemoteReadClusters returns the clusters the probabilities lookup may
+// read from, or nil when the opt-in is off. GetThroughput never sees these.
+func (f *FactoryBase) samplingRemoteReadClusters() []string {
+	if !f.config.AdaptiveSamplingRemoteReadClusters {
+		return nil
+	}
+	return f.config.RemoteReadClusters
 }
 
 func (f *FactoryBase) buildDependencyRotation() indices.Rotation {

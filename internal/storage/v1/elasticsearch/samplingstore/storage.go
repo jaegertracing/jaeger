@@ -6,7 +6,6 @@ package samplingstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"time"
 
@@ -29,21 +28,16 @@ const latestProbabilitiesSearchSize = 10
 // probabilities search filters on it before limiting hits.
 const probabilitiesHostnameField = "probabilitiesandqps.Hostname"
 
-// IndexExistenceChecker reports whether an index exists. It is the narrow
-// admin-plane capability the sampling store needs to find the latest sampling
-// index; the factory satisfies it with an esclient.IndicesClient.
-type IndexExistenceChecker interface {
-	IndexExists(ctx context.Context, index string) (bool, error)
-}
-
 type SamplingStore struct {
 	searcher    esclient.Searcher
 	batchWriter esclient.BatchWriter
-	indexClient IndexExistenceChecker
 	logger      *zap.Logger
 	maxDocCount int
 	lookback    time.Duration
 	rotation    indices.Rotation
+	// remoteReadClusters are read only by GetLatestProbabilities. GetThroughput
+	// stays on the local rotation so its hit budget and its rates stay local.
+	remoteReadClusters []string
 	// now holds the function returning the current time — time.Now by default, but
 	// tests replace it with one returning a fixed time to freeze the timestamps
 	// written by InsertThroughput and InsertProbabilitiesAndQPS.
@@ -53,23 +47,24 @@ type SamplingStore struct {
 type Params struct {
 	Searcher    esclient.Searcher
 	BatchWriter esclient.BatchWriter
-	IndexClient IndexExistenceChecker
 	Logger      *zap.Logger
 	Lookback    time.Duration
 	MaxDocCount int
 	Rotation    indices.Rotation
+	// RemoteReadClusters, when set, are added to the probabilities read only.
+	RemoteReadClusters []string
 }
 
 func NewSamplingStore(p Params) *SamplingStore {
 	return &SamplingStore{
-		searcher:    p.Searcher,
-		batchWriter: p.BatchWriter,
-		indexClient: p.IndexClient,
-		logger:      p.Logger,
-		maxDocCount: p.MaxDocCount,
-		lookback:    p.Lookback,
-		rotation:    p.Rotation,
-		now:         time.Now,
+		searcher:           p.Searcher,
+		batchWriter:        p.BatchWriter,
+		logger:             p.Logger,
+		maxDocCount:        p.MaxDocCount,
+		lookback:           p.Lookback,
+		rotation:           p.Rotation,
+		remoteReadClusters: p.RemoteReadClusters,
+		now:                time.Now,
 	}
 }
 
@@ -129,32 +124,50 @@ func (s *SamplingStore) InsertProbabilitiesAndQPS(hostname string,
 	return s.writeProbabilitiesAndQPS(writeIndexName, ts, val)
 }
 
+// GetLatestProbabilities returns the most recent probabilities written to any of
+// the read targets in the lookback window. The targets are searched together
+// rather than probed one by one: an index name cannot be checked for existence
+// with a HEAD request once it carries a remote cluster prefix ("cluster:index"),
+// and the local index may not have been created yet right after a rollover.
+// The search is restricted to probability documents because a sampling index also
+// holds throughput documents, and Size: 1 returns whichever document is newest.
 func (s *SamplingStore) GetLatestProbabilities() (model.ServiceOperationProbabilities, error) {
 	ctx := context.Background()
-	index, err := s.getLatestIndex(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get latest index: %w", err)
+	now := s.now().UTC()
+	// One search across every read target. A HEAD probe cannot resolve a
+	// "cluster:index" name, so probing and then reading a single index hides a
+	// newer document that lives on a remote cluster.
+	rotation := s.rotation
+	if len(s.remoteReadClusters) > 0 {
+		rotation = indices.NewRemoteClusterRotation(rotation, s.remoteReadClusters)
 	}
-	searchResult, err := s.searcher.Search(ctx, []string{index}, esclient.SearchRequest{
+	readIndices := rotation.ReadTargets(now.Add(-s.lookback), now)
+	searchResult, err := s.searcher.Search(ctx, readIndices, esclient.SearchRequest{
 		Query: query.NewExistsQuery(probabilitiesHostnameField),
 		Size:  latestProbabilitiesSearchSize,
 		// unmapped_type keeps a new, still empty index (no timestamp mapping yet)
 		// from failing the search.
-		Sort: []esclient.SortOrder{{Field: "timestamp", Order: query.Descending, UnmappedType: "date"}},
+		Sort: []esclient.SortOrder{{
+			Field:        "timestamp",
+			Order:        query.Descending,
+			UnmappedType: "date",
+		}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to search for Latest Probabilities: %w", err)
 	}
-	lengthOfSearchResult := len(searchResult.Hits.Hits)
-	if lengthOfSearchResult == 0 {
+	if len(searchResult.Hits.Hits) == 0 {
 		return nil, nil
 	}
 
+	// The index only sorts at millisecond precision, so several documents can
+	// share the top slot. Pick the newest at full precision rather than trusting
+	// hit order, which is also why the search reads more than one document.
 	var latestProbabilities dbmodel.TimeProbabilitiesAndQPS
 	latestTime := time.Time{}
 	for _, hit := range searchResult.Hits.Hits {
 		var data dbmodel.TimeProbabilitiesAndQPS
-		if err = json.Unmarshal(hit.Source, &data); err != nil {
+		if err := json.Unmarshal(hit.Source, &data); err != nil {
 			return nil, fmt.Errorf("unmarshalling documents failed: %w", err)
 		}
 		if data.Timestamp.After(latestTime) {
@@ -174,21 +187,6 @@ func (s *SamplingStore) writeProbabilitiesAndQPS(indexName string, ts time.Time,
 			ProbabilitiesAndQPS: pandqps,
 		},
 	}})
-}
-
-func (s *SamplingStore) getLatestIndex(ctx context.Context) (string, error) {
-	now := s.now().UTC()
-	candidates := s.rotation.ReadTargets(now.Add(-s.lookback), now)
-	for _, idx := range candidates {
-		exists, err := s.indexClient.IndexExists(ctx, idx)
-		if err != nil {
-			return "", fmt.Errorf("failed to check index existence: %w", err)
-		}
-		if exists {
-			return idx, nil
-		}
-	}
-	return "", errors.New("failed to find latest index")
 }
 
 func buildTSQuery(start, end time.Time) query.Query {
