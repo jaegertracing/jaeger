@@ -722,6 +722,58 @@ func TestBuildRotations(t *testing.T) {
 	}
 }
 
+// TestBuildSamplingRotationRemoteClusters verifies that remote_read_clusters
+// only widens the sampling read targets when the explicit opt-in is set.
+// Sampling writes always stay on the local cluster, and with the opt-in off the
+// rotation is identical to a deployment that has no remote clusters — which is
+// what keeps an existing trace-federation user's adaptive throughput calculation
+// local instead of silently summing every remote cluster's throughput.
+func TestBuildSamplingRotationRemoteClusters(t *testing.T) {
+	date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
+	localIndex := "jaeger-sampling-" + date.Format("2006-01-02")
+	tests := []struct {
+		name                string
+		remoteClusters      []string
+		optIn               bool
+		expectedReadTargets []string
+	}{
+		{
+			name:                "no remote clusters",
+			expectedReadTargets: []string{localIndex},
+		},
+		{
+			name:                "remote clusters without opt-in stay local",
+			remoteClusters:      []string{"cluster_one", "cluster_two"},
+			expectedReadTargets: []string{localIndex},
+		},
+		{
+			name:           "remote clusters with opt-in become read targets",
+			remoteClusters: []string{"cluster_one", "cluster_two"},
+			optIn:          true,
+			expectedReadTargets: []string{
+				localIndex,
+				"cluster_one:" + localIndex,
+				"cluster_two:" + localIndex,
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := &FactoryBase{
+				config: &escfg.Configuration{
+					RemoteReadClusters:                 test.remoteClusters,
+					AdaptiveSamplingRemoteReadClusters: test.optIn,
+				},
+				logger: zap.NewNop(),
+			}
+
+			rotation := f.buildSamplingRotation()
+			assert.Equal(t, test.expectedReadTargets, rotation.ReadTargets(date, date))
+			assert.Equal(t, localIndex, rotation.WriteTarget(date))
+		})
+	}
+}
+
 // TestIndicesClientFromConfig verifies the factory derives the template-rendering
 // ILM inputs from the span rotation config: auto_rollover with a policy name
 // enables ILM, while periodic rotation (or an empty policy name) leaves it off.

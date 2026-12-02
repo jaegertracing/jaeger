@@ -28,11 +28,19 @@ type SearchRequest struct {
 }
 
 // SortOrder sorts hits by a field. It renders to {field: {"order": order}} where
-// order is query.Ascending or query.Descending.
+// order is query.Ascending or query.Descending. UnmappedType, when set, adds an
+// unmapped_type so the sort still applies when the field is absent from an
+// index's mapping (for example a freshly rolled-over index with a dynamic
+// mapping); without it Elasticsearch rejects the request.
 type SortOrder struct {
-	Field string
-	Order query.SortDirection
+	Field        string
+	Order        query.SortDirection
+	UnmappedType string
 }
+
+// UnmappedTypeDate declares a date field for sorts over indices that may not
+// have mapped it yet.
+const UnmappedTypeDate = "date"
 
 func (r SearchRequest) body() ([]byte, error) {
 	m := map[string]any{"size": r.Size}
@@ -57,7 +65,11 @@ func (r SearchRequest) body() ([]byte, error) {
 	if len(r.Sort) > 0 {
 		sort := make([]any, len(r.Sort))
 		for i, s := range r.Sort {
-			sort[i] = map[string]any{s.Field: map[string]any{"order": s.Order}}
+			body := map[string]any{"order": s.Order}
+			if s.UnmappedType != "" {
+				body["unmapped_type"] = s.UnmappedType
+			}
+			sort[i] = map[string]any{s.Field: body}
 		}
 		m["sort"] = sort
 	}

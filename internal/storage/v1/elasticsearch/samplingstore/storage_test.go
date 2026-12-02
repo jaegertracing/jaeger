@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	esclientmocks "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/indices"
+	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/snapshottest"
 	samplemodel "github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/elasticsearch/samplingstore/dbmodel"
@@ -49,57 +51,6 @@ func dailyRotation() indices.Rotation {
 		"2006-01-02",
 		config.RolloverFrequencyDuration("day"),
 	)
-}
-
-func TestGetLatestIndex(t *testing.T) {
-	tests := []struct {
-		name          string
-		lookback      time.Duration
-		expectedError string
-		indexError    error
-		indexExist    bool
-	}{
-		{
-			name:       "with index",
-			lookback:   24 * time.Hour,
-			indexExist: true,
-		},
-		{
-			name:          "without index",
-			lookback:      72 * time.Hour,
-			expectedError: "failed to find latest index",
-			indexExist:    false,
-		},
-		{
-			name:          "check index existence error",
-			lookback:      24 * time.Hour,
-			expectedError: "failed to check index existence: fail",
-			indexExist:    true,
-			indexError:    errors.New("fail"),
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			indexClient := esclientmocks.NewIndexAPI(t)
-			indexClient.On("IndexExists", mock.Anything, mock.Anything).
-				Return(test.indexExist, test.indexError)
-			store := NewSamplingStore(Params{
-				IndexClient: indexClient,
-				Logger:      zap.NewNop(),
-				MaxDocCount: defaultMaxDocCount,
-				Lookback:    test.lookback,
-				Rotation:    dailyRotation(),
-			})
-
-			_, err := store.getLatestIndex(context.Background())
-			if test.expectedError != "" {
-				require.ErrorContains(t, err, test.expectedError)
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
 }
 
 func TestInsertThroughput(t *testing.T) {
@@ -239,8 +190,6 @@ func TestGetLatestProbabilities(t *testing.T) {
 		searchError    error
 		expectedOutput samplemodel.ServiceOperationProbabilities
 		expectedError  string
-		indexPresent   bool
-		indexError     error
 	}{
 		{
 			name:         "good probabilities",
@@ -248,44 +197,29 @@ func TestGetLatestProbabilities(t *testing.T) {
 			expectedOutput: samplemodel.ServiceOperationProbabilities{
 				"new-srv": {"op": 0.1},
 			},
-			indexPresent: true,
 		},
 		{
 			name:         "empty result",
 			searchResult: hitsResponse(),
-			indexPresent: true,
 		},
 		{
 			name:          "bad probabilities",
 			searchResult:  hitsResponse(`badJson{hello}world`),
 			expectedError: "unmarshalling documents failed: invalid character 'b' looking for beginning of value",
-			indexPresent:  true,
 		},
 		{
 			name:          "search fail",
 			searchError:   errors.New("search failure"),
 			expectedError: "failed to search for Latest Probabilities: search failure",
-			indexPresent:  true,
-		},
-		{
-			name:          "index check fail",
-			indexError:    errors.New("index check failure"),
-			expectedError: "failed to get latest index: failed to check index existence: index check failure",
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			indexClient := esclientmocks.NewIndexAPI(t)
-			indexClient.On("IndexExists", mock.Anything, mock.Anything).
-				Return(test.indexPresent, test.indexError)
 			searcher := esclientmocks.NewSearcher(t)
-			if test.indexPresent && test.indexError == nil {
-				searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-					Return(test.searchResult, test.searchError)
-			}
+			searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
+				Return(test.searchResult, test.searchError)
 			store := NewSamplingStore(Params{
 				Searcher:    searcher,
-				IndexClient: indexClient,
 				Logger:      zap.NewNop(),
 				MaxDocCount: 1000,
 				Lookback:    72 * time.Hour,
@@ -302,6 +236,60 @@ func TestGetLatestProbabilities(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGetLatestProbabilitiesSearchesEveryReadTarget pins the two review points.
+// The read is one search across every rotation target rather than a HEAD probe
+// followed by a single-index search, so (a) a newer document held by a remote
+// cluster is visible even though the local index exists, and (b) the probe that
+// could not resolve a "cluster:index" name is gone. The newest document wins by
+// sorting on the timestamp field, not by scanning a fixed document window.
+func TestGetLatestProbabilitiesSearchesEveryReadTarget(t *testing.T) {
+	now := time.Date(2024, 2, 8, 12, 0, 0, 0, time.UTC)
+	rotation := indices.NewRemoteClusterRotation(dailyRotation(), []string{"cluster_one", "cluster_two"})
+
+	var gotIndices []string
+	var gotRequest esclient.SearchRequest
+	searcher := esclientmocks.NewSearcher(t)
+	searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) {
+			gotIndices = args.Get(1).([]string)
+			gotRequest = args.Get(2).(esclient.SearchRequest)
+		}).
+		Return(hitsResponse(`{"timestamp":"2024-02-07T00:00:00Z","probabilitiesandqps":{"Hostname":"h","Probabilities":{"svc":{"op":0.5}}}}`), nil)
+
+	store := NewSamplingStore(Params{
+		Searcher: searcher,
+		Logger:   zap.NewNop(),
+		Lookback: 24 * time.Hour,
+		Rotation: rotation,
+	})
+	store.now = func() time.Time { return now }
+
+	actual, err := store.GetLatestProbabilities()
+	require.NoError(t, err)
+	assert.Equal(t, samplemodel.ServiceOperationProbabilities{"svc": {"op": 0.5}}, actual)
+
+	// The 24h lookback spans two daily indices, each read locally and from both
+	// remote clusters; the local target is listed first, which is exactly the
+	// case that used to hide a newer remote document.
+	require.Len(t, gotIndices, 6)
+	assert.Equal(t, "jaeger-sampling-2024-02-08", gotIndices[0])
+	assert.Contains(t, gotIndices, "cluster_one:jaeger-sampling-2024-02-08")
+	assert.Contains(t, gotIndices, "cluster_two:jaeger-sampling-2024-02-07")
+
+	// A sampling index holds throughput documents too, so the newest hit has to be
+	// drawn only from probability documents.
+	require.NotNil(t, gotRequest.Query)
+	src, err := gotRequest.Query.Source()
+	require.NoError(t, err)
+	assert.Contains(t, fmt.Sprint(src), "probabilitiesandqps.Hostname")
+
+	assert.Equal(t, 1, gotRequest.Size)
+	require.Len(t, gotRequest.Sort, 1)
+	assert.Equal(t, "timestamp", gotRequest.Sort[0].Field)
+	assert.Equal(t, query.Descending, gotRequest.Sort[0].Order)
+	assert.Equal(t, esclient.UnmappedTypeDate, gotRequest.Sort[0].UnmappedType)
 }
 
 func TestMain(m *testing.M) {
@@ -350,7 +338,6 @@ func TestSamplingStoreRequestSnapshots(t *testing.T) {
 		require.NoError(t, err)
 		store := NewSamplingStore(Params{
 			Searcher:    esclient.SearchClient{Client: esClient},
-			IndexClient: &esclient.IndicesClient{Client: esClient},
 			Logger:      zap.NewNop(),
 			MaxDocCount: 1000,
 			Lookback:    72 * time.Hour,
