@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -57,10 +59,17 @@ type matchedTrace struct {
 }
 
 func (t traceAndId) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
-	if endTime.IsZero() {
-		return t.startTime.After(startTime)
+	for _, span := range jptrace.SpanIter(t.trace) {
+		spanStart := span.StartTimestamp().AsTime()
+		if endTime.IsZero() {
+			if spanStart.After(startTime) {
+				return true
+			}
+		} else if spanStart.After(startTime) && spanStart.Before(endTime) {
+			return true
+		}
 	}
-	return t.startTime.After(startTime) && t.endTime.Before(endTime)
+	return false
 }
 
 func newTenant(cfg *Configuration) *Tenant {
@@ -319,6 +328,24 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if !servicehops.DependencyGraphGate.IsEnabled() {
+		return t.dependenciesByServiceNameChange(query), nil
+	}
+	var graph servicehops.DependencyGraph
+	for _, index := range t.ids {
+		traceWithTime := t.traces[index]
+		if traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
+			graph.AddTrace(traceWithTime.trace)
+		}
+	}
+	return graph.DependencyLinks(), nil
+}
+
+// dependenciesByServiceNameChange is the rule that the store used before RFC
+// 0023: one call for each span whose parent has a different service name. It
+// runs while servicehops.DependencyGraphGate is disabled, and it is deleted
+// when the gate becomes Stable. The caller holds the read lock.
+func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters) []model.DependencyLink {
 	deps := map[string]*model.DependencyLink{}
 	for _, index := range t.ids {
 		traceWithTime := t.traces[index]
@@ -354,7 +381,7 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	for _, dep := range deps {
 		retMe = append(retMe, *dep)
 	}
-	return retMe, nil
+	return retMe
 }
 
 func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
