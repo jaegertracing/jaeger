@@ -70,7 +70,9 @@ for timeBucket := endTimeByHour; timeBucket.After(startTimeByHour) || timeBucket
 		traceQuery.OperationName,
 		minDurationMicros,
 		maxDurationMicros,
-		traceQuery.NumTraces*limitMultiple)
+		model.TimeAsEpochMicroseconds(traceQuery.StartTimeMin),
+		model.TimeAsEpochMicroseconds(traceQuery.StartTimeMax),
+		traceQuery.SearchDepth*limitMultiple)
 	// execute query...
 }
 ```
