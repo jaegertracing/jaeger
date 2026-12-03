@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -332,7 +333,8 @@ func TestScanTracesStopsWhenCancelled(t *testing.T) {
 		sw := NewSpanWriter(store, cache, time.Hour)
 		rw := NewTraceReader(store, cache, false)
 		start := time.Now().Add(-time.Minute)
-		writeScanTraces(t, sw, start, 10, 3)
+		// One span per trace, so no later key of the same trace checks ctx.
+		writeScanTraces(t, sw, start, 2, 1)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -361,6 +363,11 @@ func TestReadsStopWhenCancelled(t *testing.T) {
 		_, err := rw.GetTrace(ctx, spanstore.GetTraceParameters{TraceID: model.TraceID{High: 1, Low: 0}})
 		require.ErrorIs(t, err, context.Canceled)
 
+		err = rw.ScanTraces(ctx, start.Add(-time.Minute), start.Add(time.Minute), func(*model.Trace) {
+			t.Fatal("no trace may be read after the context is cancelled")
+		})
+		require.ErrorIs(t, err, context.Canceled)
+
 		queries := map[string]*spanstore.TraceQueryParameters{
 			"time range": {},
 			"service":    {ServiceName: "service"},
@@ -378,15 +385,16 @@ func TestReadsStopWhenCancelled(t *testing.T) {
 	})
 }
 
+func liveHeap() int64 {
+	runtime.GC() //nolint:revive // the live heap is only accurate right after a full collection
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc)
+}
+
 // TestScanTracesMemoryDoesNotGrowWithTraceCount is not parallel because it
 // measures the live heap, which other tests would add to.
 func TestScanTracesMemoryDoesNotGrowWithTraceCount(t *testing.T) {
-	liveHeap := func() int64 {
-		runtime.GC() //nolint:revive // the live heap is only accurate right after a full collection
-		var m runtime.MemStats
-		runtime.ReadMemStats(&m)
-		return int64(m.HeapAlloc)
-	}
 	// Holding 1000 of these traces at once takes about 4.7 MiB.
 	const maxScanHeap = 1 << 20
 	for _, traces := range []int{1000, 10000} {
@@ -413,4 +421,51 @@ func TestScanTracesMemoryDoesNotGrowWithTraceCount(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestScanTracesBufferHoldsOneTrace puts one large span at a different position
+// in each trace. The reused value buffer must stay the size of one trace rather
+// than keep a large buffer for every position. Not parallel: it measures the
+// live heap.
+func TestScanTracesBufferHoldsOneTrace(t *testing.T) {
+	const (
+		traces    = 40
+		largeSize = 64 << 10
+	)
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		cache := NewCacheStore(store, time.Hour)
+		sw := NewSpanWriter(store, cache, time.Hour)
+		rw := NewTraceReader(store, cache, false)
+		start := time.Now().Add(-time.Minute)
+		large := strings.Repeat("x", largeSize)
+		for i := range traces {
+			for j := range traces {
+				span := createDummySpan()
+				span.TraceID = model.TraceID{High: 1, Low: uint64(i)}
+				span.SpanID = model.SpanID(j + 1)
+				span.StartTime = start.Add(time.Duration(j) * time.Microsecond)
+				if j == i {
+					span.Warnings = []string{large}
+				}
+				require.NoError(t, sw.WriteSpan(context.Background(), &span))
+			}
+		}
+
+		base := liveHeap()
+		var held int64
+		calls := 0
+		err := rw.ScanTraces(context.Background(), start.Add(-time.Minute), start.Add(time.Minute), func(*model.Trace) {
+			calls++
+			// The last trace is yielded after the walk ends, when nothing reads
+			// the buffers again, so measure at the one before it.
+			if calls == traces-1 {
+				held = liveHeap() - base
+			}
+		})
+		require.NoError(t, err)
+		require.Equal(t, traces, calls)
+		// One buffer per position would hold traces*largeSize, about 2.5 MiB;
+		// one trace's buffer plus the decoded trace is about 0.3 MiB.
+		assert.Less(t, held, int64(traces*largeSize/2), "live heap during the scan grew by %d bytes", held)
+	})
 }

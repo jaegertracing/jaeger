@@ -480,33 +480,39 @@ func (r *TraceReader) ScanTraces(ctx context.Context, startTimeMin, startTimeMax
 
 	return r.store.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
-		opts.PrefetchValues = false // values are copied into the reused buffers below
+		opts.PrefetchValues = false // values are copied into the reused buffer below
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
+		// The raw values of the current trace's spans are appended to one
+		// buffer that is reused across traces, so it holds at most the largest
+		// single trace.
 		type rawSpan struct {
-			val  []byte
+			end  int // end offset of this span's value in values
 			meta byte
 		}
 		var (
-			traceID []byte    // trace whose spans are in buf
-			inRange bool      // whether any span in buf starts inside the window
-			buf     []rawSpan // reused across traces
+			traceID []byte    // trace whose spans are in spans
+			inRange bool      // whether any span of the trace starts inside the window
+			values  []byte    // raw span values of the trace, back to back
+			spans   []rawSpan // reused across traces
 		)
 		emit := func() error {
 			if !inRange {
 				return nil
 			}
-			spans := make([]*model.Span, len(buf))
-			for i := range buf {
-				sp, err := decodeValue(buf[i].val, buf[i].meta&encodingTypeBits)
+			decoded := make([]*model.Span, len(spans))
+			start := 0
+			for i, sp := range spans {
+				span, err := decodeValue(values[start:sp.end], sp.meta&encodingTypeBits)
 				if err != nil {
 					return err
 				}
-				spans[i] = sp
+				decoded[i] = span
+				start = sp.end
 			}
-			yield(&model.Trace{Spans: spans})
-			return nil
+			yield(&model.Trace{Spans: decoded})
+			return ctx.Err()
 		}
 
 		// Span keys are sorted by trace ID, so all spans of a trace are adjacent.
@@ -523,19 +529,20 @@ func (r *TraceReader) ScanTraces(ctx context.Context, startTimeMin, startTimeMax
 				}
 				traceID = append(traceID[:0], id...)
 				inRange = false
-				buf = buf[:0]
+				values = values[:0]
+				spans = spans[:0]
 			}
 			ts := binary.BigEndian.Uint64(key[1+sizeOfTraceID:])
 			inRange = inRange || (ts >= minTs && ts <= maxTs)
 
-			// Reslicing within capacity keeps the old value buffer for reuse.
-			buf = slices.Grow(buf, 1)[:len(buf)+1]
-			sp := &buf[len(buf)-1]
-			var err error
-			if sp.val, err = item.ValueCopy(sp.val); err != nil {
+			err := item.Value(func(val []byte) error {
+				values = append(values, val...)
+				return nil
+			})
+			if err != nil {
 				return err
 			}
-			sp.meta = item.UserMeta()
+			spans = append(spans, rawSpan{end: len(values), meta: item.UserMeta()})
 		}
 		return emit()
 	})
