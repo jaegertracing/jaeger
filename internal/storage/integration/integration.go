@@ -689,7 +689,10 @@ func (s *StorageIntegration) testGetLatestProbability(t *testing.T) {
 	s.SamplingStore.InsertProbabilitiesAndQPS("dell11eg843d", samplemodel.ServiceOperationProbabilities{"new-srv": {"op": 0.1}}, samplemodel.ServiceOperationQPS{"new-srv": {"op": 4}})
 
 	// Collectors keep writing throughput after the leader's last snapshot, so newer
-	// throughput rows must not hide the latest probabilities.
+	// throughput rows must not hide the latest probabilities. The sleeps keep the
+	// probabilities out of the throughput window and the throughput strictly after
+	// its start, at the millisecond precision some backends store.
+	time.Sleep(10 * time.Millisecond)
 	throughputStart := time.Now()
 	time.Sleep(10 * time.Millisecond)
 	throughputs := make([]*samplemodel.Throughput, 15)
