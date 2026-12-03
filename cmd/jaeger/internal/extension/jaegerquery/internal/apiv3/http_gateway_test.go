@@ -18,6 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -27,10 +30,6 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
-	"github.com/getkin/kin-openapi/openapi3"
-	"github.com/getkin/kin-openapi/openapi3filter"
-	"github.com/getkin/kin-openapi/routers/gorillamux"
-	
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
@@ -1079,7 +1078,14 @@ func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.Respon
 	t.Helper()
 
 	schemaPath := filepath.Join(
-		"../../../../../../../idl",
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+		"..",
+		"idl",
 		"swagger",
 		"api_v3",
 		"query_service.openapi.yaml",
