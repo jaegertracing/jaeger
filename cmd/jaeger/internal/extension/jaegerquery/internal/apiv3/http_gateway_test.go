@@ -13,8 +13,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1077,15 +1079,11 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) {
 	t.Helper()
 
+	moduleDir, err := exec.Command("go", "list", "-m", "-f={{.Dir}}", "github.com/jaegertracing/jaeger-idl").Output()
+	require.NoError(t, err)
+
 	schemaPath := filepath.Join(
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-		"..",
-		"idl",
+		strings.TrimSpace(string(moduleDir)),
 		"swagger",
 		"api_v3",
 		"query_service.openapi.yaml",
