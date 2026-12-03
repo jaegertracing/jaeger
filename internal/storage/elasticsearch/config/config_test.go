@@ -177,12 +177,14 @@ func TestValidate(t *testing.T) {
 		{
 			name: "All valid input are set",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
 			},
 		},
 		{
 			name:   "explicit supported version accepted",
-			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, Version: 102},
+			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, Version: 102, MaxDocCount: 10000, MaxSpanAge: 72 * time.Hour},
 		},
 		{
 			name:          "explicit unsupported version rejected",
@@ -192,31 +194,39 @@ func TestValidate(t *testing.T) {
 		{
 			name: "tags_as_fields under indices.spans accepted",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
-				Indices: Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{AllAsFields: true}}},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
+				Indices:     Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{AllAsFields: true}}},
 			},
 		},
 		{
 			name: "deprecated top-level tags_as_fields accepted on its own",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
-				Tags:    configoptional.Some(TagsAsFields{Include: "a"}),
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
+				Tags:        configoptional.Some(TagsAsFields{Include: "a"}),
 			},
 		},
 		{
 			name: "top-level tags_as_fields beside a dot replacement under indices.spans accepted",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
-				Tags:    configoptional.Some(TagsAsFields{Include: "a"}),
-				Indices: Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{DotReplacement: "@"}}},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
+				Tags:        configoptional.Some(TagsAsFields{Include: "a"}),
+				Indices:     Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{DotReplacement: "@"}}},
 			},
 		},
 		{
 			name: "tags_as_fields in both places accepted",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
-				Tags:    configoptional.Some(TagsAsFields{Include: "a"}),
-				Indices: Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{Include: "b"}}},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
+				Tags:        configoptional.Some(TagsAsFields{Include: "a"}),
+				Indices:     Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{Include: "b"}}},
 			},
 		},
 		{
@@ -227,18 +237,20 @@ func TestValidate(t *testing.T) {
 		{
 			name: "unrecognized log_level rejected",
 			config: &Configuration{
-				Servers:  []string{"localhost:8000/dummyserver"},
-				LogLevel: "trace",
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
+				LogLevel:    "trace",
 			},
 			expectedError: `unrecognized log_level "trace"`,
 		},
 		{
 			name:   "recognized log_level accepted",
-			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, LogLevel: "debug"},
+			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, LogLevel: "debug", MaxDocCount: 10000, MaxSpanAge: 72 * time.Hour},
 		},
 		{
 			name:   "write_mode sync accepted",
-			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, WriteMode: WriteModeSync},
+			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, WriteMode: WriteModeSync, MaxDocCount: 10000, MaxSpanAge: 72 * time.Hour},
 		},
 		{
 			name:          "unrecognized write_mode rejected",
@@ -247,7 +259,7 @@ func TestValidate(t *testing.T) {
 		},
 		{
 			name:   "poison_pill_handling drop accepted",
-			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, PoisonPillHandling: PoisonDrop},
+			config: &Configuration{Servers: []string{"localhost:8000/dummyserver"}, PoisonPillHandling: PoisonDrop, MaxDocCount: 10000, MaxSpanAge: 72 * time.Hour},
 		},
 		{
 			name:          "unrecognized poison_pill_handling rejected",
@@ -318,11 +330,68 @@ func TestValidate(t *testing.T) {
 			},
 			expectedError: "github.com/jaegertracing/jaeger/pull/9076",
 		},
+		{
+			name: "max_doc_count zero rejected",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 0,
+				MaxSpanAge:  72 * time.Hour,
+			},
+			expectedError: "max_doc_count must be positive",
+		},
+		{
+			name: "max_doc_count negative rejected",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: -1,
+				MaxSpanAge:  72 * time.Hour,
+			},
+			expectedError: "max_doc_count must be positive",
+		},
+		{
+			name: "max_span_age zero rejected",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  0,
+			},
+			expectedError: "max_span_age must be positive",
+		},
+		{
+			name: "max_span_age negative rejected",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  -time.Hour,
+			},
+			expectedError: "max_span_age must be positive",
+		},
+		{
+			name: "max_trace_duration negative rejected",
+			config: &Configuration{
+				Servers:          []string{"localhost:8000/dummyserver"},
+				MaxDocCount:      10000,
+				MaxSpanAge:       72 * time.Hour,
+				MaxTraceDuration: -time.Hour,
+			},
+			expectedError: "max_trace_duration must not be negative",
+		},
+		{
+			name: "max_trace_duration zero accepted",
+			config: &Configuration{
+				Servers:          []string{"localhost:8000/dummyserver"},
+				MaxDocCount:      10000,
+				MaxSpanAge:       72 * time.Hour,
+				MaxTraceDuration: 0,
+			},
+		},
 		// --- auth mutual-exclusion tests ---
 		{
 			name: "single basic auth is valid",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
 				Authentication: Authentication{
 					BasicAuthentication: configoptional.Some(BasicAuthentication{
 						Username: "user",
@@ -334,7 +403,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "single bearer_token auth is valid",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
 				Authentication: Authentication{
 					BearerTokenAuth: configoptional.Some(TokenAuthentication{
 						FilePath: "/tmp/token",
@@ -345,7 +416,9 @@ func TestValidate(t *testing.T) {
 		{
 			name: "single api_key auth is valid",
 			config: &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
 				Authentication: Authentication{
 					APIKeyAuth: configoptional.Some(TokenAuthentication{
 						FilePath: "/tmp/apikey",
@@ -695,7 +768,9 @@ func setGate(t *testing.T, gate *featuregate.Gate, enabled bool) {
 
 func TestValidate_RejectLegacyTagsAsFieldsGate(t *testing.T) {
 	cfg := &Configuration{
-		Servers: []string{"localhost:8000/dummyserver"},
+		Servers:     []string{"localhost:8000/dummyserver"},
+		MaxDocCount: 10000,
+		MaxSpanAge:  72 * time.Hour,
 		Tags: configoptional.Some(TagsAsFields{
 			AllAsFields: true,
 		}),
@@ -908,7 +983,9 @@ func TestValidateRotationConfig_PeriodicFrequency(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			cfg := &Configuration{
-				Servers: []string{"localhost:8000/dummyserver"},
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  72 * time.Hour,
 				Indices: Indices{
 					Spans: SpanIndexOptions{IndexOptions: test.opts},
 				},

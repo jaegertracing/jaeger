@@ -482,6 +482,18 @@ func (c *Configuration) Validate() error {
 		return err
 	}
 
+	if c.MaxDocCount <= 0 {
+		return fmt.Errorf("max_doc_count must be positive, got %d", c.MaxDocCount)
+	}
+
+	if c.MaxSpanAge <= 0 {
+		return fmt.Errorf("max_span_age must be positive, got %s", c.MaxSpanAge)
+	}
+
+	if c.MaxTraceDuration < 0 {
+		return fmt.Errorf("max_trace_duration must not be negative, got %s", c.MaxTraceDuration)
+	}
+
 	return validateLogLevel(c.LogLevel)
 }
 
