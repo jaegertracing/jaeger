@@ -49,7 +49,9 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.TraceReader, err = f.CreateTraceReader()
 	require.NoError(t, err)
 
-	// TODO DependencyWriter is not implemented in grpc store
+	// The remote Memory store computes dependencies from its traces and has no DependencyWriter.
+	s.DependencyReader, err = f.CreateDependencyReader()
+	require.NoError(t, err)
 
 	s.Capabilities = capabilities.GRPC()
 	s.CleanUp = s.cleanUp
