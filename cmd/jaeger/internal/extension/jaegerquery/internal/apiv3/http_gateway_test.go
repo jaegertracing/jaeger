@@ -5,6 +5,7 @@ package apiv3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -25,6 +27,9 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
@@ -588,6 +593,7 @@ func TestHTTPGatewayGetCapabilities(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
+	validateOpenAPIResponse(t, r, w)
 	gw.verifySnapshot(t, w.Body.Bytes())
 	gw.reader.AssertExpectations(t)
 }
@@ -1066,4 +1072,47 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 			gw.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
 		})
 	}
+}
+
+func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) {
+	t.Helper()
+
+	schemaPath := filepath.Join(
+		"../../../../../../../idl",
+		"swagger",
+		"api_v3",
+		"query_service.openapi.yaml",
+	)
+
+	loader := openapi3.NewLoader()
+	loader.IsExternalRefsAllowed = true
+
+	doc, err := loader.LoadFromFile(schemaPath)
+	require.NoError(t, err)
+
+	router, err := gorillamux.NewRouter(doc)
+	require.NoError(t, err)
+
+	route, pathParams, err := router.FindRoute(req)
+	require.NoError(t, err)
+
+	requestValidationInput := &openapi3filter.RequestValidationInput{
+		Request:    req,
+		PathParams: pathParams,
+		Route:      route,
+	}
+
+	responseValidationInput := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: requestValidationInput,
+		Status:                 w.Code,
+		Header:                 w.Header(),
+	}
+
+	responseValidationInput.SetBodyBytes(w.Body.Bytes())
+
+	err = openapi3filter.ValidateResponse(
+		context.Background(),
+		responseValidationInput,
+	)
+	require.NoError(t, err)
 }
