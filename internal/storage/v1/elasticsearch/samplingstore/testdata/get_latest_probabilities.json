@@ -15,6 +15,11 @@
       ]
     },
     "body": {
+      "query": {
+        "exists": {
+          "field": "probabilitiesandqps.Hostname"
+        }
+      },
       "size": 10,
       "sort": [
         {

@@ -24,6 +24,11 @@ import (
 // so it reads a few and picks the newest at full precision.
 const latestProbabilitiesSearchSize = 10
 
+// probabilitiesHostnameField is set only on probabilities documents. Throughput
+// documents share the sampling index and its timestamp field, so the latest
+// probabilities search filters on it before limiting hits.
+const probabilitiesHostnameField = "probabilitiesandqps.Hostname"
+
 // IndexExistenceChecker reports whether an index exists. It is the narrow
 // admin-plane capability the sampling store needs to find the latest sampling
 // index; the factory satisfies it with an esclient.IndicesClient.
@@ -131,7 +136,8 @@ func (s *SamplingStore) GetLatestProbabilities() (model.ServiceOperationProbabil
 		return nil, fmt.Errorf("failed to get latest index: %w", err)
 	}
 	searchResult, err := s.searcher.Search(ctx, []string{index}, esclient.SearchRequest{
-		Size: latestProbabilitiesSearchSize,
+		Query: query.NewExistsQuery(probabilitiesHostnameField),
+		Size:  latestProbabilitiesSearchSize,
 		// unmapped_type keeps a new, still empty index (no timestamp mapping yet)
 		// from failing the search.
 		Sort: []esclient.SortOrder{{Field: "timestamp", Order: query.Descending, UnmappedType: "date"}},

@@ -310,8 +310,9 @@ func TestGetLatestProbabilitiesRequestsNewestDocument(t *testing.T) {
 	indexClient.On("IndexExists", mock.Anything, "jaeger-sampling-read").Return(true, nil)
 	searcher := esclientmocks.NewSearcher(t)
 	searcher.On("Search", mock.Anything, []string{"jaeger-sampling-read"}, esclient.SearchRequest{
-		Size: latestProbabilitiesSearchSize,
-		Sort: []esclient.SortOrder{{Field: "timestamp", Order: query.Descending, UnmappedType: "date"}},
+		Query: query.NewExistsQuery(probabilitiesHostnameField),
+		Size:  latestProbabilitiesSearchSize,
+		Sort:  []esclient.SortOrder{{Field: "timestamp", Order: query.Descending, UnmappedType: "date"}},
 	}).Return(hitsResponse(
 		// Same millisecond: the sort can return them in either order.
 		`{
