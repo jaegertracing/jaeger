@@ -25,6 +25,7 @@ var ErrCustomerNotFound = errors.New("invalid customer ID")
 
 // database simulates Customer repository implemented on top of an SQL database
 type database struct {
+	// The tracer reports as the mysql service, so its spans are the server side of a query from the customer service.
 	tracer    trace.Tracer
 	logger    log.Factory
 	customers map[int]*Customer
@@ -67,11 +68,10 @@ func newDatabase(tracer trace.Tracer, logger log.Factory) *database {
 func (d *database) Get(ctx context.Context, customerID int) (*Customer, error) {
 	d.logger.For(ctx).Info("Loading customer", zap.Int("customer_id", customerID))
 
-	ctx, span := d.tracer.Start(ctx, "SQL SELECT", trace.WithSpanKind(trace.SpanKindClient))
+	ctx, span := d.tracer.Start(ctx, "SQL SELECT", trace.WithSpanKind(trace.SpanKindServer))
 	span.SetAttributes(
 		otelsemconv.DBSystemAttribute("mysql"),
 		otelsemconv.DBOperationNameAttribute("SELECT"),
-		otelsemconv.PeerServiceAttribute("mysql"),
 		attribute.
 			Key(otelsemconv.DBQueryTextKey).
 			String(fmt.Sprintf("SELECT * FROM customer WHERE customer_id=%d", customerID)),
