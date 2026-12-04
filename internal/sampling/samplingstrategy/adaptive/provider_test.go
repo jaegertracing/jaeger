@@ -15,7 +15,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
-	epmocks "github.com/jaegertracing/jaeger/internal/leaderelection/mocks"
 	smocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 )
@@ -33,16 +32,11 @@ func TestProviderLoadProbabilities(t *testing.T) {
 func TestProviderRunUpdateProbabilitiesLoop(t *testing.T) {
 	mockStorage := &smocks.Store{}
 	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil)
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("Start").Return(nil)
-	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(false)
 
 	p := &Provider{
 		storage:                 mockStorage,
 		shutdown:                make(chan struct{}),
 		followerRefreshInterval: time.Millisecond,
-		electionParticipant:     mockEP,
 	}
 	defer close(p.shutdown)
 	require.Nil(t, p.probabilities)
@@ -64,6 +58,37 @@ func TestProviderRunUpdateProbabilitiesLoop(t *testing.T) {
 	p.mu.RUnlock()
 }
 
+func TestProviderRefreshesProbabilitiesWhenLeader(t *testing.T) {
+	// The leader's post-aggregator only writes probabilities to storage,
+	// so the provider on the leader has to read them back like any other.
+	probabilities := model.ServiceOperationProbabilities{
+		"svcA": {http.MethodGet: 0.5},
+	}
+	mockStorage := &smocks.Store{}
+	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil).Once()
+	mockStorage.On("GetLatestProbabilities").Return(probabilities, nil)
+
+	p := NewProvider(Options{InitialSamplingProbability: 0.001}, zap.NewNop(), mockStorage)
+	p.followerRefreshInterval = time.Millisecond
+	require.NoError(t, p.Start())
+	defer p.Close()
+
+	var strategy *api_v2.SamplingStrategyResponse
+	for range 1000 {
+		var err error
+		strategy, err = p.GetSamplingStrategy(context.Background(), "svcA")
+		require.NoError(t, err)
+		if len(strategy.OperationSampling.PerOperationStrategies) > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	require.Len(t, strategy.OperationSampling.PerOperationStrategies, 1)
+	opStrategy := strategy.OperationSampling.PerOperationStrategies[0]
+	assert.Equal(t, http.MethodGet, opStrategy.Operation)
+	assert.InDelta(t, 0.5, opStrategy.ProbabilisticSampling.SamplingRate, 1e-9)
+}
+
 func TestProviderRealisticRunCalculationLoop(t *testing.T) {
 	t.Skip("Skipped realistic calculation loop test")
 	logger := zap.NewNop()
@@ -80,10 +105,6 @@ func TestProviderRealisticRunCalculationLoop(t *testing.T) {
 	mockStorage.On("GetLatestProbabilities").Return(make(model.ServiceOperationProbabilities), nil)
 	mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.AnythingOfType("model.ServiceOperationProbabilities"),
 		mock.AnythingOfType("model.ServiceOperationQPS")).Return(nil)
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("Start").Return(nil)
-	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(true)
 	cfg := Options{
 		TargetSamplesPerSecond:     1.0,
 		DeltaTolerance:             0.2,
@@ -92,7 +113,7 @@ func TestProviderRealisticRunCalculationLoop(t *testing.T) {
 		AggregationBuckets:         1,
 		Delay:                      time.Second * 10,
 	}
-	s := NewProvider(cfg, logger, mockEP, mockStorage)
+	s := NewProvider(cfg, logger, mockStorage)
 	s.Start()
 
 	for range 100 {
