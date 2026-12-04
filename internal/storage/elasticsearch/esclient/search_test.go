@@ -18,6 +18,7 @@ import (
 
 	es "github.com/jaegertracing/jaeger/internal/storage/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
+	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/snapshottest"
 )
 
 // TestSearchRequestVersionGating covers the query parameters Search always
@@ -44,6 +45,32 @@ func TestSearchRequestVersionGating(t *testing.T) {
 			assert.Equal(t, tt.wantRestInt, req.Query.Has("rest_total_hits_as_int"))
 		})
 	}
+}
+
+func TestSearchCollapsedHits(t *testing.T) {
+	const response = `{"timed_out":true,"_shards":{"failed":1},"hits":{"hits":[{"sort":[1577934245000000,"abc"]}]}}`
+	rec := snapshottest.NewRecorder(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, response)
+	})
+	server := httptest.NewServer(rec)
+	t.Cleanup(server.Close)
+
+	sc := SearchClient{Client: makeClient(t, server.URL, "", "", es.ElasticV7)}
+	resp, err := sc.Search(context.Background(), []string{"idx"}, SearchRequest{
+		Size:          1,
+		Collapse:      &Collapse{Field: "traceID"},
+		DisableSource: true,
+	})
+	require.NoError(t, err)
+	requests := rec.Requests()
+	require.Len(t, requests, 1)
+	assert.Equal(t, "true", requests[0].Query.Get("ignore_unavailable"))
+	assert.False(t, requests[0].Query.Has("rest_total_hits_as_int"))
+	assert.JSONEq(t, `{"size":1,"collapse":{"field":"traceID"},"_source":false,"track_total_hits":false}`, string(requests[0].Body))
+	assert.True(t, resp.TimedOut)
+	assert.Equal(t, 1, resp.Shards.Failed)
+	require.Len(t, resp.Hits.Hits, 1)
+	assert.JSONEq(t, `"abc"`, string(resp.Hits.Hits[0].Sort[1]))
 }
 
 // TestSearchEmptyIndicesPath verifies that searching with no indices produces a

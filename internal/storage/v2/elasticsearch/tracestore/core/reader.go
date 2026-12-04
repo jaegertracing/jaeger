@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -49,7 +50,9 @@ const (
 	numberSubField = "number"
 	errorTag       = "error"
 
-	defaultSearchDepth = 100
+	defaultSearchDepth   = 100
+	traceIDInitialWindow = time.Minute
+	traceIDWindowGrowth  = 4
 
 	DawnOfTimeSpanAge = time.Hour * 24 * 365 * 50
 )
@@ -423,101 +426,111 @@ func validateQuery(p dbmodel.TraceQueryParameters) error {
 func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.TraceID, error) {
 	ctx, childSpan := s.tracer.Start(ctx, "findTraceIDs")
 	defer childSpan.End()
-	//  Below is the JSON body to our HTTP GET request to ElasticSearch. This function creates this.
-	// {
-	//      "size": 0,
-	//      "query": {
-	//        "bool": {
-	//          "must": [
-	//            { "match": { "operationName":   "op1"      }},
-	//            { "match": { "process.serviceName": "service1" }},
-	//            { "range":  { "startTime": { "gte": 0, "lte": 90000000000000000 }}},
-	//            { "range":  { "duration": { "gte": 0, "lte": 90000000000000000 }}},
-	//            { "should": [
-	//                   { "nested" : {
-	//                      "path" : "tags",
-	//                      "query" : {
-	//                          "bool" : {
-	//                              "must" : [
-	//                              { "match" : {"tags.key" : "tag3"} },
-	//                              { "match" : {"tags.value" : "xyz"} }
-	//                              ]
-	//                          }}}},
-	//                   { "nested" : {
-	//                          "path" : "process.tags",
-	//                          "query" : {
-	//                              "bool" : {
-	//                                  "must" : [
-	//                                  { "match" : {"tags.key" : "tag3"} },
-	//                                  { "match" : {"tags.value" : "xyz"} }
-	//                                  ]
-	//                              }}}},
-	//                   { "nested" : {
-	//                          "path" : "logs.fields",
-	//                          "query" : {
-	//                              "bool" : {
-	//                                  "must" : [
-	//                                  { "match" : {"tags.key" : "tag3"} },
-	//                                  { "match" : {"tags.value" : "xyz"} }
-	//                                  ]
-	//                              }}}},
-	//                   { "bool":{
-	//                           "must": {
-	//                               "match":{ "tags.bat":{ "query":"spook" }}
-	//                           }}},
-	//                   { "bool":{
-	//                           "must": {
-	//                               "match":{ "tag.bat":{ "query":"spook" }}
-	//                           }}}
-	//                ]
-	//              }
-	//          ]
-	//        }
-	//      },
-	//      "aggs": { "traceIDs" : { "terms" : {"size": 100,"field": "traceID" }}}
-	//  }
-	aggregation := s.buildTraceIDAggregation(traceQuery.SearchDepth)
-	boolQuery, err := s.buildFindTraceIDsQuery(traceQuery)
+	windowQuery := traceQuery
+	window := traceIDInitialWindow
+	fullRange := traceQuery.StartTimeMax.Sub(traceQuery.StartTimeMin)
+	// Preserve the original range if the unsigned epoch encoding wraps.
+	if model.TimeAsEpochMicroseconds(traceQuery.StartTimeMin) > model.TimeAsEpochMicroseconds(traceQuery.StartTimeMax) {
+		window = fullRange
+	}
+	for {
+		windowQuery.StartTimeMin = traceQuery.StartTimeMin
+		if window < fullRange {
+			windowQuery.StartTimeMin = traceQuery.StartTimeMax.Add(-window)
+		}
+		q, err := s.buildFindTraceIDsQuery(windowQuery)
+		if err != nil {
+			return nil, err
+		}
+		targets := s.spanRotation.ReadTargets(windowQuery.StartTimeMin, windowQuery.StartTimeMax)
+		result, err := s.searcher.Search(ctx, targets, buildCollapsedTraceIDRequest(q, traceQuery.SearchDepth))
+		if err != nil {
+			var responseErr esclient.ResponseError
+			if errors.As(err, &responseErr) && responseErr.StatusCode == http.StatusBadRequest &&
+				bytes.Contains(responseErr.Body, []byte("Result window is too large")) {
+				return s.findTraceIDsWithAggregation(ctx, traceQuery)
+			}
+			s.logger.Info("es trace ID search failed", zap.Any("traceQuery", windowQuery), zap.Error(err))
+			return nil, fmt.Errorf("search trace IDs failed: %w", err)
+		}
+
+		// A partial response may omit higher-ranked traces, including spans from
+		// a shard that rejected the result window. Keep the old search behavior.
+		if result.TimedOut || result.Shards.Failed > 0 {
+			return s.findTraceIDsWithAggregation(ctx, traceQuery)
+		}
+
+		// Each window includes the previous one, and collapse deduplicates over the
+		// entire window. If it fills the request, older spans cannot outrank these hits.
+		if len(result.Hits.Hits) >= int(traceQuery.SearchDepth) || windowQuery.StartTimeMin.Equal(traceQuery.StartTimeMin) {
+			traceIDs := make([]dbmodel.TraceID, len(result.Hits.Hits))
+			for i, hit := range result.Hits.Hits {
+				if len(hit.Sort) != 2 {
+					return nil, fmt.Errorf("expected two sort values for collapsed trace hit, got %d", len(hit.Sort))
+				}
+				if err := json.Unmarshal(hit.Sort[1], &traceIDs[i]); err != nil {
+					return nil, fmt.Errorf("decode collapsed trace ID: %w", err)
+				}
+				if traceIDs[i] == "" {
+					return nil, errors.New("collapsed trace hit is missing a trace ID")
+				}
+			}
+			return traceIDs, nil
+		}
+
+		// Compare before multiplying, so even a saturated duration cannot overflow.
+		if window >= fullRange/traceIDWindowGrowth {
+			window = fullRange
+		} else {
+			window *= traceIDWindowGrowth
+		}
+	}
+}
+
+func buildCollapsedTraceIDRequest(q esquery.Query, depth uint32) esclient.SearchRequest {
+	return esclient.SearchRequest{
+		Query: q,
+		Size:  int(depth),
+		Sort: []esclient.SortOrder{
+			{Field: startTimeField, Order: esquery.Descending},
+			{Field: traceIDField, Order: esquery.Ascending}, // Same tie-breaker as the terms bucket key.
+		},
+		Collapse:      &esclient.Collapse{Field: traceIDField},
+		DisableSource: true,
+	}
+}
+
+// findTraceIDsWithAggregation preserves full-range search behavior for partial
+// collapse results and for indices with index.max_result_window below the requested depth.
+func (s *SpanReader) findTraceIDsWithAggregation(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.TraceID, error) {
+	q, err := s.buildFindTraceIDsQuery(traceQuery)
 	if err != nil {
 		return nil, err
 	}
-	jaegerIndices := s.spanRotation.ReadTargets(traceQuery.StartTimeMin, traceQuery.StartTimeMax)
-
-	searchResult, err := s.searcher.Search(ctx, jaegerIndices, esclient.SearchRequest{
-		Size:  0, // set to 0 because we don't want actual documents.
-		Query: boolQuery,
-		Aggregations: map[string]esquery.Aggregation{
-			traceIDAggregation: aggregation,
-		},
+	targets := s.spanRotation.ReadTargets(traceQuery.StartTimeMin, traceQuery.StartTimeMax)
+	aggregation := esquery.NewTermsAggregation(traceIDField).
+		Size(uint64(traceQuery.SearchDepth)).
+		Order(startTimeField, esquery.Descending).
+		SubAggregation(startTimeField, esquery.NewMaxAggregation(startTimeField))
+	result, err := s.searcher.Search(ctx, targets, esclient.SearchRequest{
+		Query:        q,
+		Aggregations: map[string]esquery.Aggregation{traceIDAggregation: aggregation},
 	})
 	if err != nil {
-		s.logger.Info("es search services failed", zap.Any("traceQuery", traceQuery), zap.Error(err))
-		return nil, fmt.Errorf("search services failed: %w", err)
+		return nil, fmt.Errorf("search trace IDs failed: %w", err)
 	}
-	if searchResult.Aggregations == nil {
+	if result.Aggregations == nil {
 		return []dbmodel.TraceID{}, nil
 	}
-	bucket, found := searchResult.Aggregations.Terms(traceIDAggregation)
+	bucket, found := result.Aggregations.Terms(traceIDAggregation)
 	if !found {
 		return nil, ErrUnableToFindTraceIDAggregation
 	}
-
 	traceIDs := make([]dbmodel.TraceID, len(bucket.Buckets))
 	for i, b := range bucket.Buckets {
 		traceIDs[i] = dbmodel.TraceID(b.Key)
 	}
 	return traceIDs, nil
-}
-
-func (s *SpanReader) buildTraceIDAggregation(numOfTraces uint32) esquery.Aggregation {
-	return esquery.NewTermsAggregation(traceIDField).
-		Size(uint64(numOfTraces)).
-		Order(startTimeField, esquery.Descending).
-		SubAggregation(startTimeField, s.buildTraceIDSubAggregation())
-}
-
-func (*SpanReader) buildTraceIDSubAggregation() esquery.Aggregation {
-	return esquery.NewMaxAggregation(startTimeField)
 }
 
 func (s *SpanReader) buildFindTraceIDsQuery(traceQuery dbmodel.TraceQueryParameters) (esquery.Query, error) {
