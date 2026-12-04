@@ -801,6 +801,7 @@ func (s *StorageIntegration) insertThroughput(t *testing.T) {
 func (s *StorageIntegration) RunAll(t *testing.T) {
 	s.RunSpanStoreTests(t)
 	t.Run("GetDependencies", s.testGetDependencies)
+	t.Run("GetDependenciesFromTraces", s.testGetDependenciesFromTraces)
 	t.Run("GetThroughput", s.testGetThroughput)
 	t.Run("GetLatestProbability", s.testGetLatestProbability)
 }
