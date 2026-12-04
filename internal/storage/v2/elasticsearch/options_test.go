@@ -204,7 +204,6 @@ func TestOptionsWithFlags(t *testing.T) {
 				DateLayout: configoptional.Some("20060102"), // Go reference time formatted for daily rollover (yyyy-MM-dd)
 			},
 		},
-		UseILM:          configoptional.Some(true),
 		HTTPCompression: true,
 	}
 
@@ -249,8 +248,6 @@ func TestOptionsWithFlags(t *testing.T) {
 	// Indices
 	assert.Equal(t, "20060102", primary.Indices.Services.GetDateLayout())
 	assert.Equal(t, "2006010215", primary.Indices.Spans.GetDateLayout())
-	// Use ILM
-	assert.True(t, primary.UseILM.HasValue() && *primary.UseILM.Get())
 	// HTTP Compression
 	assert.True(t, primary.HTTPCompression)
 }
@@ -722,6 +719,10 @@ func TestMaxSpanAgeSetErrorInArchiveMode(t *testing.T) {
 	// Since we're not testing flags anymore, we just verify that the behavior is documented
 	// In archive mode, MaxSpanAge should not be used (traces are searched with no look-back limit)
 	t.Skip("Test for flag parsing behavior - no longer applicable with direct config initialization")
+}
+
+func TestSpanSearchTieBreakByIDDefault(t *testing.T) {
+	assert.False(t, DefaultConfig().SpanSearchTieBreakByID)
 }
 
 func TestMaxDocCount(t *testing.T) {

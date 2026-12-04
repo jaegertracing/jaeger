@@ -24,6 +24,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	esclientmocks "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient/mocks"
+	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/snapshottest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
@@ -42,22 +43,19 @@ func spanSearchQuery() dbmodel.SpanQueryParameters {
 func orderBy(terms ...string) []tracestore.SpanSortOrder {
 	var order []tracestore.SpanSortOrder
 	for i := 0; i < len(terms); i += 2 {
-		order = append(order, tracestore.SpanSortOrder{
-			Expression: &expression.FieldRef{Level: expression.LevelSpan, Name: terms[i]},
-			Direction:  tracestore.SortDirection(terms[i+1]),
-		})
+		order = append(order, tracestore.OrderBySpanField(terms[i], tracestore.SortDirection(terms[i+1])))
 	}
 	return order
 }
 
 // spanHit is a document of the span search fake: the span and its sort values in the default
-// order (startTime desc, traceID asc, spanID asc).
-func spanHit(t *testing.T, traceID, spanID string, startTime uint64) esclient.SearchHit {
+// order with the full tie-breaker (startTime desc, traceID asc, spanID asc, _index desc, _id asc).
+func spanHit(t *testing.T, index, id, traceID, spanID string, startTime uint64) esclient.SearchHit {
 	src, err := json.Marshal(dbmodel.Span{TraceID: dbmodel.TraceID(traceID), SpanID: dbmodel.SpanID(spanID), StartTime: startTime})
 	require.NoError(t, err)
 	return esclient.SearchHit{
 		Source: src,
-		Sort:   sortValues(strconv.FormatUint(startTime, 10), `"`+traceID+`"`, `"`+spanID+`"`),
+		Sort:   sortValues(strconv.FormatUint(startTime, 10), `"`+traceID+`"`, `"`+spanID+`"`, `"`+index+`"`, `"`+id+`"`),
 	}
 }
 
@@ -87,10 +85,12 @@ func TestSpanReader_FindSpans_LastPage(t *testing.T) {
 				{Field: startTimeField, Order: "desc"},
 				{Field: traceIDField, Order: "asc"},
 				{Field: spanIDField, Order: "asc"},
+				{Field: indexField, Order: "desc"},
+				{Field: idField, Order: "asc"},
 			}, req.Sort)
 			assert.Empty(t, req.SearchAfter)
 		}).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{
-			spanHit(t, "t1", "s1", 20), spanHit(t, "t1", "s2", 10),
+			spanHit(t, "i1", "d1", "t1", "s1", 20), spanHit(t, "i1", "d2", "t1", "s2", 10),
 		}}}, nil)
 		page, err := r.reader.FindSpans(context.Background(), spanSearchQuery())
 		require.NoError(t, err)
@@ -107,7 +107,7 @@ func TestSpanReader_FindSpans_PageCutByResultWindow(t *testing.T) {
 	reader := newSnapshotReader(searcher) // MaxDocCount 100
 	hits := make([]esclient.SearchHit, 100)
 	for i := range hits {
-		hits[i] = spanHit(t, "t1", fmt.Sprintf("%016x", i), 1000)
+		hits[i] = spanHit(t, fmt.Sprintf("i%d", i), fmt.Sprintf("d%d", i), "t1", fmt.Sprintf("%016x", i), 1000)
 	}
 	searcher.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(req esclient.SearchRequest) bool {
 		return req.Size == 100
@@ -123,14 +123,14 @@ func TestSpanReader_FindSpans_PageCutByResultWindow(t *testing.T) {
 func TestSpanReader_FindSpans_CursorIsLastSortKey(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		mockSearchService(r).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{
-			spanHit(t, "t1", "s1", 20), spanHit(t, "t1", "s2", 10), spanHit(t, "t1", "s2", 10),
+			spanHit(t, "i1", "d1", "t1", "s1", 20), spanHit(t, "i1", "d2", "t1", "s2", 10), spanHit(t, "i1", "d3", "t1", "s2", 10),
 		}}}, nil)
 		page, err := r.reader.FindSpans(context.Background(), spanSearchQuery())
 		require.NoError(t, err)
 		assert.Equal(t, []string{"s1", "s2"}, spanIDs(page.Spans))
-		// The cursor is the last returned hit's sort values. The third hit ties with the second
-		// on every sort field, so a continuation from this cursor skips it (RFC 0016 §6.4).
-		assert.JSONEq(t, `[10,"t1","s2"]`, string(page.NextCursor))
+		// The cursor is the last returned hit's sort values, id included, so the next page
+		// resumes at the tied copy d3 rather than skipping it.
+		assert.JSONEq(t, `[10,"t1","s2","i1","d2"]`, string(page.NextCursor))
 	})
 }
 
@@ -138,12 +138,12 @@ func TestSpanReader_FindSpans_Continuation(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		mockSearchService(r).Run(func(args mock.Arguments) {
 			req := args.Get(2).(esclient.SearchRequest)
-			assert.Equal(t, []any{json.RawMessage(`10`), json.RawMessage(`"t1"`), json.RawMessage(`"s2"`)}, req.SearchAfter)
+			assert.Equal(t, []any{int64(10), "t1", "s2", "i1", "d2"}, req.SearchAfter)
 		}).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{
-			spanHit(t, "t1", "s2", 10), spanHit(t, "t2", "s1", 5),
+			spanHit(t, "i1", "d3", "t1", "s2", 10), spanHit(t, "i1", "d5", "t2", "s1", 5),
 		}}}, nil)
 		query := spanSearchQuery()
-		query.Cursor = []byte(`[10,"t1","s2"]`)
+		query.Cursor = []byte(`[10,"t1","s2","i1","d2"]`)
 		page, err := r.reader.FindSpans(context.Background(), query)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"s2", "s1"}, spanIDs(page.Spans))
@@ -152,23 +152,23 @@ func TestSpanReader_FindSpans_Continuation(t *testing.T) {
 }
 
 // TestSpanReader_FindSpans_WithoutIDTieBreak covers the reader configured not to sort on _id:
-// the sort and the cursor carry the ordering terms alone.
+// the sort and the cursor end at the index.
 func TestSpanReader_FindSpans_WithoutIDTieBreak(t *testing.T) {
 	searcher := esclientmocks.NewSearcher(t)
-	reader := newSnapshotReader(searcher)
+	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) { p.SpanSearchTieBreakByID = false })
 	searcher.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(req esclient.SearchRequest) bool {
-		return len(req.Sort) == 3 && len(req.SearchAfter) == 3
+		return len(req.Sort) == 4 && len(req.SearchAfter) == 4
 	})).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{
-		{Source: exampleESSpan, Sort: sortValues(`20`, `"t1"`, `"s1"`)},
-		{Source: exampleESSpan, Sort: sortValues(`10`, `"t1"`, `"s2"`)},
-		{Source: exampleESSpan, Sort: sortValues(`10`, `"t1"`, `"s2"`)},
+		{Source: exampleESSpan, Sort: sortValues(`20`, `"t1"`, `"s1"`, `"i1"`)},
+		{Source: exampleESSpan, Sort: sortValues(`10`, `"t1"`, `"s2"`, `"i1"`)},
+		{Source: exampleESSpan, Sort: sortValues(`10`, `"t1"`, `"s2"`, `"i1"`)},
 	}}}, nil)
 	query := spanSearchQuery()
-	query.Cursor = []byte(`[30,"t0","s0"]`)
+	query.Cursor = []byte(`[30,"t0","s0","i1"]`)
 	page, err := reader.FindSpans(context.Background(), query)
 	require.NoError(t, err)
 	assert.Len(t, page.Spans, 2)
-	assert.JSONEq(t, `[10,"t1","s2"]`, string(page.NextCursor))
+	assert.JSONEq(t, `[10,"t1","s2","i1"]`, string(page.NextCursor))
 }
 
 // TestSpanReader_FindSpans_OneDocumentLimit covers a max_doc_count of one, which cannot tell a
@@ -180,7 +180,7 @@ func TestSpanReader_FindSpans_OneDocumentLimit(t *testing.T) {
 	searcher.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(req esclient.SearchRequest) bool {
 		return req.Size == 2
 	})).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{
-		spanHit(t, "t1", "s1", 20), spanHit(t, "t1", "s2", 10),
+		spanHit(t, "i1", "d1", "t1", "s1", 20), spanHit(t, "i1", "d2", "t1", "s2", 10),
 	}}}, nil)
 	page, err := reader.FindSpans(context.Background(), spanSearchQuery())
 	require.NoError(t, err)
@@ -198,6 +198,8 @@ func TestSpanReader_FindSpans_ExplicitOrder(t *testing.T) {
 				{Field: startTimeField, Order: "desc"},
 				{Field: traceIDField, Order: "asc"},
 				{Field: spanIDField, Order: "asc"},
+				{Field: indexField, Order: "desc"},
+				{Field: idField, Order: "asc"},
 			}, req.Sort)
 		}).Return(&esclient.SearchResponse{}, nil)
 		query := spanSearchQuery()
@@ -219,15 +221,12 @@ func TestSpanReader_FindSpans_RefusedBeforeSearching(t *testing.T) {
 		{"InvertedTimeRange", func(q *dbmodel.SpanQueryParameters) { q.StartTimeMin, q.StartTimeMax = q.StartTimeMax, q.StartTimeMin }, ErrStartTimeMinGreaterThanMax},
 		{"NoPageSize", func(q *dbmodel.SpanQueryParameters) { q.PageSize = 0 }, tracestore.ErrPaginationInvalid},
 		{"UnknownOrderField", func(q *dbmodel.SpanQueryParameters) { q.OrderBy = orderBy("name", "asc") }, tracestore.ErrSpanOrderInvalid},
+		// The cursor shapes themselves are covered by TestDecodeSpanCursor; this case proves
+		// the refusal surfaces before the search.
 		{"MalformedCursor", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte("not json") }, tracestore.ErrPaginationInvalid},
-		{"CursorTooShort", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte(`[1,"t"]`) }, tracestore.ErrPaginationInvalid},
-		{"CursorTooLong", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte(`[1,"t","s","d","extra"]`) }, tracestore.ErrPaginationInvalid},
-		{"CursorWithObjectForTime", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte(`[{},"t","s"]`) }, tracestore.ErrPaginationInvalid},
-		{"CursorWithNullForID", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte(`[1,"t",null]`) }, tracestore.ErrPaginationInvalid},
-		{"CursorWithNumberForID", func(q *dbmodel.SpanQueryParameters) { q.Cursor = []byte(`[1,2,"s"]`) }, tracestore.ErrPaginationInvalid},
 		{"CursorOfAnotherOrder", func(q *dbmodel.SpanQueryParameters) {
 			q.OrderBy = orderBy("duration", "desc")
-			q.Cursor = []byte(`[1,"t","s"]`)
+			q.Cursor = []byte(`[1,"t","s","i","d"]`)
 		}, tracestore.ErrPaginationInvalid},
 		{"UnservableFilter", func(q *dbmodel.SpanQueryParameters) {
 			q.Filter = (builder.Predicate{}).Scope().Attr("x").Eq("y")
@@ -245,6 +244,27 @@ func TestSpanReader_FindSpans_RefusedBeforeSearching(t *testing.T) {
 	}
 }
 
+// TestSortKeyValueTypes covers the mapping over one explicit sort that holds every string
+// field and the two long fields, so the cases do not depend on the clauses the reader appends.
+func TestSortKeyValueTypes(t *testing.T) {
+	sort := []esclient.SortOrder{
+		{Field: startTimeField, Order: esquery.Descending},
+		{Field: durationField, Order: esquery.Ascending},
+		{Field: traceIDField, Order: esquery.Ascending},
+		{Field: spanIDField, Order: esquery.Ascending},
+		{Field: indexField, Order: esquery.Descending},
+		{Field: idField, Order: esquery.Ascending},
+	}
+	assert.Equal(t, []tracestore.SortKeyValueType{
+		tracestore.SortKeyInteger,
+		tracestore.SortKeyInteger,
+		tracestore.SortKeyString,
+		tracestore.SortKeyString,
+		tracestore.SortKeyString,
+		tracestore.SortKeyString,
+	}, sortKeyValueTypes(sort))
+}
+
 func TestSpanReader_FindSpans_SearchErrors(t *testing.T) {
 	t.Run("SearchFails", func(t *testing.T) {
 		withSpanReader(t, func(r *spanReaderTest) {
@@ -252,6 +272,27 @@ func TestSpanReader_FindSpans_SearchErrors(t *testing.T) {
 			_, err := r.reader.FindSpans(context.Background(), spanSearchQuery())
 			require.ErrorContains(t, err, "read error")
 		})
+	})
+	// Elasticsearch 8 and later refuse to sort on _id unless indices.id_field_data.enabled is
+	// set, and name the setting in the refusal; the reader turns that into an error that also
+	// names the option that asked for the sort.
+	t.Run("IDFieldDataDisabled", func(t *testing.T) {
+		refusal := errors.New(`request failed, status code: 400, body: {"error":{"root_cause":[{"type":"illegal_argument_exception",` +
+			`"reason":"Fielddata access on the _id field is disallowed, you can re-enable it by updating the dynamic cluster setting: indices.id_field_data.enabled"}]}}`)
+		withSpanReader(t, func(r *spanReaderTest) {
+			mockSearchService(r).Return(nil, refusal)
+			_, err := r.reader.FindSpans(context.Background(), spanSearchQuery())
+			require.ErrorIs(t, err, refusal)
+			require.ErrorContains(t, err, "span_search_tie_break_by_id")
+			require.ErrorContains(t, err, "indices.id_field_data.enabled")
+		})
+		// With the option off the reader never asked for the sort, so the refusal is not its own.
+		searcher := esclientmocks.NewSearcher(t)
+		reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) { p.SpanSearchTieBreakByID = false })
+		searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).Return(nil, refusal)
+		_, err := reader.FindSpans(context.Background(), spanSearchQuery())
+		require.ErrorIs(t, err, refusal)
+		require.NotContains(t, err.Error(), "span_search_tie_break_by_id")
 	})
 	t.Run("MalformedDocument", func(t *testing.T) {
 		withSpanReader(t, func(r *spanReaderTest) {
@@ -265,10 +306,10 @@ func TestSpanReader_FindSpans_SearchErrors(t *testing.T) {
 	t.Run("MissingSortValues", func(t *testing.T) {
 		withSpanReader(t, func(r *spanReaderTest) {
 			// A full page whose last hit carries no sort values cannot be resumed from.
-			hits := []esclient.SearchHit{spanHit(t, "t1", "s1", 20), {Source: exampleESSpan}, spanHit(t, "t1", "s3", 5)}
+			hits := []esclient.SearchHit{spanHit(t, "i1", "d1", "t1", "s1", 20), {Source: exampleESSpan}, spanHit(t, "i1", "d3", "t1", "s3", 5)}
 			mockSearchService(r).Return(&esclient.SearchResponse{Hits: esclient.HitsResult{Hits: hits}}, nil)
 			_, err := r.reader.FindSpans(context.Background(), spanSearchQuery())
-			require.ErrorContains(t, err, "returned 0 sort values for 3 sort fields")
+			require.ErrorContains(t, err, "returned 0 sort values for 5 sort fields")
 		})
 	})
 }
@@ -295,7 +336,7 @@ func TestSpanSearchRequestSnapshots(t *testing.T) {
 	firstPage := spanSearchQuery()
 	continuation := spanSearchQuery()
 	continuation.OrderBy = orderBy("duration", "desc", "traceID", "asc")
-	continuation.Cursor = []byte(`[2000000,"000000000000000000000000000000ab",1577934245000000,"00000000000000cd"]`)
+	continuation.Cursor = []byte(`[2000000,"000000000000000000000000000000ab",1577934245000000,"00000000000000cd","index-1","doc-1"]`)
 
 	snapshots := map[string]map[es.BackendVersion]string{"find_spans": {}, "find_spans_continuation": {}}
 	for _, version := range es.AllVersions {
