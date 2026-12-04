@@ -11,6 +11,7 @@ import (
 	"iter"
 	"time"
 
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
@@ -23,6 +24,23 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
+)
+
+// DurationWindowGate makes duration searches honor the requested start-time
+// window. The new query needs ALLOW FILTERING, which clusters running with
+// allow_filtering_enabled: false reject; disabling the gate restores the old
+// query, which ignores the window.
+var DurationWindowGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.cassandra.duration.timeWindow",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.22.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default), Cassandra duration searches only return traces "+
+			"that started inside the requested time window. This needs ALLOW FILTERING, "+
+			"so clusters that disable it fail duration searches. Disable the gate to "+
+			"restore the old query, which ignores the window.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/9932"),
 )
 
 const (
@@ -56,6 +74,13 @@ const (
 		AND start_time > ? AND start_time < ?
 		LIMIT ?
 		ALLOW FILTERING`
+	// queryByDurationLegacy ignores the requested time window. It is used when
+	// DurationWindowGate is disabled.
+	queryByDurationLegacy = `
+		SELECT trace_id
+		FROM duration_index
+		WHERE bucket = ? AND service_name = ? AND operation_name = ? AND duration >= ? AND duration <= ?
+		LIMIT ?`
 
 	defaultNumTraces = 100
 	// limitMultiple exists because many spans that are returned from indices can have the same trace, limitMultiple increases
@@ -373,17 +398,30 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 	for timeBucket := endTimeByHour; timeBucket.After(startTimeByHour) || timeBucket.Equal(startTimeByHour); timeBucket = timeBucket.Add(-1 * durationBucketSize) {
 		_, childSpan := s.tracer.Start(ctx, "queryForTimeBucket")
 		childSpan.SetAttributes(attribute.Key("timeBucket").String(timeBucket.String()))
-		query := s.session.Query(
-			queryByDuration,
-			timeBucket,
-			traceQuery.ServiceName,
-			traceQuery.OperationName,
-			minDurationMicros,
-			maxDurationMicros,
-			model.TimeAsEpochMicroseconds(traceQuery.StartTimeMin),
-			model.TimeAsEpochMicroseconds(traceQuery.StartTimeMax),
-			traceQuery.SearchDepth*limitMultiple,
-		)
+		var query cassandra.Query
+		if DurationWindowGate.IsEnabled() {
+			query = s.session.Query(
+				queryByDuration,
+				timeBucket,
+				traceQuery.ServiceName,
+				traceQuery.OperationName,
+				minDurationMicros,
+				maxDurationMicros,
+				model.TimeAsEpochMicroseconds(traceQuery.StartTimeMin),
+				model.TimeAsEpochMicroseconds(traceQuery.StartTimeMax),
+				traceQuery.SearchDepth*limitMultiple,
+			)
+		} else {
+			query = s.session.Query(
+				queryByDurationLegacy,
+				timeBucket,
+				traceQuery.ServiceName,
+				traceQuery.OperationName,
+				minDurationMicros,
+				maxDurationMicros,
+				traceQuery.SearchDepth*limitMultiple,
+			)
+		}
 		t, err := s.executeQuery(childSpan, query, s.metrics.queryDurationIndex)
 		childSpan.End()
 		if err != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -530,6 +531,39 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 		assert.Equal(t, model.TimeAsEpochMicroseconds(from), bound[5])
 		assert.Equal(t, model.TimeAsEpochMicroseconds(to), bound[6])
 		assert.Contains(t, queryByDuration, "start_time > ? AND start_time < ?")
+	})
+}
+
+func TestSpanReaderFindTraceIDsDurationWindowGateDisabled(t *testing.T) {
+	require.NoError(t, featuregate.GlobalRegistry().Set(DurationWindowGate.ID(), false))
+	t.Cleanup(func() {
+		require.NoError(t, featuregate.GlobalRegistry().Set(DurationWindowGate.ID(), true))
+	})
+	withSpanReader(t, func(r *spanReaderTest) {
+		iter := &mocks.Iterator{}
+		iter.On("Scan", mock.Anything).Return(false)
+		iter.On("Close").Return(nil)
+		query := &mocks.Query{}
+		query.On("Iter").Return(iter)
+
+		var bound []any
+		r.session.On("Query", queryByDurationLegacy, mock.MatchedBy(func(args []any) bool {
+			bound = args
+			return true
+		})).Return(query)
+
+		from := time.Date(2026, 10, 23, 10, 15, 0, 0, time.UTC)
+		_, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
+			ServiceName:  "service-a",
+			StartTimeMin: from,
+			StartTimeMax: from.Add(5 * time.Minute),
+			DurationMin:  time.Second,
+			SearchDepth:  20,
+			Attributes:   pcommon.NewMap(),
+		})
+		require.NoError(t, err)
+		assert.Len(t, bound, 6)
+		assert.NotContains(t, queryByDurationLegacy, "ALLOW FILTERING")
 	})
 }
 

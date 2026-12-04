@@ -163,6 +163,10 @@ The hourly bucket is wider than most search windows: spans are bucketed with `st
 
 The cost is that this is the first `ALLOW FILTERING` in the Cassandra reader. Clusters that run with the `allow_filtering_enabled: false` guardrail reject the statement, so duration searches fail there until the guardrail is relaxed.
 
+A narrow window can also scan more of the hour partition before `LIMIT` fills, because rows outside the window are read and discarded, and the reader may then visit further buckets.
+
+The change sits behind the Beta feature gate `jaeger.cassandra.duration.timeWindow`, enabled by default. Starting Jaeger with `--feature-gates=-jaeger.cassandra.duration.timeWindow` restores the old query and bindings, which ignore the window and need no `ALLOW FILTERING`.
+
 ## References
 
 - Implementation files:
