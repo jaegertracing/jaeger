@@ -1,0 +1,95 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Applies the contribution policy to the open pull requests: their labels,
+# the notice comment and the closing of an abandoned one. This is a dry run:
+# every run of the `reconcile` job reports in its job summary what it would
+# change, and changes nothing.
+
+name: 'PR Lifecycle (dry run)'
+
+on:
+  # Every event below runs the workflow file of the default branch. The
+  # workflow never checks out or runs the code of a pull request.
+  pull_request_target:
+    types:
+      - opened
+      - edited
+      - reopened
+      - closed
+      - synchronize
+      - ready_for_review
+      - converted_to_draft
+      - labeled
+      - unlabeled
+  issues:
+    types: [opened, edited, reopened, closed, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  # No trigger exists for a review. For a pull request from a fork, GitHub
+  # runs `pull_request` and the two review events with a read-only token,
+  # which cannot dispatch. `pull_request_target` above is the variant of
+  # `pull_request` with a token that can write, and the review events have
+  # no such variant. Every run reconciles all open pull requests, so the
+  # next run for any reason sees the review.
+  schedule:
+    # The daily run covers what no event reports, such as a deadline that
+    # expires.
+    - cron: '23 5 * * *'
+  # The `dispatch-reconcile-job` job starts the `reconcile` job through this
+  # event.
+  # A manual run of a branch runs the workflow file of that branch.
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  # The `reconcile` job runs under a concurrency group for the whole
+  # repository, and GitHub cancels a pending job of a group when a newer one
+  # arrives. This job keeps that cancellation off the pull request or the
+  # issue of the event: it only dispatches the workflow, so the cancelled run
+  # belongs to the default branch, and the check of the pull request reports
+  # only whether the dispatch succeeded.
+  dispatch-reconcile-job:
+    if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the reconcile job
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        # The file name is the name of this file.
+        run: gh workflow run pr-lifecycle.yml --ref "$DEFAULT_BRANCH"
+
+  reconcile:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    # One run at a time for the whole repository. Every run covers all open
+    # pull requests, so a pending run that a newer one replaces loses
+    # nothing. A skipped job does not enter the group, so a run that only
+    # dispatches cancels no pending run.
+    concurrency:
+      group: pr-lifecycle
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    # The permissions of a dry run. A run with `write: true` needs
+    # `issues: write` and `pull-requests: write`.
+    permissions:
+      actions: read # to restore the cache of the previous run
+      checks: read # the gathering reads the check status of each pull request
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: read
+    steps:
+      # The step does not set `write`, so the action changes nothing.
+      - uses: jaegertracing/maintainer-tools/lifecycle-reconciler@430561664aac14d408dd598e49052e6063189585 # main
+        with:
+          # A pull request gets `stale` after this many days without
+          # activity by a person, while the next step is its author's.
+          idle-notice-days: 14
+          # A pull request that is still idle is closed this many days
+          # after it got `stale`.
+          idle-close-days: 7
