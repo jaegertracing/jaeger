@@ -39,7 +39,9 @@ func (s *MemStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.TraceWriter = traceWriter
 	s.Capabilities = capabilities.Memory()
 
-	// TODO DependencyWriter is not implemented in memory store
+	// The store computes dependencies from its traces and has no DependencyWriter.
+	s.DependencyReader, err = f.CreateDependencyReader()
+	require.NoError(t, err)
 
 	s.CleanUp = s.initialize
 }

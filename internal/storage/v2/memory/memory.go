@@ -25,7 +25,7 @@ import (
 const errorAttribute = "error"
 
 var (
-	errInvalidSearchDepth = errors.New("search depth must be greater than 0 and less than max traces")
+	errInvalidSearchDepth = errors.New("search depth must be greater than 0")
 	errUnknownTenant      = errors.New("tenant is not in the configured tenant list")
 )
 
