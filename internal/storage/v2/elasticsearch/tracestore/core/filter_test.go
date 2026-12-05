@@ -195,6 +195,49 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().SpanID.Exists(),
 		},
 		{
+			name:   "span.kind reads the span tag the write path stores it in",
+			filter: p.Span().Kind.Eq("server"),
+		},
+		{
+			name:   "ne on span.kind requires the kind to be present",
+			filter: p.Span().Kind.Ne("client"),
+		},
+		{
+			name:   "in on span.kind is a disjunction of term queries",
+			filter: p.Span().Kind.In("server", "client"),
+		},
+		{
+			name:   "not_in on span.kind requires the kind to be present",
+			filter: p.Span().Kind.NotIn("internal"),
+		},
+		{
+			name:   "exists on span.kind",
+			filter: p.Span().Kind.Exists(),
+		},
+		{
+			name:   "a regex on span.kind matches the keyword",
+			filter: p.Span().Kind.Matches("serv.*"),
+		},
+		{
+			// The writer stores no tag for SPAN_KIND_UNSPECIFIED, so the word the IDL names that
+			// kind by is lowered as the tag's absence rather than as a term nothing carries.
+			name:   "eq on span.kind for unspecified matches the spans recorded without the tag",
+			filter: p.Span().Kind.Eq("unspecified"),
+		},
+		{
+			// A list naming the absent kind beside a recorded one is the disjunction of the two
+			// lowerings, so membership reaches the spans the writer omitted the tag for as well.
+			name:   "in on span.kind combines the omitted kind with a named one",
+			filter: p.Span().Kind.In("unspecified", "server"),
+		},
+		{
+			// The absence rule follows the word rather than the operator: a pattern that matches
+			// the word the IDL names the zero kind by reaches the spans recorded without the tag
+			// too, so the query is the pattern over the tag or the tag's absence.
+			name:   "a regex on span.kind that matches unspecified reaches the spans recorded without the tag",
+			filter: p.Span().Kind.Matches("unspec.*"),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},
@@ -547,9 +590,15 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 		},
 		{
 			name:    "a built-in field this schema has no field for",
-			filter:  p.Span().Kind.Eq("server"),
+			filter:  p.Span().Status.Eq("error"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `built-in field "kind" of the "span" level`,
+			wantMsg: `built-in field "status" of the "span" level`,
+		},
+		{
+			name:    "span.kind is a keyword, so it carries no order",
+			filter:  p.Span().Kind.Gt("server"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `indexes "kind" as a keyword rather than a number`,
 		},
 		{
 			name:    "the trace identifier is a keyword, so it carries no order",
@@ -895,7 +944,7 @@ func TestFindTraceIDsRefusesUnservableFilter(t *testing.T) {
 		_, err := r.reader.FindTraceIDs(context.Background(), dbmodel.TraceQueryParameters{
 			StartTimeMin: now,
 			StartTimeMax: now.Add(time.Hour),
-			Filter:       p.Span().Kind.Eq("server"),
+			Filter:       p.Span().Status.Eq("error"),
 		})
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 	})

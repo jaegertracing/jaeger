@@ -112,6 +112,13 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"worker"},
 		},
 		{
+			// The write path records no kind for SPAN_KIND_UNSPECIFIED, which is the kind every
+			// fixture but `worker` carries, so naming it must find the spans stored without it.
+			caption:  "the span kind the writer records for a span without one",
+			filter:   p.Span().Kind.Eq("unspecified"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
 			caption:  "the span status",
 			filter:   p.Span().Status.Eq("error"),
 			expected: []string{"worker"},

@@ -32,7 +32,6 @@ const (
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
 	// needs no entry here: the battery reads the declaration and expects a refusal instead.
 	filterEventNameTest  = "the_name_of_one_of_the_span's_events"
-	filterSpanKindTest   = "the_span_kind"
 	filterSpanStatusTest = "the_span_status"
 )
 
@@ -334,9 +333,8 @@ func Elasticsearch() Capabilities {
 			// as a reference without its attributes, so neither comes back as written.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// The span document stores the kind and the status as tags, which the lowering does
-			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
-			filterSpanKindTest,
+			// The span document stores the status as a tag, which the lowering does not map;
+			// the levels and operators of its FilterCapabilities are too coarse to say so.
 			filterSpanStatusTest,
 			// The dependency reader returns the links that a batch job wrote.
 			dependenciesFromTracesTest,
