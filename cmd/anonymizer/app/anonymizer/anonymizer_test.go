@@ -92,6 +92,26 @@ func TestNew(t *testing.T) {
 	assert.NotNil(t, anonymizer)
 }
 
+func TestNew_NullMappingFields(t *testing.T) {
+	for _, content := range []string{
+		`{"services": null}`,
+		`{"operations": null}`,
+		`{"services": null, "operations": null}`,
+		`{}`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "mapping.json")
+			require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+
+			anonymizer := New(file, Options{}, zap.NewNop())
+			defer anonymizer.Stop()
+
+			assert.NotNil(t, anonymizer.mapping.Services)
+			assert.NotNil(t, anonymizer.mapping.Operations)
+		})
+	}
+}
+
 func TestAnonymizer_SaveMapping(t *testing.T) {
 	nopLogger := zap.NewNop()
 	mapping := mapping{
