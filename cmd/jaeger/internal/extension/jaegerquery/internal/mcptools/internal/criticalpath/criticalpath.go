@@ -120,17 +120,24 @@ func ComputeCriticalPathFromTraces(traces ptrace.Traces) ([]Section, error) {
 
 	// Find the root span (the one with no parent). The trace is walked in order so
 	// that the choice is deterministic, and the map is consulted so that a later
-	// duplicate of a non-root span cannot be taken for the root.
-	var rootSpanID pcommon.SpanID
-	found := false
+	// duplicate of a non-root span cannot be taken for the root. A trace whose root
+	// is missing falls back to the earliest span whose parent is not in the trace,
+	// which get_trace_topology and the UI also treat as a root.
+	var root, orphan *CPSpan
 	for _, span := range jptrace.SpanIter(traces) {
-		if spanMap[span.SpanID()].ParentSpanID.IsEmpty() {
-			rootSpanID = span.SpanID()
-			found = true
+		s := spanMap[span.SpanID()]
+		if s.ParentSpanID.IsEmpty() {
+			root = &s
 			break
 		}
+		if _, ok := spanMap[s.ParentSpanID]; !ok && (orphan == nil || s.StartTime < orphan.StartTime) {
+			orphan = &s
+		}
 	}
-	if !found {
+	if root == nil {
+		root = orphan
+	}
+	if root == nil {
 		return nil, errors.New("no root span found in trace")
 	}
 	if len(spanMap) == 0 {
@@ -140,7 +147,7 @@ func ComputeCriticalPathFromTraces(traces ptrace.Traces) ([]Section, error) {
 	sanitizedSpanMap := removeOverflowingChildren(spanMap)
 	// An empty critical path is a valid result (e.g. a single zero-duration root
 	// span), so start from a non-nil slice and never treat emptiness as an error.
-	criticalPath := computeCriticalPath(sanitizedSpanMap, rootSpanID, []Section{}, nil)
+	criticalPath := computeCriticalPath(sanitizedSpanMap, root.SpanID, []Section{}, nil)
 
 	return criticalPath, nil
 }
