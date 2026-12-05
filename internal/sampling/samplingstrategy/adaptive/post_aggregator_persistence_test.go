@@ -19,6 +19,7 @@ import (
 
 	spanmodel "github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/distributedlock"
+	"github.com/jaegertracing/jaeger/internal/hostname"
 	"github.com/jaegertracing/jaeger/internal/leaderelection"
 	epmocks "github.com/jaegertracing/jaeger/internal/leaderelection/mocks"
 	"github.com/jaegertracing/jaeger/internal/metrics"
@@ -74,22 +75,94 @@ func (l *testParticipantLock) Forfeit(string) (bool, error) {
 	return true, nil
 }
 
+type writeRecord struct {
+	hostname      string
+	probabilities model.ServiceOperationProbabilities
+}
+
 type writeNotifyStore struct {
 	samplingstore.Store
-	wrote chan struct{}
+	mu     sync.Mutex
+	writes []writeRecord
+	read   int
+	notify chan struct{}
+}
+
+func newWriteNotifyStore(store samplingstore.Store) *writeNotifyStore {
+	return &writeNotifyStore{
+		Store:  store,
+		notify: make(chan struct{}, 1),
+	}
+}
+
+func cloneProbabilities(in model.ServiceOperationProbabilities) model.ServiceOperationProbabilities {
+	out := make(model.ServiceOperationProbabilities, len(in))
+	for svc, ops := range in {
+		opCopy := make(map[string]float64, len(ops))
+		for op, prob := range ops {
+			opCopy[op] = prob
+		}
+		out[svc] = opCopy
+	}
+	return out
 }
 
 func (s *writeNotifyStore) InsertProbabilitiesAndQPS(
-	hostname string,
+	host string,
 	probabilities model.ServiceOperationProbabilities,
 	qps model.ServiceOperationQPS,
 ) error {
-	err := s.Store.InsertProbabilitiesAndQPS(hostname, probabilities, qps)
+	err := s.Store.InsertProbabilitiesAndQPS(host, probabilities, qps)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.writes = append(s.writes, writeRecord{
+		hostname:      host,
+		probabilities: cloneProbabilities(probabilities),
+	})
+	s.mu.Unlock()
 	select {
-	case s.wrote <- struct{}{}:
+	case s.notify <- struct{}{}:
 	default:
 	}
-	return err
+	return nil
+}
+
+func (s *writeNotifyStore) tryNextWrite() (writeRecord, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.read >= len(s.writes) {
+		return writeRecord{}, false
+	}
+	rec := s.writes[s.read]
+	s.read++
+	return rec, true
+}
+
+func (s *writeNotifyStore) awaitWrite(t *testing.T, timeout time.Duration) writeRecord {
+	t.Helper()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		if rec, ok := s.tryNextWrite(); ok {
+			return rec
+		}
+		select {
+		case <-s.notify:
+		case <-timer.C:
+			t.Fatal("timed out waiting for successful InsertProbabilitiesAndQPS")
+			return writeRecord{}
+		}
+	}
+}
+
+func (s *writeNotifyStore) requireNoPendingWrites(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	pending := len(s.writes) - s.read
+	s.mu.Unlock()
+	require.Zero(t, pending, "unexpected pending InsertProbabilitiesAndQPS notifications")
 }
 
 func makeProbabilisticRootSpan(service, operation string, prob float64) *spanmodel.Span {
@@ -166,7 +239,7 @@ func TestPostAggregatorRestoresPersistedProbabilitiesOnRestart(t *testing.T) {
 
 	// Phase 1: Initial collector converges rate from 0.1 down below 0.01 on persistent disk storage.
 	f1, raw1, lock1 := openPersistentBadger(t, dir)
-	store1 := &writeNotifyStore{Store: raw1, wrote: make(chan struct{}, 16)}
+	store1 := newWriteNotifyStore(raw1)
 	ep1, closeEP1 := startTestElection(t, lock1, opts)
 	require.Eventually(t, ep1.IsLeader, 2*time.Second, time.Millisecond)
 
@@ -177,17 +250,11 @@ func TestPostAggregatorRestoresPersistedProbabilitiesOnRestart(t *testing.T) {
 
 	var convergedProb float64
 	require.Eventually(t, func() bool {
-		select {
-		case <-store1.wrote:
-		default:
-		}
-		probs, err := store1.GetLatestProbabilities()
-		if err != nil {
-			return false
-		}
-		if p, ok := probs["svcA"][http.MethodGet]; ok && p < 0.01 {
-			convergedProb = p
-			return true
+		if rec, ok := store1.tryNextWrite(); ok {
+			if p, ok := rec.probabilities["svcA"][http.MethodGet]; ok && p < 0.01 {
+				convergedProb = p
+				return true
+			}
 		}
 		return false
 	}, 2*time.Second, 5*time.Millisecond)
@@ -197,20 +264,21 @@ func TestPostAggregatorRestoresPersistedProbabilitiesOnRestart(t *testing.T) {
 	require.NoError(t, f1.Close())
 
 	// Phase 2: Collector restarts against the same Badger directory and sees ~target QPS at convergedProb.
+	expectedHost, err := hostname.AsIdentifier()
+	require.NoError(t, err)
 	f2, raw2, lock2 := openPersistentBadger(t, dir)
 	defer func() { require.NoError(t, f2.Close()) }()
-	store2 := &writeNotifyStore{Store: raw2, wrote: make(chan struct{}, 16)}
+	store2 := newWriteNotifyStore(raw2)
 	ep2, _ := startTestElection(t, lock2, opts)
 	require.Eventually(t, ep2.IsLeader, 2*time.Second, time.Millisecond)
 
 	agg2, _ := startTestAggregator(t, opts, ep2, store2)
 	agg2.HandleRootSpan(makeProbabilisticRootSpan("svcA", http.MethodGet, convergedProb))
 
-	select {
-	case <-store2.wrote:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for PostAggregator write after restart")
-	}
+	rec := store2.awaitWrite(t, 2*time.Second)
+	store2.requireNoPendingWrites(t)
+	assert.Equal(t, expectedHost, rec.hostname)
+	assert.InDelta(t, convergedProb, rec.probabilities["svcA"][http.MethodGet], 1e-6)
 
 	persistedAfterTick, err := store2.GetLatestProbabilities()
 	require.NoError(t, err)
@@ -231,8 +299,12 @@ func TestPostAggregatorFollowerPromotionPreservesProbabilities(t *testing.T) {
 		synctest.Wait()
 		require.False(t, ep2.IsLeader())
 
-		agg1, closeAgg1 := startTestAggregator(t, opts, ep1, sharedStore)
-		agg2, closeAgg2 := startTestAggregator(t, opts, ep2, sharedStore)
+		expectedHost, err := hostname.AsIdentifier()
+		require.NoError(t, err)
+		store1 := newWriteNotifyStore(sharedStore)
+		store2 := newWriteNotifyStore(sharedStore)
+		agg1, closeAgg1 := startTestAggregator(t, opts, ep1, store1)
+		agg2, closeAgg2 := startTestAggregator(t, opts, ep2, store2)
 		defer func() {
 			closeAgg2()
 			closeEP2()
@@ -246,6 +318,10 @@ func TestPostAggregatorFollowerPromotionPreservesProbabilities(t *testing.T) {
 		time.Sleep(time.Second + time.Millisecond)
 		synctest.Wait()
 
+		rec1 := store1.awaitWrite(t, 2*time.Second)
+		store1.requireNoPendingWrites(t)
+		require.Equal(t, expectedHost, rec1.hostname)
+		require.InDelta(t, 0.0001, rec1.probabilities["svcA"][http.MethodGet], 1e-9)
 		probs, err := sharedStore.GetLatestProbabilities()
 		require.NoError(t, err)
 		require.InDelta(t, 0.0001, probs["svcA"][http.MethodGet], 1e-9)
@@ -253,6 +329,7 @@ func TestPostAggregatorFollowerPromotionPreservesProbabilities(t *testing.T) {
 		// Advance a follower tick, then hand over leadership cleanly to node-2.
 		time.Sleep(time.Second)
 		synctest.Wait()
+		store2.requireNoPendingWrites(t)
 		closeAgg1()
 		closeEP1()
 		time.Sleep(250 * time.Millisecond)
@@ -264,6 +341,10 @@ func TestPostAggregatorFollowerPromotionPreservesProbabilities(t *testing.T) {
 		time.Sleep(time.Second + time.Millisecond)
 		synctest.Wait()
 
+		rec2 := store2.awaitWrite(t, 2*time.Second)
+		store2.requireNoPendingWrites(t)
+		assert.Equal(t, expectedHost, rec2.hostname)
+		assert.InDelta(t, 0.0001, rec2.probabilities["svcA"][http.MethodGet], 1e-9)
 		afterFailover, err := sharedStore.GetLatestProbabilities()
 		require.NoError(t, err)
 		assert.InDelta(t, 0.0001, afterFailover["svcA"][http.MethodGet], 1e-9)
@@ -343,7 +424,10 @@ func TestPostAggregatorSubIntervalFailbackInvalidatesServiceCache(t *testing.T) 
 		synctest.Wait()
 		require.True(t, ep1.IsLeader())
 
-		agg1, closeAgg1 := startTestAggregator(t, opts, ep1, sharedStore)
+		expectedHost, err := hostname.AsIdentifier()
+		require.NoError(t, err)
+		store1 := newWriteNotifyStore(sharedStore)
+		agg1, closeAgg1 := startTestAggregator(t, opts, ep1, store1)
 		defer func() {
 			closeAgg1()
 			closeEP1()
@@ -356,6 +440,11 @@ func TestPostAggregatorSubIntervalFailbackInvalidatesServiceCache(t *testing.T) 
 		time.Sleep(time.Second + time.Millisecond)
 		synctest.Wait()
 
+		tick1Rec := store1.awaitWrite(t, 2*time.Second)
+		store1.requireNoPendingWrites(t)
+		require.Equal(t, expectedHost, tick1Rec.hostname)
+		require.InDelta(t, 0.05, tick1Rec.probabilities["svcA"][http.MethodGet], 1e-9)
+
 		// Tick 2: observe 2 QPS at 0.05 (non-initial) so serviceCache records UsingAdaptive=true for 0.05 and writes 0.025.
 		for range 2 {
 			agg1.HandleRootSpan(makeProbabilisticRootSpan("svcA", http.MethodGet, 0.05))
@@ -363,6 +452,10 @@ func TestPostAggregatorSubIntervalFailbackInvalidatesServiceCache(t *testing.T) 
 		time.Sleep(time.Second)
 		synctest.Wait()
 
+		tick2Rec := store1.awaitWrite(t, 2*time.Second)
+		store1.requireNoPendingWrites(t)
+		require.Equal(t, expectedHost, tick2Rec.hostname)
+		require.InDelta(t, 0.025, tick2Rec.probabilities["svcA"][http.MethodGet], 1e-9)
 		term1, err := sharedStore.GetLatestProbabilities()
 		require.NoError(t, err)
 		require.InDelta(t, 0.025, term1["svcA"][http.MethodGet], 1e-9)
@@ -387,12 +480,17 @@ func TestPostAggregatorSubIntervalFailbackInvalidatesServiceCache(t *testing.T) 
 		time.Sleep(250 * time.Millisecond)
 		synctest.Wait()
 		require.True(t, ep1.IsLeader())
+		store1.requireNoPendingWrites(t)
 
 		// Tick 3 fires with zero spans in the latest bucket while Tick 2's bucket remains in throughputs[1].
 		// Re-elected node-1 must not use its stale pre-failover serviceCache entry to scale node-2's 0.002.
 		time.Sleep(650 * time.Millisecond)
 		synctest.Wait()
 
+		tick3Rec := store1.awaitWrite(t, 2*time.Second)
+		store1.requireNoPendingWrites(t)
+		assert.Equal(t, expectedHost, tick3Rec.hostname)
+		assert.InDelta(t, 0.002, tick3Rec.probabilities["svcA"][http.MethodGet], 1e-9)
 		afterFailback, err := sharedStore.GetLatestProbabilities()
 		require.NoError(t, err)
 		assert.InDelta(t, 0.002, afterFailback["svcA"][http.MethodGet], 1e-9)
@@ -426,7 +524,8 @@ func TestPostAggregatorNearTargetPreservesConvergedDirection(t *testing.T) {
 				synctest.Wait()
 				require.True(t, ep.IsLeader())
 
-				pa, err := newPostAggregator(opts, "leader", store, ep, metrics.NullFactory, zap.NewNop())
+				notifyStore := newWriteNotifyStore(store)
+				pa, err := newPostAggregator(opts, "leader", notifyStore, ep, metrics.NullFactory, zap.NewNop())
 				require.NoError(t, err)
 				pa.Start()
 
@@ -441,6 +540,11 @@ func TestPostAggregatorNearTargetPreservesConvergedDirection(t *testing.T) {
 				}))
 				synctest.Wait()
 				pa.runCalculation()
+
+				rec := notifyStore.awaitWrite(t, 2*time.Second)
+				notifyStore.requireNoPendingWrites(t)
+				assert.Equal(t, "leader", rec.hostname)
+				assert.InDelta(t, tt.convergedStored, rec.probabilities["svcA"][http.MethodGet], 1e-9)
 
 				got, err := store.GetLatestProbabilities()
 				require.NoError(t, err)
@@ -668,7 +772,8 @@ func TestPostAggregatorLeadershipChangeBeforeCheckUsesPostPromotionRead(t *testi
 			Return(true).
 			Once()
 
-		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "node-2", sharedStore, mockEP, metrics.NullFactory, zap.NewNop())
+		node2Store := newWriteNotifyStore(sharedStore)
+		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "node-2", node2Store, mockEP, metrics.NullFactory, zap.NewNop())
 		require.NoError(t, err)
 		pa.Start()
 
@@ -683,6 +788,11 @@ func TestPostAggregatorLeadershipChangeBeforeCheckUsesPostPromotionRead(t *testi
 		}))
 		synctest.Wait()
 		pa.runCalculation()
+
+		rec := node2Store.awaitWrite(t, 2*time.Second)
+		node2Store.requireNoPendingWrites(t)
+		assert.Equal(t, "node-2", rec.hostname)
+		assert.InDelta(t, 0.0001, rec.probabilities["svcA"][http.MethodGet], 1e-9)
 
 		got, err := sharedStore.GetLatestProbabilities()
 		require.NoError(t, err)
@@ -736,6 +846,81 @@ func TestPostAggregatorInsertFailurePreservesInMemoryProgress(t *testing.T) {
 		pa.runCalculation()
 
 		require.InDelta(t, 0.025, tick2Saved["svcA"][http.MethodGet], 1e-9)
+		mockStorage.AssertExpectations(t)
+	})
+}
+
+func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockStorage := &smocks.Store{}
+		// Start() initializeThroughput stops when first GetThroughput is empty.
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{}, nil).Once()
+		// Tick 1: adaptive throughput matching persisted 0.05 -> populates serviceCache[0] (UsingAdaptive: true).
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
+			{
+				Service:       "svcA",
+				Operation:     http.MethodGet,
+				Count:         2,
+				Probabilities: map[string]struct{}{"0.050000": {}},
+			},
+		}, nil).Once()
+		// Tick 2: non-adaptive throughput (0.500000 != 0.025000), but refresh fails below.
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
+			{
+				Service:       "svcA",
+				Operation:     http.MethodGet,
+				Count:         100,
+				Probabilities: map[string]struct{}{"0.500000": {}},
+			},
+		}, nil).Once()
+		// Tick 3: no throughput in latest bucket; previous bucket comes from Tick 2.
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{}, nil).Once()
+
+		// Start() + Tick 1 both see 0.05.
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Twice()
+		// Tick 2 fails to refresh persisted probabilities after prependThroughputBucket().
+		mockStorage.On("GetLatestProbabilities").Return(nil, errors.New("storage down")).Once()
+		// Tick 3 succeeds and sees Tick 1's persisted 0.025.
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.025}}, nil).Once()
+
+		var tick1Saved, tick3Saved model.ServiceOperationProbabilities
+		mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				tick1Saved = args.Get(1).(model.ServiceOperationProbabilities)
+			}).
+			Return(nil).
+			Once()
+		mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				tick3Saved = args.Get(1).(model.ServiceOperationProbabilities)
+			}).
+			Return(nil).
+			Once()
+
+		mockEP := &epmocks.ElectionParticipant{}
+		mockEP.On("IsLeader").Return(true)
+
+		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		pa.Start()
+
+		// Tick 1: 2 QPS at 0.05 -> persists 0.025 and caches svcA/GET as adaptive.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		pa.runCalculation()
+		require.InDelta(t, 0.025, tick1Saved["svcA"][http.MethodGet], 1e-9)
+
+		// Tick 2: refresh fails after advancing throughput buckets; must invalidate stale serviceCache.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		pa.runCalculation()
+
+		// Tick 3: empty current bucket + Tick 2's skipped bucket must not reuse Tick 1's cached adaptive state.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		pa.runCalculation()
+
+		require.InDelta(t, 0.025, tick3Saved["svcA"][http.MethodGet], 1e-9)
 		mockStorage.AssertExpectations(t)
 	})
 }
