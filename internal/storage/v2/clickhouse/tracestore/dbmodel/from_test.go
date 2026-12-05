@@ -135,6 +135,18 @@ func TestPutAttributes_Warnings(t *testing.T) {
 			expectedWarnContains: "failed to unmarshal map attribute \"@map@map-key\"",
 		},
 		{
+			name:                 "slice attribute with non-slice JSON value",
+			complexKeys:          []string{"@slice@slice-key"},
+			complexValues:        []string{`{"stringValue":"not-a-slice"}`},
+			expectedWarnContains: "unexpected value type Str for slice attribute \"@slice@slice-key\"",
+		},
+		{
+			name:                 "map attribute with non-map JSON value",
+			complexKeys:          []string{"@map@map-key"},
+			complexValues:        []string{`{"arrayValue":{"values":[{"stringValue":"not-a-map"}]}}`},
+			expectedWarnContains: "unexpected value type Slice for map attribute \"@map@map-key\"",
+		},
+		{
 			name:                 "unsupported complex attribute key",
 			complexKeys:          []string{"unsupported"},
 			complexValues:        []string{"{\"kvlistValue\":{\"values\":[{\"key\":\"key\",\"value\":{\"stringValue\":\"value\"}}]}}"},
