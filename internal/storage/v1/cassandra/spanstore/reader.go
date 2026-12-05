@@ -33,7 +33,7 @@ import (
 var DurationWindowGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.cassandra.duration.timeWindow",
 	featuregate.StageBeta,
-	featuregate.WithRegisterFromVersion("v2.22.0"),
+	featuregate.WithRegisterFromVersion("v2.24.0"),
 	featuregate.WithRegisterDescription(
 		"When enabled (the default), Cassandra duration searches only return traces "+
 			"that started inside the requested time window. This needs ALLOW FILTERING, "+

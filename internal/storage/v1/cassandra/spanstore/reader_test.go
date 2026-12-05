@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -535,10 +534,7 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 }
 
 func TestSpanReaderFindTraceIDsDurationWindowGateDisabled(t *testing.T) {
-	require.NoError(t, featuregate.GlobalRegistry().Set(DurationWindowGate.ID(), false))
-	t.Cleanup(func() {
-		require.NoError(t, featuregate.GlobalRegistry().Set(DurationWindowGate.ID(), true))
-	})
+	testutils.SetFeatureGate(t, DurationWindowGate, false)
 	withSpanReader(t, func(r *spanReaderTest) {
 		iter := &mocks.Iterator{}
 		iter.On("Scan", mock.Anything).Return(false)
