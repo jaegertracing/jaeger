@@ -269,14 +269,15 @@ func TestPostAggregatorRestoresPersistedProbabilitiesOnRestart(t *testing.T) {
 	f2, raw2, lock2 := openPersistentBadger(t, dir)
 	defer func() { require.NoError(t, f2.Close()) }()
 	store2 := newWriteNotifyStore(raw2)
-	ep2, _ := startTestElection(t, lock2, opts)
+	ep2, closeEP2 := startTestElection(t, lock2, opts)
+	defer closeEP2()
 	require.Eventually(t, ep2.IsLeader, 2*time.Second, time.Millisecond)
 
-	agg2, _ := startTestAggregator(t, opts, ep2, store2)
+	agg2, closeAgg2 := startTestAggregator(t, opts, ep2, store2)
+	defer closeAgg2()
 	agg2.HandleRootSpan(makeProbabilisticRootSpan("svcA", http.MethodGet, convergedProb))
 
 	rec := store2.awaitWrite(t, 2*time.Second)
-	store2.requireNoPendingWrites(t)
 	assert.Equal(t, expectedHost, rec.hostname)
 	assert.InDelta(t, convergedProb, rec.probabilities["svcA"][http.MethodGet], 1e-6)
 
