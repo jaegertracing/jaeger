@@ -231,6 +231,9 @@ func (p *PostAggregator) runCalculation() {
 	// sub-interval failback remains undetectable without leadership-term tracking.
 	diverged, err := p.refreshProbabilities(promoted)
 	if err != nil {
+		// prependThroughputBucket() already shifted throughputs; clear serviceCache so the next tick
+		// does not pair an older bucket's adaptive state with this skipped interval.
+		p.serviceCache = nil
 		return
 	}
 	if promoted || diverged {
@@ -244,12 +247,6 @@ func (p *PostAggregator) runCalculation() {
 	p.probabilities = probabilities
 	p.qps = qps
 	p.mu.Unlock()
-	// NB: This has the potential of running into a race condition if the CalculationInterval
-	// is set to an extremely low value. The worst case scenario is that probabilities is calculated
-	// and swapped more than once before generateStrategyResponses() and saveProbabilities() are called.
-	// This will result in one or more batches of probabilities not being saved which is completely
-	// fine. This race condition should not ever occur anyway since the calculation interval will
-	// be way longer than the time to run the calculations.
 
 	p.calculateProbabilitiesLatency.Record(time.Since(calcStart))
 	if err := p.saveProbabilitiesAndQPS(probabilities, qps); err == nil {
