@@ -138,9 +138,9 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_trace_errors",
-		Description: "Get full details for all error-status spans in a trace. " +
-			"Results may be truncated to the server limit; " +
-			"compare total_error_count with the number of returned spans to detect truncation.",
+		Description: "Get full details for error-status spans in a trace, ordered chronologically by start time. " +
+			"Results may be paginated with offset and limit; " +
+			"check truncated to detect whether more pages exist and advance offset by the number of returned spans.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceErrorsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
