@@ -1088,11 +1088,12 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 	}
 }
 
-
-
-// The generated OpenAPI schemas currently do not define required properties.
-// Consequently, validation catches incorrect types and invalid JSON, but does
-// not detect missing, renamed, or additional fields.
+// validateOpenAPIResponse validates an HTTP response against the published
+// OpenAPI specification.
+//
+// The current generated schemas do not mark response properties as required,
+// so this validation catches invalid JSON and schema type mismatches, but does
+// not detect missing, renamed, or additional properties.
 func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) error {
 	t.Helper()
 
@@ -1111,7 +1112,7 @@ func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.Respon
 	require.NoError(t, err, "go list failed: %s", stderr.String())
 
 	moduleDirPath := strings.TrimSpace(string(moduleDir))
-	require.NotEmpty(t, moduleDir, "go list returned an empty module directory")
+	require.NotEmpty(t, moduleDirPath, "go list returned an empty module directory")
 
 	schemaPath := filepath.Join(
 		moduleDirPath,
