@@ -460,6 +460,9 @@ SELECT type
 FROM system.columns
 WHERE database = currentDatabase() AND table = 'spans' AND name IN ('str_attributes', 'str_attributes.key')`
 
+// SelectMaxQuerySize returns the max_query_size that applies to the connected user.
+const SelectMaxQuerySize = `SELECT toUInt64(getSetting('max_query_size'))`
+
 // SelectTableEngines returns the engine of each of the two named tables that exists in the
 // current database. The engine is read from the server because the operator may have created
 // the tables.

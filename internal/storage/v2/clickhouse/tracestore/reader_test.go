@@ -9,6 +9,9 @@ import (
 	"fmt"
 	stditer "iter"
 	"reflect"
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1318,6 +1321,176 @@ func TestFindTraceIDs_BuildQueryError(t *testing.T) {
 	})
 	_, err := flattenPageChunks(iter)
 	require.ErrorContains(t, err, "failed to build query")
+}
+
+// chunkedSearchConn answers the trace search stages from the arguments of each
+// statement, so every chunk gets rows for exactly the trace IDs it asked for. The
+// bounds of a trace depend on its ID, and the bounds rows come back in reverse.
+type chunkedSearchConn struct {
+	chdriver.Conn
+
+	candidates []string
+	// failSpanFetch makes the span fetch with this 1-based index fail.
+	failSpanFetch int
+
+	queries     []string
+	args        [][]any
+	spanFetches int
+}
+
+func (c *chunkedSearchConn) Query(_ context.Context, query string, args ...any) (chdriver.Rows, error) {
+	c.queries = append(c.queries, query)
+	c.args = append(c.args, args)
+	switch {
+	case query == sql.SelectTraceIDTimestamps:
+		var data [][]any
+		for _, id := range slices.Backward(args[0].([]string)) {
+			start, end := chunkedSearchBounds(id)
+			data = append(data, []any{id, start, end})
+		}
+		return &clickhousetest.Rows[[]any]{Data: data, ScanFn: scanTraceIDFn()}, nil
+	case strings.HasPrefix(query, nestedSelectSpans):
+		c.spanFetches++
+		if c.spanFetches == c.failSpanFetch {
+			return nil, assert.AnError
+		}
+		var data []*dbmodel.SpanRow
+		for i := 0; i < len(args); i += 3 {
+			span := *singleSpan[0]
+			span.TraceID = args[i].(string)
+			data = append(data, &span)
+		}
+		return &clickhousetest.Rows[*dbmodel.SpanRow]{Data: data, ScanFn: scanSpanRowFn()}, nil
+	default:
+		var data [][]any
+		for _, id := range c.candidates {
+			data = append(data, []any{id})
+		}
+		return &clickhousetest.Rows[[]any]{Data: data, ScanFn: scanTraceIDFn()}, nil
+	}
+}
+
+// chunkedSearchBounds returns bounds that differ for every trace ID.
+func chunkedSearchBounds(id string) (start, end time.Time) {
+	n, _ := strconv.ParseInt(id, 16, 64)
+	return now.Add(-time.Duration(n) * time.Second), now.Add(time.Duration(n) * time.Second)
+}
+
+func newChunkedSearchConn(candidateCount int) *chunkedSearchConn {
+	conn := &chunkedSearchConn{}
+	for i := 1; i <= candidateCount; i++ {
+		conn.candidates = append(conn.candidates, fmt.Sprintf("%032x", i))
+	}
+	return conn
+}
+
+// chunkedSearchConfig has a limit small enough that a search of a few hundred traces runs
+// several statements of each kind.
+var chunkedSearchConfig = ReaderConfig{MaxSearchDepth: 10_000, MaxQuerySize: 16 << 10}
+
+func searchCandidates(t *testing.T, reader *Reader, candidateCount int) stditer.Seq2[[]ptrace.Traces, error] {
+	t.Helper()
+	return reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
+		Attributes:  pcommon.NewMap(),
+		SearchDepth: uint32(candidateCount),
+	})
+}
+
+// TestFindTraces_SmallMaxQuerySize checks that the two stages take their chunk sizes from
+// the limit, and that each chunk carries the right IDs and bounds.
+func TestFindTraces_SmallMaxQuerySize(t *testing.T) {
+	conn := newChunkedSearchConn(1000)
+	reader := NewReader(conn, NestedLayout{}, chunkedSearchConfig)
+	// An ID costs the bounds lookup far fewer bytes than the span fetch.
+	sizes := reader.chunkSizes
+	require.Greater(t, sizes.Bounds, 4*sizes.Spans)
+	require.Less(t, sizes.Bounds, 1000)
+
+	traces, err := jiter.FlattenWithErrors(searchCandidates(t, reader, 1000))
+	require.NoError(t, err)
+
+	boundsChunks := slices.Collect(slices.Chunk(conn.candidates, sizes.Bounds))
+	spanChunks := slices.Collect(slices.Chunk(conn.candidates, sizes.Spans))
+	require.Len(t, conn.queries, 1+len(boundsChunks)+len(spanChunks))
+	for i, ids := range boundsChunks {
+		assert.Equal(t, sql.SelectTraceIDTimestamps, conn.queries[1+i])
+		assert.Equal(t, []any{ids}, conn.args[1+i])
+	}
+	for i, ids := range spanChunks {
+		n := 1 + len(boundsChunks) + i
+		assert.Equal(t, len(ids), strings.Count(conn.queries[n], "(s.trace_id = ?"))
+		var wantArgs []any
+		for _, id := range ids {
+			start, end := chunkedSearchBounds(id)
+			wantArgs = append(wantArgs, id, start.UnixNano(), end.UnixNano())
+		}
+		assert.Equal(t, wantArgs, conn.args[n])
+	}
+
+	require.Len(t, traces, len(conn.candidates))
+	for i, trace := range traces {
+		assert.Equal(t, conn.candidates[i], trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID().String())
+	}
+}
+
+func TestFindTraces_StopsAfterFirstTrace(t *testing.T) {
+	conn := newChunkedSearchConn(1000)
+	reader := NewReader(conn, NestedLayout{}, chunkedSearchConfig)
+	var traces int
+	for _, err := range searchCandidates(t, reader, 1000) {
+		require.NoError(t, err)
+		traces++
+		break
+	}
+	assert.Equal(t, 1, traces)
+	boundsChunks := (1000 + reader.chunkSizes.Bounds - 1) / reader.chunkSizes.Bounds
+	assert.Len(t, conn.queries, 1+boundsChunks+1, "no span fetch after the consumer stops")
+}
+
+func TestFindTraces_SecondSpanFetchFails(t *testing.T) {
+	conn := newChunkedSearchConn(1000)
+	conn.failSpanFetch = 2
+	reader := NewReader(conn, NestedLayout{}, chunkedSearchConfig)
+	var traces int
+	var errs []error
+	for trace, err := range searchCandidates(t, reader, 1000) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		require.Len(t, trace, 1)
+		traces++
+	}
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], assert.AnError)
+	assert.ErrorContains(t, errs[0], "failed to query traces")
+	assert.Equal(t, reader.chunkSizes.Spans, traces)
+	assert.Equal(t, 2, conn.spanFetches)
+}
+
+func TestFindTraceIDs_SmallMaxQuerySize(t *testing.T) {
+	conn := newChunkedSearchConn(1000)
+	reader := NewReader(conn, NestedLayout{}, chunkedSearchConfig)
+	ids, err := flattenPageChunks(reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
+		Attributes:  pcommon.NewMap(),
+		SearchDepth: 1000,
+	}))
+	require.NoError(t, err)
+
+	boundsChunks := slices.Collect(slices.Chunk(conn.candidates, reader.chunkSizes.Bounds))
+	require.Greater(t, len(boundsChunks), 1)
+	require.Len(t, conn.queries, 1+len(boundsChunks))
+	for i, chunk := range boundsChunks {
+		assert.Equal(t, []any{chunk}, conn.args[1+i])
+	}
+
+	require.Len(t, ids, len(conn.candidates))
+	for i, id := range ids {
+		start, end := chunkedSearchBounds(conn.candidates[i])
+		assert.Equal(t, conn.candidates[i], id.TraceID.String())
+		assert.Equal(t, start, id.Start)
+		assert.Equal(t, end, id.End)
+	}
 }
 
 // The search SQL appends every predicate conditionally, so ClickHouse answers a query

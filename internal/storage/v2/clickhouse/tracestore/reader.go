@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -37,6 +38,9 @@ type ReaderConfig struct {
 	// HoistedColumns lists the hoisted columns of the spans table. A search for the attribute
 	// of one of them compares the column.
 	HoistedColumns []HoistedColumn
+	// MaxQuerySize is the server's max_query_size in bytes, which sets how many traces one
+	// statement of a trace search carries. Zero stands for DefaultMaxQuerySize.
+	MaxQuerySize uint64
 }
 
 type Reader struct {
@@ -48,6 +52,7 @@ type Reader struct {
 	config        ReaderConfig
 	attrMetaCache cache.Cache
 	attrBuilder   attributeBuilder
+	chunkSizes    SearchChunkSizes
 }
 
 // NewReader returns a new Reader instance that uses the given ClickHouse connection
@@ -64,6 +69,7 @@ func NewReader(conn driver.Conn, layout AttributeLayout, cfg ReaderConfig) *Read
 		config:        cfg,
 		attrMetaCache: attrMetaCache,
 		attrBuilder:   newAttributeBuilder(layout, cfg.HoistedColumns),
+		chunkSizes:    NewSearchChunkSizes(layout, cfg.MaxQuerySize),
 	}
 }
 
@@ -183,14 +189,20 @@ func (r *Reader) FindTraces(
 		if len(traceIDs) == 0 {
 			return
 		}
-		q, args := r.buildFindTracesQuery(traceIDs)
-		rows, err := r.conn.Query(ctx, q, args...)
-		if err != nil {
-			yield(nil, fmt.Errorf("failed to query traces: %w", err))
-			return
-		}
-		if err := readRows(rows, "span", yieldSpanRow(yield)); err != nil && !errors.Is(err, errStopReading) {
-			yield(nil, err)
+
+		for chunk := range slices.Chunk(traceIDs, r.chunkSizes.Spans) {
+			q, args := r.buildFindTracesQuery(chunk)
+			rows, err := r.conn.Query(ctx, q, args...)
+			if err != nil {
+				yield(nil, fmt.Errorf("failed to query traces: %w", err))
+				return
+			}
+			if err := readRows(rows, "span", yieldSpanRow(yield)); err != nil {
+				if !errors.Is(err, errStopReading) {
+					yield(nil, err)
+				}
+				return
+			}
 		}
 	}
 }
@@ -230,7 +242,12 @@ func (r *Reader) findBoundedTraceIDs(ctx context.Context, query tracestore.Trace
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	return r.attachTraceBounds(ctx, ids)
+	for chunk := range slices.Chunk(ids, r.chunkSizes.Bounds) {
+		if err := r.attachTraceBounds(ctx, chunk); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
 }
 
 // queryCandidateTraceIDs runs the bounded search statement and returns IDs without bounds. The
@@ -263,7 +280,7 @@ func (r *Reader) queryCandidateTraceIDs(ctx context.Context, query tracestore.Tr
 
 // attachTraceBounds looks up trace_id_timestamps for the given IDs and fills Start and End in
 // place. An ID without a row keeps zero bounds.
-func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.FoundTraceID) ([]tracestore.FoundTraceID, error) {
+func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.FoundTraceID) error {
 	ids := make([]string, 0, len(traceIDs))
 	positions := make(map[pcommon.TraceID]int, len(traceIDs))
 	for i, trace := range traceIDs {
@@ -272,7 +289,7 @@ func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.Fo
 	}
 	rows, err := r.conn.Query(ctx, sql.SelectTraceIDTimestamps, ids)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query trace timestamps: %w", err)
+		return fmt.Errorf("failed to query trace timestamps: %w", err)
 	}
 	err = readRows(rows, "trace timestamp", func(rows driver.Rows) error {
 		trace, err := readRowIntoTraceID(rows)
@@ -284,7 +301,7 @@ func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.Fo
 		}
 		return nil
 	})
-	return traceIDs, err
+	return err
 }
 
 func readRowIntoTraceID(rows driver.Rows) (tracestore.FoundTraceID, error) {
