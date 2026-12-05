@@ -108,6 +108,17 @@ func TestNew_NullMappingFields(t *testing.T) {
 
 			assert.NotNil(t, anonymizer.mapping.Services)
 			assert.NotNil(t, anonymizer.mapping.Operations)
+
+			span := &model.Span{
+				OperationName: "checkout",
+				Process: &model.Process{
+					ServiceName: "payment",
+				},
+			}
+
+			require.NotPanics(t, func() {
+				anonymizer.AnonymizeSpan(span)
+			})
 		})
 	}
 }
