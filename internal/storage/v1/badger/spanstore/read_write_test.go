@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"testing"
 	"time"
 
@@ -325,6 +326,31 @@ func TestWriteDuplicates(t *testing.T) {
 				require.NoError(t, err)
 			}
 		}
+	})
+}
+
+func TestFailedWriteDoesNotCacheNames(t *testing.T) {
+	t.Parallel()
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		s := model.Span{
+			TraceID:       model.TraceID{Low: 1, High: 1},
+			SpanID:        model.SpanID(1),
+			OperationName: "operation",
+			Process:       &model.Process{ServiceName: "service"},
+			StartTime:     time.Now(),
+			Duration:      time.Millisecond,
+			// Index keys longer than Badger's key size limit make the write fail.
+			Tags: []model.KeyValue{{Key: "key", VType: model.StringType, VStr: strings.Repeat("x", 70000)}},
+		}
+		require.Error(t, sw.WriteSpan(context.Background(), &s))
+
+		services, err := sr.GetServices(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, services)
+
+		operations, err := sr.GetOperations(context.Background(), tracestore.OperationQueryParams{ServiceName: "service"})
+		require.NoError(t, err)
+		assert.Empty(t, operations)
 	})
 }
 
