@@ -41,3 +41,18 @@ func TestTraceResponseHandler(t *testing.T) {
 	parts := strings.Split(traceResponse, "-")
 	require.Len(t, parts, 4)
 }
+
+func TestTraceResponseHandlerWithoutSpan(t *testing.T) {
+	emptyHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte{})
+	})
+	handler := traceResponseHandler(emptyHandler)
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://localhost:8080", http.NoBody)
+	require.NoError(t, err)
+
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, req)
+
+	require.Empty(t, w.Header().Values("traceresponse"), "a request without a span must not get an empty traceresponse header")
+}
