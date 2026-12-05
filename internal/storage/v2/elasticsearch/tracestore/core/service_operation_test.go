@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/metrics"
 	es "github.com/jaegertracing/jaeger/internal/storage/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
@@ -76,6 +77,42 @@ func TestHashCodeSeparatesServiceAndOperation(t *testing.T) {
 	first := dbmodel.Service{ServiceName: "ab", OperationName: "c"}
 	second := dbmodel.Service{ServiceName: "a", OperationName: "bc"}
 	assert.NotEqual(t, hashCode(first), hashCode(second))
+}
+
+func TestHashCodeSeparatesSpanKind(t *testing.T) {
+	base := dbmodel.Service{ServiceName: "service", OperationName: "operation"}
+	server := dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "server"}
+	client := dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "client"}
+	assert.Equal(t, "d82cd4c84f128f01", hashCode(base))
+	assert.NotEqual(t, hashCode(base), hashCode(server))
+	assert.NotEqual(t, hashCode(server), hashCode(client))
+}
+
+func TestToUpsertItemWithSpanKind(t *testing.T) {
+	indexName := "jaeger-1995-04-21"
+	s := NewServiceOperationStorage(nil, zap.NewNop(), time.Hour)
+
+	spanServer := &dbmodel.Span{
+		OperationName: "operation",
+		Process:       dbmodel.Process{ServiceName: "service"},
+		Tags:          []dbmodel.KeyValue{{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"}},
+	}
+	spanClient := &dbmodel.Span{
+		OperationName: "operation",
+		Process:       dbmodel.Process{ServiceName: "service"},
+		Tag:           map[string]any{model.SpanKindKey: "client"},
+	}
+
+	serverItem, serverKey, ok := s.toUpsertItem(indexName, spanServer)
+	require.True(t, ok)
+	assert.Equal(t, dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "server"}, serverItem.Body)
+	s.commitToCache(serverKey)
+
+	clientItem, clientKey, ok := s.toUpsertItem(indexName, spanClient)
+	require.True(t, ok, "different spanKind for same service and operation must not be suppressed by cache")
+	assert.Equal(t, dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "client"}, clientItem.Body)
+	assert.NotEqual(t, serverItem.ID, clientItem.ID)
+	assert.NotEqual(t, serverKey, clientKey)
 }
 
 func TestServiceOperationBatchKeepsDistinctPairsWithSameConcatenation(t *testing.T) {
@@ -271,8 +308,83 @@ func TestServiceOperationStorage_ReadWithoutSearcher(t *testing.T) {
 	_, err := s.getServices(context.Background(), []string{"idx"}, 10)
 	require.ErrorIs(t, err, errNoSearcher)
 
-	_, err = s.getOperations(context.Background(), []string{"idx"}, "svc", 10)
+	_, err = s.getOperations(context.Background(), []string{"idx"}, dbmodel.OperationQueryParameters{ServiceName: "svc"}, 10)
 	require.ErrorIs(t, err, errNoSearcher)
+}
+
+func TestSpanReader_GetOperationsWithSpanKind(t *testing.T) {
+	t.Run("unfiltered returns operations with each span kind", func(t *testing.T) {
+		withSpanReader(t, func(r *spanReaderTest) {
+			resp := &esclient.SearchResponse{
+				Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+					operationsAggregation: {
+						Buckets: []esclient.AggregationBucket{
+							{
+								Key:      "op-multi",
+								DocCount: 5,
+								Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+									spanKindsAggregation: {
+										Buckets: []esclient.AggregationBucket{
+											{Key: "server", DocCount: 3},
+											{Key: "client", DocCount: 2},
+										},
+									},
+								}),
+							},
+							{
+								Key:      "op-empty",
+								DocCount: 1,
+								Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+									spanKindsAggregation: {
+										Buckets: []esclient.AggregationBucket{
+											{Key: "", DocCount: 1},
+										},
+									},
+								}),
+							},
+						},
+					},
+				}),
+			}
+			r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).Return(resp, nil)
+
+			ops, err := r.reader.GetOperations(
+				context.Background(),
+				dbmodel.OperationQueryParameters{ServiceName: "svc"},
+			)
+			require.NoError(t, err)
+			assert.Equal(t, []dbmodel.Operation{
+				{Name: "op-multi", SpanKind: "server"},
+				{Name: "op-multi", SpanKind: "client"},
+				{Name: "op-empty", SpanKind: ""},
+			}, ops)
+		})
+	})
+
+	t.Run("filtered by span kind queries spanKind field", func(t *testing.T) {
+		withSpanReader(t, func(r *spanReaderTest) {
+			resp := oneBucketResponse(operationsAggregation)
+			r.searcher.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(req esclient.SearchRequest) bool {
+				src, err := req.Query.Source()
+				if err != nil {
+					return false
+				}
+				raw, err := json.Marshal(src)
+				if err != nil {
+					return false
+				}
+				return strings.Contains(string(raw), `"serviceName":"svc"`) &&
+					strings.Contains(string(raw), `"spanKind":"server"`)
+			})).Return(resp, nil)
+
+			ops, err := r.reader.GetOperations(
+				context.Background(),
+				dbmodel.OperationQueryParameters{ServiceName: "svc", SpanKind: "server"},
+			)
+			require.NoError(t, err)
+			assert.Equal(t, []dbmodel.Operation{{Name: "123", SpanKind: "server"}}, ops)
+		})
+	})
 }
 
 func TestSpanReader_GetServicesEmptyIndex(t *testing.T) {
@@ -357,7 +469,7 @@ func TestServiceOperationRequestSnapshots(t *testing.T) {
 		getServices[version] = rec.Marshal(t)
 
 		rec.Reset()
-		_, err = sos.getOperations(ctx, []string{readIndex}, "test-service", 10)
+		_, err = sos.getOperations(ctx, []string{readIndex}, dbmodel.OperationQueryParameters{ServiceName: "test-service"}, 10)
 		require.NoError(t, err)
 		getOperations[version] = rec.Marshal(t)
 
