@@ -6,6 +6,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,8 +22,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configgrpc"
+	"go.opentelemetry.io/collector/config/confighttp"
+	"go.opentelemetry.io/collector/config/confignet"
+	"go.opentelemetry.io/collector/config/configopaque"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest"
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -219,6 +226,61 @@ func TestStaticHandlerInjectsBackendCapabilities(t *testing.T) {
 			assert.Equal(t, "no-store", rr.Header().Get("Cache-Control"), "a per-caller page must not be served from a shared cache")
 		})
 	}
+}
+
+func TestStaticHandlerSetsContentSecurityPolicy(t *testing.T) {
+	r := http.NewServeMux()
+	closer := RegisterStaticHandler(
+		r,
+		zap.NewNop(),
+		&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}},
+		noBackendCaps,
+	)
+	defer closer.Close()
+
+	uiResponse := httptest.NewRecorder()
+	r.ServeHTTP(uiResponse, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
+	assert.Equal(t, uiContentSecurityPolicy, uiResponse.Header().Get("Content-Security-Policy"))
+
+	assetResponse := httptest.NewRecorder()
+	r.ServeHTTP(assetResponse, httptest.NewRequest(http.MethodGet, "/static/asset.txt", http.NoBody))
+	assert.Empty(t, assetResponse.Header().Get("Content-Security-Policy"))
+}
+
+func TestStaticHandlerKeepsOperatorContentSecurityPolicy(t *testing.T) {
+	const operatorPolicy = "script-src 'self' 'unsafe-inline' https://www.googletagmanager.com"
+	options := &QueryOptions{
+		UIConfig: UIConfig{AssetsPath: "fixture"},
+		HTTP: confighttp.ServerConfig{
+			NetAddr: confignet.AddrConfig{
+				Endpoint:  "localhost:0",
+				Transport: confignet.TransportTypeTCP,
+			},
+			ResponseHeaders: configopaque.MapList{
+				{Name: "content-security-policy", Value: operatorPolicy},
+			},
+		},
+		GRPC: configgrpc.ServerConfig{
+			NetAddr: confignet.AddrConfig{
+				Endpoint:  "localhost:0",
+				Transport: confignet.TransportTypeTCP,
+			},
+		},
+	}
+	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
+	server, err := NewServer(context.Background(), makeQuerySvc().qs, nil,
+		options, noBackendCaps, noopTenancyMgr(), telset)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(context.Background()))
+	t.Cleanup(func() {
+		require.NoError(t, server.Close())
+	})
+
+	resp, err := http.Get("http://" + server.HTTPAddr() + "/")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, []string{operatorPolicy}, resp.Header.Values("Content-Security-Policy"))
 }
 
 func TestStaticHandlerReflectsLatestAIHealthCheckPerRequest(t *testing.T) {
