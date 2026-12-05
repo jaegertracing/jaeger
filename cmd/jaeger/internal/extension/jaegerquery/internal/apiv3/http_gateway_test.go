@@ -595,9 +595,21 @@ func TestHTTPGatewayGetCapabilities(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
-	validateOpenAPIResponse(t, r, w)
+	require.NoError(t, validateOpenAPIResponse(t, r, w))
 	gw.verifySnapshot(t, w.Body.Bytes())
 	gw.reader.AssertExpectations(t)
+}
+
+func TestValidateOpenAPIResponseRejectsWrongBodyType(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
+	w := httptest.NewRecorder()
+	w.Code = http.StatusOK
+	w.Header().Set("Content-Type", "application/json")
+	w.Body.WriteString(`[]`)
+
+	err := validateOpenAPIResponse(t, req, w)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "value must be an object")
 }
 
 func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
@@ -1076,14 +1088,33 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 	}
 }
 
-func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) {
+
+
+// The generated OpenAPI schemas currently do not define required properties.
+// Consequently, validation catches incorrect types and invalid JSON, but does
+// not detect missing, renamed, or additional fields.
+func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) error {
 	t.Helper()
 
-	moduleDir, err := exec.Command("go", "list", "-m", "-f={{.Dir}}", "github.com/jaegertracing/jaeger-idl").Output()
-	require.NoError(t, err)
+	var stderr bytes.Buffer
+
+	cmd := exec.Command(
+		"go",
+		"list",
+		"-m",
+		"-f={{.Dir}}",
+		"github.com/jaegertracing/jaeger-idl",
+	)
+	cmd.Stderr = &stderr
+
+	moduleDir, err := cmd.Output()
+	require.NoError(t, err, "go list failed: %s", stderr.String())
+
+	moduleDirPath := strings.TrimSpace(string(moduleDir))
+	require.NotEmpty(t, moduleDir, "go list returned an empty module directory")
 
 	schemaPath := filepath.Join(
-		strings.TrimSpace(string(moduleDir)),
+		moduleDirPath,
 		"swagger",
 		"api_v3",
 		"query_service.openapi.yaml",
@@ -1115,9 +1146,8 @@ func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.Respon
 
 	responseValidationInput.SetBodyBytes(w.Body.Bytes())
 
-	err = openapi3filter.ValidateResponse(
+	return openapi3filter.ValidateResponse(
 		context.Background(),
 		responseValidationInput,
 	)
-	require.NoError(t, err)
 }
