@@ -22,12 +22,13 @@ originating failure, not just the symptoms.
 1. Use `get_trace_errors` to list all error spans with their status messages.
 2. Use `get_trace_topology` to see the full span tree and identify
    parent-child relationships among the error spans.
-3. Walk from each error span toward the leaves of the tree. The deepest error
-   span with no errored children is the *candidate* root cause.
-4. Before accepting that candidate, look at its children even though none of
-   them errored. If one ran for nearly the whole of the candidate's duration,
-   the candidate did not fail — it gave up waiting, and the cause lies in that
-   child. Descend into it and repeat, until no child accounts for the time.
+3. `get_trace_errors` prioritizes error spans without errored descendants, then deeper spans.
+   If the result is truncated (`total_error_count > len(spans)`), treat the returned spans as
+   candidates rather than a conclusion.
+4. Walk from each candidate toward the leaves of the tree. Before accepting one, look at its
+   non-error children: if one ran for nearly the whole of the candidate's duration, the candidate
+   may have given up waiting and the cause may lie in that child. Descend into it and repeat until
+   no child accounts for the time.
 5. Use `get_span_details` on the span you settled on to inspect attributes,
    events, and status for the actual failure reason.
 6. Report: the span the failure originates from (service, operation, and error
