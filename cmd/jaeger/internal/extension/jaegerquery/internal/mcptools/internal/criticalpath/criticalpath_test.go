@@ -103,23 +103,71 @@ func TestComputeCriticalPath_EmptyTrace(t *testing.T) {
 	assert.Contains(t, err.Error(), "no root span")
 }
 
-func TestComputeCriticalPath_NoRootSpan(t *testing.T) {
-	traces := ptrace.NewTraces()
-	rs := traces.ResourceSpans().AppendEmpty()
-	ss := rs.ScopeSpans().AppendEmpty()
+func TestComputeCriticalPath_MissingRoot(t *testing.T) {
+	root, a, b, c := newSpanID(0x01), newSpanID(0x0a), newSpanID(0x0b), newSpanID(0x0c)
+	missing, missing2 := newSpanID(0xf0), newSpanID(0xf1)
+	var noParent pcommon.SpanID
+	type span struct {
+		id, parent pcommon.SpanID
+		start, end uint64
+	}
 
-	// Create a span with a parent (no root span in trace)
-	span := ss.Spans().AppendEmpty()
-	span.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 1})
-	span.SetParentSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 99}) // parent not in trace
-	span.SetTraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
-	span.SetStartTimestamp(pcommon.Timestamp(1000))
-	span.SetEndTimestamp(pcommon.Timestamp(2000))
+	tests := []struct {
+		name     string
+		spans    []span
+		expected []Section
+	}{
+		{
+			name:     "single span whose parent is missing",
+			spans:    []span{{a, missing, 1, 2}},
+			expected: []Section{{SpanID: a.String(), SectionStart: 1, SectionEnd: 2}},
+		},
+		{
+			name: "span whose parent is missing keeps its children",
+			spans: []span{
+				{a, missing, 0, 100},
+				{b, a, 10, 70},
+				{c, a, 75, 95},
+			},
+			expected: []Section{
+				{SpanID: a.String(), SectionStart: 95, SectionEnd: 100},
+				{SpanID: c.String(), SectionStart: 75, SectionEnd: 95},
+				{SpanID: a.String(), SectionStart: 70, SectionEnd: 75},
+				{SpanID: b.String(), SectionStart: 10, SectionEnd: 70},
+				{SpanID: a.String(), SectionStart: 0, SectionEnd: 10},
+			},
+		},
+		{
+			name: "span without a parent is preferred",
+			spans: []span{
+				{a, missing, 0, 50},
+				{root, noParent, 10, 20},
+			},
+			expected: []Section{{SpanID: root.String(), SectionStart: 10, SectionEnd: 20}},
+		},
+		{
+			name: "earliest of several spans whose parent is missing",
+			spans: []span{
+				{a, missing, 30, 40},
+				{b, missing2, 0, 10},
+			},
+			expected: []Section{{SpanID: b.String(), SectionStart: 0, SectionEnd: 10}},
+		},
+	}
 
-	criticalPath, err := ComputeCriticalPathFromTraces(traces)
-	require.Error(t, err)
-	assert.Nil(t, criticalPath)
-	assert.Contains(t, err.Error(), "no root span found")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			traces := ptrace.NewTraces()
+			ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+			for _, s := range tt.spans {
+				appendSpan(ss, s.id, s.parent, s.start, s.end)
+			}
+
+			criticalPath, err := ComputeCriticalPathFromTraces(traces)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, criticalPath)
+		})
+	}
 }
 
 func TestComputeCriticalPath_SingleSpan(t *testing.T) {
