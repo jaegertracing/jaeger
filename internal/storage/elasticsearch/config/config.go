@@ -263,6 +263,16 @@ type Configuration struct {
 	// AdaptiveSamplingLookback contains the duration to look back for the
 	// latest adaptive sampling probabilities.
 	AdaptiveSamplingLookback time.Duration `mapstructure:"adaptive_sampling_lookback"`
+	// AdaptiveSamplingRemoteReadClusters instructs the adaptive sampling store to
+	// read throughput and probabilities from RemoteReadClusters as well as from
+	// the local cluster. It is off by default: with it disabled, sampling reads
+	// stay local even when remote_read_clusters is set for trace federation.
+	//
+	// Enable it only when every listed remote cluster's sampling indices belong to
+	// the same adaptive sampling deployment (shared sampling state). GetThroughput
+	// sums the throughput of all read clusters, so enabling this against unrelated
+	// clusters changes this deployment's calculated sampling rates.
+	AdaptiveSamplingRemoteReadClusters bool `mapstructure:"adaptive_sampling_remote_read_clusters"`
 	// Tags is the top-level spelling of the tags-as-fields settings.
 	//
 	// Deprecated: superseded by indices.spans.tags_as_fields, which ResolvedTagsAsFields

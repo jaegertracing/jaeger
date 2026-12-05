@@ -722,9 +722,52 @@ func TestBuildRotations(t *testing.T) {
 	}
 }
 
-// TestIndicesClientFromConfig verifies the factory derives the template-rendering
-// ILM inputs from the span rotation config: auto_rollover with a policy name
-// enables ILM, while periodic rotation (or an empty policy name) leaves it off.
+// TestBuildSamplingRotationRemoteClusters verifies that remote_read_clusters
+// only widens the sampling read targets when the explicit opt-in is set.
+// Sampling writes always stay on the local cluster, and with the opt-in off the
+// rotation is identical to a deployment that has no remote clusters — which is
+// what keeps an existing trace-federation user's adaptive throughput calculation
+// local instead of silently summing every remote cluster's throughput.
+func TestSamplingRemoteReadClustersAreScoped(t *testing.T) {
+	date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
+	localIndex := "jaeger-sampling-" + date.Format("2006-01-02")
+
+	tests := []struct {
+		name           string
+		remoteClusters []string
+		optIn          bool
+		expected       []string
+	}{
+		{name: "no remote clusters"},
+		{name: "remote clusters without opt-in", remoteClusters: []string{"cluster_one", "cluster_two"}},
+		{
+			name:           "remote clusters with opt-in",
+			remoteClusters: []string{"cluster_one", "cluster_two"},
+			optIn:          true,
+			expected:       []string{"cluster_one", "cluster_two"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f := &FactoryBase{
+				config: &escfg.Configuration{
+					RemoteReadClusters:                 test.remoteClusters,
+					AdaptiveSamplingRemoteReadClusters: test.optIn,
+				},
+				logger: zap.NewNop(),
+			}
+
+			// The sampling rotation is always local: GetThroughput shares it.
+			rotation := f.buildSamplingRotation()
+			assert.Equal(t, []string{localIndex}, rotation.ReadTargets(date, date))
+			assert.Equal(t, localIndex, rotation.WriteTarget(date))
+
+			// Only the probabilities lookup gets the clusters, and only on opt-in.
+			assert.Equal(t, test.expected, f.samplingRemoteReadClusters())
+		})
+	}
+}
+
 func TestIndicesClientFromConfig(t *testing.T) {
 	tests := []struct {
 		name               string
