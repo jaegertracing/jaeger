@@ -77,3 +77,12 @@ subgraph Custom Storage Backend
     Purger[HTTP/Purger]
 end
 ```
+
+## Trace ID Encoding and Operational Compatibility
+
+Remote gRPC `TraceReader` and `Handler` read paths (`Handler.GetTraces`, `TraceReader.FindTraceIDs`, and `TraceReader.FindTraceSummaries`) interpret 8-byte trace IDs in the low 64-bit half (`[8:16]`) of the 16-byte `pcommon.TraceID`, matching `model.TraceIDFromBytes`. Canonical 16-byte trace IDs are copied directly into `[0:16]`.
+
+- **Upgrade risk:** Earlier releases copied all byte slices starting at index `0`, placing 8-byte IDs into `[0:8]`. For deployments where gRPC peers exchange 8-byte trace IDs, upgrading changes how those IDs are decoded; mixed-version peer expectations or a conversion regression can cause missed or incorrect trace lookups.
+- **Mitigation:** Configure gRPC peers to exchange canonical 16-byte trace IDs, which are unaffected by 8-byte placement differences.
+- **Rollback:** Operators can roll back the upgraded component to the prior release to restore the previous `[0:8]` copy behavior.
+- **Stored-data compatibility:** The write path (`TraceWriter.WriteTraces` and `Handler.Export` over `ptraceotlp`) continues to transmit 16-byte `pcommon.TraceID` values unchanged, so stored trace data remains backward-compatible across rollback.
