@@ -1,0 +1,48 @@
+{
+  "bool": {
+    "must_not": {
+      "bool": {
+        "should": [
+          {
+            "terms": {
+              "tag.span@kind": [
+                "internal",
+                "server",
+                "client",
+                "producer",
+                "consumer"
+              ]
+            }
+          },
+          {
+            "nested": {
+              "path": "tags",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "term": {
+                        "tags.key": "span.kind"
+                      }
+                    },
+                    {
+                      "terms": {
+                        "tags.value": [
+                          "internal",
+                          "server",
+                          "client",
+                          "producer",
+                          "consumer"
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

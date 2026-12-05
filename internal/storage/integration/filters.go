@@ -107,9 +107,47 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_get"},
 		},
 		{
-			caption:  "the span kind",
+			caption:  "the consumer span kind",
 			filter:   p.Span().Kind.Eq("consumer"),
 			expected: []string{"worker"},
+		},
+		{
+			caption: "the unspecified span kind",
+			filter:  p.Span().Kind.Eq("unspecified"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "membership containing the unspecified span kind",
+			filter:  p.Span().Kind.In("unspecified", "server"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "a pattern matching the unspecified span kind",
+			filter:  p.Span().Kind.Matches("unspec.*"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption:  "the span kind is not consumer",
+			filter:   p.Span().Kind.Ne("consumer"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption:  "the span kind is not in a list",
+			filter:   p.Span().Kind.NotIn("consumer", "server"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption: "the span kind exists",
+			filter:  p.Span().Kind.Exists(),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search", "worker",
+			},
 		},
 		{
 			caption:  "the span status",
