@@ -798,4 +798,5 @@ func TestNewAPIHandler_Defaults(t *testing.T) {
 	aH := NewAPIHandler(&querysvc.QueryService{})
 	assert.NotNil(t, aH.logger)
 	assert.NotNil(t, aH.tracer)
+	assert.IsType(t, &disabled.MetricsReader{}, aH.metricsQueryService)
 }
