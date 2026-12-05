@@ -94,6 +94,9 @@ var representations = []representation{
 		wrap: func(leaf leafQuery) query.Query {
 			// The nested query is what keeps the key and the value clauses on the
 			// same array element rather than on two different attributes.
+			// No .IgnoreUnmapped(true) needed: initializeES installs the index
+			// template, so the nested mapping at "tags" is always present in this
+			// fixture.
 			return query.NewNestedQuery("tags", query.NewBoolQuery().Must(
 				query.NewTermQuery("tags.key", probeKey),
 				leaf("tags.value"),
