@@ -84,5 +84,5 @@ Remote gRPC `TraceReader` and `Handler` read paths (`Handler.GetTraces`, `TraceR
 
 - **Upgrade risk:** Earlier releases copied all byte slices starting at index `0`, placing 8-byte IDs into `[0:8]`. For deployments where gRPC peers exchange 8-byte trace IDs, upgrading changes how those IDs are decoded; mixed-version peer expectations or a conversion regression can cause missed or incorrect trace lookups.
 - **Mitigation:** Configure gRPC peers to exchange canonical 16-byte trace IDs, which are unaffected by 8-byte placement differences.
-- **Rollback:** Operators can roll back the upgraded component to the prior release to restore the previous `[0:8]` copy behavior.
-- **Stored-data compatibility:** The write path (`TraceWriter.WriteTraces` and `Handler.Export` over `ptraceotlp`) continues to transmit 16-byte `pcommon.TraceID` values unchanged, so stored trace data remains backward-compatible across rollback.
+- **Rollback:** Operators can roll back the upgraded binary to the prior release to restore the previous `[0:8]` copy behavior. Note that this also restores `[0:8]` placement for 8-byte trace IDs, so lookups by 8-byte IDs can still fail unless peers use canonical 16-byte trace IDs.
+- **Stored-data compatibility:** The write path (`TraceWriter.WriteTraces` and `Handler.Export` over `ptraceotlp`) continues to transmit 16-byte `pcommon.TraceID` values unchanged, so rollback does not alter stored trace data and stored traces remain compatible across rollback (even though 8-byte trace ID lookups revert to `[0:8]` interpretation).
