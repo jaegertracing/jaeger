@@ -77,3 +77,10 @@ subgraph Custom Storage Backend
     Purger[HTTP/Purger]
 end
 ```
+
+## Trace ID Encoding and Operational Compatibility
+
+Remote gRPC read paths (`Handler.GetTraces`, `TraceReader.FindTraceIDs`, and `TraceReader.FindTraceSummaries`) decode 8-byte trace IDs into the low 64-bit half (`[8:16]`) of the 16-byte `pcommon.TraceID`, matching `model.TraceIDFromBytes`. Trace IDs of any other length (including canonical 16-byte IDs) continue to be copied starting at index `0`.
+
+- **Upgrade risk:** Jaeger always sends canonical 16-byte trace IDs, so Jaeger-to-Jaeger peers are unaffected. This change takes effect on upgrade only for deployments using third-party gRPC backends or clients that send 8-byte trace IDs. Earlier releases copied 8-byte IDs into `[0:8]`, so third-party implementations that compensated for that `[0:8]` placement may experience missed or incorrect trace lookups after upgrading.
+- **Rollback:** Rolling back to the prior release restores copying 8-byte trace IDs into `[0:8]`, which can cause missed lookups for third-party integrations expecting `[8:16]` placement. The write path (`TraceWriter.WriteTraces` and `Handler.Export` over `ptraceotlp`) is unchanged, so stored trace data is not rewritten and remains unchanged across rollback.
