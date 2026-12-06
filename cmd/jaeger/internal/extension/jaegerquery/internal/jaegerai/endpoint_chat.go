@@ -49,11 +49,8 @@ type chatEndpoint struct {
 	sidecarHeaders     configopaque.MapList
 	basePath           string
 	maxRequestBodySize int64
-	// crossOrigin rejects browser requests that come from another origin, as
-	// signalled by Sec-Fetch-Site or, when the browser does not send it (plain
-	// HTTP to a host other than localhost), by an Origin that does not match
-	// Host. Requests carrying neither header, such as curl, pass. Always non-nil
-	// (set by the constructor); NewHandler adds the trusted origins.
+	// crossOrigin rejects cross-origin browser requests. Always non-nil; NewHandler
+	// adds the trusted origins.
 	crossOrigin *http.CrossOriginProtection
 }
 
@@ -126,18 +123,9 @@ func newChatEndpoint(logger *zap.Logger, turns *turnRegistry, sidecarWSURL strin
 	}
 }
 
-// trustOrigins lets browser requests from origins through the cross-origin check.
-// The query server passes the entries of its CORS allowed_origins, so a UI the
-// operator already serves from another origin, or a Host rewritten by a reverse
-// proxy, keeps working without a separate setting. Only exact origins can be
-// trusted: an entry with a wildcard, or one that is not a bare scheme://host[:port],
-// is skipped with a warning rather than widening what the chat endpoint accepts.
-//
-// Entries are lowercased first. Browsers send the Origin scheme and host in lower
-// case, and the CORS middleware compares origins case-insensitively, whereas the
-// cross-origin check matches trusted origins exactly; without this, an entry such
-// as https://UI.example.com would pass CORS but be refused here. Lowercasing the
-// whole entry is safe because only a bare scheme://host[:port] is accepted.
+// trustOrigins trusts the CORS allowed_origins in the cross-origin check. Wildcard
+// and non-origin entries are skipped. Entries are lowercased because CORS matches
+// origins case-insensitively but the check matches them exactly.
 func (h *chatEndpoint) trustOrigins(origins []string) {
 	for _, origin := range origins {
 		if strings.Contains(origin, "*") {
