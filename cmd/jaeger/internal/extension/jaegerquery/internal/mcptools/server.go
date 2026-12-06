@@ -187,7 +187,7 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 				"Each series is per-bucket data points over the query window.",
 			InputSchema: metricsInputSchema,
 			Annotations: toolAnnotations,
-		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService))
+		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, s.params.MaxDataPoints))
 	}
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{

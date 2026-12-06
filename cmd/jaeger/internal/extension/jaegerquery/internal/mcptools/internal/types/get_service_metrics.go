@@ -19,7 +19,7 @@ type GetServiceMetricsInput struct {
 	Services []string `json:"services" jsonschema:"One or more service names to fetch metrics for"`
 
 	// MetricType selects which RED metric to fetch.
-	MetricType MetricType `json:"metric_type" jsonschema:"RED metric to fetch"`
+	MetricType MetricType `json:"metric_type" jsonschema:"RED metric to fetch: latency (milliseconds, unless Prometheus storage holds span metrics recorded in another unit), call_rate (calls per second) or error_rate (fraction of calls that failed, 0 to 1)"`
 
 	// Quantile applies to latency only.
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile between 0 and 1, e.g. 0.99 for P99. Only used when metric_type is latency. Default (unset or 0): 0.95"`
@@ -31,7 +31,7 @@ type GetServiceMetricsInput struct {
 	Lookback string `json:"lookback,omitempty" jsonschema:"Query window ending at end_time, as a Go duration, e.g. 1h, 30m. Default: 1h"`
 
 	// Step is the interval between data points.
-	Step string `json:"step,omitempty" jsonschema:"Interval between data points, as a Go duration. Default: 1m. Smaller steps return more points and cost more context"`
+	Step string `json:"step,omitempty" jsonschema:"Interval between data points, as a Go duration in whole seconds, at least 1s. Default: 1m. A call may return at most 1000 data points across all series; use a larger step for a longer window"`
 
 	// GroupByOperation splits each service's series per operation.
 	GroupByOperation bool `json:"group_by_operation,omitempty" jsonschema:"If true, split the series per operation. Default: false"`
@@ -60,5 +60,5 @@ type ServiceMetricSeries struct {
 // has no data for that timestamp, as opposed to a measured zero.
 type MetricDataPoint struct {
 	TimestampMs int64    `json:"timestamp_ms" jsonschema:"Unix timestamp in milliseconds"`
-	Value       *float64 `json:"value" jsonschema:"Metric value; null means no data at this timestamp, which is different from a measured 0"`
+	Value       *float64 `json:"value" jsonschema:"Metric value. A null value, or a timestamp missing from the series, means no data, which is different from a measured 0. Rates are averaged over a trailing window of at least 10m, except on ClickHouse storage, where the window is one step"`
 }
