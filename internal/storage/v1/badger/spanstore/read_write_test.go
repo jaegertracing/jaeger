@@ -339,10 +339,12 @@ func TestFailedWriteDoesNotCacheNames(t *testing.T) {
 			Process:       &model.Process{ServiceName: "service"},
 			StartTime:     time.Now(),
 			Duration:      time.Millisecond,
-			// Index keys longer than Badger's key size limit make the write fail.
+			// The tag value goes into an index key, and Badger rejects keys
+			// longer than 65000 bytes, so the write fails.
 			Tags: []model.KeyValue{{Key: "key", VType: model.StringType, VStr: strings.Repeat("x", 70000)}},
 		}
-		require.Error(t, sw.WriteSpan(context.Background(), &s))
+		err := sw.WriteSpan(context.Background(), &s)
+		require.ErrorContains(t, err, "exceeded 65000 limit")
 
 		services, err := sr.GetServices(context.Background())
 		require.NoError(t, err)
