@@ -48,42 +48,21 @@ const summaryAggregationJSON = `{
   ]
 }`
 
-// Phase 1 (findTraceIDsFromQuery) reads this "traceIDs" aggregation; phase 2 reads
-// "trace_summaries". A single mocked search response carries both so the two-phase
-// FindTraceSummaries can run end to end against one Search stub.
-const traceIDsAggregationJSON = `{
-  "buckets": [
-    {"key": "00000000000000000000000000000001", "doc_count": 3, "startTime": {"value": 1500000}}
-  ]
-}`
-
-// summaryResponse builds an owned SearchResponse carrying both the phase-1 traceIDs
-// aggregation and the phase-2 trace_summaries aggregation. The nested
-// sub-aggregations are unexported, so the response is constructed by unmarshaling
-// the ES aggregation-response JSON rather than a struct literal.
+// Some tests use a single stub for the collapsed search and the summary
+// aggregation. Decode the aggregation from JSON to populate its nested fields.
 func summaryResponse(t *testing.T, summaryJSON string) *esclient.SearchResponse {
-	raw := fmt.Sprintf(`{"aggregations":{"traceIDs":%s,"trace_summaries":%s}}`, traceIDsAggregationJSON, summaryJSON)
-	var resp esclient.SearchResponse
-	require.NoError(t, json.Unmarshal([]byte(raw), &resp))
-	return &resp
-}
-
-// traceIDsResponse is a phase-1-only response: it carries just the traceIDs
-// aggregation, so findTraceIDsFromQuery succeeds and FindTraceSummaries proceeds
-// to phase 2. Pairing it (via .Once()) with a second Search stub lets tests drive
-// the phase-2 branches that phase 1 would otherwise short-circuit.
-func traceIDsResponse(t *testing.T) *esclient.SearchResponse {
-	raw := fmt.Sprintf(`{"aggregations":{"traceIDs":%s}}`, traceIDsAggregationJSON)
-	var resp esclient.SearchResponse
-	require.NoError(t, json.Unmarshal([]byte(raw), &resp))
-	return &resp
+	resp := collapsedTraceIDsResponse("00000000000000000000000000000001")
+	raw := fmt.Sprintf(`{"aggregations":{"trace_summaries":%s}}`, summaryJSON)
+	require.NoError(t, json.Unmarshal([]byte(raw), resp))
+	return resp
 }
 
 func validSummaryQuery() dbmodel.TraceQueryParameters {
+	end := time.Now()
 	return dbmodel.TraceQueryParameters{
 		ServiceName:  serviceName,
-		StartTimeMin: time.Now().Add(-time.Hour),
-		StartTimeMax: time.Now(),
+		StartTimeMin: end.Add(-30 * time.Second),
+		StartTimeMax: end,
 		SearchDepth:  10,
 	}
 }
@@ -183,7 +162,7 @@ func TestSpanReader_FindTraceSummaries_Phase2(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			withSpanReader(t, func(r *spanReaderTest) {
 				r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-					Return(traceIDsResponse(t), nil).Once()
+					Return(collapsedTraceIDsResponse("00000000000000000000000000000001"), nil).Once()
 				r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
 					Return(tt.result, tt.err).Once()
 
@@ -248,7 +227,7 @@ func TestSpanReader_FindTraceSummaries_ScriptingDisabled(t *testing.T) {
 				`{"reason":"cannot execute [inline] scripts"}]}}`),
 		}
 		r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-			Return(traceIDsResponse(t), nil).Once()
+			Return(collapsedTraceIDsResponse("00000000000000000000000000000001"), nil).Once()
 		r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
 			Return(nil, scriptErr).Once()
 
@@ -294,7 +273,7 @@ func TestSpanReader_FindTraceSummaries_NonScriptError(t *testing.T) {
 			withSpanReader(t, func(r *spanReaderTest) {
 				respErr := esclient.ResponseError{Err: errors.New("boom"), StatusCode: 400, Body: tt.body}
 				r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-					Return(traceIDsResponse(t), nil).Once()
+					Return(collapsedTraceIDsResponse("00000000000000000000000000000001"), nil).Once()
 				r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
 					Return(nil, respErr).Once()
 				_, err := r.reader.FindTraceSummaries(context.Background(), validSummaryQuery())
@@ -366,24 +345,11 @@ func TestSpanReader_FindTraceSummaries_BadRootSource(t *testing.T) {
 	})
 }
 
-func TestSpanReader_FindTraceSummaries_MissingBucketAggregation(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-			Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-				"other": {},
-			})}, nil)
-		_, err := r.reader.FindTraceSummaries(context.Background(), validSummaryQuery())
-		require.ErrorIs(t, err, ErrUnableToFindTraceIDAggregation)
-	})
-}
-
 func TestSpanReader_FindTraceSummaries_NoMatchingTraces(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		// Phase 1 finds no trace IDs, so no phase-2 aggregation runs.
 		r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).
-			Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-				traceIDAggregation: {Buckets: []esclient.AggregationBucket{}},
-			})}, nil)
+			Return(collapsedTraceIDsResponse(), nil).Once()
 		summaries, err := r.reader.FindTraceSummaries(context.Background(), validSummaryQuery())
 		require.NoError(t, err)
 		assert.Empty(t, summaries)
@@ -445,7 +411,7 @@ func TestSummaryRequestSnapshots(t *testing.T) {
 		ServiceName:  "test-service",
 		StartTimeMin: start,
 		StartTimeMax: start.Add(time.Hour),
-		SearchDepth:  20,
+		SearchDepth:  1,
 	}
 
 	findTraceSummaries := map[es.BackendVersion]string{}
@@ -480,6 +446,6 @@ func summaryRecorder() *snapshottest.Recorder {
 			w.Write([]byte(`{"took":0,"hits":{"total":0,"hits":[]},"aggregations":{"trace_summaries":{"buckets":[]}}}`))
 			return
 		}
-		w.Write([]byte(`{"took":0,"hits":{"total":0,"hits":[]},"aggregations":{"traceIDs":{"buckets":[{"key":"1234567890abcdef","doc_count":1}]}}}`))
+		w.Write([]byte(`{"took":0,"hits":{"hits":[{"sort":[1577934245000000,"1234567890abcdef"]}]}}`))
 	})
 }

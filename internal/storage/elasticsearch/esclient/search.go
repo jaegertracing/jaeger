@@ -14,17 +14,24 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 )
 
-// SearchRequest is a driver-neutral search body: an optional query, named
-// aggregations, the number of documents to return, and the sort / search_after /
-// track_total_hits controls the paginated trace read needs. The storage layer
-// builds it from the owned query AST, so no driver type crosses this boundary.
+// Collapse groups hits by a single field.
+type Collapse struct {
+	Field string `json:"field"`
+}
+
+// SearchRequest is a driver-neutral search body. The storage layer builds it
+// from the owned query AST, so no driver type crosses this boundary.
 type SearchRequest struct {
-	Query          query.Query
-	Aggregations   map[string]query.Aggregation
-	Size           int
-	Sort           []SortOrder
-	SearchAfter    []any
+	Query        query.Query
+	Aggregations map[string]query.Aggregation
+	Size         int
+	Sort         []SortOrder
+	SearchAfter  []any
+	// TrackTotalHits requests an exact document count. Collapsed searches
+	// disable the count by default because it counts documents, not groups.
 	TrackTotalHits bool
+	Collapse       *Collapse
+	DisableSource  bool
 }
 
 // SortOrder sorts hits by a field. It renders to {field: {"order": order}} where
@@ -71,8 +78,14 @@ func (r SearchRequest) body() ([]byte, error) {
 	if len(r.SearchAfter) > 0 {
 		m["search_after"] = r.SearchAfter
 	}
-	if r.TrackTotalHits {
-		m["track_total_hits"] = true
+	if r.Collapse != nil {
+		m["collapse"] = r.Collapse
+	}
+	if r.TrackTotalHits || r.Collapse != nil {
+		m["track_total_hits"] = r.TrackTotalHits
+	}
+	if r.DisableSource {
+		m["_source"] = false
 	}
 	return json.Marshal(m)
 }
@@ -87,6 +100,10 @@ type SearchResponse struct {
 	Error  json.RawMessage `json:"error,omitempty"`
 	Status int             `json:"status,omitempty"`
 
+	TimedOut bool `json:"timed_out"`
+	Shards   struct {
+		Failed int `json:"failed"`
+	} `json:"_shards"`
 	Hits         HitsResult   `json:"hits"`
 	Aggregations Aggregations `json:"aggregations"`
 }
@@ -166,7 +183,10 @@ func (s SearchClient) Search(ctx context.Context, indices []string, req SearchRe
 	// ignore_unavailable is always set; rest_total_hits_as_int makes ES7+/OS
 	// report total hits as a plain number. With no indices the endpoint stays
 	// relative ("_search"), so request's "/" prefix doesn't produce a double slash.
-	endpoint := "_search?ignore_unavailable=true&rest_total_hits_as_int=true"
+	endpoint := "_search?ignore_unavailable=true"
+	if req.Collapse == nil || req.TrackTotalHits {
+		endpoint += "&rest_total_hits_as_int=true"
+	}
 	if len(indices) > 0 {
 		endpoint = strings.Join(indices, ",") + "/" + endpoint
 	}
@@ -199,7 +219,8 @@ type MultiSearchRequest struct {
 // previously produced.
 func (s SearchClient) MultiSearch(ctx context.Context, reqs []MultiSearchRequest) ([]SearchResponse, error) {
 	var buf bytes.Buffer
-	for _, r := range reqs {
+	for i := range reqs {
+		r := &reqs[i]
 		header := map[string]any{"ignore_unavailable": true}
 		switch len(r.Indices) {
 		case 0:

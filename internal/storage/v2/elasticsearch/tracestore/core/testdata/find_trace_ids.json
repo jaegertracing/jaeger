@@ -4,31 +4,12 @@
   "query": {
     "ignore_unavailable": [
       "true"
-    ],
-    "rest_total_hits_as_int": [
-      "true"
     ]
   },
   "body": {
-    "aggregations": {
-      "traceIDs": {
-        "aggregations": {
-          "startTime": {
-            "max": {
-              "field": "startTime"
-            }
-          }
-        },
-        "terms": {
-          "field": "traceID",
-          "order": [
-            {
-              "startTime": "desc"
-            }
-          ],
-          "size": 20
-        }
-      }
+    "_source": false,
+    "collapse": {
+      "field": "traceID"
     },
     "query": {
       "bool": {
@@ -44,7 +25,7 @@
           {
             "range": {
               "startTimeMillis": {
-                "gte": 1577934245000,
+                "gte": 1577937815000,
                 "lte": 1577937845000
               }
             }
@@ -174,6 +155,19 @@
         ]
       }
     },
-    "size": 0
+    "size": 20,
+    "sort": [
+      {
+        "startTime": {
+          "order": "desc"
+        }
+      },
+      {
+        "traceID": {
+          "order": "asc"
+        }
+      }
+    ],
+    "track_total_hits": false
   }
 }
