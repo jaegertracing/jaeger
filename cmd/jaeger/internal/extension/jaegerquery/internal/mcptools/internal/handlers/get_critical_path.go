@@ -120,6 +120,7 @@ func (*getCriticalPathHandler) buildOutput(
 	serviceMap := make(map[string]string)
 	var traceStartTime uint64
 	var traceEndTime uint64
+	hasStartTime := false
 
 	for pos, span := range jptrace.SpanIter(trace) {
 		spanID := span.SpanID().String()
@@ -136,8 +137,9 @@ func (*getCriticalPathHandler) buildOutput(
 		startTime := uint64(span.StartTimestamp()) / 1000 // Convert to microseconds
 		endTime := uint64(span.EndTimestamp()) / 1000
 
-		if traceStartTime == 0 || startTime < traceStartTime {
+		if !hasStartTime || startTime < traceStartTime {
 			traceStartTime = startTime
+			hasStartTime = true
 		}
 		if endTime > traceEndTime {
 			traceEndTime = endTime
