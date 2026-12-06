@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	aguitypes "github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
 	acp "github.com/coder/acp-go-sdk"
@@ -48,18 +49,18 @@ type chatEndpoint struct {
 	sidecarHeaders     configopaque.MapList
 	basePath           string
 	maxRequestBodySize int64
+	// crossOrigin rejects browser requests that come from another origin, as
+	// signalled by Sec-Fetch-Site or, when the browser does not send it (plain
+	// HTTP to a host other than localhost), by an Origin that does not match
+	// Host. Requests carrying neither header, such as curl, pass. Always non-nil
+	// (set by the constructor); NewHandler adds the trusted origins.
+	crossOrigin *http.CrossOriginProtection
 }
 
 // mcpServerName is the human-readable name the gateway gives its MCP server in the
 // session/new announcement. Agents surface it in logs and tool namespacing, so keep
 // it stable.
 const mcpServerName = "jaeger"
-
-// chatCrossOriginProtection rejects browser requests to the chat endpoint that
-// come from another origin, as signalled by Sec-Fetch-Site or, failing that, by
-// an Origin that does not match Host. Requests carrying neither header (non-browser
-// clients such as curl) are allowed through.
-var chatCrossOriginProtection = http.NewCrossOriginProtection()
 
 // announceMCP builds this turn's NewSessionRequest.mcpServers, pointing the sidecar
 // at the turn-scoped MCP endpoint. Without it the endpoint is dormant: it serves the
@@ -121,6 +122,25 @@ func newChatEndpoint(logger *zap.Logger, turns *turnRegistry, sidecarWSURL strin
 		sidecarHeaders:     sidecarHeaders,
 		basePath:           normalizeBasePath(basePath),
 		maxRequestBodySize: maxRequestBodySize,
+		crossOrigin:        http.NewCrossOriginProtection(),
+	}
+}
+
+// trustOrigins lets browser requests from origins through the cross-origin check.
+// The query server passes the entries of its CORS allowed_origins, so a UI the
+// operator already serves from another origin, or a Host rewritten by a reverse
+// proxy, keeps working without a separate setting. Only exact origins can be
+// trusted: an entry with a wildcard, or one that is not a bare scheme://host[:port],
+// is skipped with a warning rather than widening what the chat endpoint accepts.
+func (h *chatEndpoint) trustOrigins(origins []string) {
+	for _, origin := range origins {
+		if strings.Contains(origin, "*") {
+			h.Logger.Warn("Wildcard CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin))
+			continue
+		}
+		if err := h.crossOrigin.AddTrustedOrigin(origin); err != nil {
+			h.Logger.Warn("CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin), zap.Error(err))
+		}
 	}
 }
 
@@ -134,7 +154,12 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Without this, any page a user visits could POST a prompt here as a CORS
 	// "simple" request (e.g. Content-Type: text/plain), which browsers send
 	// without a preflight, and drive the agent on the user's behalf.
-	if err := chatCrossOriginProtection.Check(r); err != nil {
+	if err := h.crossOrigin.Check(r); err != nil {
+		h.Logger.Debug("Rejected cross-origin AI chat request",
+			zap.Error(err),
+			zap.String("origin", r.Header.Get("Origin")),
+			zap.String("sec_fetch_site", r.Header.Get("Sec-Fetch-Site")),
+			zap.String("host", r.Host))
 		http.Error(w, "Cross-origin request rejected", http.StatusForbidden)
 		return
 	}
