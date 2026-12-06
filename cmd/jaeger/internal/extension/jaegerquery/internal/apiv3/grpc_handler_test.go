@@ -877,6 +877,19 @@ func TestGetOperationsStorageError(t *testing.T) {
 	assert.Nil(t, response)
 }
 
+func TestGetOperationsRejectsUnknownSpanKind(t *testing.T) {
+	tsc := newTestServerClient(t)
+
+	response, err := tsc.client.GetOperations(context.Background(), &api_v3.GetOperationsRequest{
+		Service:  "foo",
+		SpanKind: "bogus",
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, `invalid span kind "bogus"`)
+	assert.Nil(t, response)
+	tsc.reader.AssertNotCalled(t, "GetOperations", mock.Anything, mock.Anything)
+}
+
 func TestGetDependencies(t *testing.T) {
 	tsc := newTestServerClient(t)
 	endTime := time.Now().UTC()

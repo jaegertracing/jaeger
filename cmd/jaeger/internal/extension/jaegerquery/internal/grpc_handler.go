@@ -211,6 +211,9 @@ func (g *GRPCHandler) GetOperations(
 		SpanKind:    r.SpanKind,
 	})
 	if err != nil {
+		if tracestore.IsRefusal(err) {
+			return nil, status.Error(tracestore.RefusalCode(err), err.Error())
+		}
 		g.logger.Error("failed to fetch operations", zap.Error(err))
 		return nil, status.Errorf(codes.Internal, "failed to fetch operations: %v", err)
 	}

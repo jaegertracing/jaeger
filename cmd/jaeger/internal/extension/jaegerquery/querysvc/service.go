@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -211,7 +212,22 @@ func (qs QueryService) GetOperations(
 	ctx context.Context,
 	query tracestore.OperationQueryParams,
 ) ([]tracestore.Operation, error) {
+	spanKind, ok := jptrace.NormalizeSpanKind(query.SpanKind)
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid span kind %q: must be one of %s, or empty for any kind",
+			tracestore.ErrInvalidQuery, query.SpanKind, strings.Join(spanKindNames(), ", "))
+	}
+	query.SpanKind = spanKind
 	return qs.traceReader.GetOperations(ctx, query)
+}
+
+// spanKindNames lists the span kinds GetOperations accepts, for its error message.
+func spanKindNames() []string {
+	var names []string
+	for kind := ptrace.SpanKindInternal; kind <= ptrace.SpanKindConsumer; kind++ {
+		names = append(names, jptrace.SpanKindToString(kind))
+	}
+	return names
 }
 
 // FindSpans searches for spans matching the query parameters.

@@ -26,6 +26,22 @@ func StringToSpanKind(sk string) ptrace.SpanKind {
 	}
 }
 
+// NormalizeSpanKind converts a span kind used as a query filter to the form storage
+// keeps it in: trimmed and lowercase. It accepts the names StringToSpanKind accepts, in
+// any case, and reports false for any other value. An empty value is valid and means
+// any kind.
+func NormalizeSpanKind(sk string) (string, bool) {
+	sk = strings.TrimSpace(sk)
+	if sk == "" {
+		return "", true
+	}
+	kind := StringToSpanKind(sk)
+	if kind == ptrace.SpanKindUnspecified {
+		return "", false
+	}
+	return SpanKindToString(kind), true
+}
+
 func SpanKindToString(sk ptrace.SpanKind) string {
 	if sk == ptrace.SpanKindUnspecified {
 		return ""
