@@ -5,7 +5,6 @@ package indices
 
 import (
 	"strings"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -52,9 +51,11 @@ func BuildRotation(indexPrefix config.IndexPrefix, baseName string, rc config.Ro
 		if dateLayout == "" {
 			dateLayout = "2006-01-02"
 		}
-		r = NewPeriodicRotation(prefix, dateLayout, rolloverFrequencyDuration(p.RolloverFrequency))
+		// The frequency was validated with the configuration, so an error cannot happen here.
+		period, _ := config.ParseRolloverPeriod(p.RolloverFrequency)
+		r = NewPeriodicRotationForPeriod(prefix, dateLayout, period)
 	default:
-		r = NewPeriodicRotation(prefix, "2006-01-02", 24*time.Hour)
+		r = NewPeriodicRotationForPeriod(prefix, "2006-01-02", config.RolloverPeriodDay)
 	}
 	if len(remoteClusters) > 0 {
 		r = NewRemoteClusterRotation(r, remoteClusters)
@@ -77,11 +78,4 @@ func indexToDataStreamName(indexName string) string {
 	default:
 		return strings.ReplaceAll(indexName, "-", ".")
 	}
-}
-
-func rolloverFrequencyDuration(frequency string) time.Duration {
-	if frequency == "hour" {
-		return time.Hour
-	}
-	return 24 * time.Hour
 }

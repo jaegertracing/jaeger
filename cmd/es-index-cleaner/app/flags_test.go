@@ -142,3 +142,35 @@ func TestInitFromViper_MultipleAuthMethods(t *testing.T) {
 		})
 	}
 }
+
+func TestInitFromViper_IndexDateLayout(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      []string
+		expectErr string
+	}{
+		{name: "monthly layout", args: []string{"--index-date-layout=2006-01"}},
+		{name: "layout finer than an hour", args: []string{"--index-date-layout=2006-01-02-15-04"}, expectErr: "invalid --index-date-layout"},
+		{name: "layout with rollover", args: []string{"--index-date-layout=2006-01", "--rollover=true"}, expectErr: "cannot be used with --rollover"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			v := viper.New()
+			c := &Config{}
+			command := cobra.Command{}
+			flags := &flag.FlagSet{}
+			c.AddFlags(flags)
+			command.PersistentFlags().AddGoFlagSet(flags)
+			v.BindPFlags(command.PersistentFlags())
+			require.NoError(t, command.ParseFlags(test.args))
+
+			err := c.InitFromViper(v)
+			if test.expectErr != "" {
+				require.ErrorContains(t, err, test.expectErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "2006-01", c.IndexDateLayout)
+		})
+	}
+}

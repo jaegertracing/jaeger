@@ -7,6 +7,7 @@ import (
 	"time"
 
 	es "github.com/jaegertracing/jaeger/internal/storage/elasticsearch"
+	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 )
 
 // PeriodicRotation writes to time-based indices (e.g., "jaeger-span-2024-06-18" daily
@@ -16,6 +17,9 @@ type PeriodicRotation struct {
 	indexPrefix       string
 	dateLayout        string
 	rolloverFrequency time.Duration
+	// period, when set, replaces rolloverFrequency: reads step by calendar
+	// periods, which also covers months and years.
+	period config.RolloverPeriod
 }
 
 var _ Rotation = (*PeriodicRotation)(nil)
@@ -30,11 +34,23 @@ func NewPeriodicRotation(indexPrefix, dateLayout string, rolloverFrequency time.
 	}
 }
 
+// NewPeriodicRotationForPeriod creates a PeriodicRotation whose indices each cover one period.
+func NewPeriodicRotationForPeriod(indexPrefix, dateLayout string, period config.RolloverPeriod) *PeriodicRotation {
+	return &PeriodicRotation{
+		indexPrefix: indexPrefix,
+		dateLayout:  dateLayout,
+		period:      period,
+	}
+}
+
 func (s *PeriodicRotation) WriteTarget(spanTime time.Time) string {
 	return IndexWithDate(s.indexPrefix, s.dateLayout, spanTime)
 }
 
 func (s *PeriodicRotation) ReadTargets(startTime, endTime time.Time) []string {
+	if s.period != "" {
+		return periodIndices(s.indexPrefix, s.dateLayout, startTime, endTime, s.period)
+	}
 	return timeRangeIndices(s.indexPrefix, s.dateLayout, startTime, endTime, s.rolloverFrequency)
 }
 
