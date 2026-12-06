@@ -172,6 +172,10 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 	if lastValue == string(newValue) {
 		return lastValue
 	}
+	if bytes.Equal(newValue, nullJSON) {
+		h.logger.Error("sampling strategies source returned a literal null, keeping last good strategies")
+		return lastValue
+	}
 	if err := h.updateSamplingStrategy(newValue); err != nil {
 		h.logger.Error("failed to update sampling strategies", zap.Error(err))
 		return lastValue
