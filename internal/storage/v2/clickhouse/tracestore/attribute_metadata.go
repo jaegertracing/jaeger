@@ -88,8 +88,8 @@ func (r *Reader) getAttributeMetadata(ctx context.Context, attributes pcommon.Ma
 		if val.Type() != pcommon.ValueTypeStr {
 			continue
 		}
-		if cached := r.attrMetaCache.Get(key); cached != nil {
-			metadata[key] = cached.(attrTypes)
+		if cached, ok := r.attrMetaCache.Get(key).(attrTypes); ok {
+			metadata[key] = cached
 		} else {
 			val.CopyTo(uncachedAttrs.PutEmpty(key))
 		}

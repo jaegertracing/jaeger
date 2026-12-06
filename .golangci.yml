@@ -120,9 +120,9 @@ linters:
         # we use storage_v2, so...
         - name: var-naming
           disabled: true
-        # could be useful to catch issues, but needs a clean-up and some ignores
         - name: unchecked-type-assertion
-          disabled: true
+          arguments:
+            - acceptIgnoredAssertionResult: true
         # wtf: "you have exceeded the maximum number of public struct declarations"
         - name: max-public-structs
           disabled: true
@@ -190,6 +190,10 @@ linters:
           - revive
         text: "package-directory-mismatch"
         path: internal/storage/v[12]/api/[^/]+\.go$
+      - linters:
+          - revive
+        text: "unchecked-type-assertion"
+        path: (_test\.go|internal/grpctest/|internal/cache/lru\.go|cmd/jaeger/internal/(exporters/storageexporter|processors/adaptivesampling)/factory\.go|cmd/jaeger/internal/integration/(kafka_poison_pill|trace_writer)\.go)
     paths:
       - .*.pb.go$
       - mocks

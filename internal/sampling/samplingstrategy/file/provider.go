@@ -32,7 +32,7 @@ var errServiceUnavailable = errors.New("sampling strategies URL is temporarily u
 type samplingProvider struct {
 	logger *zap.Logger
 
-	storedStrategies atomic.Value // holds *storedStrategies
+	storedStrategies atomic.Pointer[storedStrategies]
 
 	cancelFunc context.CancelFunc
 
@@ -79,7 +79,7 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 
 // GetSamplingStrategy implements StrategyStore#GetSamplingStrategy.
 func (h *samplingProvider) GetSamplingStrategy(_ context.Context, serviceName string) (*api_v2.SamplingStrategyResponse, error) {
-	storedStrategies := h.storedStrategies.Load().(*storedStrategies)
+	storedStrategies := h.storedStrategies.Load()
 	serviceStrategies := storedStrategies.serviceStrategies
 	if strategy, ok := serviceStrategies[serviceName]; ok {
 		return strategy, nil
