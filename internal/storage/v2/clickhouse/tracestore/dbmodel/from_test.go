@@ -141,10 +141,34 @@ func TestPutAttributes_Warnings(t *testing.T) {
 			expectedWarnContains: "unexpected value type Str for slice attribute \"@slice@slice-key\"",
 		},
 		{
+			name:                 "slice attribute with int JSON value",
+			complexKeys:          []string{"@slice@slice-key"},
+			complexValues:        []string{`{"intValue":"42"}`},
+			expectedWarnContains: "unexpected value type Int for slice attribute \"@slice@slice-key\"",
+		},
+		{
+			name:                 "slice attribute with null JSON value",
+			complexKeys:          []string{"@slice@slice-key"},
+			complexValues:        []string{"null"},
+			expectedWarnContains: "unexpected value type Empty for slice attribute \"@slice@slice-key\"",
+		},
+		{
 			name:                 "map attribute with non-map JSON value",
 			complexKeys:          []string{"@map@map-key"},
 			complexValues:        []string{`{"arrayValue":{"values":[{"stringValue":"not-a-map"}]}}`},
 			expectedWarnContains: "unexpected value type Slice for map attribute \"@map@map-key\"",
+		},
+		{
+			name:                 "map attribute with string JSON value",
+			complexKeys:          []string{"@map@map-key"},
+			complexValues:        []string{`{"stringValue":"not-a-map"}`},
+			expectedWarnContains: "unexpected value type Str for map attribute \"@map@map-key\"",
+		},
+		{
+			name:                 "map attribute with null JSON value",
+			complexKeys:          []string{"@map@map-key"},
+			complexValues:        []string{"null"},
+			expectedWarnContains: "unexpected value type Empty for map attribute \"@map@map-key\"",
 		},
 		{
 			name:                 "unsupported complex attribute key",
