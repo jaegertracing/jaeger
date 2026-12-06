@@ -132,13 +132,19 @@ func newChatEndpoint(logger *zap.Logger, turns *turnRegistry, sidecarWSURL strin
 // proxy, keeps working without a separate setting. Only exact origins can be
 // trusted: an entry with a wildcard, or one that is not a bare scheme://host[:port],
 // is skipped with a warning rather than widening what the chat endpoint accepts.
+//
+// Entries are lowercased first. Browsers send the Origin scheme and host in lower
+// case, and the CORS middleware compares origins case-insensitively, whereas the
+// cross-origin check matches trusted origins exactly; without this, an entry such
+// as https://UI.example.com would pass CORS but be refused here. Lowercasing the
+// whole entry is safe because only a bare scheme://host[:port] is accepted.
 func (h *chatEndpoint) trustOrigins(origins []string) {
 	for _, origin := range origins {
 		if strings.Contains(origin, "*") {
 			h.Logger.Warn("Wildcard CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin))
 			continue
 		}
-		if err := h.crossOrigin.AddTrustedOrigin(origin); err != nil {
+		if err := h.crossOrigin.AddTrustedOrigin(strings.ToLower(origin)); err != nil {
 			h.Logger.Warn("CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin), zap.Error(err))
 		}
 	}

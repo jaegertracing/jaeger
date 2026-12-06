@@ -1111,6 +1111,31 @@ func TestChatEndpointAllowsTrustedOrigin(t *testing.T) {
 	}
 }
 
+// The CORS middleware matches origins case-insensitively, so a mixed-case entry in
+// allowed_origins must still let the browser's lowercase Origin through, without
+// trusting anything else.
+func TestChatEndpointTrustsMixedCaseOrigin(t *testing.T) {
+	newEndpoint := func(wsURL string) *chatEndpoint {
+		h := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+		h.trustOrigins([]string{"HTTPS://UI.Example.com"})
+		return h
+	}
+
+	code, reached := postChatFrom(t, newEndpoint, "jaeger-query:16686", map[string]string{
+		"Origin":         "https://ui.example.com",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	assert.Equal(t, http.StatusOK, code)
+	assert.True(t, reached, "the configured origin must reach the agent")
+
+	code, reached = postChatFrom(t, newEndpoint, "jaeger-query:16686", map[string]string{
+		"Origin":         "https://attacker.example",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.False(t, reached, "an unrelated origin must not reach the agent")
+}
+
 // Only exact origins can be trusted. A wildcard, or an entry that is not a bare
 // origin, must not widen what the chat endpoint accepts, and the operator is told.
 func TestChatEndpointTrustOriginsSkipsInexactEntries(t *testing.T) {
