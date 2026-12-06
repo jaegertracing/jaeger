@@ -13,6 +13,10 @@ Read the [blog post](https://medium.com/jaegertracing/towards-jaeger-v2-moar-ope
 * Access Jaeger UI at http://localhost:16686 and HotROD app at http://localhost:8080
 * Shutdown / cleanup with `docker compose -f docker-compose.yml down`
 
+## Deployment guides
+
+* [Multi-cluster and multi-region deployments](docs/multi-cluster.md)
+
 ## Deploying with MCP
 
 The embedded all-in-one configuration serves an MCP endpoint for AI agents on
