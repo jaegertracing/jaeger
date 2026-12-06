@@ -78,6 +78,7 @@ func main() {
 			filter := &app.IndexFilter{
 				IndexPrefix:          cfg.IndexPrefix,
 				IndexDateSeparator:   cfg.IndexDateSeparator,
+				IndexDateLayout:      cfg.IndexDateLayout,
 				Archive:              cfg.Archive,
 				Rollover:             cfg.Rollover,
 				DeleteBeforeThisDate: deleteIndicesBefore,

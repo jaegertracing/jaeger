@@ -6,6 +6,7 @@ package app
 import (
 	"errors"
 	"flag"
+	"fmt"
 	"strings"
 
 	"github.com/spf13/viper"
@@ -13,6 +14,7 @@ import (
 	"go.opentelemetry.io/collector/featuregate"
 
 	"github.com/jaegertracing/jaeger/internal/config/tlscfg"
+	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 )
 
 const (
@@ -21,6 +23,7 @@ const (
 	rollover           = "rollover"
 	timeout            = "timeout"
 	indexDateSeparator = "index-date-separator"
+	indexDateLayout    = "index-date-layout"
 	username           = "es.username"
 	password           = "es.password"
 	tokenFile          = "es.token-file"   //nolint:gosec // G101: flag name, not a credential
@@ -36,6 +39,7 @@ type Config struct {
 	Rollover                 bool
 	MasterNodeTimeoutSeconds int
 	IndexDateSeparator       string
+	IndexDateLayout          string
 	Username                 string
 	Password                 string
 	TokenFilePath            string
@@ -51,6 +55,8 @@ func (*Config) AddFlags(flags *flag.FlagSet) {
 	flags.Bool(rollover, false, "Whether to remove indices created by rollover")
 	flags.Int(timeout, 120, "Number of seconds to wait for master node response")
 	flags.String(indexDateSeparator, "-", "Index date separator")
+	flags.String(indexDateLayout, "", "Go time layout of the date in the index names, as in rotation.periodic.date_layout (e.g. 2006-01 for monthly indices). "+
+		"When set, an index is deleted once the whole period it covers is older than NUM_OF_DAYS")
 	flags.String(username, "", "The username required by storage")
 	flags.String(password, "", "The password required by storage")
 	flags.String(tokenFile, "", "Path to a file containing bearer token")
@@ -70,6 +76,15 @@ func (c *Config) InitFromViper(v *viper.Viper) error {
 	c.Rollover = v.GetBool(rollover)
 	c.MasterNodeTimeoutSeconds = v.GetInt(timeout)
 	c.IndexDateSeparator = v.GetString(indexDateSeparator)
+	c.IndexDateLayout = v.GetString(indexDateLayout)
+	if c.IndexDateLayout != "" {
+		if c.Rollover || c.Archive {
+			return errors.New("--index-date-layout cannot be used with --rollover or --archive")
+		}
+		if _, err := config.LayoutRolloverPeriod(c.IndexDateLayout); err != nil {
+			return fmt.Errorf("invalid --index-date-layout: %w", err)
+		}
+	}
 	c.Username = v.GetString(username)
 	c.Password = v.GetString(password)
 	c.TokenFilePath = v.GetString(tokenFile)

@@ -884,11 +884,44 @@ func TestValidateRotationConfig_PeriodicFrequency(t *testing.T) {
 			expectErr: `indices.spans: date_layout "2006-01-02-15-04" changes more often than rollover_frequency "hour"`,
 		},
 		{
+			name: "monthly layout with month frequency",
+			opts: IndexOptions{Rotation: RotationConfig{
+				Periodic: configoptional.Some(PeriodicRotation{DateLayout: "2006-01", RolloverFrequency: "month"}),
+			}},
+		},
+		{
+			name: "yearly layout with year frequency",
+			opts: IndexOptions{Rotation: RotationConfig{
+				Periodic: configoptional.Some(PeriodicRotation{DateLayout: "2006", RolloverFrequency: "year"}),
+			}},
+		},
+		{
+			name: "daily layout with month frequency",
+			opts: IndexOptions{Rotation: RotationConfig{
+				Periodic: configoptional.Some(PeriodicRotation{DateLayout: "2006-01-02", RolloverFrequency: "month"}),
+			}},
+			expectErr: `indices.spans: date_layout "2006-01-02" changes more often than rollover_frequency "month"`,
+		},
+		{
+			name: "monthly layout with year frequency",
+			opts: IndexOptions{Rotation: RotationConfig{
+				Periodic: configoptional.Some(PeriodicRotation{DateLayout: "2006-01", RolloverFrequency: "year"}),
+			}},
+			expectErr: `indices.spans: date_layout "2006-01" changes more often than rollover_frequency "year"`,
+		},
+		{
+			name: "legacy monthly layout with month frequency",
+			opts: IndexOptions{
+				DateLayout:        configoptional.Some("2006-01"),
+				RolloverFrequency: configoptional.Some("month"),
+			},
+		},
+		{
 			name: "unknown frequency",
 			opts: IndexOptions{Rotation: RotationConfig{
 				Periodic: configoptional.Some(PeriodicRotation{DateLayout: "2006-01-02-15", RolloverFrequency: "hourly"}),
 			}},
-			expectErr: `indices.spans: rollover_frequency must be "day" or "hour", got "hourly"`,
+			expectErr: `indices.spans: rollover_frequency must be "hour", "day", "month" or "year", got "hourly"`,
 		},
 		{
 			name: "legacy hourly layout with default frequency",
@@ -902,7 +935,7 @@ func TestValidateRotationConfig_PeriodicFrequency(t *testing.T) {
 			opts: IndexOptions{
 				RolloverFrequency: configoptional.Some("hourly"),
 			},
-			expectErr: `indices.spans: rollover_frequency must be "day" or "hour", got "hourly"`,
+			expectErr: `indices.spans: rollover_frequency must be "hour", "day", "month" or "year", got "hourly"`,
 		},
 	}
 	for _, test := range tests {

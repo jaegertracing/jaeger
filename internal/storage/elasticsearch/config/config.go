@@ -76,7 +76,7 @@ type IndexOptions struct {
 	Replicas *int64 `mapstructure:"replicas"`
 	// RolloverFrequency contains the rollover frequency setting used to fetch
 	// indices from elasticsearch.
-	// Valid configuration options are: [hour, day].
+	// Valid configuration options are: [hour, day, month, year].
 	// This setting does not affect the index rotation and is simply used for
 	// fetching indices.
 	//
