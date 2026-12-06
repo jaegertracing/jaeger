@@ -33,15 +33,18 @@ const (
 // Performance Monitoring already computes, as per-bucket time series.
 type getServiceMetricsHandler struct {
 	metricsReader metricstore.Reader
+	maxDataPoints int
 }
 
 // NewGetServiceMetricsHandler creates a new get_service_metrics handler and
 // returns the handler function.
 func NewGetServiceMetricsHandler(
 	metricsReader metricstore.Reader,
+	maxDataPoints int,
 ) mcp.ToolHandlerFor[types.GetServiceMetricsInput, types.GetServiceMetricsOutput] {
 	h := &getServiceMetricsHandler{
 		metricsReader: metricsReader,
+		maxDataPoints: maxDataPoints,
 	}
 	return h.handle
 }
@@ -89,7 +92,7 @@ func (h *getServiceMetricsHandler) handle(
 		)
 	}
 
-	params, err := buildQueryParams(input)
+	params, err := h.buildQueryParams(input)
 	if err != nil {
 		return nil, types.GetServiceMetricsOutput{}, err
 	}
@@ -98,13 +101,23 @@ func (h *getServiceMetricsHandler) handle(
 		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("failed to get %s metrics: %w", input.MetricType, err)
 	}
 
+	total := 0
+	for _, metric := range family.GetMetrics() {
+		total += len(metric.GetMetricPoints())
+	}
+	if total > h.maxDataPoints {
+		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf(
+			"result has %d data points in %d series, max allowed %d; use a larger step, a shorter lookback, fewer services, or group_by_operation=false",
+			total, len(family.GetMetrics()), h.maxDataPoints,
+		)
+	}
 	output.Metrics = buildSeries(family)
 	return nil, output, nil
 }
 
 // buildQueryParams validates the input other than metric_type and quantile, and
 // assembles the metricstore query parameters.
-func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQueryParameters, error) {
+func (h *getServiceMetricsHandler) buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQueryParameters, error) {
 	var zero metricstore.BaseQueryParameters
 	if len(input.Services) == 0 {
 		return zero, errors.New("at least one service is required")
@@ -126,6 +139,16 @@ func buildQueryParams(input types.GetServiceMetricsInput) (metricstore.BaseQuery
 	step, err := parsePositiveDuration("step", input.Step, defaultStep)
 	if err != nil {
 		return zero, err
+	}
+	// ClickHouse truncates the step to whole seconds.
+	if step < time.Second || step%time.Second != 0 {
+		return zero, fmt.Errorf("invalid step %q: must be a whole number of seconds, at least 1s", input.Step)
+	}
+	if points := int64(lookback / step); points > int64(h.maxDataPoints) {
+		return zero, fmt.Errorf(
+			"lookback %s at step %s exceeds maximum data points: requested %d, max allowed %d; use a larger step or a shorter lookback",
+			lookback, step, points, h.maxDataPoints,
+		)
 	}
 	ratePer := defaultRatePer
 
@@ -189,13 +212,11 @@ func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
 			DataPoints: []types.MetricDataPoint{},
 		}
 		for _, label := range metric.GetLabels() {
-			switch label.Name {
-			case "service_name":
+			if label.Name == "service_name" {
 				s.Services = append(s.Services, label.Value)
-			case "operation":
+			}
+			if label.Name == "operation" {
 				s.OperationName = label.Value
-			default:
-				// other labels are not part of the tool's output
 			}
 		}
 		for _, point := range metric.GetMetricPoints() {

@@ -17,6 +17,7 @@ const (
 	DefaultMaxSpanDetailsPerRequest = 20
 	DefaultMaxSearchResults         = 100
 	DefaultMaxReadFileSize          = 512 * 1024
+	DefaultMaxDataPoints            = 1000
 
 	// Upper bounds an operator may raise a tunable to, preserved from the
 	// retired jaeger_mcp extension's config validation. They exist so a typo
@@ -40,6 +41,9 @@ type ServerParams struct {
 	MaxSearchResults         uint32
 	// MaxReadFileSize bounds the size (bytes) of a file served by read_skill.
 	MaxReadFileSize int64
+	// MaxDataPoints bounds the data points one get_service_metrics call may
+	// return, summed over all series.
+	MaxDataPoints int
 	// CustomSkillsFS is the operator's skills directory (ai.skills_dir),
 	// already opened by the caller, served by read_skill under custom/ beside
 	// the built-in skills. Nil means none is configured, and only the built-ins
@@ -90,5 +94,6 @@ func DefaultServerParams() ServerParams {
 		MaxSpanDetailsPerRequest: DefaultMaxSpanDetailsPerRequest,
 		MaxSearchResults:         DefaultMaxSearchResults,
 		MaxReadFileSize:          DefaultMaxReadFileSize,
+		MaxDataPoints:            DefaultMaxDataPoints,
 	}
 }

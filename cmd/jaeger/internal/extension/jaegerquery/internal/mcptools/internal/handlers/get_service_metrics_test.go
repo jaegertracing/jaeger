@@ -20,6 +20,9 @@ import (
 	metricstoremocks "github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/mocks"
 )
 
+// testMaxDataPoints is the data points limit the handler tests run with.
+const testMaxDataPoints = 1000
+
 func makeTestMetricFamily() *metrics.MetricFamily {
 	return &metrics.MetricFamily{
 		Name: "service_latencies",
@@ -61,7 +64,7 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 			len(p.SpanKinds) == 1 && p.SpanKinds[0] == "SPAN_KIND_SERVER"
 	})).Return(makeTestMetricFamily(), nil).Once()
 
-	handler := NewGetServiceMetricsHandler(reader)
+	handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 	_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 		Services:   []string{"frontend"},
 		MetricType: "latency",
@@ -97,7 +100,7 @@ func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 			reader := metricstoremocks.NewReader(t)
 			reader.On(test.mockMethod, mock.Anything, mock.Anything).Return(makeTestMetricFamily(), nil).Once()
 
-			handler := NewGetServiceMetricsHandler(reader)
+			handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 				Services:   []string{"frontend"},
 				MetricType: test.metricType,
@@ -142,7 +145,7 @@ func TestGetServiceMetrics_SeriesServices(t *testing.T) {
 			reader := metricstoremocks.NewReader(t)
 			reader.On("GetCallRates", mock.Anything, mock.Anything).Return(&metrics.MetricFamily{Metrics: test.metrics}, nil).Once()
 
-			handler := NewGetServiceMetricsHandler(reader)
+			handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 				Services:   []string{"frontend", "driver"},
 				MetricType: types.MetricTypeCallRate,
@@ -168,7 +171,7 @@ func TestGetServiceMetrics_CustomParameters(t *testing.T) {
 			len(p.SpanKinds) == 2 && p.SpanKinds[0] == "SPAN_KIND_CLIENT" && p.SpanKinds[1] == "SPAN_KIND_PRODUCER"
 	})).Return(&metrics.MetricFamily{}, nil).Once()
 
-	handler := NewGetServiceMetricsHandler(reader)
+	handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 	_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 		Services:         []string{"frontend"},
 		MetricType:       "latency",
@@ -238,7 +241,7 @@ func TestGetServiceMetrics_InputValidation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := NewGetServiceMetricsHandler(&metricstoremocks.Reader{})
+			handler := NewGetServiceMetricsHandler(&metricstoremocks.Reader{}, testMaxDataPoints)
 			_, _, err := handler(context.Background(), nil, test.input)
 			require.ErrorContains(t, err, test.expectedErr)
 		})
@@ -249,10 +252,79 @@ func TestGetServiceMetrics_ReaderError(t *testing.T) {
 	reader := metricstoremocks.NewReader(t)
 	reader.On("GetCallRates", mock.Anything, mock.Anything).Return(nil, assert.AnError).Once()
 
-	handler := NewGetServiceMetricsHandler(reader)
+	handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 	_, _, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
 		Services:   []string{"frontend"},
 		MetricType: "call_rate",
 	})
 	require.ErrorContains(t, err, "failed to get call_rate metrics")
+}
+
+// makeSeries returns a family of n series, each holding points data points.
+func makeSeries(n, points int) *metrics.MetricFamily {
+	family := &metrics.MetricFamily{}
+	for range n {
+		metric := &metrics.Metric{}
+		for range points {
+			metric.MetricPoints = append(metric.MetricPoints, &metrics.MetricPoint{})
+		}
+		family.Metrics = append(family.Metrics, metric)
+	}
+	return family
+}
+
+func TestGetServiceMetrics_OutputBounds(t *testing.T) {
+	const stepErr = "must be a whole number of seconds, at least 1s"
+	tests := []struct {
+		name        string
+		lookback    string
+		step        string
+		max         int
+		result      *metrics.MetricFamily // returned by the reader when the call is not rejected before the query
+		wantSeries  int
+		expectedErr string
+	}{
+		{name: "step below 1s", step: "500ms", max: testMaxDataPoints, expectedErr: `invalid step "500ms": ` + stepErr},
+		{name: "step not whole seconds", step: "1500ms", max: testMaxDataPoints, expectedErr: `invalid step "1500ms": ` + stepErr},
+		{name: "step of exactly 1s", lookback: "3s", step: "1s", max: 3},
+		{name: "points at the limit", lookback: "10m", step: "1m", max: 10},
+		{name: "ratio truncates to the limit", lookback: "10m30s", step: "1m", max: 10},
+		{
+			name: "points one over the limit", lookback: "11m", step: "1m", max: 10,
+			expectedErr: "lookback 11m0s at step 1m0s exceeds maximum data points: requested 11, max allowed 10; use a larger step or a shorter lookback",
+		},
+		{name: "default step over a small limit", max: 59, expectedErr: "requested 60, max allowed 59"},
+		{
+			name: "result over the limit across series", lookback: "5m", step: "1m", max: 10, result: makeSeries(2, 6),
+			expectedErr: "result has 12 data points in 2 series, max allowed 10; use a larger step, a shorter lookback, fewer services, or group_by_operation=false",
+		},
+		{name: "result at the limit across series", lookback: "5m", step: "1m", max: 10, result: makeSeries(2, 5), wantSeries: 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reader := metricstoremocks.NewReader(t) // fails the test if called when it must not be
+			rejectedBeforeQuery := test.result == nil && test.expectedErr != ""
+			if !rejectedBeforeQuery {
+				result := test.result
+				if result == nil {
+					result = &metrics.MetricFamily{}
+				}
+				reader.On("GetCallRates", mock.Anything, mock.Anything).Return(result, nil).Once()
+			}
+			handler := NewGetServiceMetricsHandler(reader, test.max)
+			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
+				Services:   []string{"frontend"},
+				MetricType: types.MetricTypeCallRate,
+				Lookback:   test.lookback,
+				Step:       test.step,
+			})
+			if test.expectedErr == "" {
+				require.NoError(t, err)
+				assert.Len(t, output.Metrics, test.wantSeries)
+				return
+			}
+			require.ErrorContains(t, err, test.expectedErr)
+			assert.Empty(t, output.Metrics)
+		})
+	}
 }
