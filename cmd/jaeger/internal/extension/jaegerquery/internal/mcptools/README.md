@@ -40,6 +40,8 @@ extensions:
 
 `server_name` (default `jaeger`) sets the name the server advertises to clients.
 
+`find_traces` reports the limit it applied in `limit` and sets `truncated` when more traces matched than it returned.
+
 Leave a setting out, or set it to `0`, to keep its default. A value outside the
 range above is rejected at startup rather than being silently clamped, so a
 limit an operator raised deliberately is the limit that takes effect.

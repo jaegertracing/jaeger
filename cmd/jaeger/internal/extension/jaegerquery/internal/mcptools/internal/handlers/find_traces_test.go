@@ -101,7 +101,7 @@ func TestFindTracesHandler_Handle_FullWorkflow(t *testing.T) {
 			assert.Empty(t, query.ServiceName, "the statement's predicates travel in the filter, not the legacy fields")
 			assert.WithinDuration(t, time.Now().Add(-time.Hour), query.StartTimeMin, 5*time.Second)
 			assert.WithinDuration(t, time.Now(), query.StartTimeMax, 5*time.Second)
-			assert.EqualValues(t, 5, query.SearchDepth)
+			assert.EqualValues(t, 6, query.SearchDepth, "one more than the LIMIT, to tell whether the page was cut")
 			return func(yield func([]tracestore.TraceSummary, error) bool) {
 				yield([]tracestore.TraceSummary{want}, nil)
 			}
@@ -201,22 +201,57 @@ func TestFindTracesHandler_Handle_LimitEnforced(t *testing.T) {
 		},
 	}
 	tests := []struct {
-		name       string
-		sql        string
-		maxResults uint32
-		want       int
+		name          string
+		sql           string
+		maxResults    uint32
+		want          int
+		wantLimit     uint32
+		wantTruncated bool
 	}{
 		{
-			name:       "the statement's LIMIT",
-			sql:        "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 2",
-			maxResults: 100,
-			want:       2,
+			name:          "the statement's LIMIT cuts the page",
+			sql:           "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 2",
+			maxResults:    100,
+			want:          2,
+			wantLimit:     2,
+			wantTruncated: true,
 		},
 		{
-			name:       "the server cap without LIMIT",
+			name:       "exactly LIMIT traces match",
+			sql:        "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 5",
+			maxResults: 100,
+			want:       5,
+			wantLimit:  5,
+		},
+		{
+			name:       "fewer than LIMIT traces match",
+			sql:        "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 8",
+			maxResults: 100,
+			want:       5,
+			wantLimit:  8,
+		},
+		{
+			name:       "the default limit without LIMIT",
 			sql:        "SELECT DISTINCT trace_id FROM spans " + findTracesWindow,
-			maxResults: 3,
-			want:       3,
+			maxResults: 100,
+			want:       5,
+			wantLimit:  defaultSearchDepth,
+		},
+		{
+			name:          "the server cap without LIMIT",
+			sql:           "SELECT DISTINCT trace_id FROM spans " + findTracesWindow,
+			maxResults:    3,
+			want:          3,
+			wantLimit:     3,
+			wantTruncated: true,
+		},
+		{
+			name:          "the server cap below the LIMIT",
+			sql:           "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 50",
+			maxResults:    4,
+			want:          4,
+			wantLimit:     4,
+			wantTruncated: true,
 		},
 	}
 	for _, tt := range tests {
@@ -225,6 +260,8 @@ func TestFindTracesHandler_Handle_LimitEnforced(t *testing.T) {
 			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.FindTracesInput{SQL: tt.sql})
 			require.NoError(t, err)
 			assert.Len(t, output.Traces, tt.want)
+			assert.Equal(t, tt.wantLimit, output.Limit)
+			assert.Equal(t, tt.wantTruncated, output.Truncated)
 		})
 	}
 }
@@ -417,6 +454,38 @@ func TestFindTracesHandler_Handle_UsingMemoryStore(t *testing.T) {
 			}
 			slices.Sort(names)
 			assert.Equal(t, tt.wantSpans, names)
+		})
+	}
+}
+
+func TestFindTracesHandler_Handle_TruncationUsingMemoryStore(t *testing.T) {
+	store, err := memory.NewStore(memory.Configuration{MaxTraces: 10})
+	require.NoError(t, err)
+	for _, id := range []string{"trace111", "trace222", "trace333"} {
+		require.NoError(t, store.WriteTraces(context.Background(), createTestTrace(id, "checkout", "/ok", false)))
+	}
+	handler := &findTracesHandler{
+		queryService: querysvc.NewQueryService(store, store, querysvc.QueryServiceOptions{}),
+		maxResults:   100,
+	}
+
+	tests := []struct {
+		limit         string
+		wantTraces    int
+		wantTruncated bool
+	}{
+		{limit: "LIMIT 2", wantTraces: 2, wantTruncated: true},
+		{limit: "LIMIT 3", wantTraces: 3},
+		{limit: "LIMIT 4", wantTraces: 3},
+		{limit: "", wantTraces: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.limit, func(t *testing.T) {
+			sql := "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " " + tt.limit
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.FindTracesInput{SQL: sql})
+			require.NoError(t, err)
+			assert.Len(t, output.Traces, tt.wantTraces)
+			assert.Equal(t, tt.wantTruncated, output.Truncated)
 		})
 	}
 }
