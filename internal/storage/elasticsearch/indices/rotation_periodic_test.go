@@ -14,19 +14,19 @@ import (
 )
 
 func TestPeriodicRotation_WriteTarget(t *testing.T) {
-	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 	date := time.Date(1995, time.April, 21, 22, 8, 41, 0, time.UTC)
 	assert.Equal(t, "jaeger-span-1995-04-21", r.WriteTarget(date))
 }
 
 func TestPeriodicRotation_WriteTarget_Hourly(t *testing.T) {
-	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", time.Hour)
+	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", config.RolloverPeriodHour)
 	date := time.Date(2019, time.October, 10, 5, 0, 0, 0, time.UTC)
 	assert.Equal(t, "jaeger-span-2019-10-10-05", r.WriteTarget(date))
 }
 
 func TestPeriodicRotation_ReadTargets(t *testing.T) {
-	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 	today := time.Date(1995, time.April, 21, 4, 12, 19, 95, time.UTC)
 	yesterday := today.AddDate(0, 0, -1)
 
@@ -70,11 +70,11 @@ func TestPeriodicRotation_ReadTargets(t *testing.T) {
 }
 
 func TestPeriodicRotation_WriteOpType(t *testing.T) {
-	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	r := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 	assert.Equal(t, es.WriteOpIndex, r.WriteOpType())
 }
 
-func TestPeriodicRotationForPeriod_ReadTargets(t *testing.T) {
+func TestPeriodicRotation_ReadTargetsByPeriod(t *testing.T) {
 	end := time.Date(2024, time.February, 10, 8, 0, 0, 0, time.UTC)
 	tests := []struct {
 		name     string
@@ -128,7 +128,7 @@ func TestPeriodicRotationForPeriod_ReadTargets(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := NewPeriodicRotationForPeriod(config.SpanIndexName, tt.layout, tt.period)
+			r := NewPeriodicRotation(config.SpanIndexName, tt.layout, tt.period)
 			assert.Equal(t, tt.expected, r.ReadTargets(tt.start, end))
 		})
 	}

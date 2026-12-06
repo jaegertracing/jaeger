@@ -44,7 +44,7 @@ func testSpanRotation() indices.Rotation {
 	return indices.NewPeriodicRotation(
 		testIndicesConfig.IndexPrefix.Apply(config.SpanIndexName),
 		testIndicesConfig.Spans.GetDateLayout(),
-		config.RolloverFrequencyDuration(testIndicesConfig.Spans.GetRolloverFrequency()),
+		config.RolloverPeriod(testIndicesConfig.Spans.GetRolloverFrequency()),
 	)
 }
 

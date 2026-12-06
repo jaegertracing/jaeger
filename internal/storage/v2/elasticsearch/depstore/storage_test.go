@@ -36,7 +36,7 @@ func periodicRotation(prefix config.IndexPrefix, dateLayout string) indices.Rota
 	return indices.NewPeriodicRotation(
 		prefix.Apply(config.DependencyIndexName),
 		dateLayout,
-		config.RolloverFrequencyDuration("day"),
+		config.RolloverPeriodDay,
 	)
 }
 

@@ -69,12 +69,36 @@ func (p RolloverPeriod) LayoutChangesWithin(layout string) bool {
 }
 
 // LayoutRolloverPeriod returns the longest period over which the date layout
-// stays the same, which is the period of the indices it names.
+// stays the same, which is the period of the indices it names. It fails when
+// the date in an index name cannot be read back to the start of its period,
+// e.g. when the layout has no year or a 12-hour clock without AM/PM.
 func LayoutRolloverPeriod(layout string) (RolloverPeriod, error) {
 	for _, p := range []RolloverPeriod{RolloverPeriodYear, RolloverPeriodMonth, RolloverPeriodDay, RolloverPeriodHour} {
-		if !p.LayoutChangesWithin(layout) {
-			return p, nil
+		if p.LayoutChangesWithin(layout) {
+			continue
 		}
+		if !p.layoutIdentifiesPeriod(layout) {
+			return "", fmt.Errorf("date layout %q does not identify the %s of an index: it must contain the year and every field down to the %s", layout, p, p)
+		}
+		return p, nil
 	}
 	return "", fmt.Errorf("date layout %q changes more often than every hour", layout)
+}
+
+// layoutIdentifiesPeriod reports whether parsing the formatted start of a
+// period gives back that start, for periods in different years, months, days
+// and both halves of the day.
+func (p RolloverPeriod) layoutIdentifiesPeriod(layout string) bool {
+	for _, t := range []time.Time{
+		time.Date(1999, time.December, 31, 23, 0, 0, 0, time.UTC),
+		time.Date(2024, time.February, 29, 13, 0, 0, 0, time.UTC),
+		time.Date(2031, time.July, 4, 7, 0, 0, 0, time.UTC),
+	} {
+		start := p.Start(t)
+		parsed, err := time.Parse(layout, start.Format(layout))
+		if err != nil || !parsed.Equal(start) {
+			return false
+		}
+	}
+	return true
 }

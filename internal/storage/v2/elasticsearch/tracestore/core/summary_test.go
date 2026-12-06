@@ -111,7 +111,7 @@ func TestSpanReader_FindTraceSummaries_IndexWindowMatchesMaxTraceDuration(t *tes
 		_, err := r.reader.FindTraceSummaries(context.Background(), query)
 		require.NoError(t, err)
 
-		rotation := indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", maxTraceDuration)
+		rotation := indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 		wideWindow := rotation.ReadTargets(day.Add(-maxTraceDuration), day.Add(maxTraceDuration))
 		narrowWindow := rotation.ReadTargets(day.Add(-time.Hour), day.Add(time.Hour))
 		// Guard: the fixture must actually distinguish the two windows, otherwise the

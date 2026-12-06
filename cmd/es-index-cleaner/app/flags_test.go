@@ -151,6 +151,7 @@ func TestInitFromViper_IndexDateLayout(t *testing.T) {
 	}{
 		{name: "monthly layout", args: []string{"--index-date-layout=2006-01"}},
 		{name: "layout finer than an hour", args: []string{"--index-date-layout=2006-01-02-15-04"}, expectErr: "invalid --index-date-layout"},
+		{name: "layout without a year", args: []string{"--index-date-layout=01"}, expectErr: "invalid --index-date-layout"},
 		{name: "layout with rollover", args: []string{"--index-date-layout=2006-01", "--rollover=true"}, expectErr: "cannot be used with --rollover"},
 	}
 	for _, test := range tests {

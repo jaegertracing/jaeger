@@ -73,11 +73,12 @@ func TestRolloverPeriodStartAndAdd(t *testing.T) {
 
 func TestLayoutRolloverPeriod(t *testing.T) {
 	for layout, want := range map[string]RolloverPeriod{
-		"2006-01-02-15": RolloverPeriodHour,
-		"2006-01-02":    RolloverPeriodDay,
-		"2006.01.02":    RolloverPeriodDay,
-		"2006-01":       RolloverPeriodMonth,
-		"2006":          RolloverPeriodYear,
+		"2006-01-02-15":   RolloverPeriodHour,
+		"2006-01-02":      RolloverPeriodDay,
+		"2006.01.02":      RolloverPeriodDay,
+		"2006-01":         RolloverPeriodMonth,
+		"2006":            RolloverPeriodYear,
+		"2006-01-02-03PM": RolloverPeriodHour,
 	} {
 		got, err := LayoutRolloverPeriod(layout)
 		require.NoError(t, err)
@@ -85,4 +86,16 @@ func TestLayoutRolloverPeriod(t *testing.T) {
 	}
 	_, err := LayoutRolloverPeriod("2006-01-02-15-04")
 	require.ErrorContains(t, err, "changes more often than every hour")
+
+	// Layouts whose index names cannot be read back to their period: the cleaner
+	// would compute a wrong period end and delete indices that are still current.
+	for layout, period := range map[string]string{
+		"01":            "month",
+		"Jan":           "month",
+		"01-02":         "day",
+		"2006-01-02-03": "hour",
+	} {
+		_, err := LayoutRolloverPeriod(layout)
+		require.ErrorContains(t, err, "does not identify the "+period, layout)
+	}
 }

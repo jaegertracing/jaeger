@@ -167,3 +167,36 @@ func TestIndexToDataStreamName(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRotation_PeriodicReadsOneIndexPerPeriod(t *testing.T) {
+	start := time.Date(2023, time.November, 20, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, time.February, 3, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		frequency string
+		layout    string
+		want      []string
+	}{
+		{
+			frequency: "month",
+			layout:    "2006-01",
+			want:      []string{"jaeger-span-2024-02", "jaeger-span-2024-01", "jaeger-span-2023-12", "jaeger-span-2023-11"},
+		},
+		{
+			frequency: "year",
+			layout:    "2006",
+			want:      []string{"jaeger-span-2024", "jaeger-span-2023"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.frequency, func(t *testing.T) {
+			rc := config.RotationConfig{
+				Periodic: configoptional.Some(config.PeriodicRotation{
+					DateLayout:        tt.layout,
+					RolloverFrequency: tt.frequency,
+				}),
+			}
+			r := BuildRotation("", config.SpanIndexName, rc, nil, zap.NewNop())
+			assert.Equal(t, tt.want, r.ReadTargets(start, end))
+		})
+	}
+}

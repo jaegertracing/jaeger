@@ -53,9 +53,9 @@ func BuildRotation(indexPrefix config.IndexPrefix, baseName string, rc config.Ro
 		}
 		// The frequency was validated with the configuration, so an error cannot happen here.
 		period, _ := config.ParseRolloverPeriod(p.RolloverFrequency)
-		r = NewPeriodicRotationForPeriod(prefix, dateLayout, period)
+		r = NewPeriodicRotation(prefix, dateLayout, period)
 	default:
-		r = NewPeriodicRotationForPeriod(prefix, "2006-01-02", config.RolloverPeriodDay)
+		r = NewPeriodicRotation(prefix, "2006-01-02", config.RolloverPeriodDay)
 	}
 	if len(remoteClusters) > 0 {
 		r = NewRemoteClusterRotation(r, remoteClusters)
