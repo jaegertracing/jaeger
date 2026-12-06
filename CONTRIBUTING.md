@@ -289,7 +289,7 @@ The feature gate lifecycle tracker (https://github.com/jaegertracing/jaeger/issu
 
 ## Storage Options That Change What Is Stored
 
-Some storage settings change the on-disk or in-index shape of spans (for example ClickHouse `attribute_layout`). The backward-compatibility workflow writes a corpus with a Jaeger built from the latest release and from `main`, then reads it back with the pull request's binary. A new format can only be written by a baseline that already knows the option, so a scenario for that option has to wait until the release that first ships it — and is easy to forget until then.
+Some storage settings change the on-disk or in-index shape of spans (for example ClickHouse `attribute_layout`). The backward-compatibility workflow writes a corpus with a Jaeger built from the latest release and from `main`, then reads it back with the pull request's binary. A new format can only be written by a baseline that already knows the option, so only the older release baseline must wait until the release that first ships it. A scenario can run against `main` as soon as the option merges, and is easy to forget if it is left until that first release.
 
 Compatibility promise by stability level:
 
