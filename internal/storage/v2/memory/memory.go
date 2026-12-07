@@ -188,10 +188,7 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 		}
 
 		for i := range traceAndIds {
-			m.mu.RLock()
-			trace, err := cloneTrace(traceAndIds[i].trace)
-			m.mu.RUnlock()
-
+			trace, err := m.cloneTrace(traceAndIds[i].trace)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -256,23 +253,22 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	m := st.getTenant(tenancy.GetTenant(ctx))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		for _, traceID := range traceIDs {
-			traces, err := m.getTraces(traceID)
+		traces := m.getTraces(traceIDs...)
+		for i := range traces {
+			trace, err := m.cloneTrace(traces[i])
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			if len(traces) == 0 {
-				continue
-			}
-			if !yield(traces, nil) {
+			if !yield([]ptrace.Traces{trace}, nil) {
 				return
 			}
 		}
 	}
 }
 
-// cloneTrace deep-copies a stored trace before it is handed to a reader.
+// cloneTrace deep-copies a trace before it is handed to a reader. Callers must
+// hold the tenant read lock when src references stored trace data.
 //
 // The Tenant accessors return the ptrace.Traces the store holds, and pdata
 // handles are references into shared backing storage, so without this copy a

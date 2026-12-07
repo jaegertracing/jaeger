@@ -773,6 +773,54 @@ func TestGetTraces_WriteBetweenResults(t *testing.T) {
 	assert.Equal(t, []int{1, 2, 1}, spanCounts, "later traces must be copied only when requested")
 }
 
+func TestGetTraces_EvictionBetweenResults(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(Configuration{MaxTraces: 2})
+	require.NoError(t, err)
+
+	traceID1 := pcommon.TraceID{1}
+	traceID2 := pcommon.TraceID{2}
+	traceID3 := pcommon.TraceID{3}
+
+	writeSpan := func(traceID pcommon.TraceID) {
+		td := ptrace.NewTraces()
+		td.ResourceSpans().AppendEmpty().
+			ScopeSpans().AppendEmpty().
+			Spans().AppendEmpty().SetTraceID(traceID)
+		require.NoError(t, store.WriteTraces(ctx, td))
+	}
+	writeSpan(traceID1)
+	writeSpan(traceID2)
+
+	var traceIDs []pcommon.TraceID
+	for traces, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID2},
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		require.Len(t, traces, 1)
+		span := traces[0].ResourceSpans().At(0).
+			ScopeSpans().At(0).Spans().At(0)
+		traceIDs = append(traceIDs, span.TraceID())
+
+		if len(traceIDs) == 1 {
+			writeSpan(traceID3)
+		}
+	}
+	assert.Equal(t, []pcommon.TraceID{traceID2, traceID1}, traceIDs,
+		"eviction must not remove an already requested trace")
+
+	var evictedResults int
+	for _, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		evictedResults++
+	}
+	assert.Zero(t, evictedResults,
+		"a new request must observe the eviction")
+}
+
 func TestWriteTraces_WriteTwoBatches(t *testing.T) {
 	store, err := NewStore(Configuration{
 		MaxTraces: 10,

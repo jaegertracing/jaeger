@@ -295,8 +295,9 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 	return true
 }
 
-// getTraces returns independent copies made while holding the tenant read lock.
-func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) ([]ptrace.Traces, error) {
+// getTraces snapshots references to the requested traces under the tenant read lock.
+// Callers must copy each trace under the read lock before handing it to a reader.
+func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Traces {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
@@ -304,14 +305,16 @@ func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) ([]ptrace.Trac
 	for i := range traceIds {
 		index, ok := t.ids[traceIds[i].TraceID]
 		if ok {
-			trace, err := cloneTrace(t.traces[index].trace)
-			if err != nil {
-				return nil, err
-			}
-			traces = append(traces, trace)
+			traces = append(traces, t.traces[index].trace)
 		}
 	}
-	return traces, nil
+	return traces
+}
+
+func (t *Tenant) cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return cloneTrace(src)
 }
 
 func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {

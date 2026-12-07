@@ -15,8 +15,9 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
-// Exercise only the public storage API, with separately owned input per write.
-func TestReproConcurrentTraceReadWrite(t *testing.T) {
+// TestConcurrentTraceReadWrite checks that public trace reads and writes can
+// run concurrently without data races, using separately owned write batches.
+func TestConcurrentTraceReadWrite(t *testing.T) {
 	for _, method := range []string{"GetTraces", "FindTraces"} {
 		t.Run(method, func(t *testing.T) {
 			ctx := context.Background()
