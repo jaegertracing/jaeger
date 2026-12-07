@@ -561,7 +561,7 @@ func TestPostAggregatorNilProbabilitiesOnStartup(t *testing.T) {
 	mockStorage.On("GetLatestProbabilities").Return(nil, nil).Once()
 
 	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("IsLeader").Return(false)
+	mockEP.On("Leadership").Return(false, uint64(0))
 
 	pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 	require.NoError(t, err)
@@ -592,8 +592,8 @@ func TestPostAggregatorGetLatestProbabilitiesErrorRetriesOnNextTick(t *testing.T
 		mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).Return(nil)
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(false).Once()
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(false, uint64(0)).Once()
+		mockEP.On("Leadership").Return(true, uint64(1))
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, logger)
 		require.NoError(t, err)
@@ -622,23 +622,108 @@ func TestPostAggregatorSteadyLeaderBoundedStorageReads(t *testing.T) {
 		{Service: "svcA", Operation: http.MethodPost, Count: 20},
 		{Service: "svcB", Operation: http.MethodGet, Count: 30},
 	}, nil)
-	mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.02}}, nil)
+	mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.02}}, nil).Once()
 	mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).Return(nil)
 
 	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("IsLeader").Return(true)
+	mockEP.On("Leadership").Return(true, uint64(1))
 
 	pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 	require.NoError(t, err)
 	pa.Start()
 
-	// Three ticks across multiple services/operations must perform O(1) read per tick (1 on Start + 3 on ticks),
-	// never per-service or per-operation reads inside calculateProbability().
+	// Start() reads persisted probabilities once; three steady-leader ticks perform zero additional reloads.
 	pa.runCalculation()
 	pa.runCalculation()
 	pa.runCalculation()
 
-	mockStorage.AssertNumberOfCalls(t, "GetLatestProbabilities", 4)
+	mockStorage.AssertExpectations(t)
+	mockStorage.AssertNumberOfCalls(t, "GetLatestProbabilities", 1)
+}
+
+func TestPostAggregatorContinuingLeaderIgnoresStaleRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockStorage := &smocks.Store{}
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{}, nil).Once()
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
+			{
+				Service:       "svcA",
+				Operation:     http.MethodGet,
+				Count:         2,
+				Probabilities: map[string]struct{}{"0.050000": {}},
+			},
+		}, nil).Once()
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
+			{
+				Service:       "svcA",
+				Operation:     http.MethodGet,
+				Count:         2,
+				Probabilities: map[string]struct{}{"0.025000": {}},
+			},
+		}, nil).Once()
+
+		// Initial Start() loads 0.05 once; continuing-leader ticks must never call GetLatestProbabilities again
+		// (so a lagging Cassandra LOCAL_ONE replica returning stale 0.1 cannot roll back progress).
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Once()
+		var saved []float64
+		mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).
+			Run(func(args mock.Arguments) {
+				probs := args.Get(1).(model.ServiceOperationProbabilities)
+				saved = append(saved, probs["svcA"][http.MethodGet])
+			}).
+			Return(nil).
+			Times(2)
+
+		mockEP := &epmocks.ElectionParticipant{}
+		mockEP.On("Leadership").Return(true, uint64(1))
+
+		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		pa.Start()
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		pa.runCalculation()
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		pa.runCalculation()
+
+		require.Len(t, saved, 2)
+		assert.InDelta(t, 0.025, saved[0], 1e-9)
+		assert.InDelta(t, 0.0125, saved[1], 1e-9)
+		mockStorage.AssertNumberOfCalls(t, "GetLatestProbabilities", 1)
+		mockStorage.AssertExpectations(t)
+	})
+}
+
+func TestPostAggregatorFollowerTicksDoNotReadProbabilities(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mockStorage := &smocks.Store{}
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{}, nil)
+		// Only Start() reads persisted probabilities; follower ticks must not touch GetLatestProbabilities().
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Once()
+
+		mockEP := &epmocks.ElectionParticipant{}
+		mockEP.On("Leadership").Return(false, uint64(0))
+
+		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		pa.Start()
+
+		for range 3 {
+			time.Sleep(time.Second)
+			synctest.Wait()
+			pa.runCalculation()
+		}
+
+		mockStorage.AssertNumberOfCalls(t, "GetLatestProbabilities", 1)
+		mockStorage.AssertNotCalled(t, "InsertProbabilitiesAndQPS", mock.Anything, mock.Anything, mock.Anything)
+		pa.mu.RLock()
+		assert.InDelta(t, 0.05, pa.probabilities["svcA"][http.MethodGet], 1e-9)
+		pa.mu.RUnlock()
+		mockStorage.AssertExpectations(t)
+	})
 }
 
 func TestPostAggregatorStartupReadFailureDefersUntilRetrySucceeds(t *testing.T) {
@@ -665,7 +750,7 @@ func TestPostAggregatorStartupReadFailureDefersUntilRetrySucceeds(t *testing.T) 
 			Once()
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(true, uint64(1))
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, logger)
 		require.NoError(t, err)
@@ -722,8 +807,8 @@ func TestPostAggregatorPromotionRefreshFailureDefersUntilRetrySucceeds(t *testin
 			Once()
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(false).Once()
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(false, uint64(0)).Once()
+		mockEP.On("Leadership").Return(true, uint64(1))
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 		require.NoError(t, err)
@@ -760,9 +845,9 @@ func TestPostAggregatorLeadershipChangeBeforeCheckUsesPostPromotionRead(t *testi
 		))
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(false).Once()
+		mockEP.On("Leadership").Return(false, uint64(0)).Once()
 		// Simulate previous leader persisting newer 0.0001 right before this node observes promotion.
-		mockEP.On("IsLeader").
+		mockEP.On("Leadership").
 			Run(func(mock.Arguments) {
 				require.NoError(t, sharedStore.InsertProbabilitiesAndQPS(
 					"node-1",
@@ -770,7 +855,7 @@ func TestPostAggregatorLeadershipChangeBeforeCheckUsesPostPromotionRead(t *testi
 					model.ServiceOperationQPS{"svcA": {http.MethodGet: 1.0}},
 				))
 			}).
-			Return(true).
+			Return(true, uint64(1)).
 			Once()
 
 		node2Store := newWriteNotifyStore(sharedStore)
@@ -813,8 +898,8 @@ func TestPostAggregatorInsertFailurePreservesInMemoryProgress(t *testing.T) {
 				Probabilities: map[string]struct{}{"0.100000": {}, "0.050000": {}},
 			},
 		}, nil)
-		// Persisted rate remains 0.1 across ticks because Tick 1's InsertProbabilitiesAndQPS fails.
-		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.1}}, nil).Times(3)
+		// Persisted rate remains 0.1; continuing leader loads once at Start() and preserves 0.05 across Tick 1 failure.
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.1}}, nil).Once()
 		mockStorage.On("InsertProbabilitiesAndQPS", "host", mock.Anything, mock.Anything).Return(errors.New("write failed")).Once()
 
 		var tick2Saved model.ServiceOperationProbabilities
@@ -826,7 +911,7 @@ func TestPostAggregatorInsertFailurePreservesInMemoryProgress(t *testing.T) {
 			Once()
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(true, uint64(1))
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 		require.NoError(t, err)
@@ -877,11 +962,11 @@ func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
 		// Tick 3: no throughput in latest bucket; previous bucket comes from Tick 2.
 		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{}, nil).Once()
 
-		// Start() + Tick 1 both see 0.05.
-		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Twice()
-		// Tick 2 fails to refresh persisted probabilities after prependThroughputBucket().
+		// Start() sees 0.05; Tick 1 continues in term 1 and caches svcA/GET as adaptive while writing 0.025.
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Once()
+		// Tick 2 re-enters as leader (term 2) and fails to refresh persisted probabilities after prependThroughputBucket().
 		mockStorage.On("GetLatestProbabilities").Return(nil, errors.New("storage down")).Once()
-		// Tick 3 succeeds and sees Tick 1's persisted 0.025.
+		// Tick 3 retries term 2 refresh, succeeds, and sees Tick 1's persisted 0.025.
 		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.025}}, nil).Once()
 
 		var tick1Saved, tick3Saved model.ServiceOperationProbabilities
@@ -899,7 +984,8 @@ func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
 			Once()
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(true, uint64(1)).Twice()
+		mockEP.On("Leadership").Return(true, uint64(2)).Twice()
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 		require.NoError(t, err)

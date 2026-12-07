@@ -36,7 +36,7 @@ func TestAcquireLock(t *testing.T) {
 		expectedError    bool
 	}{
 		{isLeader: true, acquiredLock: true, err: nil, expectedInterval: leaderInterval, expectedError: false},
-		{isLeader: true, acquiredLock: false, err: errTestLock, expectedInterval: leaderInterval, expectedError: true},
+		{isLeader: true, acquiredLock: false, err: errTestLock, expectedInterval: followerInterval, expectedError: true},
 		{isLeader: true, acquiredLock: false, err: nil, expectedInterval: followerInterval, expectedError: false},
 		{isLeader: false, acquiredLock: false, err: nil, expectedInterval: followerInterval, expectedError: false},
 		{isLeader: false, acquiredLock: false, err: errTestLock, expectedInterval: followerInterval, expectedError: true},
@@ -233,6 +233,84 @@ func TestCloseConcurrentIsIdempotent(t *testing.T) {
 	wg.Wait()
 
 	s.mockLock.AssertNumberOfCalls(t, "Forfeit", 1)
+}
+
+func TestDistributedElectionParticipantLeadershipTerm(t *testing.T) {
+	s := newCloseTestSetup(t)
+	s.mockLock.On("Forfeit", "sampling_lock").Return(true, nil)
+
+	// Starts as follower in term 0.
+	leader, term := s.p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(0), term)
+
+	// First acquisition moves to (true, 1).
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(true, nil).Twice()
+	assert.Equal(t, time.Millisecond, s.p.acquireLock())
+	leader, term = s.p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(1), term)
+
+	// Steady retention keeps term at 1.
+	assert.Equal(t, time.Millisecond, s.p.acquireLock())
+	leader, term = s.p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(1), term)
+
+	// Sub-interval loss and reacquisition bumps term 1 -> 2 before next consumer read.
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(false, nil).Once()
+	assert.Equal(t, 5*time.Millisecond, s.p.acquireLock())
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(true, nil).Once()
+	assert.Equal(t, time.Millisecond, s.p.acquireLock())
+	leader, term = s.p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(2), term)
+
+	// Acquisition error clears confirmed leadership; subsequent recovery enters term 3.
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(false, errTestLock).Once()
+	assert.Equal(t, 5*time.Millisecond, s.p.acquireLock())
+	leader, term = s.p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(2), term)
+
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(true, nil).Once()
+	assert.Equal(t, time.Millisecond, s.p.acquireLock())
+	leader, term = s.p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(3), term)
+
+	// Concurrent reads and writes remain atomic and monotonic.
+	done := make(chan struct{})
+	var readerWG sync.WaitGroup
+	readerWG.Go(func() {
+		var maxTerm uint64
+		for {
+			select {
+			case <-done:
+				return
+			default:
+				isL, curTerm := s.p.Leadership()
+				if isL {
+					assert.Positive(t, curTerm)
+				}
+				assert.GreaterOrEqual(t, curTerm, maxTerm)
+				maxTerm = curTerm
+			}
+		}
+	})
+	for i := range 50 {
+		s.p.setLeader(i%2 == 0)
+	}
+	close(done)
+	readerWG.Wait()
+
+	// Ensure Close resets leader bit while preserving monotonic term.
+	s.p.setLeader(true)
+	_, beforeCloseTerm := s.p.Leadership()
+	require.NoError(t, s.p.Close())
+	leader, term = s.p.Leadership()
+	require.False(t, leader)
+	assert.Equal(t, beforeCloseTerm, term)
 }
 
 func TestMain(m *testing.M) {

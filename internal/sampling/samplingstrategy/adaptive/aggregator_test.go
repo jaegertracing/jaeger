@@ -41,7 +41,7 @@ func TestAggregator(t *testing.T) {
 		mockEP := &epmocks.ElectionParticipant{}
 		mockEP.On("Start").Return(nil)
 		mockEP.On("Close").Return(nil)
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(true, uint64(1))
 		testOpts := Options{
 			TargetSamplesPerSecond: 1.0,
 			CalculationInterval:    1 * time.Second,

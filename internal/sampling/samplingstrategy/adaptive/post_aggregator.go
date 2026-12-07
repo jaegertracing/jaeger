@@ -90,9 +90,9 @@ type PostAggregator struct {
 	operationsCalculatedGauge     metrics.Gauge
 	calculateProbabilitiesLatency metrics.Timer
 	lastCheckedTime               time.Time
-	wasLeader                     bool
 	probabilitiesLoaded           bool
-	persistedProbabilities        model.ServiceOperationProbabilities
+	leaderSynced                  bool
+	leaderEpoch                   uint64
 }
 
 // newPostAggregator creates a new sampling postAggregator that generates sampling rates for service operations.
@@ -138,56 +138,34 @@ func (p *PostAggregator) Start() {
 	// NB: the first tick will be slightly delayed by the initializeThroughput call.
 	p.lastCheckedTime = time.Now().Add(p.Delay * -1)
 	p.initializeThroughput(p.lastCheckedTime)
-	p.wasLeader = p.isLeader()
-	_, _ = p.refreshProbabilities(true)
-}
-
-func (p *PostAggregator) isLeader() bool {
-	return p.electionParticipant.IsLeader()
+	isLeader, term := p.electionParticipant.Leadership()
+	if err := p.refreshProbabilities(); err == nil {
+		p.probabilitiesLoaded = true
+		if isLeader {
+			// Record the epoch observed before GetLatestProbabilities() so any concurrent
+			// transition during startup still triggers a fresh reload on the next leader tick.
+			p.leaderSynced = true
+			p.leaderEpoch = term
+		}
+	}
 }
 
 // refreshProbabilities loads persisted sampling probabilities from storage.
-// When forceSync is false (continuing leader), it compares against persistedProbabilities
-// rather than in-memory p.probabilities so a failed InsertProbabilitiesAndQPS cannot roll
-// back newer in-memory calculation progress to an older persisted snapshot.
-func (p *PostAggregator) refreshProbabilities(forceSync bool) (bool, error) {
+func (p *PostAggregator) refreshProbabilities() error {
 	probabilities, err := p.storage.GetLatestProbabilities()
 	if err != nil {
 		if p.logger != nil {
 			p.logger.Warn("failed to initialize probabilities", zap.Error(err))
 		}
-		return false, err
+		return err
 	}
 	if probabilities == nil {
 		probabilities = make(model.ServiceOperationProbabilities)
 	}
 	p.mu.Lock()
-	diverged := !p.probabilitiesLoaded || !probabilitiesEqual(p.persistedProbabilities, probabilities)
-	if forceSync || diverged {
-		p.probabilities = probabilities
-		p.persistedProbabilities = probabilities
-		p.probabilitiesLoaded = true
-	}
+	p.probabilities = probabilities
 	p.mu.Unlock()
-	return diverged, nil
-}
-
-func probabilitiesEqual(a, b model.ServiceOperationProbabilities) bool {
-	totalA := 0
-	for svc, opsA := range a {
-		totalA += len(opsA)
-		opsB := b[svc]
-		for op, probA := range opsA {
-			if probB, ok := opsB[op]; !ok || probA != probB {
-				return false
-			}
-		}
-	}
-	totalB := 0
-	for _, opsB := range b {
-		totalB += len(opsB)
-	}
-	return totalA == totalB
+	return nil
 }
 
 // addJitter adds a random amount of time. Without jitter, if the host holding the leader
@@ -218,28 +196,28 @@ func (p *PostAggregator) runCalculation() {
 	})
 	p.lastCheckedTime = endTime
 	// TODO fill the throughput buffer only when we're leader
-	if !p.isLeader() {
-		p.wasLeader = false
-		_, _ = p.refreshProbabilities(true)
+	isLeader, term := p.electionParticipant.Leadership()
+	if !isLeader {
+		p.leaderSynced = false
 		return
 	}
 
-	promoted := !p.wasLeader
-	// Refresh persisted probabilities after confirming leadership so promoted nodes do not
-	// calculate from a pre-promotion snapshot, and defer calculation/publication on read failure.
-	// Reset serviceCache on promotion or external persisted divergence; identical-rate
-	// sub-interval failback remains undetectable without leadership-term tracking.
-	diverged, err := p.refreshProbabilities(promoted)
-	if err != nil {
-		// prependThroughputBucket() already shifted throughputs; clear serviceCache so the next tick
-		// does not pair an older bucket's adaptive state with this skipped interval.
+	// Only reload persisted probabilities when initially unsynchronized or entering a new leadership
+	// epoch. Ordinary ticks while continuously holding leadership skip GetLatestProbabilities() so
+	// lagging reads (e.g., Cassandra LOCAL_ONE) cannot roll back confirmed probabilities.
+	if !p.probabilitiesLoaded || !p.leaderSynced || term != p.leaderEpoch {
+		if err := p.refreshProbabilities(); err != nil {
+			// Clear serviceCache because prependThroughputBucket() already shifted p.throughputs, and
+			// keep leaderSynced false so the next tick retries instead of publishing stale probabilities.
+			p.leaderSynced = false
+			p.serviceCache = nil
+			return
+		}
+		p.probabilitiesLoaded = true
+		p.leaderSynced = true
+		p.leaderEpoch = term
 		p.serviceCache = nil
-		return
 	}
-	if promoted || diverged {
-		p.serviceCache = nil
-	}
-	p.wasLeader = true
 
 	calcStart := time.Now()
 	probabilities, qps := p.calculateProbabilitiesAndQPS()
@@ -249,24 +227,18 @@ func (p *PostAggregator) runCalculation() {
 	p.mu.Unlock()
 
 	p.calculateProbabilitiesLatency.Record(time.Since(calcStart))
-	if err := p.saveProbabilitiesAndQPS(probabilities, qps); err == nil {
-		p.mu.Lock()
-		p.persistedProbabilities = probabilities
-		p.mu.Unlock()
-	}
+	p.saveProbabilitiesAndQPS(probabilities, qps)
 }
 
 func (p *PostAggregator) saveProbabilitiesAndQPS(
 	probabilities model.ServiceOperationProbabilities,
 	qps model.ServiceOperationQPS,
-) error {
+) {
 	if err := p.storage.InsertProbabilitiesAndQPS(p.hostname, probabilities, qps); err != nil {
 		if p.logger != nil {
 			p.logger.Warn("could not save probabilities", zap.Error(err))
 		}
-		return err
 	}
-	return nil
 }
 
 func (p *PostAggregator) prependThroughputBucket(bucket *throughputBucket) {

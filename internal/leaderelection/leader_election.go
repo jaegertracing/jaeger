@@ -25,18 +25,21 @@ type ElectionParticipant interface {
 	io.Closer
 
 	IsLeader() bool
+	// Leadership returns whether this participant currently holds leadership and a
+	// monotonic term counter incremented whenever leadership is newly acquired.
+	Leadership() (isLeader bool, term uint64)
 	Start() error
 }
 
 // DistributedElectionParticipant implements ElectionParticipant on top of a distributed lock.
 type DistributedElectionParticipant struct {
 	ElectionParticipantOptions
-	lock         dl.Lock
-	isLeader     atomic.Bool
-	resourceName string
-	closeChan    chan struct{}
-	closeOnce    sync.Once
-	wg           sync.WaitGroup
+	lock            dl.Lock
+	leadershipState atomic.Uint64
+	resourceName    string
+	closeChan       chan struct{}
+	closeOnce       sync.Once
+	wg              sync.WaitGroup
 }
 
 // ElectionParticipantOptions control behavior of the election participant. TODO func applyDefaults(), parameter error checking, etc.
@@ -93,9 +96,17 @@ func (p *DistributedElectionParticipant) Close() error {
 	return nil
 }
 
+// Leadership returns whether this participant currently holds leadership and a
+// monotonic term counter incremented whenever leadership is newly acquired.
+func (p *DistributedElectionParticipant) Leadership() (isLeader bool, term uint64) {
+	state := p.leadershipState.Load()
+	return (state & 1) == 1, state >> 1
+}
+
 // IsLeader returns true if this process is the leader.
 func (p *DistributedElectionParticipant) IsLeader() bool {
-	return p.isLeader.Load()
+	isLeader, _ := p.Leadership()
+	return isLeader
 }
 
 // runAcquireLockLoop attempts to acquire the leader lock. If it succeeds, it will attempt to retain it,
@@ -120,6 +131,7 @@ func (p *DistributedElectionParticipant) acquireLock() time.Duration {
 	if acquiredLeaderLock, err := p.lock.Acquire(p.resourceName, p.FollowerLeaseRefreshInterval); err == nil {
 		p.setLeader(acquiredLeaderLock)
 	} else {
+		p.setLeader(false)
 		p.Logger.Error(acquireLockErrMsg, zap.Error(err))
 	}
 	if p.IsLeader() {
@@ -132,5 +144,21 @@ func (p *DistributedElectionParticipant) acquireLock() time.Duration {
 }
 
 func (p *DistributedElectionParticipant) setLeader(isLeader bool) {
-	p.isLeader.Store(isLeader)
+	for {
+		cur := p.leadershipState.Load()
+		wasLeader := (cur & 1) == 1
+		if wasLeader == isLeader {
+			return
+		}
+		term := cur >> 1
+		var next uint64
+		if isLeader {
+			next = ((term + 1) << 1) | 1
+		} else {
+			next = term << 1
+		}
+		if p.leadershipState.CompareAndSwap(cur, next) {
+			return
+		}
+	}
 }
