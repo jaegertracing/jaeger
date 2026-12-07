@@ -1742,6 +1742,12 @@ func TestCloneTraceFailurePropagates(t *testing.T) {
 				}
 				require.ErrorIs(t, got, errCopy)
 				require.ErrorContains(t, got, "cannot copy stored trace")
+				tenant := store.getTenant("")
+				locked := tenant.mu.TryLock()
+				if locked {
+					tenant.mu.Unlock()
+				}
+				assert.True(t, locked, "copy errors must release the tenant lock")
 			}
 
 			assertYieldsError(store.GetTraces(context.Background(),

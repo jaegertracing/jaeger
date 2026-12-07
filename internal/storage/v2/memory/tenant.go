@@ -324,9 +324,17 @@ func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Trace
 }
 
 func (t *Tenant) cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
+	buf, err := t.marshalTrace(src)
+	if err != nil {
+		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
+	}
+	return unmarshalTrace(buf)
+}
+
+func (t *Tenant) marshalTrace(src ptrace.Traces) ([]byte, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return cloneTrace(src)
+	return marshalTraces(src)
 }
 
 func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {

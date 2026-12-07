@@ -292,6 +292,10 @@ func cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
 	}
+	return unmarshalTrace(buf)
+}
+
+func unmarshalTrace(buf []byte) (ptrace.Traces, error) {
 	dst, err := unmarshalTraces(buf)
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
