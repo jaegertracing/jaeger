@@ -41,15 +41,9 @@ type Config struct {
 	// nothing else on the query port: the chat endpoint, the shared MCP endpoint,
 	// and the aiAssistant flag that tells the UI to show the chat panel. The
 	// server-wide http.auth setting applies to every route, which is the wrong
-	// grain when the UI and the REST API stay open while the AI features are
-	// rolled out to a group. The authenticator receives the request headers and
-	// the listed request_params. A rejected chat or MCP request is answered with
-	// 401, and a rejected page request is served the UI with aiAssistant off.
-	// The turn-scoped MCP endpoint that the chat sidecar dials is not covered,
-	// since the person behind that turn was already admitted on the chat
-	// request. Startup fails when the extension is not loaded. The extension also
-	// runs on every UI page load, so an anonymous visitor shows up in it as one
-	// rejected attempt per page.
+	// grain when the UI stays open while the AI features are rolled out to a
+	// group. The extension also runs on every UI page load, so an anonymous
+	// visitor shows up in it as one rejected attempt per page.
 	Auth configoptional.Optional[confighttp.AuthConfig] `mapstructure:"auth"`
 	// AgentURL is the WebSocket endpoint of an ACP-compatible agent sidecar.
 	// For example, ws://localhost:16688
@@ -107,16 +101,70 @@ type MCPConfig struct {
 	// SkillsDir is a directory of operator-supplied skill playbooks on the query
 	// server's disk, served by the read_skill MCP tool under custom/ beside the
 	// built-in skills, so an installation can add its own without rebuilding
-	// Jaeger. See mcptools/README.md for the layout it expects. Empty (the
-	// default) serves the built-in skills only.
+	// Jaeger. Empty (the default) serves the built-in skills only.
 	SkillsDir string `mapstructure:"skills_dir" valid:"optional"`
 	// StreamableHTTP holds the options of the MCP Streamable HTTP transport the
 	// endpoint is served over; see mcptools.StreamableHTTPConfig for each one.
 	// None of them changes what the tools do.
 	StreamableHTTP mcptools.StreamableHTTPConfig `mapstructure:"streamable_http" valid:"optional"`
+	// ServerName is the name the MCP server advertises to clients. Empty (the
+	// default) is "jaeger".
+	ServerName string `mapstructure:"server_name" valid:"optional"`
+	// MaxSpanDetailsPerRequest bounds how many spans one get_span_details,
+	// get_trace_errors, or get_trace_topology call may request. Zero (the
+	// default) is 20. Raised to at most 100.
+	MaxSpanDetailsPerRequest int `mapstructure:"max_span_details_per_request" valid:"optional"`
+	// MaxSearchResults bounds how much one search may return: the number of
+	// traces find_traces searches, and the number of spans find_spans returns.
+	// Zero (the default) is 100. Raised to at most 1000.
+	//
+	// Deliberately an int, not the uint32 the MCP handlers take: mapstructure
+	// narrows into uint32 without an overflow check, so 2^32 would decode to 0
+	// and quietly keep the default, and 2^32+1 would decode to 1 and pass
+	// Validate. Validate range-checks this wider type and applyTo converts.
+	MaxSearchResults int `mapstructure:"max_search_results" valid:"optional"`
+	// MaxReadFileSize bounds how many bytes read_skill serves from one skill
+	// file. Zero (the default) is 512 KiB. Raised to at most 10 MiB.
+	MaxReadFileSize int64 `mapstructure:"max_read_file_size" valid:"optional"`
+}
+
+// applyTo overlays the operator's tunables onto the defaults, so a field left
+// unset keeps the behaviour the retired jaeger_mcp extension had rather than
+// silently dropping to a zero value — a zero limit would make the matching
+// tool refuse every call.
+func (c *MCPConfig) applyTo(cfg *mcptools.ServerParams) {
+	if c.ServerName != "" {
+		cfg.ServerName = c.ServerName
+	}
+	if c.MaxSpanDetailsPerRequest != 0 {
+		cfg.MaxSpanDetailsPerRequest = c.MaxSpanDetailsPerRequest
+	}
+	if c.MaxSearchResults != 0 {
+		// Validate has already range-checked this value, so the conversion is
+		// lossless; the field is an int only so a wrapped value cannot slip past it.
+		cfg.MaxSearchResults = uint32(c.MaxSearchResults) //nolint:gosec // G115: Validate caps the value at MaxSearchResultsLimit
+	}
+	if c.MaxReadFileSize != 0 {
+		cfg.MaxReadFileSize = c.MaxReadFileSize
+	}
 }
 
 func (c *MCPConfig) Validate() error {
+	// Zero means "use the default", so only a set value is range-checked. A
+	// negative or oversized value would otherwise be accepted at config load
+	// and then either disable the tool or let one call allocate without limit.
+	if c.MaxSpanDetailsPerRequest < 0 || c.MaxSpanDetailsPerRequest > mcptools.MaxSpanDetailsPerRequestLimit {
+		return fmt.Errorf("ai.mcp.max_span_details_per_request must be between 1 and %d, or 0 to keep the default of %d",
+			mcptools.MaxSpanDetailsPerRequestLimit, mcptools.DefaultMaxSpanDetailsPerRequest)
+	}
+	if c.MaxSearchResults < 0 || c.MaxSearchResults > mcptools.MaxSearchResultsLimit {
+		return fmt.Errorf("ai.mcp.max_search_results must be between 1 and %d, or 0 to keep the default of %d",
+			mcptools.MaxSearchResultsLimit, mcptools.DefaultMaxSearchResults)
+	}
+	if c.MaxReadFileSize < 0 || c.MaxReadFileSize > mcptools.MaxReadFileSizeLimit {
+		return fmt.Errorf("ai.mcp.max_read_file_size must be between 1 and %d, or 0 to keep the default of %d",
+			mcptools.MaxReadFileSizeLimit, mcptools.DefaultMaxReadFileSize)
+	}
 	if c.BaseURL == "" {
 		return nil
 	}

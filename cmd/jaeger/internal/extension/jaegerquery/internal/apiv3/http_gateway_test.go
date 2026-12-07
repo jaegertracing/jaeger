@@ -5,6 +5,7 @@ package apiv3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,10 +13,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -210,6 +217,47 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			assert.Equal(t, http.StatusOK, w.Code)
 			gw.reader.AssertCalled(t, "GetTraces", matchContext, []tracestore.GetTraceParams{tc.expectedQuery})
 		})
+	}
+}
+
+func TestHTTPGatewayGetTracePrettyPrint(t *testing.T) {
+	testCases := []struct {
+		name         string
+		query        string
+		expectPrefix string
+	}{
+		{name: "not set", query: "", expectPrefix: `{"result":`},
+		{name: "true", query: "?prettyPrint=true", expectPrefix: "{\n    \"result\": {\n        "},
+		{name: "false", query: "?prettyPrint=false", expectPrefix: `{"result":`},
+	}
+
+	var compactBodies []string
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := setupHTTPGatewayNoServer(t, "")
+			gw.reader.
+				On("GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: traceID}}).
+				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+					yield([]ptrace.Traces{makeTestTrace()}, nil)
+				})).Once()
+
+			r := httptest.NewRequest(http.MethodGet, "/api/v3/traces/1"+tc.query, http.NoBody)
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+			assert.True(t, bytes.HasPrefix(w.Body.Bytes(), []byte(tc.expectPrefix)), "body: %s", w.Body.String())
+
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, w.Body.Bytes()))
+			compactBodies = append(compactBodies, compact.String())
+		})
+	}
+	// Indentation changes only whitespace, never the payload.
+	require.Len(t, compactBodies, len(testCases))
+	for _, body := range compactBodies[1:] {
+		assert.Equal(t, compactBodies[0], body)
 	}
 }
 
@@ -527,6 +575,7 @@ func TestHTTPGatewayGetServicesErrors(t *testing.T) {
 // TestHTTPGatewayGetCapabilities pins the JSON shape of a full declaration, which is what a
 // client or the UI reads.
 func TestHTTPGatewayGetCapabilities(t *testing.T) {
+	enablePagination(t)
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.reader.ExpectedCalls = nil
 	gw.reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{
@@ -546,8 +595,21 @@ func TestHTTPGatewayGetCapabilities(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
+	require.NoError(t, validateOpenAPIResponse(t, r, w))
 	gw.verifySnapshot(t, w.Body.Bytes())
 	gw.reader.AssertExpectations(t)
+}
+
+func TestValidateOpenAPIResponseRejectsWrongBodyType(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
+	w := httptest.NewRecorder()
+	w.Code = http.StatusOK
+	w.Header().Set("Content-Type", "application/json")
+	w.Body.WriteString(`[]`)
+
+	err := validateOpenAPIResponse(t, req, w)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "value must be an object")
 }
 
 func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
@@ -753,6 +815,7 @@ func mockFindSpansQuery() (url.Values, tracestore.SpanQueryParams) {
 }
 
 func TestHTTPGatewayFindSpans(t *testing.T) {
+	enablePagination(t)
 	q, qp := mockFindSpansQuery()
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.reader.ExpectedCalls = nil
@@ -847,6 +910,7 @@ func TestHTTPGatewayFindSpansMalformedQuery(t *testing.T) {
 // service (here, the feature gate) reaches the HTTP caller as a 501, since another deployment
 // serves the same query, and not as a 500.
 func TestHTTPGatewayFindSpansPaginationRefusal(t *testing.T) {
+	setPagination(t, false)
 	q, _ := mockFindSpansQuery()
 	q.Set("query.pagination.pageToken", "opaque-cursor")
 	gw := setupHTTPGatewayNoServer(t, "")
@@ -954,8 +1018,8 @@ func TestHTTPGatewayFindSpansOrdering(t *testing.T) {
 			gw.reader.ExpectedCalls = nil
 			gw.reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{SpanSearch: true, SpanSorting: supported}, nil)
 			qp.OrderBy = []tracestore.SpanSortOrder{
-				{Expression: &expression.FieldRef{Level: expression.LevelSpan, Name: "duration"}, Direction: tracestore.SortDescending},
-				{Expression: &expression.FieldRef{Level: expression.LevelSpan, Name: "traceID"}, Direction: tracestore.SortAscending},
+				tracestore.OrderBySpanField("duration", tracestore.SortDescending),
+				tracestore.OrderBySpanField("traceID", tracestore.SortAscending),
 			}
 			if supported {
 				gw.reader.On("FindSpans", matchContext, qp).Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
@@ -1022,4 +1086,69 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 			gw.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
 		})
 	}
+}
+
+// validateOpenAPIResponse validates an HTTP response against the published
+// OpenAPI specification.
+//
+// The current generated schemas do not mark response properties as required,
+// so this validation catches invalid JSON and schema type mismatches, but does
+// not detect missing, renamed, or additional properties.
+func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) error {
+	t.Helper()
+
+	var stderr bytes.Buffer
+
+	cmd := exec.Command(
+		"go",
+		"list",
+		"-m",
+		"-f={{.Dir}}",
+		"github.com/jaegertracing/jaeger-idl",
+	)
+	cmd.Stderr = &stderr
+
+	moduleDir, err := cmd.Output()
+	require.NoError(t, err, "go list failed: %s", stderr.String())
+
+	moduleDirPath := strings.TrimSpace(string(moduleDir))
+	require.NotEmpty(t, moduleDirPath, "go list returned an empty module directory")
+
+	schemaPath := filepath.Join(
+		moduleDirPath,
+		"swagger",
+		"api_v3",
+		"query_service.openapi.yaml",
+	)
+
+	loader := openapi3.NewLoader()
+	loader.IsExternalRefsAllowed = true
+
+	doc, err := loader.LoadFromFile(schemaPath)
+	require.NoError(t, err)
+
+	router, err := gorillamux.NewRouter(doc)
+	require.NoError(t, err)
+
+	route, pathParams, err := router.FindRoute(req)
+	require.NoError(t, err)
+
+	requestValidationInput := &openapi3filter.RequestValidationInput{
+		Request:    req,
+		PathParams: pathParams,
+		Route:      route,
+	}
+
+	responseValidationInput := &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: requestValidationInput,
+		Status:                 w.Code,
+		Header:                 w.Header(),
+	}
+
+	responseValidationInput.SetBodyBytes(w.Body.Bytes())
+
+	return openapi3filter.ValidateResponse(
+		context.Background(),
+		responseValidationInput,
+	)
 }

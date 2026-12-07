@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -57,10 +59,17 @@ type matchedTrace struct {
 }
 
 func (t traceAndId) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
-	if endTime.IsZero() {
-		return t.startTime.After(startTime)
+	for _, span := range jptrace.SpanIter(t.trace) {
+		spanStart := span.StartTimestamp().AsTime()
+		if endTime.IsZero() {
+			if spanStart.After(startTime) {
+				return true
+			}
+		} else if spanStart.After(startTime) && spanStart.Before(endTime) {
+			return true
+		}
 	}
-	return t.startTime.After(startTime) && t.endTime.Before(endTime)
+	return false
 }
 
 func newTenant(cfg *Configuration) *Tenant {
@@ -138,19 +147,22 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 // Callers must hold t.mu.RLock while reading the referenced trace data and make
 // independent copies before handing traces to a reader.
 func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
-	if query.SearchDepth == 0 || query.SearchDepth > t.config.MaxTraces {
+	if query.SearchDepth == 0 {
 		return nil, errInvalidSearchDepth
 	}
+	// The query service bounds SearchDepth without knowing this store's capacity,
+	// so a depth above MaxTraces asks for every trace the store can hold.
+	searchDepth := min(query.SearchDepth, t.config.MaxTraces)
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
 		return nil, err
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	traceAndIds := make([]traceAndId, 0, query.SearchDepth)
+	traceAndIds := make([]traceAndId, 0, searchDepth)
 	n := len(t.traces)
 	for i := range t.traces {
-		if uint64(len(traceAndIds)) == uint64(query.SearchDepth) {
+		if uint64(len(traceAndIds)) == uint64(searchDepth) {
 			break
 		}
 		index := (t.mostRecent - i + n) % n
@@ -326,6 +338,24 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if !servicehops.DependencyGraphGate.IsEnabled() {
+		return t.dependenciesByServiceNameChange(query), nil
+	}
+	var graph servicehops.DependencyGraph
+	for _, index := range t.ids {
+		traceWithTime := t.traces[index]
+		if traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
+			graph.AddTrace(traceWithTime.trace)
+		}
+	}
+	return graph.DependencyLinks(), nil
+}
+
+// dependenciesByServiceNameChange is the rule that the store used before RFC
+// 0023: one call for each span whose parent has a different service name. It
+// runs while servicehops.DependencyGraphGate is disabled, and it is deleted
+// when the gate becomes Stable. The caller holds the read lock.
+func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters) []model.DependencyLink {
 	deps := map[string]*model.DependencyLink{}
 	for _, index := range t.ids {
 		traceWithTime := t.traces[index]
@@ -361,7 +391,7 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	for _, dep := range deps {
 		retMe = append(retMe, *dep)
 	}
-	return retMe, nil
+	return retMe
 }
 
 func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
