@@ -98,6 +98,7 @@ func TestNew_NullMappingFields(t *testing.T) {
 		`{"operations": null}`,
 		`{"services": null, "operations": null}`,
 		`{}`,
+		`{"services": {"api": "hashed_api"}, "operations": null}`,
 	} {
 		t.Run(content, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "mapping.json")
@@ -112,13 +113,18 @@ func TestNew_NullMappingFields(t *testing.T) {
 			span := &model.Span{
 				OperationName: "checkout",
 				Process: &model.Process{
-					ServiceName: "payment",
+					ServiceName: "api",
 				},
 			}
 
 			require.NotPanics(t, func() {
 				anonymizer.AnonymizeSpan(span)
 			})
+
+			if content == `{"services": {"api": "hashed_api"}, "operations": null}` {
+				assert.Equal(t, "hashed_api", anonymizer.mapping.Services["api"])
+				assert.Equal(t, "hashed_api", span.Process.ServiceName)
+			}
 		})
 	}
 }
