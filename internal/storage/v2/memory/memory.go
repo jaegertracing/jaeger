@@ -186,8 +186,9 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 			yield(nil, err)
 			return
 		}
+
 		for i := range traceAndIds {
-			trace, err := cloneTrace(traceAndIds[i].trace)
+			trace, err := m.cloneTrace(traceAndIds[i].trace)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -254,7 +255,7 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 	return func(yield func([]ptrace.Traces, error) bool) {
 		traces := m.getTraces(traceIDs...)
 		for i := range traces {
-			trace, err := cloneTrace(traces[i])
+			trace, err := m.cloneTrace(traces[i])
 			if err != nil {
 				yield(nil, err)
 				return
@@ -266,7 +267,8 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 	}
 }
 
-// cloneTrace deep-copies a stored trace before it is handed to a reader.
+// cloneTrace deep-copies a trace before it is handed to a reader. Callers must
+// hold the tenant read lock when src references stored trace data.
 //
 // The Tenant accessors return the ptrace.Traces the store holds, and pdata
 // handles are references into shared backing storage, so without this copy a
@@ -290,6 +292,10 @@ func cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
 	}
+	return unmarshalTrace(buf)
+}
+
+func unmarshalTrace(buf []byte) (ptrace.Traces, error) {
 	dst, err := unmarshalTraces(buf)
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
