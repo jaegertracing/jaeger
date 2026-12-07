@@ -286,14 +286,14 @@ func TestGetServiceMetrics_OutputBounds(t *testing.T) {
 	}{
 		{name: "step below 1s", step: "500ms", max: testMaxDataPoints, expectedErr: `invalid step "500ms": ` + stepErr},
 		{name: "step not whole seconds", step: "1500ms", max: testMaxDataPoints, expectedErr: `invalid step "1500ms": ` + stepErr},
-		{name: "step of exactly 1s", lookback: "3s", step: "1s", max: 3},
-		{name: "points at the limit", lookback: "10m", step: "1m", max: 10},
-		{name: "ratio truncates to the limit", lookback: "10m30s", step: "1m", max: 10},
+		{name: "step of exactly 1s", lookback: "3s", step: "1s", max: 4, result: makeSeries(1, 4), wantSeries: 1},
+		{name: "points at the limit", lookback: "9m", step: "1m", max: 10, result: makeSeries(1, 10), wantSeries: 1},
+		{name: "ratio truncates to the limit", lookback: "9m30s", step: "1m", max: 10, result: makeSeries(1, 10), wantSeries: 1},
 		{
-			name: "points one over the limit", lookback: "11m", step: "1m", max: 10,
-			expectedErr: "lookback 11m0s at step 1m0s exceeds maximum data points: requested 11, max allowed 10; use a larger step or a shorter lookback",
+			name: "points one over the limit", lookback: "10m", step: "1m", max: 10,
+			expectedErr: "lookback 10m0s at step 1m0s exceeds maximum data points: requested 11, max allowed 10; use a larger step or a shorter lookback",
 		},
-		{name: "default step over a small limit", max: 59, expectedErr: "requested 60, max allowed 59"},
+		{name: "default step over a small limit", max: 60, expectedErr: "requested 61, max allowed 60"},
 		{
 			name: "result over the limit across series", lookback: "5m", step: "1m", max: 10, result: makeSeries(2, 6),
 			expectedErr: "result has 12 data points in 2 series, max allowed 10; use a larger step, a shorter lookback, fewer services, or group_by_operation=false",

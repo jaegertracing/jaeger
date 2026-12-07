@@ -144,7 +144,8 @@ func (h *getServiceMetricsHandler) buildQueryParams(input types.GetServiceMetric
 	if step < time.Second || step%time.Second != 0 {
 		return zero, fmt.Errorf("invalid step %q: must be a whole number of seconds, at least 1s", input.Step)
 	}
-	if points := int64(lookback / step); points > int64(h.maxDataPoints) {
+	// Prometheus range queries include both ends, so a series can have lookback/step + 1 points.
+	if points := int64(lookback/step) + 1; points > int64(h.maxDataPoints) {
 		return zero, fmt.Errorf(
 			"lookback %s at step %s exceeds maximum data points: requested %d, max allowed %d; use a larger step or a shorter lookback",
 			lookback, step, points, h.maxDataPoints,
