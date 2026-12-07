@@ -36,6 +36,7 @@ type DistributedElectionParticipant struct {
 	ElectionParticipantOptions
 	lock            dl.Lock
 	leadershipState atomic.Uint64
+	mayHoldLease    atomic.Bool
 	resourceName    string
 	closeChan       chan struct{}
 	closeOnce       sync.Once
@@ -73,10 +74,10 @@ func (p *DistributedElectionParticipant) Close() error {
 
 		p.wg.Wait()
 
-		wasLeader := p.IsLeader()
+		shouldForfeit := p.mayHoldLease.Swap(false)
 		p.setLeader(false)
 
-		if wasLeader {
+		if shouldForfeit {
 			forfeited, err := p.lock.Forfeit(p.resourceName)
 			if err != nil {
 				p.Logger.Error(
@@ -129,8 +130,11 @@ func (p *DistributedElectionParticipant) runAcquireLockLoop() {
 // acquireLock attempts to acquire the lock and returns the interval to sleep before the next retry.
 func (p *DistributedElectionParticipant) acquireLock() time.Duration {
 	if acquiredLeaderLock, err := p.lock.Acquire(p.resourceName, p.FollowerLeaseRefreshInterval); err == nil {
+		p.mayHoldLease.Store(acquiredLeaderLock)
 		p.setLeader(acquiredLeaderLock)
 	} else {
+		// Preserve mayHoldLease because an Acquire/renewal error does not prove the lease expired,
+		// while clearing confirmed leadership so callers do not publish unconfirmed state.
 		p.setLeader(false)
 		p.Logger.Error(acquireLockErrMsg, zap.Error(err))
 	}

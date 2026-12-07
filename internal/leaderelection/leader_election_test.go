@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -311,6 +312,47 @@ func TestDistributedElectionParticipantLeadershipTerm(t *testing.T) {
 	leader, term = s.p.Leadership()
 	require.False(t, leader)
 	assert.Equal(t, beforeCloseTerm, term)
+}
+
+func TestCloseForfeitsAfterRenewalError(t *testing.T) {
+	s := newCloseTestSetup(t)
+	var failRenewal atomic.Bool
+	s.mockLock.EXPECT().
+		Acquire("sampling_lock", 5*time.Millisecond).
+		RunAndReturn(func(string, time.Duration) (bool, error) {
+			if failRenewal.Load() {
+				return false, errTestLock
+			}
+			return true, nil
+		})
+	s.mockLock.On("Forfeit", "sampling_lock").Return(true, nil).Once()
+
+	require.NoError(t, s.p.Start())
+	require.Eventually(t, s.p.IsLeader, time.Second, time.Millisecond,
+		"participant should acquire leadership before renewal failure")
+
+	failRenewal.Store(true)
+	require.Eventually(t, func() bool {
+		return !s.p.IsLeader()
+	}, time.Second, time.Millisecond, "renewal error must clear confirmed leadership")
+
+	require.NoError(t, s.p.Close())
+	s.mockLock.AssertNumberOfCalls(t, "Forfeit", 1)
+}
+
+func TestCloseDoesNotForfeitAfterFollowerAcquisitionError(t *testing.T) {
+	s := newCloseTestSetup(t)
+	s.mockLock.On("Acquire", "sampling_lock", 5*time.Millisecond).Return(false, errTestLock)
+
+	require.NoError(t, s.p.Start())
+	require.Eventually(t, func() bool {
+		match, _ := testutils.LogMatcher(1, acquireLockErrMsg, s.logBuffer.Lines())
+		return match
+	}, time.Second, time.Millisecond, "follower should observe acquisition error")
+	assert.False(t, s.p.IsLeader())
+
+	require.NoError(t, s.p.Close())
+	s.mockLock.AssertNotCalled(t, "Forfeit", "sampling_lock")
 }
 
 func TestMain(m *testing.M) {

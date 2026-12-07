@@ -996,11 +996,13 @@ func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
 		synctest.Wait()
 		pa.runCalculation()
 		require.InDelta(t, 0.025, tick1Saved["svcA"][http.MethodGet], 1e-9)
+		require.NotEmpty(t, pa.serviceCache)
 
 		// Tick 2: refresh fails after advancing throughput buckets; must invalidate stale serviceCache.
 		time.Sleep(time.Second)
 		synctest.Wait()
 		pa.runCalculation()
+		require.Empty(t, pa.serviceCache)
 
 		// Tick 3: empty current bucket + Tick 2's skipped bucket must not reuse Tick 1's cached adaptive state.
 		time.Sleep(time.Second)
