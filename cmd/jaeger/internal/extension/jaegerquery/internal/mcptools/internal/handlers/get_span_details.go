@@ -245,6 +245,7 @@ func convertAttributeValue(v pcommon.Value) any {
 		return v.Int()
 	case pcommon.ValueTypeDouble:
 		value := v.Double()
+		// encoding/json rejects NaN and ±Inf, so render them as strings.
 		switch {
 		case math.IsNaN(value):
 			return "NaN"
