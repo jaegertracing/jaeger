@@ -146,9 +146,10 @@ func TestComputeCriticalPath_MissingRoot(t *testing.T) {
 			expected: []Section{{SpanID: root.String(), SectionStart: 10, SectionEnd: 20}},
 		},
 		{
-			name: "earliest of several spans whose parent is missing",
+			name: "earliest of several orphan subtrees, the others are left out",
 			spans: []span{
 				{a, missing, 30, 40},
+				{c, a, 32, 38},
 				{b, missing2, 0, 10},
 			},
 			expected: []Section{{SpanID: b.String(), SectionStart: 0, SectionEnd: 10}},

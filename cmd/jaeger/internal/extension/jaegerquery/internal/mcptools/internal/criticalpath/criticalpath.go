@@ -135,6 +135,8 @@ func ComputeCriticalPathFromTraces(traces ptrace.Traces) ([]Section, error) {
 		}
 	}
 	if root == nil {
+		// Only the earliest orphan's subtree is walked: the subtrees of other spans
+		// whose parent is missing are not represented in the critical path.
 		root = orphan
 	}
 	if root == nil {
