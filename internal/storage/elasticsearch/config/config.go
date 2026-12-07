@@ -486,7 +486,12 @@ func (c *Configuration) Validate() error {
 		return fmt.Errorf("max_doc_count must be positive, got %d", c.MaxDocCount)
 	}
 
-	if c.MaxSpanAge <= 0 {
+	// max_span_age only bounds the periodic lookback: with aliases or ILM/data
+	// streams the reader ignores it, so requiring a positive value there would
+	// reject configurations that run today. Require it only when span or
+	// service rotation is periodic.
+	if c.MaxSpanAge <= 0 &&
+		(c.ResolvedSpanRotation().Periodic.HasValue() || c.ResolvedServiceRotation().Periodic.HasValue()) {
 		return fmt.Errorf("max_span_age must be positive, got %s", c.MaxSpanAge)
 	}
 

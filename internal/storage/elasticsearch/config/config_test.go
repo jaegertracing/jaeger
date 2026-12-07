@@ -367,6 +367,50 @@ func TestValidate(t *testing.T) {
 			expectedError: "max_span_age must be positive",
 		},
 		{
+			name: "max_span_age zero accepted when spans and services use manual rollover",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  0,
+				Indices: Indices{
+					Spans: SpanIndexOptions{IndexOptions: IndexOptions{
+						Rotation: RotationConfig{ManualRollover: configoptional.Some(ManualRolloverRotation{})},
+					}},
+					Services: IndexOptions{
+						Rotation: RotationConfig{ManualRollover: configoptional.Some(ManualRolloverRotation{})},
+					},
+				},
+			},
+		},
+		{
+			name: "max_span_age zero rejected when spans stay periodic and only services use manual rollover",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  0,
+				Indices: Indices{
+					Services: IndexOptions{
+						Rotation: RotationConfig{ManualRollover: configoptional.Some(ManualRolloverRotation{})},
+					},
+				},
+			},
+			expectedError: "max_span_age must be positive",
+		},
+		{
+			name: "max_span_age zero rejected when services stay periodic and only spans use auto rollover",
+			config: &Configuration{
+				Servers:     []string{"localhost:8000/dummyserver"},
+				MaxDocCount: 10000,
+				MaxSpanAge:  0,
+				Indices: Indices{
+					Spans: SpanIndexOptions{IndexOptions: IndexOptions{
+						Rotation: RotationConfig{AutoRollover: configoptional.Some(AutoRolloverRotation{})},
+					}},
+				},
+			},
+			expectedError: "max_span_age must be positive",
+		},
+		{
 			name: "max_trace_duration negative rejected",
 			config: &Configuration{
 				Servers:          []string{"localhost:8000/dummyserver"},
