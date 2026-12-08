@@ -1,0 +1,37 @@
+{
+  "FindSpans.json": {
+    "method": "get",
+    "path": "/api/v3/spans",
+    "status": 200
+  },
+  "FindTraces.json": {
+    "method": "get",
+    "path": "/api/v3/traces",
+    "status": 200
+  },
+  "FindTraceSummaries.json": {
+    "method": "get",
+    "path": "/api/v3/trace-summaries",
+    "status": 200
+  },
+  "GetOperations.json": {
+    "method": "get",
+    "path": "/api/v3/operations",
+    "status": 200
+  },
+  "GetServices.json": {
+    "method": "get",
+    "path": "/api/v3/services",
+    "status": 200
+  },
+  "GetTrace.json": {
+    "method": "get",
+    "path": "/api/v3/traces/{traceId}",
+    "status": 200
+  },
+  "TestHTTPGatewayGetCapabilities.json": {
+    "method": "get",
+    "path": "/api/v3/capabilities",
+    "status": 200
+  }
+}
