@@ -16,6 +16,8 @@
     "gomodUpdateImportPaths"
   ],
   "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 20,
+  "branchConcurrentLimit": 50,
   "vulnerabilityAlerts": {
     "enabled": true,
     "labels": ["security", "changelog:dependencies"],
