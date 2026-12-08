@@ -195,6 +195,7 @@ func TestPutAttributes_Warnings(t *testing.T) {
 			warnings := jptrace.GetWarnings(span)
 			require.Len(t, warnings, 1)
 			require.Contains(t, warnings[0], tt.expectedWarnContains)
+			require.Zero(t, attributes.Len())
 		})
 	}
 }
