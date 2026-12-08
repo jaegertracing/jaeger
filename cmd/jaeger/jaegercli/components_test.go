@@ -17,11 +17,11 @@ func TestComponents(t *testing.T) {
 	require.NoError(t, err)
 
 	// The IDs are pinned explicitly so that a component added to or removed
-	// from the standard binary fails this test. The otlp_grpc, otlphttp, and
-	// spanmetrics entries are deprecated aliases registered alongside the
-	// canonical types.
+	// from the standard binary fails this test. The basicauth, otlp_grpc,
+	// otlphttp, and spanmetrics entries are deprecated aliases registered
+	// alongside the canonical types.
 	assert.Equal(t, []string{
-		"basicauth", "expvar", "healthcheckv2", "jaeger_query",
+		"basic_auth", "basicauth", "expvar", "healthcheckv2", "jaeger_query",
 		"jaeger_storage", "pprof", "remote_sampling", "remote_storage",
 		"sigv4auth", "zpages",
 	}, keys(factories.Extensions))
