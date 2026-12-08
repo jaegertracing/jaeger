@@ -322,8 +322,6 @@ func Elasticsearch() Capabilities {
 		// The direct-mode suite runs this set against OpenSearch as well, with the reader's
 		// default configuration, so the drop applies there too.
 		pagingDropsTiedSpans: true,
-		// The span document has no field for the trace state, so a filter naming it is refused.
-		traceStateRefused: true,
 		skipList: []string{
 			// FindSpans orders by the built-in fields (RFC 0016 M4, M11), not yet by an attribute.
 			spanAttributeOrderingTest,
@@ -334,8 +332,8 @@ func Elasticsearch() Capabilities {
 			// as a reference without its attributes, so neither comes back as written.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// The span document stores the kind and the status as tags, which the lowering does
-			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
+			// FindTracesWithFilter compares full returned traces including scope attributes (e.g.
+			// worker-scope's zone), which ES folds into span tags (the same gap as scopeAttributesTest).
 			filterSpanKindTest,
 			filterSpanStatusTest,
 			// The dependency reader returns the links that a batch job wrote.
