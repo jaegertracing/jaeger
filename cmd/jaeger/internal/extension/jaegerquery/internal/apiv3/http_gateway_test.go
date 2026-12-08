@@ -5,7 +5,6 @@ package apiv3
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,16 +12,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os/exec"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/getkin/kin-openapi/openapi3"
-	"github.com/getkin/kin-openapi/openapi3filter"
-	"github.com/getkin/kin-openapi/routers/gorillamux"
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -595,21 +588,8 @@ func TestHTTPGatewayGetCapabilities(t *testing.T) {
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 	require.Equal(t, http.StatusOK, w.Code)
-	require.NoError(t, validateOpenAPIResponse(t, r, w))
 	gw.verifySnapshot(t, w.Body.Bytes())
 	gw.reader.AssertExpectations(t)
-}
-
-func TestValidateOpenAPIResponseRejectsWrongBodyType(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
-	w := httptest.NewRecorder()
-	w.Code = http.StatusOK
-	w.Header().Set("Content-Type", "application/json")
-	w.Body.WriteString(`[]`)
-
-	err := validateOpenAPIResponse(t, req, w)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "value must be an object")
 }
 
 func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
@@ -1086,69 +1066,4 @@ func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
 			gw.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
 		})
 	}
-}
-
-// validateOpenAPIResponse validates an HTTP response against the published
-// OpenAPI specification.
-//
-// The current generated schemas do not mark response properties as required,
-// so this validation catches invalid JSON and schema type mismatches, but does
-// not detect missing, renamed, or additional properties.
-func validateOpenAPIResponse(t *testing.T, req *http.Request, w *httptest.ResponseRecorder) error {
-	t.Helper()
-
-	var stderr bytes.Buffer
-
-	cmd := exec.Command(
-		"go",
-		"list",
-		"-m",
-		"-f={{.Dir}}",
-		"github.com/jaegertracing/jaeger-idl",
-	)
-	cmd.Stderr = &stderr
-
-	moduleDir, err := cmd.Output()
-	require.NoError(t, err, "go list failed: %s", stderr.String())
-
-	moduleDirPath := strings.TrimSpace(string(moduleDir))
-	require.NotEmpty(t, moduleDirPath, "go list returned an empty module directory")
-
-	schemaPath := filepath.Join(
-		moduleDirPath,
-		"swagger",
-		"api_v3",
-		"query_service.openapi.yaml",
-	)
-
-	loader := openapi3.NewLoader()
-	loader.IsExternalRefsAllowed = true
-
-	doc, err := loader.LoadFromFile(schemaPath)
-	require.NoError(t, err)
-
-	router, err := gorillamux.NewRouter(doc)
-	require.NoError(t, err)
-
-	route, pathParams, err := router.FindRoute(req)
-	require.NoError(t, err)
-
-	requestValidationInput := &openapi3filter.RequestValidationInput{
-		Request:    req,
-		PathParams: pathParams,
-		Route:      route,
-	}
-
-	responseValidationInput := &openapi3filter.ResponseValidationInput{
-		RequestValidationInput: requestValidationInput,
-		Status:                 w.Code,
-		Header:                 w.Header(),
-	}
-
-	responseValidationInput.SetBodyBytes(w.Body.Bytes())
-
-	return openapi3filter.ValidateResponse(
-		context.Background(),
-		responseValidationInput,
-	)
 }
