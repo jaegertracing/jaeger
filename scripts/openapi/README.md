@@ -13,3 +13,9 @@ target.
 When adding a snapshot, add its endpoint to `api-v3-fixtures.json`. The check
 fails if a snapshot has no mapping, or if a mapping has no snapshot, and then
 validates every mapped response body against its operation and status code.
+
+`FindSpans.json` also sets `responseSchema`, because the gateway wraps that
+response in `{"result": ...}` at the JSON level while the published document
+describes the bare response. The override declares the envelope around
+`jaeger.api_v3.FindSpansResponse`; remove it once the OpenAPI document declares
+the wrapper. Other fixtures use the operation's response schema directly.

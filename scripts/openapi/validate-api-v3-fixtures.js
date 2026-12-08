@@ -84,10 +84,24 @@ async function main() {
             continue;
         }
 
+        const response = operation.responses[entry.status];
+        let responses = operation.responses;
+        if (entry.responseSchema) {
+            responses = {
+                [entry.status]: {
+                    description: response.description,
+                    content: {
+                        'application/json': {
+                            schema: entry.responseSchema,
+                        },
+                    },
+                },
+            };
+        }
         const validator = new OpenAPIResponseValidator({
             components: api.components,
             definitions: api.definitions,
-            responses: operation.responses,
+            responses,
         });
         const body = readJSON(path.join(snapshotDir, file));
         const validationError = validator.validateResponse(entry.status, body);

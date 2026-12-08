@@ -2,7 +2,16 @@
   "FindSpans.json": {
     "method": "get",
     "path": "/api/v3/spans",
-    "status": 200
+    "status": 200,
+    "responseSchema": {
+      "type": "object",
+      "required": ["result"],
+      "properties": {
+        "result": {
+          "$ref": "#/components/schemas/jaeger.api_v3.FindSpansResponse"
+        }
+      }
+    }
   },
   "FindTraces.json": {
     "method": "get",
