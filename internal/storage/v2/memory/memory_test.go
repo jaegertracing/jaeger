@@ -22,10 +22,13 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
+	"github.com/jaegertracing/jaeger/internal/servicehops/fixtures"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	conventions "github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestNewStore_DefaultConfig(t *testing.T) {
@@ -504,8 +507,8 @@ func TestFindTraces_ErrorStatusNotMatched(t *testing.T) {
 	assert.Equal(t, 0, iterLength)
 }
 
-func TestFindTraces_NegativeSearchDepthErr(t *testing.T) {
-	testInvalidSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
+func TestFindTraces_ZeroSearchDepthErr(t *testing.T) {
+	testZeroSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
 		gotIter := store.FindTraces(context.Background(), params)
 		iterLength := 0
 		for traces, err := range gotIter {
@@ -517,8 +520,8 @@ func TestFindTraces_NegativeSearchDepthErr(t *testing.T) {
 	})
 }
 
-func TestFindTraceIds_NegativeSearchDepth(t *testing.T) {
-	testInvalidSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
+func TestFindTraceIds_ZeroSearchDepth(t *testing.T) {
+	testZeroSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
 		gotIter := store.FindTraceIDs(context.Background(), params)
 		iterLength := 0
 		for chunk, err := range gotIter {
@@ -531,32 +534,54 @@ func TestFindTraceIds_NegativeSearchDepth(t *testing.T) {
 	})
 }
 
-func testInvalidSearchDepth(t *testing.T, fxn func(store *Store, params tracestore.TraceQueryParams)) {
-	tests := []struct {
-		name        string
-		searchDepth uint32
-	}{
-		{
-			name:        "zero search depth",
-			searchDepth: 0,
-		},
-		{
-			name:        "search depth greater than max traces",
-			searchDepth: 11,
-		},
+func testZeroSearchDepth(t *testing.T, fxn func(store *Store, params tracestore.TraceQueryParams)) {
+	store, err := NewStore(Configuration{
+		MaxTraces: 10,
+	})
+	require.NoError(t, err)
+	fxn(store, tracestore.TraceQueryParams{SearchDepth: 0})
+}
+
+func TestFindTraces_SearchDepthAboveMaxTracesIsCapped(t *testing.T) {
+	store, traceIDs := storeWithTraces(t, 2, 3)
+	var found []pcommon.TraceID
+	for traces, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{SearchDepth: 100, Attributes: pcommon.NewMap()}) {
+		require.NoError(t, err)
+		for _, trace := range traces {
+			found = append(found, trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		}
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			store, err := NewStore(Configuration{
-				MaxTraces: 10,
-			})
-			require.NoError(t, err)
-			params := tracestore.TraceQueryParams{
-				SearchDepth: test.searchDepth,
-			}
-			fxn(store, params)
-		})
+	// The store holds the two most recent traces; the first one was evicted.
+	assert.Equal(t, []pcommon.TraceID{traceIDs[2], traceIDs[1]}, found)
+}
+
+func TestFindTraceIDs_SearchDepthAboveMaxTracesIsCapped(t *testing.T) {
+	store, traceIDs := storeWithTraces(t, 2, 3)
+	var found []pcommon.TraceID
+	for chunk, err := range store.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{SearchDepth: 100, Attributes: pcommon.NewMap()}) {
+		require.NoError(t, err)
+		for _, id := range chunk.Results {
+			found = append(found, id.TraceID)
+		}
 	}
+	assert.Equal(t, []pcommon.TraceID{traceIDs[2], traceIDs[1]}, found)
+}
+
+// storeWithTraces writes count single-span traces, oldest first, to a store
+// that holds at most maxTraces of them.
+func storeWithTraces(t *testing.T, maxTraces uint32, count int) (*Store, []pcommon.TraceID) {
+	store, err := NewStore(Configuration{MaxTraces: maxTraces})
+	require.NoError(t, err)
+	traceIDs := make([]pcommon.TraceID, count)
+	for i := range traceIDs {
+		traceIDs[i] = pcommon.TraceID([16]byte{byte(i + 1)})
+		td := ptrace.NewTraces()
+		span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(traceIDs[i])
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+		require.NoError(t, store.WriteTraces(context.Background(), td))
+	}
+	return store, traceIDs
 }
 
 func TestFindTraces_StatusCode(t *testing.T) {
@@ -716,14 +741,109 @@ func TestGetTraces_IterBreak(t *testing.T) {
 	traceID2 := fromString(t, "00000000000000020000000000000000")
 	iter := store.GetTraces(context.Background(), tracestore.GetTraceParams{TraceID: traceID1}, tracestore.GetTraceParams{TraceID: traceID2})
 	expected := loadOutputTraces(t, 1)
-	iterLength := 1
+	origMarshal := marshalTraces
+	var copies int
+	marshalTraces = func(td ptrace.Traces) ([]byte, error) {
+		copies++
+		return origMarshal(td)
+	}
+	t.Cleanup(func() { marshalTraces = origMarshal })
+	var iterLength int
 	for traces, err := range iter {
+		iterLength++
 		require.NoError(t, err)
-		assert.Len(t, traces, 1)
+		require.Len(t, traces, 1)
 		assert.Equal(t, expected, traces[0])
 		break
 	}
 	assert.Equal(t, 1, iterLength)
+	assert.Equal(t, 1, copies, "stopping early must not copy the remaining traces")
+}
+
+func TestGetTraces_WriteBetweenResults(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(Configuration{MaxTraces: 10})
+	require.NoError(t, err)
+	traceID1 := pcommon.TraceID{1}
+	traceID2 := pcommon.TraceID{2}
+	writeSpan := func(traceID pcommon.TraceID) {
+		td := ptrace.NewTraces()
+		td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceID)
+		require.NoError(t, store.WriteTraces(ctx, td))
+	}
+	writeSpan(traceID1)
+	writeSpan(traceID2)
+
+	tenant := store.getTenant(tenancy.GetTenant(ctx))
+	var spanCounts []int
+	var traceIDs []pcommon.TraceID
+	for traces, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{3}},
+		tracestore.GetTraceParams{TraceID: traceID1},
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{4}},
+		tracestore.GetTraceParams{TraceID: traceID2},
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		require.Len(t, traces, 1)
+		spanCounts = append(spanCounts, traces[0].SpanCount())
+		traceIDs = append(traceIDs, traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		require.True(t, tenant.mu.TryLock(), "the tenant lock must be released before yielding")
+		tenant.mu.Unlock()
+		if len(spanCounts) == 1 {
+			writeSpan(traceID2)
+		}
+	}
+	assert.Equal(t, []pcommon.TraceID{traceID1, traceID2, traceID1}, traceIDs)
+	assert.Equal(t, []int{1, 2, 1}, spanCounts, "later traces must be copied only when requested")
+}
+
+func TestGetTraces_EvictionBetweenResults(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(Configuration{MaxTraces: 2})
+	require.NoError(t, err)
+
+	traceID1 := pcommon.TraceID{1}
+	traceID2 := pcommon.TraceID{2}
+	traceID3 := pcommon.TraceID{3}
+
+	writeSpan := func(traceID pcommon.TraceID) {
+		td := ptrace.NewTraces()
+		td.ResourceSpans().AppendEmpty().
+			ScopeSpans().AppendEmpty().
+			Spans().AppendEmpty().SetTraceID(traceID)
+		require.NoError(t, store.WriteTraces(ctx, td))
+	}
+	writeSpan(traceID1)
+	writeSpan(traceID2)
+
+	var traceIDs []pcommon.TraceID
+	for traces, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID2},
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		require.Len(t, traces, 1)
+		span := traces[0].ResourceSpans().At(0).
+			ScopeSpans().At(0).Spans().At(0)
+		traceIDs = append(traceIDs, span.TraceID())
+
+		if len(traceIDs) == 1 {
+			writeSpan(traceID3)
+		}
+	}
+	assert.Equal(t, []pcommon.TraceID{traceID2, traceID1}, traceIDs,
+		"eviction must not remove an already requested trace")
+
+	var evictedResults int
+	for _, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		evictedResults++
+	}
+	assert.Zero(t, evictedResults,
+		"a new request must observe the eviction")
 }
 
 func TestWriteTraces_WriteTwoBatches(t *testing.T) {
@@ -875,9 +995,15 @@ func TestGetDependencies(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Len(t, newDeps2, 2)
-	emptyDeps, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
+	newDeps3, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
 		StartTime: span1StartTime.Add(-4 * time.Second),
 		EndTime:   span1StartTime.Add(5 * time.Second),
+	})
+	require.NoError(t, err)
+	assert.Len(t, newDeps3, 2)
+	emptyDeps, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
+		StartTime: span1StartTime.Add(10 * time.Second),
+		EndTime:   span1StartTime.Add(20 * time.Second),
 	})
 	require.NoError(t, err)
 	assert.Empty(t, emptyDeps)
@@ -984,6 +1110,201 @@ func TestGetDependencies_WrongSpanId(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Empty(t, deps)
+}
+
+// The store returns the links that each fixture of RFC 0023 states, among them
+// a link from a service to itself and a link to a callee that reports no spans.
+func TestGetDependencies_ServiceHopsFixtures(t *testing.T) {
+	for _, name := range fixtures.Names() {
+		t.Run(name, func(t *testing.T) {
+			traces, err := fixtures.ReadTraces(name)
+			require.NoError(t, err)
+			expected, err := fixtures.ReadExpected(name)
+			require.NoError(t, err)
+			if expected.Links == nil {
+				t.Skip("the fixture states no links")
+			}
+			var expectedLinks []model.DependencyLink
+			for _, link := range expected.Links {
+				expectedLinks = append(expectedLinks, model.DependencyLink{
+					Parent:    link.Caller[0],
+					Child:     link.Callee[0],
+					CallCount: uint64(link.Hops),
+				})
+			}
+
+			store, err := NewStore(Configuration{MaxTraces: 10})
+			require.NoError(t, err)
+			require.NoError(t, store.WriteTraces(context.Background(), traces))
+			links, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
+				StartTime: time.Unix(1, 0),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, expectedLinks, links)
+		})
+	}
+}
+
+// While the gate is disabled, the store counts a call only where a span and its
+// parent have different service names. F02-boundaries then loses the four
+// calls inside service A and the call to the callee E, which reports no spans.
+func TestGetDependencies_DependencyGraphGateDisabled(t *testing.T) {
+	testutils.SetFeatureGate(t, servicehops.DependencyGraphGate, false)
+	traces, err := fixtures.ReadTraces("F02-boundaries")
+	require.NoError(t, err)
+	store, err := NewStore(Configuration{MaxTraces: 10})
+	require.NoError(t, err)
+	require.NoError(t, store.WriteTraces(context.Background(), traces))
+
+	links, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
+		StartTime: time.Unix(1, 0),
+	})
+
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []model.DependencyLink{
+		{Parent: "A", Child: "B", CallCount: 2},
+		{Parent: "A", Child: "C", CallCount: 2},
+	}, links)
+
+	// The trace of the fixture ended before this window starts.
+	links, err = store.GetDependencies(context.Background(), depstore.QueryParameters{
+		StartTime: time.Now(),
+	})
+	require.NoError(t, err)
+	assert.Empty(t, links)
+}
+
+func TestGetDependencies_TimeRangeFiltering(t *testing.T) {
+	newTraceWithRPC := func(t *testing.T, traceIDStr string, parentStart, parentEnd, childStart, childEnd time.Time) ptrace.Traces {
+		td := ptrace.NewTraces()
+		rsA := td.ResourceSpans().AppendEmpty()
+		rsA.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-a")
+		spanA := rsA.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		spanA.SetTraceID(fromString(t, traceIDStr))
+		spanA.SetSpanID(spanIdFromString(t, "0000000000000001"))
+		spanA.SetStartTimestamp(pcommon.NewTimestampFromTime(parentStart))
+		spanA.SetEndTimestamp(pcommon.NewTimestampFromTime(parentEnd))
+
+		rsB := td.ResourceSpans().AppendEmpty()
+		rsB.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-b")
+		spanB := rsB.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		spanB.SetTraceID(fromString(t, traceIDStr))
+		spanB.SetSpanID(spanIdFromString(t, "0000000000000002"))
+		spanB.SetParentSpanID(spanIdFromString(t, "0000000000000001"))
+		spanB.SetStartTimestamp(pcommon.NewTimestampFromTime(childStart))
+		spanB.SetEndTimestamp(pcommon.NewTimestampFromTime(childEnd))
+		return td
+	}
+
+	baseTime := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	queryStart := baseTime.Add(5 * time.Second)
+	queryEnd := baseTime.Add(25 * time.Second)
+
+	expectedLink := []model.DependencyLink{{
+		Parent:    "service-a",
+		Child:     "service-b",
+		CallCount: 1,
+	}}
+
+	tests := []struct {
+		name        string
+		traceID     string
+		parentStart time.Time
+		parentEnd   time.Time
+		childStart  time.Time
+		childEnd    time.Time
+		query       depstore.QueryParameters
+		wantDeps    []model.DependencyLink
+	}{
+		{
+			name:        "trace extending before query start, with span starting inside",
+			traceID:     "00000000000000010000000000000001",
+			parentStart: baseTime,
+			parentEnd:   baseTime.Add(30 * time.Second),
+			childStart:  baseTime.Add(10 * time.Second),
+			childEnd:    baseTime.Add(20 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    expectedLink,
+		},
+		{
+			name:        "trace extending beyond query end, with span starting inside",
+			traceID:     "00000000000000010000000000000002",
+			parentStart: baseTime.Add(6 * time.Second),
+			parentEnd:   baseTime.Add(40 * time.Second),
+			childStart:  baseTime.Add(10 * time.Second),
+			childEnd:    baseTime.Add(35 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    expectedLink,
+		},
+		{
+			name:        "trace fully contained within query interval",
+			traceID:     "00000000000000010000000000000003",
+			parentStart: baseTime.Add(6 * time.Second),
+			parentEnd:   baseTime.Add(24 * time.Second),
+			childStart:  baseTime.Add(10 * time.Second),
+			childEnd:    baseTime.Add(20 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    expectedLink,
+		},
+		{
+			name:        "trace extending across query interval but no span starts inside",
+			traceID:     "00000000000000010000000000000004",
+			parentStart: baseTime,
+			parentEnd:   baseTime.Add(30 * time.Second),
+			childStart:  baseTime.Add(1 * time.Second),
+			childEnd:    baseTime.Add(2 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    nil,
+		},
+		{
+			name:        "trace entirely before query interval",
+			traceID:     "00000000000000010000000000000005",
+			parentStart: baseTime.Add(-30 * time.Second),
+			parentEnd:   baseTime.Add(-5 * time.Second),
+			childStart:  baseTime.Add(-25 * time.Second),
+			childEnd:    baseTime.Add(-10 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    nil,
+		},
+		{
+			name:        "trace entirely after query interval",
+			traceID:     "00000000000000010000000000000006",
+			parentStart: baseTime.Add(30 * time.Second),
+			parentEnd:   baseTime.Add(50 * time.Second),
+			childStart:  baseTime.Add(35 * time.Second),
+			childEnd:    baseTime.Add(45 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart, EndTime: queryEnd},
+			wantDeps:    nil,
+		},
+		{
+			name:        "open-ended query with zero EndTime",
+			traceID:     "00000000000000010000000000000007",
+			parentStart: baseTime.Add(10 * time.Second),
+			parentEnd:   baseTime.Add(50 * time.Second),
+			childStart:  baseTime.Add(12 * time.Second),
+			childEnd:    baseTime.Add(20 * time.Second),
+			query:       depstore.QueryParameters{StartTime: queryStart},
+			wantDeps:    expectedLink,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := NewStore(Configuration{MaxTraces: 10})
+			require.NoError(t, err)
+
+			td := newTraceWithRPC(t, tc.traceID, tc.parentStart, tc.parentEnd, tc.childStart, tc.childEnd)
+			require.NoError(t, store.WriteTraces(context.Background(), td))
+
+			deps, err := store.GetDependencies(context.Background(), tc.query)
+			require.NoError(t, err)
+			if tc.wantDeps == nil {
+				assert.Empty(t, deps)
+			} else {
+				assert.Equal(t, tc.wantDeps, deps)
+			}
+		})
+	}
 }
 
 func writeTenTraces(t *testing.T, store *Store) {
@@ -1421,6 +1742,12 @@ func TestCloneTraceFailurePropagates(t *testing.T) {
 				}
 				require.ErrorIs(t, got, errCopy)
 				require.ErrorContains(t, got, "cannot copy stored trace")
+				tenant := store.getTenant("")
+				locked := tenant.mu.TryLock()
+				if locked {
+					tenant.mu.Unlock()
+				}
+				assert.True(t, locked, "copy errors must release the tenant lock")
 			}
 
 			assertYieldsError(store.GetTraces(context.Background(),

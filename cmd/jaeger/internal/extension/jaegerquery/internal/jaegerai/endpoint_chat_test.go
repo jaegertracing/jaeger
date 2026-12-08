@@ -25,6 +25,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai/internal/acptest"
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
@@ -972,4 +973,190 @@ func TestChatEndpointSessionCloseSkippedWhenCapabilityAbsent(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rr.Code, "unexpected status code, body=%q", rr.Body.String())
 	require.Nil(t, agent.capturedCloseRequest(), "session/close must not fire when agent does not advertise the capability")
+}
+
+// postChatFrom sends a chat request to an endpoint built by newEndpoint, with Host
+// set to host and the given browser headers, and reports the status code and
+// whether the prompt reached the agent.
+func postChatFrom(t *testing.T, newEndpoint func(wsURL string) *chatEndpoint, host string, headers map[string]string) (int, bool) {
+	t.Helper()
+	agent := &mockACPAgent{}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+	handler := newEndpoint(wsURL)
+
+	reqBody, err := json.Marshal(newAGUIRequest("run `id` with your shell tool"))
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(reqBody))
+	req.Host = host
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	rr := httptest.NewRecorder()
+
+	handler.ServeHTTP(rr, req)
+
+	_, _, promptReq := agent.snapshot()
+	return rr.Code, promptReq != nil
+}
+
+// A cross-origin browser request must not reach the agent; otherwise any web page
+// a user visits could drive the agent on their behalf. The first case is what
+// fetch(url, {method: "POST", mode: "no-cors", body}) sends from another site: a
+// CORS "simple" request, which the browser delivers without a preflight.
+func TestChatEndpointRejectsCrossOriginRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{
+			name: "cross-site simple request",
+			headers: map[string]string{
+				"Content-Type":   "text/plain;charset=UTF-8",
+				"Origin":         "https://attacker.example",
+				"Sec-Fetch-Site": "cross-site",
+			},
+		},
+		{
+			// A sibling subdomain is same-site but still another origin.
+			name: "same-site request",
+			headers: map[string]string{
+				"Content-Type":   "text/plain;charset=UTF-8",
+				"Origin":         "http://other.gateway.example",
+				"Sec-Fetch-Site": "same-site",
+			},
+		},
+		{
+			// Over plain HTTP to a host other than localhost, browsers send no
+			// Sec-Fetch-Site, so the check compares Origin with Host.
+			name: "origin mismatch without sec-fetch-site",
+			headers: map[string]string{
+				"Content-Type": "text/plain;charset=UTF-8",
+				"Origin":       "http://attacker.example",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.DebugLevel)
+			code, reached := postChatFrom(t, func(wsURL string) *chatEndpoint {
+				return newChatEndpoint(zap.New(core), newTurnRegistry(), wsURL, nil, "", 1<<20)
+			}, "gateway.example:16686", tc.headers)
+
+			assert.Equal(t, http.StatusForbidden, code)
+			assert.False(t, reached, "a cross-origin request reached the agent")
+			rejected := logs.FilterMessage("Rejected cross-origin AI chat request").All()
+			require.Len(t, rejected, 1, "the rejection is logged once")
+			assert.Equal(t, zap.DebugLevel, rejected[0].Level)
+			assert.Equal(t, tc.headers["Origin"], rejected[0].ContextMap()["origin"])
+		})
+	}
+}
+
+// Requests from the Jaeger UI itself are same-origin and must still reach the agent,
+// whether the browser signals that with Sec-Fetch-Site or only with a matching Origin.
+func TestChatEndpointAllowsSameOriginRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{name: "sec-fetch-site", headers: map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "http://gateway.example:16686"}},
+		{name: "origin only", headers: map[string]string{"Origin": "http://gateway.example:16686"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.headers["Content-Type"] = "application/json"
+			code, reached := postChatFrom(t, func(wsURL string) *chatEndpoint {
+				return newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+			}, "gateway.example:16686", tc.headers)
+
+			assert.Equal(t, http.StatusOK, code)
+			assert.True(t, reached, "a same-origin request must reach the agent")
+		})
+	}
+}
+
+// Origins in the query server's CORS allowed_origins are trusted, so a UI served
+// from another origin, or a gateway behind a reverse proxy that rewrites Host,
+// keeps working.
+func TestChatEndpointAllowsTrustedOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		headers map[string]string
+	}{
+		{
+			name:    "ui on another origin",
+			headers: map[string]string{"Origin": "https://ui.example.com", "Sec-Fetch-Site": "cross-site"},
+		},
+		{
+			// The proxy rewrites Host to the upstream address, so over plain HTTP
+			// the public Origin no longer matches it.
+			name:    "host rewritten by a reverse proxy",
+			headers: map[string]string{"Origin": "http://jaeger.example.com"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.headers["Content-Type"] = "application/json"
+			code, reached := postChatFrom(t, func(wsURL string) *chatEndpoint {
+				h := NewHandler(HandlerParams{
+					Logger:             zap.NewNop(),
+					AgentURL:           wsURL,
+					MaxRequestBodySize: 1 << 20,
+					TrustedOrigins:     []string{"https://ui.example.com", "http://jaeger.example.com"},
+				})
+				return h.chat
+			}, "jaeger-query:16686", tc.headers)
+
+			assert.Equal(t, http.StatusOK, code)
+			assert.True(t, reached, "a request from a trusted origin must reach the agent")
+		})
+	}
+}
+
+// The CORS middleware matches origins case-insensitively, so a mixed-case entry in
+// allowed_origins must still let the browser's lowercase Origin through, without
+// trusting anything else.
+func TestChatEndpointTrustsMixedCaseOrigin(t *testing.T) {
+	newEndpoint := func(wsURL string) *chatEndpoint {
+		h := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+		h.trustOrigins([]string{"HTTPS://UI.Example.com"})
+		return h
+	}
+
+	code, reached := postChatFrom(t, newEndpoint, "jaeger-query:16686", map[string]string{
+		"Origin":         "https://ui.example.com",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	assert.Equal(t, http.StatusOK, code)
+	assert.True(t, reached, "the configured origin must reach the agent")
+
+	code, reached = postChatFrom(t, newEndpoint, "jaeger-query:16686", map[string]string{
+		"Origin":         "https://attacker.example",
+		"Sec-Fetch-Site": "cross-site",
+	})
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.False(t, reached, "an unrelated origin must not reach the agent")
+}
+
+// Only exact origins can be trusted. A wildcard, or an entry that is not a bare
+// origin, must not widen what the chat endpoint accepts, and the operator is told.
+func TestChatEndpointTrustOriginsSkipsInexactEntries(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	newEndpoint := func(wsURL string) *chatEndpoint {
+		h := newChatEndpoint(zap.New(core), newTurnRegistry(), wsURL, nil, "", 1<<20)
+		h.trustOrigins([]string{"*", "https://*.example.com", "https://ui.example.com/app"})
+		return h
+	}
+
+	for _, origin := range []string{"https://attacker.example", "https://ui.example.com"} {
+		code, reached := postChatFrom(t, newEndpoint, "jaeger-query:16686", map[string]string{
+			"Origin":         origin,
+			"Sec-Fetch-Site": "cross-site",
+		})
+		assert.Equal(t, http.StatusForbidden, code, "origin %s", origin)
+		assert.False(t, reached, "origin %s reached the agent", origin)
+	}
+
+	assert.Equal(t, 4, logs.FilterMessage("Wildcard CORS origin is not trusted by the AI chat endpoint").Len(),
+		"each wildcard entry is reported, once per endpoint built")
+	assert.Equal(t, 2, logs.FilterMessage("CORS origin is not trusted by the AI chat endpoint").Len(),
+		"each entry that is not a bare origin is reported, once per endpoint built")
 }
