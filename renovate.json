@@ -285,7 +285,7 @@
     },
     {
       "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the March line, so only versions with minor 3 are allowed.",
-      "groupName": "ClickHouse March LTS docker image",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -315,7 +315,7 @@
     },
     {
       "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the August line, so only versions with minor 8 are allowed.",
-      "groupName": "ClickHouse August LTS docker image",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
