@@ -83,6 +83,12 @@ func New(mappingFile string, options Options, logger *zap.Logger) *Anonymizer {
 		if err := json.Unmarshal(dat, &a.mapping); err != nil {
 			logger.Fatal("Cannot unmarshal previous mapping", zap.Error(err))
 		}
+		if a.mapping.Services == nil {
+			a.mapping.Services = make(map[string]string)
+		}
+		if a.mapping.Operations == nil {
+			a.mapping.Operations = make(map[string]string)
+		}
 	}
 	a.wg.Go(func() {
 		ticker := time.NewTicker(10 * time.Second)

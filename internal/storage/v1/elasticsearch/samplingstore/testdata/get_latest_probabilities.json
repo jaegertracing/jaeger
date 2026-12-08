@@ -15,7 +15,20 @@
       ]
     },
     "body": {
-      "size": 1000
+      "query": {
+        "exists": {
+          "field": "probabilitiesandqps.Hostname"
+        }
+      },
+      "size": 10,
+      "sort": [
+        {
+          "timestamp": {
+            "order": "desc",
+            "unmapped_type": "date"
+          }
+        }
+      ]
     }
   }
 ]

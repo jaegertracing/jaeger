@@ -1291,6 +1291,33 @@ func TestInitRouterAIHandlerRegistration(t *testing.T) {
 		require.Equal(t, http.StatusBadGateway, rr.Code)
 	})
 
+	// The chat endpoint trusts the origins the query server's CORS config already
+	// allows, and refuses other cross-origin browser requests before dialing the agent.
+	t.Run("ai chat trusts cors allowed origins", func(t *testing.T) {
+		opts := DefaultQueryOptions()
+		opts.HTTP.CORS = configoptional.Some(confighttp.CORSConfig{AllowedOrigins: []string{"https://ui.example.com"}})
+		opts.AI = configoptional.Some(jaegerai.Config{AgentURL: "ws://127.0.0.1:1", MaxRequestBodySize: 1 << 20})
+
+		handler, cs, err := initRouter(context.Background(), querySvc.qs, nil, &opts, noBackendCaps, tenancyMgr, telset)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			require.NoError(t, cs.Close())
+		})
+
+		post := func(origin string) int {
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			return rr.Code
+		}
+
+		// Bad gateway means the request passed the check and the gateway tried the agent.
+		assert.Equal(t, http.StatusBadGateway, post("https://ui.example.com"))
+		assert.Equal(t, http.StatusForbidden, post("https://attacker.example"))
+	})
+
 	t.Run("ai handler registered with base path", func(t *testing.T) {
 		opts := DefaultQueryOptions()
 		opts.BasePath = "/jaeger"

@@ -507,8 +507,8 @@ func TestFindTraces_ErrorStatusNotMatched(t *testing.T) {
 	assert.Equal(t, 0, iterLength)
 }
 
-func TestFindTraces_NegativeSearchDepthErr(t *testing.T) {
-	testInvalidSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
+func TestFindTraces_ZeroSearchDepthErr(t *testing.T) {
+	testZeroSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
 		gotIter := store.FindTraces(context.Background(), params)
 		iterLength := 0
 		for traces, err := range gotIter {
@@ -520,8 +520,8 @@ func TestFindTraces_NegativeSearchDepthErr(t *testing.T) {
 	})
 }
 
-func TestFindTraceIds_NegativeSearchDepth(t *testing.T) {
-	testInvalidSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
+func TestFindTraceIds_ZeroSearchDepth(t *testing.T) {
+	testZeroSearchDepth(t, func(store *Store, params tracestore.TraceQueryParams) {
 		gotIter := store.FindTraceIDs(context.Background(), params)
 		iterLength := 0
 		for chunk, err := range gotIter {
@@ -534,32 +534,54 @@ func TestFindTraceIds_NegativeSearchDepth(t *testing.T) {
 	})
 }
 
-func testInvalidSearchDepth(t *testing.T, fxn func(store *Store, params tracestore.TraceQueryParams)) {
-	tests := []struct {
-		name        string
-		searchDepth uint32
-	}{
-		{
-			name:        "zero search depth",
-			searchDepth: 0,
-		},
-		{
-			name:        "search depth greater than max traces",
-			searchDepth: 11,
-		},
+func testZeroSearchDepth(t *testing.T, fxn func(store *Store, params tracestore.TraceQueryParams)) {
+	store, err := NewStore(Configuration{
+		MaxTraces: 10,
+	})
+	require.NoError(t, err)
+	fxn(store, tracestore.TraceQueryParams{SearchDepth: 0})
+}
+
+func TestFindTraces_SearchDepthAboveMaxTracesIsCapped(t *testing.T) {
+	store, traceIDs := storeWithTraces(t, 2, 3)
+	var found []pcommon.TraceID
+	for traces, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{SearchDepth: 100, Attributes: pcommon.NewMap()}) {
+		require.NoError(t, err)
+		for _, trace := range traces {
+			found = append(found, trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		}
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			store, err := NewStore(Configuration{
-				MaxTraces: 10,
-			})
-			require.NoError(t, err)
-			params := tracestore.TraceQueryParams{
-				SearchDepth: test.searchDepth,
-			}
-			fxn(store, params)
-		})
+	// The store holds the two most recent traces; the first one was evicted.
+	assert.Equal(t, []pcommon.TraceID{traceIDs[2], traceIDs[1]}, found)
+}
+
+func TestFindTraceIDs_SearchDepthAboveMaxTracesIsCapped(t *testing.T) {
+	store, traceIDs := storeWithTraces(t, 2, 3)
+	var found []pcommon.TraceID
+	for chunk, err := range store.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{SearchDepth: 100, Attributes: pcommon.NewMap()}) {
+		require.NoError(t, err)
+		for _, id := range chunk.Results {
+			found = append(found, id.TraceID)
+		}
 	}
+	assert.Equal(t, []pcommon.TraceID{traceIDs[2], traceIDs[1]}, found)
+}
+
+// storeWithTraces writes count single-span traces, oldest first, to a store
+// that holds at most maxTraces of them.
+func storeWithTraces(t *testing.T, maxTraces uint32, count int) (*Store, []pcommon.TraceID) {
+	store, err := NewStore(Configuration{MaxTraces: maxTraces})
+	require.NoError(t, err)
+	traceIDs := make([]pcommon.TraceID, count)
+	for i := range traceIDs {
+		traceIDs[i] = pcommon.TraceID([16]byte{byte(i + 1)})
+		td := ptrace.NewTraces()
+		span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(traceIDs[i])
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+		require.NoError(t, store.WriteTraces(context.Background(), td))
+	}
+	return store, traceIDs
 }
 
 func TestFindTraces_StatusCode(t *testing.T) {
@@ -719,14 +741,109 @@ func TestGetTraces_IterBreak(t *testing.T) {
 	traceID2 := fromString(t, "00000000000000020000000000000000")
 	iter := store.GetTraces(context.Background(), tracestore.GetTraceParams{TraceID: traceID1}, tracestore.GetTraceParams{TraceID: traceID2})
 	expected := loadOutputTraces(t, 1)
-	iterLength := 1
+	origMarshal := marshalTraces
+	var copies int
+	marshalTraces = func(td ptrace.Traces) ([]byte, error) {
+		copies++
+		return origMarshal(td)
+	}
+	t.Cleanup(func() { marshalTraces = origMarshal })
+	var iterLength int
 	for traces, err := range iter {
+		iterLength++
 		require.NoError(t, err)
-		assert.Len(t, traces, 1)
+		require.Len(t, traces, 1)
 		assert.Equal(t, expected, traces[0])
 		break
 	}
 	assert.Equal(t, 1, iterLength)
+	assert.Equal(t, 1, copies, "stopping early must not copy the remaining traces")
+}
+
+func TestGetTraces_WriteBetweenResults(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(Configuration{MaxTraces: 10})
+	require.NoError(t, err)
+	traceID1 := pcommon.TraceID{1}
+	traceID2 := pcommon.TraceID{2}
+	writeSpan := func(traceID pcommon.TraceID) {
+		td := ptrace.NewTraces()
+		td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceID)
+		require.NoError(t, store.WriteTraces(ctx, td))
+	}
+	writeSpan(traceID1)
+	writeSpan(traceID2)
+
+	tenant := store.getTenant(tenancy.GetTenant(ctx))
+	var spanCounts []int
+	var traceIDs []pcommon.TraceID
+	for traces, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{3}},
+		tracestore.GetTraceParams{TraceID: traceID1},
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{4}},
+		tracestore.GetTraceParams{TraceID: traceID2},
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		require.Len(t, traces, 1)
+		spanCounts = append(spanCounts, traces[0].SpanCount())
+		traceIDs = append(traceIDs, traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		require.True(t, tenant.mu.TryLock(), "the tenant lock must be released before yielding")
+		tenant.mu.Unlock()
+		if len(spanCounts) == 1 {
+			writeSpan(traceID2)
+		}
+	}
+	assert.Equal(t, []pcommon.TraceID{traceID1, traceID2, traceID1}, traceIDs)
+	assert.Equal(t, []int{1, 2, 1}, spanCounts, "later traces must be copied only when requested")
+}
+
+func TestGetTraces_EvictionBetweenResults(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewStore(Configuration{MaxTraces: 2})
+	require.NoError(t, err)
+
+	traceID1 := pcommon.TraceID{1}
+	traceID2 := pcommon.TraceID{2}
+	traceID3 := pcommon.TraceID{3}
+
+	writeSpan := func(traceID pcommon.TraceID) {
+		td := ptrace.NewTraces()
+		td.ResourceSpans().AppendEmpty().
+			ScopeSpans().AppendEmpty().
+			Spans().AppendEmpty().SetTraceID(traceID)
+		require.NoError(t, store.WriteTraces(ctx, td))
+	}
+	writeSpan(traceID1)
+	writeSpan(traceID2)
+
+	var traceIDs []pcommon.TraceID
+	for traces, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID2},
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		require.Len(t, traces, 1)
+		span := traces[0].ResourceSpans().At(0).
+			ScopeSpans().At(0).Spans().At(0)
+		traceIDs = append(traceIDs, span.TraceID())
+
+		if len(traceIDs) == 1 {
+			writeSpan(traceID3)
+		}
+	}
+	assert.Equal(t, []pcommon.TraceID{traceID2, traceID1}, traceIDs,
+		"eviction must not remove an already requested trace")
+
+	var evictedResults int
+	for _, err := range store.GetTraces(ctx,
+		tracestore.GetTraceParams{TraceID: traceID1},
+	) {
+		require.NoError(t, err)
+		evictedResults++
+	}
+	assert.Zero(t, evictedResults,
+		"a new request must observe the eviction")
 }
 
 func TestWriteTraces_WriteTwoBatches(t *testing.T) {
@@ -1625,6 +1742,12 @@ func TestCloneTraceFailurePropagates(t *testing.T) {
 				}
 				require.ErrorIs(t, got, errCopy)
 				require.ErrorContains(t, got, "cannot copy stored trace")
+				tenant := store.getTenant("")
+				locked := tenant.mu.TryLock()
+				if locked {
+					tenant.mu.Unlock()
+				}
+				assert.True(t, locked, "copy errors must release the tenant lock")
 			}
 
 			assertYieldsError(store.GetTraces(context.Background(),

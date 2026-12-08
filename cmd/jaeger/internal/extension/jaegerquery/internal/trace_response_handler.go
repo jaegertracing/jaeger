@@ -19,7 +19,11 @@ func traceResponseHandler(handler http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		carrier := make(map[string]string)
 		prop.Inject(r.Context(), propagation.MapCarrier(carrier))
-		w.Header().Add("traceresponse", carrier["traceparent"])
+		// Only send the header when the context produced a valid traceparent;
+		// an empty traceresponse is not a valid trace-context value.
+		if traceparent := carrier["traceparent"]; traceparent != "" {
+			w.Header().Add("traceresponse", traceparent)
+		}
 		handler.ServeHTTP(w, r)
 	})
 }
