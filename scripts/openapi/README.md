@@ -17,5 +17,7 @@ validates every mapped response body against its operation and status code.
 `FindSpans.json` also sets `responseSchema`, because the gateway wraps that
 response in `{"result": ...}` at the JSON level while the published document
 describes the bare response. The override declares the envelope around
-`jaeger.api_v3.FindSpansResponse`; remove it once the OpenAPI document declares
-the wrapper. Other fixtures use the operation's response schema directly.
+`jaeger.api_v3.FindSpansResponse`. The document is generated in the `jaeger-idl`
+submodule, so declaring the wrapper there is a separate IDL change; remove the
+override once it lands. Other fixtures use the operation's response schema
+directly.
