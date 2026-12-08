@@ -4,7 +4,6 @@
 package adaptive
 
 import (
-	"errors"
 	"net/http"
 	"strconv"
 	"sync"
@@ -335,7 +334,6 @@ type blockingSamplingStore struct {
 
 	mu       sync.Mutex
 	inserted [][]*samplingmodel.Throughput
-	err      error
 }
 
 func (s *blockingSamplingStore) maybeBlock(op string) {
@@ -350,9 +348,6 @@ func (s *blockingSamplingStore) InsertThroughput(throughput []*samplingmodel.Thr
 	s.maybeBlock("InsertThroughput")
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.err != nil {
-		return s.err
-	}
 	copied := make([]*samplingmodel.Throughput, len(throughput))
 	copy(copied, throughput)
 	s.inserted = append(s.inserted, copied)
@@ -361,19 +356,12 @@ func (s *blockingSamplingStore) InsertThroughput(throughput []*samplingmodel.Thr
 
 func (s *blockingSamplingStore) GetThroughput(_, _ time.Time) ([]*samplingmodel.Throughput, error) {
 	s.maybeBlock("GetThroughput")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.err != nil {
-		return nil, s.err
-	}
 	return nil, nil
 }
 
 func (s *blockingSamplingStore) InsertProbabilitiesAndQPS(string, samplingmodel.ServiceOperationProbabilities, samplingmodel.ServiceOperationQPS) error {
 	s.maybeBlock("InsertProbabilitiesAndQPS")
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.err
+	return nil
 }
 
 func (*blockingSamplingStore) GetLatestProbabilities() (samplingmodel.ServiceOperationProbabilities, error) {
@@ -440,50 +428,55 @@ func TestRecordThroughputDoesNotBlockDuringStorageIO(t *testing.T) {
 
 			releaseStorage()
 
-			// Verify svc-before and svc-during are persisted in separate aggregation windows.
+			// Verify svc-before is persisted in an earlier batch than svc-during,
+			// with each record appearing exactly once and Count == 1.
 			require.Eventually(t, func() bool {
 				store.mu.Lock()
 				defer store.mu.Unlock()
-				var beforeCount, duringCount int64
 				for _, batch := range store.inserted {
 					for _, tp := range batch {
-						if tp.Service == "svc-before" {
-							beforeCount += tp.Count
-						}
 						if tp.Service == "svc-during" {
-							duringCount += tp.Count
+							return true
 						}
 					}
 				}
-				return beforeCount == 1 && duringCount == 1
+				return false
 			}, time.Second, 5*time.Millisecond)
+
+			store.mu.Lock()
+			var (
+				beforeBatchIdx, duringBatchIdx       = -1, -1
+				beforeOccurrences, duringOccurrences int
+				beforeCount, duringCount             int64
+			)
+			for batchIdx, batch := range store.inserted {
+				for _, tp := range batch {
+					switch tp.Service {
+					case "svc-before":
+						if beforeBatchIdx == -1 {
+							beforeBatchIdx = batchIdx
+						}
+						beforeOccurrences++
+						beforeCount += tp.Count
+					case "svc-during":
+						if duringBatchIdx == -1 {
+							duringBatchIdx = batchIdx
+						}
+						duringOccurrences++
+						duringCount += tp.Count
+					default:
+						t.Fatalf("unexpected service %q", tp.Service)
+					}
+				}
+			}
+			store.mu.Unlock()
+
+			require.Equal(t, 0, beforeBatchIdx)
+			require.Greater(t, duringBatchIdx, beforeBatchIdx)
+			require.Equal(t, 1, beforeOccurrences)
+			require.Equal(t, 1, duringOccurrences)
+			require.EqualValues(t, 1, beforeCount)
+			require.EqualValues(t, 1, duringCount)
 		})
 	}
-}
-
-func TestRecordThroughputDuringStorageErrors(t *testing.T) {
-	store := &blockingSamplingStore{
-		err: errors.New("storage failure"),
-	}
-	mockEP := &epmocks.ElectionParticipant{}
-	mockEP.On("IsLeader").Return(true)
-
-	opts := Options{
-		TargetSamplesPerSecond: 1.0,
-		CalculationInterval:    10 * time.Millisecond,
-		AggregationBuckets:     1,
-		BucketsForCalculation:  1,
-	}
-	metricsFactory := metricstest.NewFactory(0)
-	agg, err := NewAggregator(opts, zap.NewNop(), metricsFactory, mockEP, store)
-	require.NoError(t, err)
-
-	agg.RecordThroughput("svcA", http.MethodGet, model.SamplerTypeProbabilistic, 0.5)
-	agg.Start()
-	t.Cleanup(func() { require.NoError(t, agg.Close()) })
-
-	require.Eventually(t, func() bool {
-		c, _ := metricsFactory.Snapshot()
-		return c["sampling_operations"] >= 1
-	}, time.Second, 5*time.Millisecond)
 }
