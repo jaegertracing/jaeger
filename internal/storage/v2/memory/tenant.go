@@ -143,9 +143,9 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	}
 }
 
-// findTraceAndIds returns references to the traces the store holds, not copies,
-// so that FindTraceIDs pays nothing for trace data it discards. Anything that
-// hands the traces to a reader must pass them through cloneTrace first.
+// findTraceAndIds returns references to stored traces so ID-only searches avoid copies.
+// Callers must hold t.mu.RLock while reading the referenced trace data and make
+// independent copies before handing traces to a reader.
 func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
 	if query.SearchDepth == 0 {
 		return nil, errInvalidSearchDepth
@@ -307,11 +307,12 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 	return true
 }
 
-// getTraces returns references to the traces the store holds, not copies; see
-// findTraceAndIds. Callers must clone before handing them to a reader.
+// getTraces snapshots references to the requested traces under the tenant read lock.
+// Callers must copy each trace under the read lock before handing it to a reader.
 func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Traces {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+
 	traces := make([]ptrace.Traces, 0)
 	for i := range traceIds {
 		index, ok := t.ids[traceIds[i].TraceID]
@@ -320,6 +321,20 @@ func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Trace
 		}
 	}
 	return traces
+}
+
+func (t *Tenant) cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
+	buf, err := t.marshalTrace(src)
+	if err != nil {
+		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
+	}
+	return unmarshalTrace(buf)
+}
+
+func (t *Tenant) marshalTrace(src ptrace.Traces) ([]byte, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return marshalTraces(src)
 }
 
 func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {
