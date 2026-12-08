@@ -179,6 +179,8 @@
     {
       "groupName": "All OTEL SDK + contrib packages",
       "groupSlug": "go-otel-sdk",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchDatasources": [
         "go"
       ],
@@ -193,6 +195,8 @@
     },
     {
       "groupName": "All OTEL Collector packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
@@ -205,6 +209,8 @@
     },
     {
       "groupName": "All OTEL Collector contrib packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
