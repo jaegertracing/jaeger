@@ -7,7 +7,7 @@ hotrod:
   enabled: true
   image:
     repository: jaegertracing/example-hotrod
-    tag: "1.76.0@sha256:a96cc9e45b48a9bf11932fdfe24d5dc5660a89c9daeb854ef6a40c18f4a203b6"
+    tag: "2.23.0@sha256:950552a68d6522d951a62bc06d6c1756a0c49adbfe7287937f7704ce2aa77d1e"
   args:
     - all
   extraArgs:
