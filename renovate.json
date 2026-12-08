@@ -463,7 +463,8 @@
     "**/__tests__/**",
     "**/test/**",
     "**/tests/**",
-    "**/__fixtures__/**"
+    "**/__fixtures__/**",
+    "docs/rfc/**"
   ],
   "kubernetes": {
     "managerFilePatterns": [
