@@ -172,10 +172,6 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 	if lastValue == string(newValue) {
 		return lastValue
 	}
-	if bytes.Equal(newValue, nullJSON) {
-		h.logger.Error("sampling strategies source returned a literal null, keeping last good strategies")
-		return lastValue
-	}
 	if err := h.updateSamplingStrategy(newValue); err != nil {
 		h.logger.Error("failed to update sampling strategies", zap.Error(err))
 		return lastValue
@@ -184,11 +180,14 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 }
 
 func (h *samplingProvider) updateSamplingStrategy(dataBytes []byte) error {
-	var strategies strategies
+	var strategies *strategies
 	if err := json.Unmarshal(dataBytes, &strategies); err != nil {
 		return fmt.Errorf("failed to unmarshal sampling strategies: %w", err)
 	}
-	h.parseStrategies(&strategies)
+	if strategies == nil {
+		return errors.New("sampling strategies are null")
+	}
+	h.parseStrategies(strategies)
 	h.logger.Info("Updated sampling strategies:" + string(dataBytes))
 	return nil
 }

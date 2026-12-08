@@ -543,33 +543,43 @@ func TestReloadServiceUnavailablePreservesStrategies(t *testing.T) {
 }
 
 func TestReloadLiteralNullPreservesStrategies(t *testing.T) {
-	srv := newSwitchableServer(t, strategiesJSON(0.8))
-	ss, err := NewProvider(Options{
-		DefaultSamplingProbability: DefaultSamplingProbability,
-		StrategiesFile:             srv.url,
-		ReloadInterval:             time.Hour,
-	}, zap.NewNop())
-	require.NoError(t, err)
-	provider := ss.(*samplingProvider)
-	defer provider.Close()
-	loader := provider.samplingStrategyLoader(srv.url)
-	assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "bare", body: "null"},
+		{name: "trailing newline", body: "null\n"},
+		{name: "surrounding spaces", body: " null "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			srv := newSwitchableServer(t, strategiesJSON(0.8))
+			ss, err := NewProvider(Options{
+				DefaultSamplingProbability: DefaultSamplingProbability,
+				StrategiesFile:             srv.url,
+				ReloadInterval:             time.Hour,
+			}, zap.NewNop())
+			require.NoError(t, err)
+			provider := ss.(*samplingProvider)
+			defer provider.Close()
+			loader := provider.samplingStrategyLoader(srv.url)
+			assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
 
-	// a source returning a literal "null" body with a 200 must not wipe
-	// the last good strategies, even though json.Unmarshal(null, ...)
-	// reports no error.
-	nullBody := string(nullJSON)
-	srv.body.Store(&nullBody)
-	last := provider.reloadSamplingStrategy(loader, strategiesJSON(0.8))
-	assert.Equal(t, strategiesJSON(0.8), last)
-	assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
+			// a source returning "null" with a 200 must not wipe the last
+			// good strategies
+			srv.body.Store(&test.body)
+			last := provider.reloadSamplingStrategy(loader, strategiesJSON(0.8))
+			assert.Equal(t, strategiesJSON(0.8), last)
+			assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
 
-	// a later successful reload still applies new strategies
-	v09 := strategiesJSON(0.9)
-	srv.body.Store(&v09)
-	last = provider.reloadSamplingStrategy(loader, last)
-	assert.Equal(t, v09, last)
-	assert.InDelta(t, 0.9, probabilityOf(t, provider, "foo"), 0)
+			// a later successful reload still applies new strategies
+			v09 := strategiesJSON(0.9)
+			srv.body.Store(&v09)
+			last = provider.reloadSamplingStrategy(loader, last)
+			assert.Equal(t, v09, last)
+			assert.InDelta(t, 0.9, probabilityOf(t, provider, "foo"), 0)
+		})
+	}
 }
 
 func TestServiceNoPerOperationStrategies(t *testing.T) {
