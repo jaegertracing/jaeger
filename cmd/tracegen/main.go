@@ -99,7 +99,9 @@ func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, fu
 			sdktrace.WithBatcher(exp, sdktrace.WithBlocking()),
 			sdktrace.WithResource(res),
 		}
-		if flagAdaptiveSamplingEndpoint != "" {
+		if cfg.Debug {
+			opts = append(opts, sdktrace.WithSampler(sdktrace.AlwaysSample()))
+		} else if flagAdaptiveSamplingEndpoint != "" {
 			jaegerRemoteSampler := jaegerremote.New(
 				svc,
 				jaegerremote.WithSamplingServerURL(flagAdaptiveSamplingEndpoint),
