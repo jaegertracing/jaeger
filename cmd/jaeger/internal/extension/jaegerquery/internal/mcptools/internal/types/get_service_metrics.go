@@ -31,7 +31,7 @@ type GetServiceMetricsInput struct {
 	Lookback string `json:"lookback,omitempty" jsonschema:"Query window ending at end_time, as a Go duration, e.g. 1h, 30m. Default: 1h"`
 
 	// Step is the interval between data points.
-	Step string `json:"step,omitempty" jsonschema:"Interval between data points, as a Go duration in whole seconds, at least 1s. Default: 1m. A call may return at most 1000 data points across all series; use a larger step for a longer window"`
+	Step string `json:"step,omitempty" jsonschema:"Interval between data points, as a Go duration in whole seconds, at least 1s. Default: 1m"`
 
 	// GroupByOperation splits each service's series per operation.
 	GroupByOperation bool `json:"group_by_operation,omitempty" jsonschema:"If true, split the series per operation. Default: false"`

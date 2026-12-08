@@ -9,6 +9,7 @@ package mcptools
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
 	"reflect"
 
@@ -184,7 +185,9 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			Name: "get_service_metrics",
 			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
 				"as time series from Service Performance Monitoring. " +
-				"Each series is per-bucket data points over the query window.",
+				"Each series is per-bucket data points over the query window. " +
+				fmt.Sprintf("A call may return at most %d data points across all series; "+
+					"use a larger step for a longer window.", s.params.MaxDataPoints),
 			InputSchema: metricsInputSchema,
 			Annotations: toolAnnotations,
 		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, s.params.MaxDataPoints))
