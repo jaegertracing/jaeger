@@ -709,8 +709,6 @@ github.com/zeebo/xxh3 v1.1.0 h1:s7DLGDK45Dyfg7++yxI0khrfwq9661w9EN78eP/UZVs=
 github.com/zeebo/xxh3 v1.1.0/go.mod h1:IisAie1LELR4xhVinxWS5+zf1lA4p0MW4T+w+W07F5s=
 go.opentelemetry.io/auto/sdk v1.2.1 h1:jXsnJ4Lmnqd11kwkBV2LgLoFMZKizbCi5fNZ/ipaZ64=
 go.opentelemetry.io/auto/sdk v1.2.1/go.mod h1:KRTj+aOaElaLi+wW1kO/DZRXwkF4C5xPbEe3ZiIhN7Y=
-go.opentelemetry.io/collector v0.162.0 h1:dJZqd0ma/BW7lgJkMGuBGeEg72WjLfCPv9YKS8Uye2s=
-go.opentelemetry.io/collector v0.162.0/go.mod h1:mgavHnQvFpRWacnJ0wo7JTJK8xz1ubGVx6NEEToc8GE=
 go.opentelemetry.io/collector/client v1.72.0 h1:ianVYtVysrVmZw+BNl0w1H5RUCzAzifH7VyknImXDkM=
 go.opentelemetry.io/collector/client v1.72.0/go.mod h1:FjB0zJMTdzAExlyPQSrV4Us5jnSsizZi9tbl0fV/PrY=
 go.opentelemetry.io/collector/component v1.72.0 h1:bAD/qOQK0JVnk+RRJWznM3LPlD+WPSw0/YzFfCLtu8I=
@@ -823,6 +821,8 @@ go.opentelemetry.io/collector/internal/memorylimiter v0.166.0 h1:Ya2iEQ5x1EQxzRN
 go.opentelemetry.io/collector/internal/memorylimiter v0.166.0/go.mod h1:rYWquE329GumYSuCCKPI5Whm/DJHJqPOTOlXEM8+bIc=
 go.opentelemetry.io/collector/internal/sharedcomponent v0.166.0 h1:0GcYuyMZwfeAJKaQbPA660uWgGPtKdmn2yqwvWV41WQ=
 go.opentelemetry.io/collector/internal/sharedcomponent v0.166.0/go.mod h1:X1J+Wtdu7IK6PDuBO+916rrkFh5zCeC5OjAtKhBtzz0=
+go.opentelemetry.io/collector/internal/statusutil v0.166.0 h1:NIhKDtFhCnQg821YzFT0PZuHuLRk31nCKBtQRD1fLug=
+go.opentelemetry.io/collector/internal/statusutil v0.166.0/go.mod h1:XYE1fCaJAMWb3/bp5/JFYHGyPQwmzCE4YPKMOb2zheA=
 go.opentelemetry.io/collector/internal/telemetry v0.166.0 h1:BauJ44qGeYkR7khxjrFduPJ5TyJFDCQ9LRxwtteiAf0=
 go.opentelemetry.io/collector/internal/telemetry v0.166.0/go.mod h1:I+Fsyi78SC4Hp1ngQ8icG7rUIuwcvWHkKDjKNmYMB9E=
 go.opentelemetry.io/collector/internal/testutil v0.166.0 h1:mLGz8ZitS2fx52+Sk60+Jmb9F8DsMDg4I1UIdfEwtS0=
