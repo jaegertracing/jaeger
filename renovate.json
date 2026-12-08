@@ -16,6 +16,8 @@
     "gomodUpdateImportPaths"
   ],
   "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 20,
+  "branchConcurrentLimit": 50,
   "vulnerabilityAlerts": {
     "enabled": true,
     "labels": ["security", "changelog:dependencies"],
@@ -285,7 +287,7 @@
     },
     {
       "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the March line, so only versions with minor 3 are allowed.",
-      "groupName": "ClickHouse March LTS docker image",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -314,8 +316,8 @@
       "enabled": true
     },
     {
-      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the August line, so only versions with minor 8 are allowed.",
-      "groupName": "ClickHouse August LTS docker image",
+      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. These files follow the August line, so only versions with minor 8 are allowed.",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -323,7 +325,8 @@
         "clickhouse/clickhouse-server"
       ],
       "matchFileNames": [
-        "docker-compose/clickhouse/docker-compose-lts-august.yml"
+        "docker-compose/clickhouse/docker-compose-lts-august.yml",
+        "docker-compose/monitor/docker-compose-clickhouse.yml"
       ],
       "allowedVersions": "/^\\d+\\.8\\./"
     },
@@ -460,7 +463,8 @@
     "**/__tests__/**",
     "**/test/**",
     "**/tests/**",
-    "**/__fixtures__/**"
+    "**/__fixtures__/**",
+    "docs/rfc/**"
   ],
   "kubernetes": {
     "managerFilePatterns": [
