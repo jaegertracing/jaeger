@@ -151,7 +151,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"(e.g. 'rootID/parentID/spanID'). " +
 			"Returns at most max_spans spans (default 200), keeping a depth-first prefix " +
 			"(later roots and sibling subtrees are omitted); " +
-			"when truncated is true, call again with a larger max_spans to get the rest. " +
+			"when truncated is true, call again with a larger max_spans to get more. " +
+			"The server caps max_spans, so the spans past that cap cannot be retrieved with this tool. " +
 			"Does NOT include attributes, events, or links.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxTopologySpans))
