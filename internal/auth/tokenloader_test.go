@@ -183,6 +183,18 @@ func TestNewTokenProvider_ReloadErrors_Deterministic(t *testing.T) {
 	assert.Equal(t, zapcore.WarnLevel, logEntry.Level, "Expected warning level log")
 }
 
+func TestTokenProviderWithTime_NilLoggerReloadError(t *testing.T) {
+	currentTime := time.Unix(0, 0)
+	tokenFile := createTempTokenFile(t, "first-token\n")
+	tokenFn, err := TokenProviderWithTime(tokenFile, 10*time.Second, nil, func() time.Time { return currentTime })
+	require.NoError(t, err)
+	require.Equal(t, "first-token", tokenFn())
+
+	require.NoError(t, os.Remove(tokenFile))
+	currentTime = currentTime.Add(10 * time.Second)
+	assert.Equal(t, "first-token", tokenFn())
+}
+
 // TestTokenProviderWithTime_DirectCall tests the time-injectable function directly
 func TestTokenProviderWithTime_DirectCall(t *testing.T) {
 	currentTime := time.Unix(0, 0)
