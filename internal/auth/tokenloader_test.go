@@ -183,6 +183,26 @@ func TestNewTokenProvider_ReloadErrors_Deterministic(t *testing.T) {
 	assert.Equal(t, zapcore.WarnLevel, logEntry.Level, "Expected warning level log")
 }
 
+// TestTokenProviderWithTime_NilLoggerReloadFailure is a regression test for
+// a nil logger panicking on the reload-error path instead of returning the
+// last successfully loaded token.
+func TestTokenProviderWithTime_NilLoggerReloadFailure(t *testing.T) {
+	currentTime := time.Unix(0, 0)
+	timeFn := func() time.Time { return currentTime }
+	tokenFile := createTempTokenFile(t, "first-token\n")
+
+	tokenFn, err := TokenProviderWithTime(tokenFile, 10*time.Second, nil, timeFn)
+	require.NoError(t, err)
+	assert.Equal(t, "first-token", tokenFn())
+
+	// Remove the file to force a reload error after the cache interval.
+	os.Remove(tokenFile)
+	currentTime = currentTime.Add(11 * time.Second)
+
+	// Should return the last good token instead of panicking on a nil logger.
+	assert.Equal(t, "first-token", tokenFn())
+}
+
 // TestTokenProviderWithTime_DirectCall tests the time-injectable function directly
 func TestTokenProviderWithTime_DirectCall(t *testing.T) {
 	currentTime := time.Unix(0, 0)
