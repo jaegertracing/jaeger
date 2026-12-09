@@ -183,6 +183,23 @@ func TestNewTokenProvider_ReloadErrors_Deterministic(t *testing.T) {
 	assert.Equal(t, zapcore.WarnLevel, logEntry.Level, "Expected warning level log")
 }
 
+// TestNewTokenProvider_ReloadErrors_NilLogger verifies that a failed reload falls back
+// to the last good token when no logger is supplied, instead of panicking.
+func TestNewTokenProvider_ReloadErrors_NilLogger(t *testing.T) {
+	currentTime := time.Unix(0, 0)
+	timeFn := func() time.Time { return currentTime }
+	tokenFile := createTempTokenFile(t, "first-token\n")
+
+	tokenFn, err := TokenProviderWithTime(tokenFile, 10*time.Second, nil, timeFn)
+	require.NoError(t, err)
+	assert.Equal(t, "first-token", tokenFn())
+
+	require.NoError(t, os.Remove(tokenFile))
+	currentTime = currentTime.Add(10 * time.Second)
+
+	assert.Equal(t, "first-token", tokenFn(), "Should return last good token when reload fails and logger is nil")
+}
+
 // TestTokenProviderWithTime_DirectCall tests the time-injectable function directly
 func TestTokenProviderWithTime_DirectCall(t *testing.T) {
 	currentTime := time.Unix(0, 0)
