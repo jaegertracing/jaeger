@@ -111,12 +111,21 @@ func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.Cal
 		return nil, err
 	}
 
+	rawMetricFamily, err := r.getRawCallRates(ctx, params.BaseQueryParameters, timeRange)
+	if err != nil {
+		return nil, err
+	}
+
+	return CalculateCallRates(rawMetricFamily, params.BaseQueryParameters, timeRange), nil
+}
+
+func (r MetricsReader) getRawCallRates(ctx context.Context, params metricstore.BaseQueryParameters, timeRange TimeRange) (*metrics.MetricFamily, error) {
 	metricsParams := MetricsQueryParams{
-		BaseQueryParameters: params.BaseQueryParameters,
+		BaseQueryParameters: params,
 		metricName:          "service_call_rate",
 		metricDesc:          "calls/sec, grouped by service",
-		boolQuery:           r.queryBuilder.BuildBoolQuery(params.BaseQueryParameters, timeRange),
-		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params.BaseQueryParameters, timeRange),
+		boolQuery:           r.queryBuilder.BuildBoolQuery(params, timeRange),
+		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params, timeRange),
 	}
 
 	searchResult, err := r.executeSearch(ctx, metricsParams, timeRange)
@@ -125,12 +134,7 @@ func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.Cal
 	}
 	// Convert search results into raw metric family using translator
 	translator := NewTranslator(bucketsToCallRate)
-	rawMetricFamily, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
-	if err != nil {
-		return nil, err
-	}
-
-	return CalculateCallRates(rawMetricFamily, params.BaseQueryParameters, timeRange), nil
+	return translator.ToDomainMetricsFamily(metricsParams, searchResult)
 }
 
 // GetErrorRates retrieves error rate metrics
@@ -162,12 +166,12 @@ func (r MetricsReader) GetErrorRates(ctx context.Context, params *metricstore.Er
 		return nil, err
 	}
 
-	callRateMetrics, err := r.GetCallRates(ctx, &metricstore.CallRateQueryParameters{BaseQueryParameters: params.BaseQueryParameters})
+	rawCallsMetrics, err := r.getRawCallRates(ctx, params.BaseQueryParameters, timeRange)
 	if err != nil {
 		return nil, err
 	}
 
-	return CalculateErrorRates(rawErrorsMetrics, callRateMetrics, params.BaseQueryParameters, timeRange), nil
+	return CalculateErrorRates(rawErrorsMetrics, rawCallsMetrics, params.BaseQueryParameters, timeRange), nil
 }
 
 // GetDimensions returns the set of pre-configured filterable dimensions.

@@ -146,7 +146,7 @@ func TestCalcCallRateSteadyTraffic(t *testing.T) {
 				Step:    new(step),
 				RatePer: new(tt.ratePer),
 			}
-			result := calcCallRate(buildInput(tt.points), params)
+			result := calcCallRate(buildInput(tt.points), params, true)
 			pts := result.Metrics[0].MetricPoints
 			last := pts[len(pts)-1].GetGaugeValue().GetDoubleValue()
 			assert.InDelta(t, 1.0, last, 0.001)
@@ -174,26 +174,30 @@ func TestProcessErrorRates(t *testing.T) {
 			name: "should calculate error rates correctly",
 			errorMetrics: createMetricFamily("service_error_rate", []*metrics.Metric{
 				createMetric([]*metrics.MetricPoint{
+					createMetricPoint(now.Add(-time.Minute), 0.0),
 					createMetricPoint(now, 5.0),
 				}),
 			}),
 			callMetrics: createMetricFamily("service_call_rate", []*metrics.Metric{
 				createMetric([]*metrics.MetricPoint{
+					createMetricPoint(now.Add(-time.Minute), 0.0),
 					createMetricPoint(now, 10.0),
 				}),
 			}),
-			expected: 0.0, // No rate during this time
+			expected: 0.5, // No rate during this time
 			isNaN:    false,
 		},
 		{
 			name: "should handle division by zero",
 			errorMetrics: createMetricFamily("service_error_rate", []*metrics.Metric{
 				createMetric([]*metrics.MetricPoint{
+					createMetricPoint(now.Add(-time.Minute), 0.0),
 					createMetricPoint(now, 5.0),
 				}),
 			}),
 			callMetrics: createMetricFamily("service_call_rate", []*metrics.Metric{
 				createMetric([]*metrics.MetricPoint{
+					createMetricPoint(now.Add(-time.Minute), 0.0),
 					createMetricPoint(now, 0.0),
 				}),
 			}),
@@ -205,7 +209,8 @@ func TestProcessErrorRates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			result := CalculateErrorRates(tt.errorMetrics, tt.callMetrics, params, timeRange)
-			value := result.Metrics[0].MetricPoints[0].GetGaugeValue().GetDoubleValue()
+			pts := result.Metrics[0].MetricPoints
+			value := pts[len(pts)-1].GetGaugeValue().GetDoubleValue()
 			if tt.isNaN {
 				assert.True(t, math.IsNaN(value))
 			} else {
@@ -317,5 +322,77 @@ func createMetricPoint(ts time.Time, value float64) *metrics.MetricPoint {
 	return &metrics.MetricPoint{
 		Timestamp: timestamp,
 		Value:     toDomainMetricPointValue(value),
+	}
+}
+
+// TestCalculateErrorRatesLowTraffic verifies that low-traffic windows do not
+// round intermediate call/error rates to zero before computing the error fraction,
+// while CalculateCallRates preserves 2-decimal rounding for displayed call rates.
+func TestCalculateErrorRatesLowTraffic(t *testing.T) {
+	now := time.Now()
+	step := time.Minute
+	ratePer := 10 * time.Minute
+	params := metricstore.BaseQueryParameters{
+		Step:    &step,
+		RatePer: &ratePer,
+	}
+	timeRange := TimeRange{startTimeMillis: now.UnixMilli()}
+
+	buildCumulative := func(name string, total float64) *metrics.MetricFamily {
+		// 11 points spanning 10 intervals (600s) from 0 to total.
+		pts := make([]*metrics.MetricPoint, 11)
+		for i := range pts {
+			val := 0.0
+			if i == len(pts)-1 {
+				val = total
+			}
+			pts[i] = createMetricPoint(now.Add(time.Duration(i-10)*step), val)
+		}
+		return createMetricFamily(name, []*metrics.Metric{createMetric(pts)})
+	}
+
+	tests := []struct {
+		name              string
+		errors            float64
+		calls             float64
+		expectedErrorRate float64
+		expectedCallRate  float64
+	}{
+		{
+			name:              "2 errors out of 2 calls",
+			errors:            2,
+			calls:             2,
+			expectedErrorRate: 1.0,
+			expectedCallRate:  0.00, // 2/600 = 0.0033... rounds to 0.00 for display
+		},
+		{
+			name:              "2 errors out of 10 calls",
+			errors:            2,
+			calls:             10,
+			expectedErrorRate: 0.2,
+			expectedCallRate:  0.02, // 10/600 = 0.0166... rounds to 0.02 for display
+		},
+		{
+			name:              "3 errors out of 10 calls",
+			errors:            3,
+			calls:             10,
+			expectedErrorRate: 0.3,
+			expectedCallRate:  0.02,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rawErrors := buildCumulative("service_error_rate", tt.errors)
+			rawCalls := buildCumulative("service_call_rate", tt.calls)
+
+			errResult := CalculateErrorRates(rawErrors, rawCalls, params, timeRange)
+			errPts := errResult.Metrics[0].MetricPoints
+			assert.InDelta(t, tt.expectedErrorRate, errPts[len(errPts)-1].GetGaugeValue().GetDoubleValue(), 1e-9)
+
+			callResult := CalculateCallRates(buildCumulative("service_call_rate", tt.calls), params, timeRange)
+			callPts := callResult.Metrics[0].MetricPoints
+			assert.InDelta(t, tt.expectedCallRate, callPts[len(callPts)-1].GetGaugeValue().GetDoubleValue(), 1e-9)
+		})
 	}
 }
