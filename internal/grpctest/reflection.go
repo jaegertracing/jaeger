@@ -45,7 +45,7 @@ func (v ReflectionServiceValidator) Execute(t *testing.T) {
 		m.MessageResponse)
 
 	resp, ok := m.MessageResponse.(*grpcreflection.ServerReflectionResponse_ListServicesResponse)
-  	require.True(t, ok)
+	require.True(t, ok)
 	for _, svc := range v.ExpectedServices {
 		var found string
 		for _, s := range resp.ListServicesResponse.Service {
