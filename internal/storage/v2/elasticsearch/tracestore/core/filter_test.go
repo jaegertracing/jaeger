@@ -199,7 +199,9 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.Eq("server"),
 		},
 		{
-			name:   "ne on span.kind requires the kind to be present",
+			// Every span has a kind, the writer's omission being the zero one's spelling, so the
+			// presence guard admits the spans recorded without the tag instead of excluding them.
+			name:   "ne on span.kind keeps the spans recorded without a kind",
 			filter: p.Span().Kind.Ne("client"),
 		},
 		{
@@ -207,11 +209,22 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.In("server", "client"),
 		},
 		{
-			name:   "not_in on span.kind requires the kind to be present",
+			name:   "not_in on span.kind keeps the spans recorded without a kind",
 			filter: p.Span().Kind.NotIn("internal"),
 		},
 		{
-			name:   "exists on span.kind",
+			// The zero kind's virtual value is the word the vocabulary names it by, so naming that
+			// word in a negation asks for a recorded kind.
+			name:   "ne on span.kind for unspecified asks for a recorded kind",
+			filter: p.Span().Kind.Ne("unspecified"),
+		},
+		{
+			name:   "not_in on span.kind naming unspecified asks for a recorded kind other than the named ones",
+			filter: p.Span().Kind.NotIn("unspecified", "internal"),
+		},
+		{
+			// Existence is logical for every span, not only the ones the writer gave a tag.
+			name:   "exists on span.kind is the whole index",
 			filter: p.Span().Kind.Exists(),
 		},
 		{

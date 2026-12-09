@@ -337,10 +337,16 @@ const spanKindUnspecified = "unspecified"
 // lowercase words with no order (RFC 0005 §5.2), so the ordered operators are refused while the
 // rest reuse the attribute lowering. The one word the writer never stores is read as the tag's
 // absence, so that naming it — as eq or as a pattern that matches it — finds the spans recorded
-// without a kind; every other operator keeps the literal tag comparison, which is what makes `ne`
-// and `not_in` on that word ask for a recorded kind. A negated pattern is no exception: `not`
-// composes over the whole lowering, so it excludes the kindless spans exactly when the pattern
-// names them, the same way `not_in` on that word does.
+// without a kind.
+//
+// That absence is a storage spelling rather than a missing value: the vocabulary names the zero
+// kind, so every span has one, and buildExists reads the field as present on all of them. The
+// `ne` and `not_in` presence guard is therefore satisfied for a kindless span, whose virtual value
+// is `unspecified`: they keep it when the compared word is another one. Naming `unspecified`
+// itself asks for a recorded kind, because the equality those operators negate is the tag's
+// absence. A negated pattern is no exception: `not` composes over the whole lowering, so it
+// excludes the kindless spans exactly when the pattern names them, the same way `not_in` on that
+// word does.
 func (s *SpanReader) buildSpanKindComparison(
 	op expression.Operator,
 	ref reference,
@@ -491,7 +497,12 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
-		return s.buildAttributeExists(spanKindAsAttribute)
+		// The kind is always present. The write path omits the tag only for the zero kind, which
+		// the vocabulary names rather than leaves absent (expression.SpanKinds), and the in-memory
+		// store reads it as that word. Existence is therefore the whole index, which an empty bool
+		// query stands for, and the `ne` and `not_in` presence guard reaches the kindless spans
+		// with it instead of excluding them on a storage detail.
+		return esquery.NewBoolQuery(), nil
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
