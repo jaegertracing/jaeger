@@ -7,7 +7,9 @@ import (
 	"context"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 // serverStream wraps grpc.ServerStream to carry an updated context.
@@ -20,25 +22,38 @@ func (s *serverStream) Context() context.Context {
 	return s.ctx
 }
 
-func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader) []CapturedHeader {
+// extractFromIncomingMetadata captures the configured headers from incoming metadata.
+// A key that carries more than one value is rejected with InvalidArgument, unless
+// RejectDuplicatesGate is disabled, in which case the first value is captured as
+// it was before the gate existed.
+func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader) ([]CapturedHeader, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	captured := make([]CapturedHeader, 0, len(headers))
 	for i := range headers {
-		if vals := md.Get(headers[i].inboundGRPCName()); len(vals) > 0 {
+		name := headers[i].inboundGRPCName()
+		vals := md.Get(name)
+		if rejectDuplicate(vals) {
+			return nil, status.Errorf(codes.InvalidArgument, "duplicate %s metadata", name)
+		}
+		if len(vals) > 0 {
 			captured = append(captured, CapturedHeader{Header: &headers[i], Value: vals[0]})
 		}
 	}
-	return captured
+	return captured, nil
 }
 
 // NewUnaryServerInterceptor returns a gRPC unary server interceptor that extracts
 // the configured headers from incoming metadata and stores them in the context.
 func NewUnaryServerInterceptor(headers []ForwardedHeader) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-		if incoming := extractFromIncomingMetadata(ctx, headers); len(incoming) > 0 {
+		incoming, err := extractFromIncomingMetadata(ctx, headers)
+		if err != nil {
+			return nil, err
+		}
+		if len(incoming) > 0 {
 			ctx = ContextWithCaptured(ctx, incoming)
 		}
 		return handler(ctx, req)
@@ -50,7 +65,11 @@ func NewUnaryServerInterceptor(headers []ForwardedHeader) grpc.UnaryServerInterc
 func NewStreamServerInterceptor(headers []ForwardedHeader) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx := ss.Context()
-		if incoming := extractFromIncomingMetadata(ctx, headers); len(incoming) > 0 {
+		incoming, err := extractFromIncomingMetadata(ctx, headers)
+		if err != nil {
+			return err
+		}
+		if len(incoming) > 0 {
 			ss = &serverStream{ServerStream: ss, ctx: ContextWithCaptured(ctx, incoming)}
 		}
 		return handler(srv, ss)
