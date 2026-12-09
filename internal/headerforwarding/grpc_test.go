@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 // testHeaders has all four fields populated to exercise the full propagation path.
@@ -89,6 +90,21 @@ func TestUnaryServerInterceptor_RejectsDuplicateHeader(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Contains(t, err.Error(), "x-grpc-user")
 	assert.False(t, called, "handler must not run for a request with a duplicated header")
+}
+
+func TestUnaryServerInterceptor_GateDisabledUsesFirstValue(t *testing.T) {
+	testutils.SetFeatureGate(t, headerforwarding.RejectDuplicatesGate, false)
+	md := metadata.Pairs("x-grpc-user", "alice", "x-grpc-user", "bob")
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	interceptor := headerforwarding.NewUnaryServerInterceptor(testHeaders)
+	var gotMap map[string]string
+	_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+		gotMap = capturedToMap(headerforwarding.CapturedFromContext(ctx))
+		return nil, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "alice", gotMap["x-user"])
 }
 
 func TestUnaryServerInterceptor_NoMetadata(t *testing.T) {

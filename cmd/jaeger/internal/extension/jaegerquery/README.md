@@ -40,4 +40,7 @@ they pass selected headers through to the storage backend, for a backend that do
 per-user authorization, and do not authenticate anything in Jaeger. A request that carries
 a `header_forwarding` header more than once is rejected (HTTP 400, gRPC `InvalidArgument`)
 rather than forwarded with one of the values, so that a proxy which appends its identity
-header to one the client sent cannot be made to forward the client's value.
+header to one the client sent cannot be made to forward the client's value. A deployment
+that needs time to make its proxy overwrite the header can restore the old behavior, where
+the first value is forwarded, with
+`--feature-gates=-jaeger.query.headerForwarding.rejectDuplicates`.

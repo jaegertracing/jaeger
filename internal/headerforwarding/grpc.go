@@ -23,9 +23,9 @@ func (s *serverStream) Context() context.Context {
 }
 
 // extractFromIncomingMetadata captures the configured headers from incoming metadata.
-// A key that carries more than one value is rejected with InvalidArgument, for the
-// reason given on HTTPServerMiddleware: the value is forwarded as the caller's
-// identity, so which of two values wins must not depend on their order.
+// A key that carries more than one value is rejected with InvalidArgument, unless
+// RejectDuplicatesGate is disabled, in which case the first value is captured as
+// it was before the gate existed.
 func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader) ([]CapturedHeader, error) {
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
@@ -35,10 +35,10 @@ func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader)
 	for i := range headers {
 		name := headers[i].inboundGRPCName()
 		vals := md.Get(name)
-		if len(vals) > 1 {
+		if rejectDuplicate(vals) {
 			return nil, status.Errorf(codes.InvalidArgument, "duplicate %s metadata", name)
 		}
-		if len(vals) == 1 {
+		if len(vals) > 0 {
 			captured = append(captured, CapturedHeader{Header: &headers[i], Value: vals[0]})
 		}
 	}
