@@ -338,7 +338,9 @@ const spanKindUnspecified = "unspecified"
 // rest reuse the attribute lowering. The one word the writer never stores is read as the tag's
 // absence, so that naming it — as eq or as a pattern that matches it — finds the spans recorded
 // without a kind; every other operator keeps the literal tag comparison, which is what makes `ne`
-// and `not_in` on that word ask for a recorded kind.
+// and `not_in` on that word ask for a recorded kind. A negated pattern is no exception: `not`
+// composes over the whole lowering, so it excludes the kindless spans exactly when the pattern
+// names them, the same way `not_in` on that word does.
 func (s *SpanReader) buildSpanKindComparison(
 	op expression.Operator,
 	ref reference,
@@ -365,6 +367,13 @@ func (s *SpanReader) buildSpanKindComparison(
 	// virtual value would be the word, so `=~ "unspec.*"` reaches the spans recorded without a
 	// kind while `=~ "^server$"` does not. The absence is spelled out, because a regexp over the
 	// tag field cannot match a tag that is not there.
+	//
+	// The absence decision is made with Go's regexp while the query itself is lowered to the
+	// keyword's regexp query (forThisEngine), so two engines read the pattern. They agree because
+	// every pattern reaching a reader has passed FinalizeFilter, which parses it as RE2 and
+	// refuses what Lucene cannot express (validatePattern), and because both read the pattern as
+	// matching anywhere in the value: MatchString searches the word, and forThisEngine wraps the
+	// pattern in the wildcards that make the term query search the stored one.
 	matchesUnspecified, err := regexp.MatchString(value, spanKindUnspecified)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)

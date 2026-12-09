@@ -217,6 +217,16 @@ func TestResolveConstants_ChecksEnumSpellings(t *testing.T) {
 	require.ErrorContains(t, err, `cannot compare span.kind against "SPAN_KIND_SERVER"`)
 	require.ErrorContains(t, err, "not one of unspecified, internal, server, client, producer, consumer")
 
+	// The comparison is exact, so a word spelled in another case is a different word: refusing it
+	// here keeps the lowering from comparing it as a term that no span carries.
+	_, err = ResolveFilterConstants(kind.Eq("Server"))
+	require.ErrorContains(t, err, `cannot compare span.kind against "Server"`)
+	require.ErrorContains(t, err, "not one of unspecified, internal, server, client, producer, consumer")
+
+	_, err = ResolveFilterConstants(kind.Eq("UNSPECIFIED"))
+	require.ErrorContains(t, err, `cannot compare span.kind against "UNSPECIFIED"`)
+	require.ErrorContains(t, err, "not one of unspecified, internal, server, client, producer, consumer")
+
 	_, err = ResolveFilterConstants(status.Eq("Error"))
 	require.ErrorContains(t, err, "not one of unset, ok, error")
 

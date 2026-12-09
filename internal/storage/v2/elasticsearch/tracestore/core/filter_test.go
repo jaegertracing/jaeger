@@ -238,6 +238,18 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().Kind.Matches("unspec.*"),
 		},
 		{
+			// A negated pattern composes over that whole lowering, so a pattern naming the virtual
+			// word excludes the spans recorded without the tag rather than reaching them.
+			name:   "not on a regex on span.kind that matches unspecified excludes the spans recorded without the tag",
+			filter: p.Not(p.Span().Kind.Matches("unspec.*")),
+		},
+		{
+			// A pattern that does not name the virtual word leaves the kindless spans outside the
+			// inner query, which is what the negation then includes them by.
+			name:   "not on a regex on span.kind that does not match unspecified keeps the spans recorded without the tag",
+			filter: p.Not(p.Span().Kind.Matches("^server$")),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},
