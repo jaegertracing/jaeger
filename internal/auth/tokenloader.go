@@ -72,13 +72,15 @@ func TokenProviderWithTime(path string, interval time.Duration, logger *zap.Logg
 	// invoked by the auth RoundTripper on every HTTP request and may run
 	// concurrently, so access is guarded by mu. A mutex (rather than an
 	// atomic.Pointer/atomic.Value) keeps this hot path allocation-free.
+	// The loader call also runs under mu so tokens are published in load
+	// order and the fallback is always the most recently loaded token.
 	var mu sync.Mutex
 
 	return func() string {
-		newToken, err := loader()
-
 		mu.Lock()
 		defer mu.Unlock()
+
+		newToken, err := loader()
 		if err != nil {
 			logger.Warn("Token reload failed", zap.Error(err))
 			return currentToken
