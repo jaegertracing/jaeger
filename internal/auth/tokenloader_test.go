@@ -316,6 +316,30 @@ func TestTokenProvider_Wrapper(t *testing.T) {
 	assert.Equal(t, "production-test-token", token)
 }
 
+// TestTokenProviderWithTime_NilLoggerReloadFailure is a regression test for
+// the Prometheus metricstore panic on token reload failure: that caller
+// passes a nil logger, and a failed reload must fall back to the last good
+// token instead of panicking on the nil logger.
+func TestTokenProviderWithTime_NilLoggerReloadFailure(t *testing.T) {
+	currentTime := time.Unix(0, 0)
+	timeFn := func() time.Time { return currentTime }
+	tokenFile := createTempTokenFile(t, "first-token\n")
+
+	tokenFn, err := TokenProviderWithTime(tokenFile, 10*time.Second, nil, timeFn)
+	require.NoError(t, err)
+
+	assert.Equal(t, "first-token", tokenFn())
+
+	// Remove the file so the next reload attempt fails.
+	require.NoError(t, os.Remove(tokenFile))
+
+	// Advance time beyond the reload interval so the next call reloads.
+	currentTime = currentTime.Add(11 * time.Second)
+
+	// Must not panic and must return the last successfully loaded token.
+	assert.Equal(t, "first-token", tokenFn())
+}
+
 // Helper functions
 
 // createTempTokenFile creates a temp file with the given content and returns its name
