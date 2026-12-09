@@ -40,8 +40,6 @@ extensions:
 
 `server_name` (default `jaeger`) sets the name the server advertises to clients.
 
-`find_traces` reports the limit it applied in `limit` and sets `truncated` when more traces matched than it returned.
-
 Leave a setting out, or set it to `0`, to keep its default. A value outside the
 range above is rejected at startup rather than being silently clamped, so a
 limit an operator raised deliberately is the limit that takes effect.
@@ -50,3 +48,7 @@ The bounds are per call, not per client: they bound what one call returns, and
 do not cap what a client can ask for across many requests. They apply after the
 data is loaded, so a tool whose cap is small, such as `get_trace_topology`, may
 still read the whole trace before trimming its answer.
+
+`find_traces` reports the limit it applied in `limit`, and sets `truncated` when more traces matched than it returned.
+
+To tell whether a page was cut, `find_traces` asks the storage for one trace more than its limit. A storage with its own maximum search depth, such as ClickHouse `max_search_depth`, must therefore allow one more than `max_search_results`.

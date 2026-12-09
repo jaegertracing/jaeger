@@ -470,17 +470,18 @@ func TestFindTracesHandler_Handle_TruncationUsingMemoryStore(t *testing.T) {
 	}
 
 	tests := []struct {
+		name          string
 		limit         string
 		wantTraces    int
 		wantTruncated bool
 	}{
-		{limit: "LIMIT 2", wantTraces: 2, wantTruncated: true},
-		{limit: "LIMIT 3", wantTraces: 3},
-		{limit: "LIMIT 4", wantTraces: 3},
-		{limit: "", wantTraces: 3},
+		{name: "LIMIT below the matches", limit: "LIMIT 2", wantTraces: 2, wantTruncated: true},
+		{name: "LIMIT equal to the matches", limit: "LIMIT 3", wantTraces: 3},
+		{name: "LIMIT above the matches", limit: "LIMIT 4", wantTraces: 3},
+		{name: "no LIMIT", limit: "", wantTraces: 3},
 	}
 	for _, tt := range tests {
-		t.Run(tt.limit, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
 			sql := "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " " + tt.limit
 			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.FindTracesInput{SQL: sql})
 			require.NoError(t, err)
