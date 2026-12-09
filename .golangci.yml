@@ -190,10 +190,11 @@ linters:
           - revive
         text: "package-directory-mismatch"
         path: internal/storage/v[12]/api/[^/]+\.go$
+            # internal/cache/lru.go's container/list only ever holds *cacheEntry
       - linters:
           - revive
         text: "unchecked-type-assertion"
-        path: (_test\.go|internal/grpctest/|internal/cache/lru\.go|cmd/jaeger/internal/(exporters/storageexporter|processors/adaptivesampling)/factory\.go|cmd/jaeger/internal/integration/(kafka_poison_pill|trace_writer)\.go)
+        path: (_test\.go|internal/cache/lru\.go)
     paths:
       - .*.pb.go$
       - mocks
