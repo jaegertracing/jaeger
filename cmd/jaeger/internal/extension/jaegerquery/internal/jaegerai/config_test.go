@@ -333,8 +333,8 @@ func TestMCPConfigValidateAcceptsTunablesInRange(t *testing.T) {
 	// Zero means "keep the default", and the documented maxima are inclusive.
 	for _, c := range []MCPConfig{
 		{},
-		{ServerName: "jaeger", MaxSpanDetailsPerRequest: 20, MaxSearchResults: 100, MaxReadFileSize: 512 * 1024},
-		{MaxSpanDetailsPerRequest: mcptools.MaxSpanDetailsPerRequestLimit, MaxSearchResults: mcptools.MaxSearchResultsLimit, MaxReadFileSize: mcptools.MaxReadFileSizeLimit},
+		{ServerName: "jaeger", MaxSpanDetailsPerRequest: 20, MaxSearchResults: 100, MaxTopologySpans: 1000, MaxReadFileSize: 512 * 1024},
+		{MaxSpanDetailsPerRequest: mcptools.MaxSpanDetailsPerRequestLimit, MaxSearchResults: mcptools.MaxSearchResultsLimit, MaxTopologySpans: mcptools.MaxTopologySpansLimit, MaxReadFileSize: mcptools.MaxReadFileSizeLimit},
 	} {
 		require.NoError(t, c.Validate(), "config %+v must be accepted", c)
 	}
@@ -367,6 +367,16 @@ func TestMCPConfigValidateRejectsTunablesOutOfRange(t *testing.T) {
 			want: "ai.mcp.max_search_results must be between 1 and 1000, or 0 to keep the default of 100",
 		},
 		{
+			name: "negative topology spans",
+			cfg:  MCPConfig{MaxTopologySpans: -1},
+			want: "ai.mcp.max_topology_spans must be between 1 and 10000, or 0 to keep the default of 1000",
+		},
+		{
+			name: "oversized topology spans",
+			cfg:  MCPConfig{MaxTopologySpans: 10001},
+			want: "ai.mcp.max_topology_spans must be between 1 and 10000, or 0 to keep the default of 1000",
+		},
+		{
 			name: "negative read file size",
 			cfg:  MCPConfig{MaxReadFileSize: -1},
 			want: "ai.mcp.max_read_file_size must be between 1 and 10485760, or 0 to keep the default of 524288",
@@ -394,11 +404,13 @@ func TestMCPConfigApplyTo(t *testing.T) {
 		ServerName:               "custom",
 		MaxSpanDetailsPerRequest: 50,
 		MaxSearchResults:         500,
+		MaxTopologySpans:         2000,
 		MaxReadFileSize:          1024,
 	}).applyTo(&set)
 	assert.Equal(t, "custom", set.ServerName)
 	assert.Equal(t, 50, set.MaxSpanDetailsPerRequest)
 	assert.Equal(t, uint32(500), set.MaxSearchResults)
+	assert.Equal(t, 2000, set.MaxTopologySpans)
 	assert.Equal(t, int64(1024), set.MaxReadFileSize)
 	// Fields applyTo does not own are left as DefaultServerParams set them.
 	assert.Equal(t, mcptools.DefaultServerParams().ServerVersion, set.ServerVersion)
