@@ -53,11 +53,27 @@
               "links": [
                 {
                   "traceId": "00000000000000000000000000000f01",
-                  "spanId": "0000000000000f01"
+                  "spanId": "0000000000000f01",
+                  "attributes": [
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "follows_from"
+                      }
+                    }
+                  ]
                 },
                 {
                   "traceId": "00000000000000000000000000000f99",
-                  "spanId": "0000000000000f99"
+                  "spanId": "0000000000000f99",
+                  "attributes": [
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "follows_from"
+                      }
+                    }
+                  ]
                 }
               ],
               "status": {}

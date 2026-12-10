@@ -50,7 +50,15 @@
               "links": [
                 {
                   "traceId": "00000000000000000000000000000f98",
-                  "spanId": "0000000000000f98"
+                  "spanId": "0000000000000f98",
+                  "attributes": [
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "follows_from"
+                      }
+                    }
+                  ]
                 }
               ],
               "status": {}
