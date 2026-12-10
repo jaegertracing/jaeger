@@ -346,6 +346,51 @@ func filterTestCases(p builder.Predicate) []filterCase {
 	}
 }
 
+// linkIDFilterCases covers the built-in identity fields of a span's links. They sit apart from
+// filterTestCases because their expected outcome is declared by the deployment, not derived
+// from the reader's FilterCapabilities (see the loop that runs them).
+func linkIDFilterCases(p builder.Predicate) []filterCase {
+	// The cart_get trace and span, which the worker and search traces link to.
+	const linkedTraceID = "00000000000000000000000000000f01"
+	const linkedSpanID = "0000000000000f01"
+	return []filterCase{
+		{
+			caption:  "the trace ID of one of the span's links",
+			filter:   p.Link().TraceID.Eq(linkedTraceID),
+			expected: []string{"search", "worker"},
+		},
+		{
+			caption:  "the span ID of one of the span's links",
+			filter:   p.Link().SpanID.Eq(linkedSpanID),
+			expected: []string{"search", "worker"},
+		},
+		{
+			// An inequality asks for a link present and none matching (RFC 0005 §5.3), so
+			// `search`, whose second link differs, is left out beside `worker`, and so are
+			// the traces that carry no link at all. Only `checkout`, whose one link names
+			// another trace, is among them.
+			caption:  "a linked trace ID inequality leaves out a span with a matching link",
+			filter:   p.Link().TraceID.Ne(linkedTraceID),
+			expected: []string{"checkout"},
+		},
+		{
+			caption:  "a linked trace ID outside a list leaves out a span with a listed link",
+			filter:   p.Link().TraceID.NotIn(linkedTraceID, "00000000000000000000000000000f99"),
+			expected: []string{"checkout"},
+		},
+		{
+			caption:  "a linked span ID in a list",
+			filter:   p.Link().SpanID.In("0000000000000f98", "0000000000000f99"),
+			expected: []string{"checkout", "search"},
+		},
+		{
+			caption:  "a linked trace ID exists",
+			filter:   p.Link().TraceID.Exists(),
+			expected: []string{"checkout", "search", "worker"},
+		},
+	}
+}
+
 // testFindTracesWithFilter searches the corpus with a filter instead of the legacy predicate
 // fields. A filter stands alone — a query carrying one beside a service name or a tag map is
 // refused — so the service, the operation name and the duration bounds are predicates of the
@@ -396,6 +441,30 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			expected := filterCorpusTraces(t, corpus, testCase.expected)
 			actual := s.findTracesByQuery(t, query, expected)
 			CompareTraceSlices(t, expected, actual)
+		})
+	}
+
+	// The link ID cases assert the outcome the deployment declares through
+	// Capabilities.LinkIDsRefused rather than the one the reader's declaration predicts: a
+	// reader that serves link.traceID and link.spanID without the link level declares them
+	// through FilterCapabilities.Fields, which the capability wire message does not carry, so
+	// the declaration this suite reads back in e2e mode names neither the level nor the fields
+	// of a backend that evaluates them. The corpus holds the three link shapes the semantics
+	// turn on: `worker` carries one link, to the cart_get trace; `search` carries two, one of
+	// them to cart_get; `checkout` carries one, to neither; the remaining traces carry none.
+	for _, testCase := range linkIDFilterCases(p) {
+		t.Run(testCase.caption, func(t *testing.T) {
+			s.skipIfNeeded(t)
+			query := filterQuery(t, p.And(scope, testCase.filter), start, end)
+			if s.Capabilities.LinkIDsRefused() {
+				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+					s.TraceReader.FindTraces(context.Background(), *query),
+				))
+				requireRefusal(t, err)
+				return
+			}
+			expected := filterCorpusTraces(t, corpus, testCase.expected)
+			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
 		})
 	}
 

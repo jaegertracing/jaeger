@@ -97,6 +97,13 @@ type Capabilities struct {
 	// filter naming it (RFC 0005 §7). FilterCapabilities declares levels and operators, not
 	// built-in fields, so the deployment declares this one here.
 	traceStateRefused bool
+	// linkIDsRefused excuses a reader whose lowering maps no link built-in field and refuses
+	// a filter naming link.traceID or link.spanID (RFC 0005 §7). A reader that serves those
+	// fields without the link level declares them through FilterCapabilities.Fields, which
+	// the capability wire message does not carry (it stays at level granularity), so the
+	// declaration the e2e suite reads back cannot predict this outcome either way and the
+	// deployment declares it here.
+	linkIDsRefused bool
 	// List of tests which to be skipped (exact name or substring)
 	skipList []string
 }
@@ -111,6 +118,12 @@ func (c Capabilities) AttributeComparison() AttributeComparison {
 // evaluating it.
 func (c Capabilities) TraceStateRefused() bool {
 	return c.traceStateRefused
+}
+
+// LinkIDsRefused returns true if the reader refuses a filter on link.traceID or link.spanID
+// rather than evaluating it.
+func (c Capabilities) LinkIDsRefused() bool {
+	return c.linkIDsRefused
 }
 
 // PagingDropsTiedSpans returns true if a span search may skip documents that tie on every sort
@@ -268,6 +281,8 @@ func ClickHouse() Capabilities {
 		pagingDropsTiedSpans: true,
 		// The lowering has no mapping for span.traceState yet and refuses a filter naming it.
 		traceStateRefused: true,
+		// The lowering maps no link built-in field yet and refuses a filter naming one.
+		linkIDsRefused: true,
 		skipList: append(
 			clickHouseSkipList(),
 			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
@@ -287,6 +302,7 @@ func ClickHouseE2E() Capabilities {
 	return Capabilities{
 		pagingDropsTiedSpans: true,
 		traceStateRefused:    true,
+		linkIDsRefused:       true,
 		skipList:             clickHouseSkipList(),
 	}
 }
