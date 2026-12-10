@@ -193,6 +193,17 @@ func putAttributes(
 				)
 				continue
 			}
+			if val.Type() != pcommon.ValueTypeSlice {
+				jptrace.AddWarnings(
+					spanForWarnings,
+					fmt.Sprintf(
+						"unexpected value type %s for slice attribute %q",
+						val.Type(),
+						storedAttrs.ComplexKeys[i],
+					),
+				)
+				continue
+			}
 			attrs.PutEmptySlice(k).FromRaw(val.Slice().AsRaw())
 		case strings.HasPrefix(storedAttrs.ComplexKeys[i], "@map@"):
 			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], "@map@")
@@ -205,6 +216,17 @@ func putAttributes(
 						"failed to unmarshal map attribute %q: %s",
 						storedAttrs.ComplexKeys[i],
 						err.Error(),
+					),
+				)
+				continue
+			}
+			if val.Type() != pcommon.ValueTypeMap {
+				jptrace.AddWarnings(
+					spanForWarnings,
+					fmt.Sprintf(
+						"unexpected value type %s for map attribute %q",
+						val.Type(),
+						storedAttrs.ComplexKeys[i],
 					),
 				)
 				continue
