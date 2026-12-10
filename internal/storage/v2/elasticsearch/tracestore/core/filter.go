@@ -14,6 +14,7 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
 
 // eventNameKey is the logs.fields key the write path stores a span event's name under
@@ -427,11 +428,9 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
 	case ref.isField(expression.LevelLink, expression.LinkFieldTraceID):
-		return esquery.NewNestedQuery(referencesField,
-			esquery.NewExistsQuery(nestedField(referencesField, traceIDField))), nil
+		return buildLinkIDExists(traceIDField), nil
 	case ref.isField(expression.LevelLink, expression.LinkFieldSpanID):
-		return esquery.NewNestedQuery(referencesField,
-			esquery.NewExistsQuery(nestedField(referencesField, spanIDField))), nil
+		return buildLinkIDExists(spanIDField), nil
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
@@ -483,9 +482,34 @@ func (s *SpanReader) buildEventNameComparison(
 
 // buildLinkIDComparison compares a linked span's trace or span ID, which the write path
 // indexes as a keyword inside the nested references type (dbmodel.Reference). Outside a
-// `some`, a link reference matches any link of the span (RFC 0005 §5.5), which is what
-// the nested query says: one references entry holding the ID. The IDs are keywords like
-// the span's own, so they take the same comparison and the same hex lowering.
+// `some`, a link reference matches any link of the span (RFC 0005 §5.5). The IDs are
+// keywords like the span's own, so they take the same comparison and the same hex lowering.
+//
+// A references entry is not always a link. Until the write path stopped encoding the
+// parent as a synthetic CHILD_OF reference (the jaeger.es.omitParentSpanIDReference gate),
+// every non-root span carried one, and the reader still drops every CHILD_OF entry whose
+// span ID is the parent's when it rebuilds the links (dbSpanRefsToSpanEvents) — including
+// a real opentracing.ref_type=child_of link to the parent, which that rule makes
+// indistinguishable from the synthetic entry. A plain nested query over references would
+// therefore match parent-child traces that carry no link at all on indices written before
+// the gate, so linkReferenceQuery counts a CHILD_OF entry only when it cannot be that
+// parent entry.
+//
+// mayBeParent is the same comparison applied to the value the parent entry holds in the
+// compared field: its span ID is the span's parentSpanID, and its trace ID is the span's
+// own traceID. For link.spanID equality (and so `in`) that test is exact on data carrying
+// parentSpanID, because the entry is dropped exactly when its span ID equals the parent's.
+// The other shapes cannot be made exact without comparing two fields of the span, which
+// this engine has no query for short of a script (see errRefAgainstConstant), so they
+// err toward missing a child_of link rather than matching a parent: a link.traceID
+// comparison that the span's own trace ID also satisfies, a link.spanID pattern that the
+// parent's ID also matches, and `exists` on a span whose only links are child_of are not
+// counted from their CHILD_OF entries. A FOLLOWS_FROM entry always counts, so those
+// misses need a span whose matching links are all child_of. Conversely, a CHILD_OF entry
+// naming another trace but the parent's span ID — which the reader drops — is counted by
+// a link.traceID comparison its trace satisfies. Data written before parentSpanID was
+// stored (#8859) carries no field to test, so there a parent entry can still match, as it
+// can for the root-span test in summary.go.
 func buildLinkIDComparison(
 	field string,
 	op expression.Operator,
@@ -497,7 +521,57 @@ func buildLinkIDComparison(
 	if err != nil {
 		return nil, err
 	}
-	return esquery.NewNestedQuery(referencesField, match), nil
+	parentEntryField := traceIDField
+	if field == spanIDField {
+		parentEntryField = parentSpanIDField
+	}
+	mayBeParent, err := buildTextComparison(
+		parentEntryField, op, ref, lowercaseHex(op, value))
+	if err != nil {
+		return nil, err
+	}
+	return linkReferenceQuery(match, mayBeParent, field == traceIDField), nil
+}
+
+// buildLinkIDExists asks for a link to be present. The parent entry is present exactly
+// when parentSpanID is, so that existence is the mayBeParent test: a root span's CHILD_OF
+// entry is a real link and counts, while a non-root span's may be only its parent and does
+// not. That leaves a non-root span whose links are all child_of unmatched, as
+// buildLinkIDComparison describes; `ne` and `not_in` inherit the miss through the
+// presence test they are built from.
+func buildLinkIDExists(field string) esquery.Query {
+	return linkReferenceQuery(
+		esquery.NewExistsQuery(nestedField(referencesField, field)),
+		esquery.NewExistsQuery(parentSpanIDField),
+		false,
+	)
+}
+
+// linkReferenceQuery matches a references entry satisfying inner that is a link rather
+// than the synthetic parent entry. An entry of any other type is always a link. A
+// CHILD_OF entry counts when mayBeParent — a test on the span, built by the caller —
+// rules out its being the parent entry. rootCounts adds the clause for a span carrying no
+// parentSpanID at all, which has no parent entry to confuse a CHILD_OF entry with; only
+// a link.traceID comparison needs it, because the other tests already pass on a span
+// with no parentSpanID. It is what lets a root span's child_of link into its own trace
+// match, which the mayBeParent test alone would refuse; on data written before
+// parentSpanID was stored it also lets a parent entry through, as
+// buildLinkIDComparison describes.
+func linkReferenceQuery(inner, mayBeParent esquery.Query, rootCounts bool) esquery.Query {
+	childOf := esquery.NewTermQuery(
+		nestedField(referencesField, refTypeField), string(dbmodel.ChildOf))
+	childOfMatch := esquery.NewNestedQuery(referencesField,
+		esquery.NewBoolQuery().Must(inner).Must(childOf))
+	branches := []esquery.Query{
+		esquery.NewNestedQuery(referencesField,
+			esquery.NewBoolQuery().Must(inner).MustNot(childOf)),
+		esquery.NewBoolQuery().Must(childOfMatch).MustNot(mayBeParent),
+	}
+	if rootCounts {
+		branches = append(branches, esquery.NewBoolQuery().Must(childOfMatch).
+			MustNot(esquery.NewExistsQuery(parentSpanIDField)))
+	}
+	return esquery.NewBoolQuery().Should(branches...)
 }
 
 // attributeQuery matches an attribute in every field its level keeps attributes in.

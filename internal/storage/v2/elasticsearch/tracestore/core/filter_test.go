@@ -243,6 +243,18 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Link().SpanID.Exists(),
 		},
 		{
+			name:   "a regex on the linked trace identifier matches the nested keyword",
+			filter: p.Link().TraceID.Matches("0af7.*"),
+		},
+		{
+			name:   "ne on the linked span identifier requires a link to be present",
+			filter: p.Link().SpanID.Ne("b7ad6b7169203331"),
+		},
+		{
+			name:   "not_in on the linked trace identifier requires a link to be present",
+			filter: p.Link().TraceID.NotIn("0af7651916cd43dd8448eb211c80319c"),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},

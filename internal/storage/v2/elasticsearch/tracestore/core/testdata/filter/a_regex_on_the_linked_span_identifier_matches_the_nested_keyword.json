@@ -1,13 +1,64 @@
 {
-  "nested": {
-    "path": "references",
-    "query": {
-      "regexp": {
-        "references.spanID": {
-          "flags": "NONE",
-          "value": ".*([Bb]7[Aa][Dd][^\n]*).*"
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "bool": {
+              "must": {
+                "regexp": {
+                  "references.spanID": {
+                    "flags": "NONE",
+                    "value": ".*([Bb]7[Aa][Dd][^\n]*).*"
+                  }
+                }
+              },
+              "must_not": {
+                "term": {
+                  "references.refType": "CHILD_OF"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "regexp": {
+                        "references.spanID": {
+                          "flags": "NONE",
+                          "value": ".*([Bb]7[Aa][Dd][^\n]*).*"
+                        }
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "regexp": {
+              "parentSpanID": {
+                "flags": "NONE",
+                "value": ".*([Bb]7[Aa][Dd][^\n]*).*"
+              }
+            }
+          }
         }
       }
-    }
+    ]
   }
 }

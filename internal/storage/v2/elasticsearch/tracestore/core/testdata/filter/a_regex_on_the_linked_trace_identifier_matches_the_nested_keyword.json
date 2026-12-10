@@ -1,0 +1,97 @@
+{
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "bool": {
+              "must": {
+                "regexp": {
+                  "references.traceID": {
+                    "flags": "NONE",
+                    "value": ".*(0[Aa][Ff]7[^\n]*).*"
+                  }
+                }
+              },
+              "must_not": {
+                "term": {
+                  "references.refType": "CHILD_OF"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "regexp": {
+                        "references.traceID": {
+                          "flags": "NONE",
+                          "value": ".*(0[Aa][Ff]7[^\n]*).*"
+                        }
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "regexp": {
+              "traceID": {
+                "flags": "NONE",
+                "value": ".*(0[Aa][Ff]7[^\n]*).*"
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "regexp": {
+                        "references.traceID": {
+                          "flags": "NONE",
+                          "value": ".*(0[Aa][Ff]7[^\n]*).*"
+                        }
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "exists": {
+              "field": "parentSpanID"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

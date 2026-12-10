@@ -2,23 +2,113 @@
   "bool": {
     "should": [
       {
-        "nested": {
-          "path": "references",
-          "query": {
-            "term": {
-              "references.spanID": "b7ad6b7169203331"
+        "bool": {
+          "should": [
+            {
+              "nested": {
+                "path": "references",
+                "query": {
+                  "bool": {
+                    "must": {
+                      "term": {
+                        "references.spanID": "b7ad6b7169203331"
+                      }
+                    },
+                    "must_not": {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "bool": {
+                "must": {
+                  "nested": {
+                    "path": "references",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "references.spanID": "b7ad6b7169203331"
+                            }
+                          },
+                          {
+                            "term": {
+                              "references.refType": "CHILD_OF"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "must_not": {
+                  "term": {
+                    "parentSpanID": "b7ad6b7169203331"
+                  }
+                }
+              }
             }
-          }
+          ]
         }
       },
       {
-        "nested": {
-          "path": "references",
-          "query": {
-            "term": {
-              "references.spanID": "00f067aa0ba902b7"
+        "bool": {
+          "should": [
+            {
+              "nested": {
+                "path": "references",
+                "query": {
+                  "bool": {
+                    "must": {
+                      "term": {
+                        "references.spanID": "00f067aa0ba902b7"
+                      }
+                    },
+                    "must_not": {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "bool": {
+                "must": {
+                  "nested": {
+                    "path": "references",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "references.spanID": "00f067aa0ba902b7"
+                            }
+                          },
+                          {
+                            "term": {
+                              "references.refType": "CHILD_OF"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                "must_not": {
+                  "term": {
+                    "parentSpanID": "00f067aa0ba902b7"
+                  }
+                }
+              }
             }
-          }
+          ]
         }
       }
     ]

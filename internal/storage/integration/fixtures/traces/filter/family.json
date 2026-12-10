@@ -1,0 +1,66 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "filter-family"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "endTimeUnixNano": "1485449191739875000",
+              "name": "parent",
+              "spanId": "0000000000000f08",
+              "startTimeUnixNano": "1485449191639875000",
+              "status": {},
+              "traceId": "00000000000000000000000000000f08"
+            },
+            {
+              "endTimeUnixNano": "1485449191739875000",
+              "links": [
+                {
+                  "attributes": [
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "child_of"
+                      }
+                    }
+                  ],
+                  "spanId": "0000000000000f97",
+                  "traceId": "00000000000000000000000000000f97"
+                },
+                {
+                  "attributes": [
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "follows_from"
+                      }
+                    }
+                  ],
+                  "spanId": "0000000000000f98",
+                  "traceId": "00000000000000000000000000000f98"
+                }
+              ],
+              "name": "child",
+              "parentSpanId": "0000000000000f08",
+              "spanId": "0000000000000f09",
+              "startTimeUnixNano": "1485449191639875000",
+              "status": {},
+              "traceId": "00000000000000000000000000000f08"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

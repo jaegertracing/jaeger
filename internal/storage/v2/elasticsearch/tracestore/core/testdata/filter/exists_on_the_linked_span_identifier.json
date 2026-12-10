@@ -1,10 +1,55 @@
 {
-  "nested": {
-    "path": "references",
-    "query": {
-      "exists": {
-        "field": "references.spanID"
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "bool": {
+              "must": {
+                "exists": {
+                  "field": "references.spanID"
+                }
+              },
+              "must_not": {
+                "term": {
+                  "references.refType": "CHILD_OF"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "exists": {
+                        "field": "references.spanID"
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "exists": {
+              "field": "parentSpanID"
+            }
+          }
+        }
       }
-    }
+    ]
   }
 }

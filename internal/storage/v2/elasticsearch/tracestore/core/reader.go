@@ -40,6 +40,7 @@ const (
 	objectTagsField        = "tag"
 	objectProcessTagsField = "process.tag"
 	referencesField        = "references"
+	refTypeField           = "refType"
 	nestedTagsField        = "tags"
 	nestedProcessTagsField = "process.tags"
 	nestedLogFieldsField   = "logs.fields"
