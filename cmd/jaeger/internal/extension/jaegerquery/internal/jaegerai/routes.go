@@ -32,6 +32,9 @@ type RegisterParams struct {
 	QueryService *querysvc.QueryService
 	Tenancy      *tenancy.Manager
 	Telemetry    telemetry.Settings
+	// TrustedOrigins are the query server's CORS allowed_origins, which the chat
+	// endpoint's cross-origin check accepts in addition to its own origin.
+	TrustedOrigins []string
 }
 
 // Routes is what Register hands back to the query server: a closer for what
@@ -69,7 +72,10 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 	}
 
 	// One authenticator guards every AI surface, so a caller admitted to the chat
-	// panel is admitted to the MCP tools and the other way round.
+	// panel is admitted to the MCP tools and the other way round. It guards the
+	// turn-scoped endpoint too: the agent's tool calls carry the chat caller's
+	// propagated and forwarded headers, so the check judges each call as that
+	// caller.
 	var auth *authenticator
 	authWrap := func(h http.Handler) http.Handler { return h }
 	if authCfg := aiCfg.Auth.Get(); authCfg != nil {
@@ -90,6 +96,9 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 	var mcpHandler *mcptools.Handler
 	if mcp := aiCfg.MCP.Get(); mcp != nil {
 		mcpParams := mcptools.DefaultServerParams()
+		// Overlay the operator's tunables; an unset one keeps its default so a
+		// zero limit can never make a tool refuse every call.
+		mcp.applyTo(&mcpParams)
 		// Opened once, so a broken path is reported once, at startup. It stays open
 		// for as long as it serves, so it is released with the server rather than at
 		// process exit.
@@ -104,7 +113,6 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 		mcpParams.StreamableHTTP = mcp.StreamableHTTP
 
 		mcpHandler = mcptools.NewHandler(telset, p.QueryService, p.Tenancy, mcpParams)
-		cs = append(cs, mcpHandler)
 		// The shared endpoint and the gateway's turn-scoped /api/ai/mcp/<id>/ patterns
 		// coexist because the latter are strictly more specific for ServeMux.
 		prefix := strings.TrimSuffix(p.BasePath, "/") + "/api/ai/mcp"
@@ -130,7 +138,8 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 			MaxRequestBodySize: aiCfg.MaxRequestBodySize,
 			MCP:                mcpHandler,
 			MCPBaseURL:         aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
-			ChatMiddleware:     authWrap,
+			AuthMiddleware:     authWrap,
+			TrustedOrigins:     p.TrustedOrigins,
 		})
 		aiGateway.RegisterRoutes(r)
 	}

@@ -329,6 +329,40 @@ func (s *StorageIntegration) testGetTraceWithDuplicates(t *testing.T) {
 	s.assertTraceByID(t, s.Corpus.Duplicates, validator)
 }
 
+// testGetTraceWithNonFiniteDoubles reads back the trace whose attributes hold NaN and the two
+// infinities. CompareTraces cannot check it, because NaN never equals itself, so each attribute
+// is checked by its class instead.
+func (s *StorageIntegration) testGetTraceWithNonFiniteDoubles(t *testing.T) {
+	expected := s.Corpus.NonFinite
+	s.assertTraceByID(t, expected, func(t *testing.T, actual ptrace.Traces) {
+		require.Equal(t, 1, actual.SpanCount())
+		rs := actual.ResourceSpans().At(0)
+		span := rs.ScopeSpans().At(0).Spans().At(0)
+		require.Equal(t, 1, span.Events().Len())
+		assertNonFiniteAttributes(t, "resource", rs.Resource().Attributes())
+		assertNonFiniteAttributes(t, "span", span.Attributes())
+		assertNonFiniteAttributes(t, "event", span.Events().At(0).Attributes())
+	})
+}
+
+func assertNonFiniteAttributes(t *testing.T, level string, attrs pcommon.Map) {
+	for key, expected := range nonFiniteAttributes {
+		actual, ok := attrs.Get(key)
+		if !assert.True(t, ok, "%s attribute %q is missing", level, key) {
+			continue
+		}
+		if !assert.Equal(t, pcommon.ValueTypeDouble, actual.Type(), "%s attribute %q came back as %v", level, key, actual.AsString()) {
+			continue
+		}
+		switch {
+		case math.IsNaN(expected):
+			assert.True(t, math.IsNaN(actual.Double()), "%s attribute %q is %v, want NaN", level, key, actual.Double())
+		default:
+			assert.InDelta(t, expected, actual.Double(), 0, "%s attribute %q", level, key)
+		}
+	}
+}
+
 func (s *StorageIntegration) testGetOperations(t *testing.T) {
 	s.skipIfNeeded(t)
 
@@ -627,27 +661,50 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 	s.skipIfNeeded(t)
 	defer s.cleanUp(t)
 
-	source := model.JaegerDependencyLinkSource
-	if !s.Capabilities.GetDependenciesMissingSource() {
-		source = ""
-	}
-
-	expected := []model.DependencyLink{
+	// One link carries a source other than the default, so a backend that drops the
+	// source and returns the default on every link fails the comparison.
+	links := []model.DependencyLink{
 		{
 			Parent:    "hello",
 			Child:     "world",
 			CallCount: uint64(1),
-			Source:    source,
+			Source:    model.JaegerDependencyLinkSource,
+		},
+		{
+			Parent:    "unsourced",
+			Child:     "world",
+			CallCount: uint64(2),
 		},
 		{
 			Parent:    "world",
 			Child:     "hello",
 			CallCount: uint64(3),
-			Source:    source,
+			Source:    "mesh",
+		},
+	}
+	// A link written without a source comes back as a link from Jaeger's own traces.
+	expected := []model.DependencyLink{
+		{
+			Parent:    "hello",
+			Child:     "world",
+			CallCount: uint64(1),
+			Source:    model.JaegerDependencyLinkSource,
+		},
+		{
+			Parent:    "unsourced",
+			Child:     "world",
+			CallCount: uint64(2),
+			Source:    model.JaegerDependencyLinkSource,
+		},
+		{
+			Parent:    "world",
+			Child:     "hello",
+			CallCount: uint64(3),
+			Source:    "mesh",
 		},
 	}
 	startTime := time.Now()
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), startTime, expected))
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), startTime, links))
 
 	var actual []model.DependencyLink
 	found := s.waitForCondition(t, func(t *testing.T) bool {
@@ -714,9 +771,31 @@ func (s *StorageIntegration) testGetLatestProbability(t *testing.T) {
 	s.SamplingStore.InsertProbabilitiesAndQPS("newhostname1", samplemodel.ServiceOperationProbabilities{"new-srv3": {"op": 0.123}}, samplemodel.ServiceOperationQPS{"new-srv2": {"op": 11}})
 	s.SamplingStore.InsertProbabilitiesAndQPS("dell11eg843d", samplemodel.ServiceOperationProbabilities{"new-srv": {"op": 0.1}}, samplemodel.ServiceOperationQPS{"new-srv": {"op": 4}})
 
+	// Collectors keep writing throughput after the leader's last snapshot, so newer
+	// throughput rows must not hide the latest probabilities. The sleeps keep the
+	// probabilities out of the throughput window and the throughput strictly after
+	// its start, at the millisecond precision some backends store.
+	time.Sleep(10 * time.Millisecond)
+	throughputStart := time.Now()
+	time.Sleep(10 * time.Millisecond)
+	throughputs := make([]*samplemodel.Throughput, 15)
+	for i := range throughputs {
+		throughputs[i] = &samplemodel.Throughput{Service: fmt.Sprintf("svc-%d", i), Operation: "op"}
+	}
+	require.NoError(t, s.SamplingStore.InsertThroughput(throughputs))
+	found := s.waitForCondition(t, func(t *testing.T) bool {
+		actual, err := s.SamplingStore.GetThroughput(throughputStart, time.Now().Add(time.Minute))
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		return len(actual) == len(throughputs)
+	})
+	require.True(t, found, "throughput was not stored")
+
 	expected := samplemodel.ServiceOperationProbabilities{"new-srv": {"op": 0.1}}
 	var actual samplemodel.ServiceOperationProbabilities
-	found := s.waitForCondition(t, func(t *testing.T) bool {
+	found = s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
 		actual, err = s.SamplingStore.GetLatestProbabilities()
 		if err != nil {
@@ -744,6 +823,7 @@ func (s *StorageIntegration) insertThroughput(t *testing.T) {
 func (s *StorageIntegration) RunAll(t *testing.T) {
 	s.RunSpanStoreTests(t)
 	t.Run("GetDependencies", s.testGetDependencies)
+	t.Run("GetDependenciesFromTraces", s.testGetDependenciesFromTraces)
 	t.Run("GetThroughput", s.testGetThroughput)
 	t.Run("GetLatestProbability", s.testGetLatestProbability)
 }
@@ -772,6 +852,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetTraceWithBounds", s.testGetTraceWithBounds)
 	t.Run("GetLargeTrace", s.testGetLargeTrace)
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
+	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)
 	t.Run("FindTraces", s.testFindTraces)
 	t.Run("FindCompleteTraces", s.testFindCompleteTraces)
 	t.Run("FindTracesWithFilter", s.testFindTracesWithFilter)

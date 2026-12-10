@@ -20,7 +20,8 @@ const (
 	TelemetryDistroVersionKey = string(semconv.TelemetryDistroVersionKey)
 
 	// Service
-	ServiceNameKey = string(semconv.ServiceNameKey)
+	ServiceNameKey       = string(semconv.ServiceNameKey)
+	ServiceInstanceIDKey = string(semconv.ServiceInstanceIDKey)
 
 	// Database
 	DBQueryTextKey = string(semconv.DBQueryTextKey)

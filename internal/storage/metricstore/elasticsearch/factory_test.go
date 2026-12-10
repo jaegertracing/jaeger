@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,8 +45,10 @@ func setupMockServer(t *testing.T, response []byte, statusCode int) *httptest.Se
 // newTestFactoryConfig creates a default configuration for testing.
 func newTestFactoryConfig(serverURL string) config.Configuration {
 	return config.Configuration{
-		Servers:  []string{serverURL},
-		LogLevel: "debug",
+		Servers:     []string{serverURL},
+		LogLevel:    "debug",
+		MaxDocCount: 10000,
+		MaxSpanAge:  72 * time.Hour,
 	}
 }
 

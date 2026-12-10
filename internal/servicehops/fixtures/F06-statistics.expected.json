@@ -1,0 +1,530 @@
+{
+  "spanIds": {
+    "a": "af63dc4c8601ec8c",
+    "con": "f604f1190d01642b",
+    "con1": "0bc9c791195d182e",
+    "con2": "0bc9c691195d167b",
+    "con3": "0bc9c591195d14c8",
+    "early": "7f3359536a80d41c",
+    "early1": "a514f5bdf8e88877",
+    "fail": "ef0166791679f92d",
+    "han": "33580e192fef8cc4",
+    "han1": "2e2ce9cc740c844f",
+    "int": "2b9fff192bd4c83e",
+    "int1": "f5a686c57a8ff17d",
+    "l1": "08ad0f07b553b18e",
+    "l2": "08ad0e07b553afdb",
+    "msg": "07e05a191745be82",
+    "msg1": "a7f7cba28b830a29",
+    "msg2": "a7f7c8a28b830510",
+    "neg": "2138e5192571d261",
+    "neg1": "e57f99baa0685df0",
+    "out": "19f79b1921bbcfff",
+    "out1": "db8c59b452221b0a",
+    "sel": "823b7f195ce2008b",
+    "seq": "823b8a195ce2133c",
+    "seq1": "2d3eb618d4265f17",
+    "seq2": "2d3eb718d42660ca",
+    "syn": "827f81195d1bd0bd",
+    "syn1": "da78ea1936435de4",
+    "tmo": "5700b319446bb79f",
+    "tmo1": "41e801ef43091caa"
+  },
+  "nodes": [
+    {
+      "entry": "af63dc4c8601ec8c",
+      "spans": [
+        "af63dc4c8601ec8c",
+        "5700b319446bb79f",
+        "823b7f195ce2008b",
+        "2b9fff192bd4c83e"
+      ],
+      "service": "A",
+      "endpoint": "GET /"
+    },
+    {
+      "entry": "823b8a195ce2133c",
+      "spans": [
+        "823b8a195ce2133c"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /seq"
+    },
+    {
+      "entry": "2d3eb618d4265f17",
+      "spans": [
+        "2d3eb618d4265f17"
+      ],
+      "parent": "823b8a195ce2133c",
+      "caller": "823b8a195ce2133c",
+      "service": "C",
+      "endpoint": "GET /c1"
+    },
+    {
+      "entry": "2d3eb718d42660ca",
+      "spans": [
+        "2d3eb718d42660ca"
+      ],
+      "parent": "823b8a195ce2133c",
+      "caller": "823b8a195ce2133c",
+      "service": "C",
+      "endpoint": "GET /c2"
+    },
+    {
+      "entry": "f604f1190d01642b",
+      "spans": [
+        "f604f1190d01642b"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /con"
+    },
+    {
+      "entry": "0bc9c791195d182e",
+      "spans": [
+        "0bc9c791195d182e"
+      ],
+      "parent": "f604f1190d01642b",
+      "caller": "f604f1190d01642b",
+      "service": "D",
+      "endpoint": "GET /d1"
+    },
+    {
+      "entry": "0bc9c691195d167b",
+      "spans": [
+        "0bc9c691195d167b"
+      ],
+      "parent": "f604f1190d01642b",
+      "caller": "f604f1190d01642b",
+      "service": "D",
+      "endpoint": "GET /d2"
+    },
+    {
+      "entry": "0bc9c591195d14c8",
+      "spans": [
+        "0bc9c591195d14c8"
+      ],
+      "parent": "f604f1190d01642b",
+      "caller": "f604f1190d01642b",
+      "service": "D",
+      "endpoint": "GET /d3"
+    },
+    {
+      "entry": "19f79b1921bbcfff",
+      "spans": [
+        "19f79b1921bbcfff"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /out"
+    },
+    {
+      "entry": "db8c59b452221b0a",
+      "spans": [
+        "db8c59b452221b0a"
+      ],
+      "parent": "19f79b1921bbcfff",
+      "caller": "19f79b1921bbcfff",
+      "service": "E",
+      "endpoint": "GET /e"
+    },
+    {
+      "entry": "07e05a191745be82",
+      "spans": [
+        "07e05a191745be82",
+        "a7f7cba28b830a29"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /msg"
+    },
+    {
+      "entry": "a7f7c8a28b830510",
+      "spans": [
+        "a7f7c8a28b830510"
+      ],
+      "parent": "07e05a191745be82",
+      "caller": "a7f7cba28b830a29",
+      "service": "F",
+      "endpoint": "receive"
+    },
+    {
+      "entry": "827f81195d1bd0bd",
+      "spans": [
+        "827f81195d1bd0bd",
+        "da78ea1936435de4"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /syn"
+    },
+    {
+      "parent": "827f81195d1bd0bd",
+      "caller": "da78ea1936435de4",
+      "synthetic": true,
+      "service": "G",
+      "endpoint": "GET /g"
+    },
+    {
+      "entry": "33580e192fef8cc4",
+      "spans": [
+        "33580e192fef8cc4",
+        "2e2ce9cc740c844f"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /handled"
+    },
+    {
+      "entry": "41e801ef43091caa",
+      "spans": [
+        "41e801ef43091caa"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "5700b319446bb79f",
+      "service": "H",
+      "endpoint": "GET /timeout"
+    },
+    {
+      "parent": "af63dc4c8601ec8c",
+      "caller": "823b7f195ce2008b",
+      "synthetic": true,
+      "service": "I",
+      "endpoint": "SELECT"
+    },
+    {
+      "entry": "f5a686c57a8ff17d",
+      "spans": [
+        "f5a686c57a8ff17d"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "2b9fff192bd4c83e",
+      "service": "J",
+      "endpoint": "GET /j"
+    },
+    {
+      "entry": "ef0166791679f92d",
+      "spans": [
+        "ef0166791679f92d"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "K",
+      "endpoint": "GET /fail"
+    },
+    {
+      "entry": "08ad0f07b553b18e",
+      "spans": [
+        "08ad0f07b553b18e"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "L",
+      "endpoint": "GET /l"
+    },
+    {
+      "entry": "08ad0e07b553afdb",
+      "spans": [
+        "08ad0e07b553afdb"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "L",
+      "endpoint": "GET /l"
+    },
+    {
+      "entry": "7f3359536a80d41c",
+      "spans": [
+        "7f3359536a80d41c"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /early"
+    },
+    {
+      "entry": "a514f5bdf8e88877",
+      "spans": [
+        "a514f5bdf8e88877"
+      ],
+      "parent": "7f3359536a80d41c",
+      "caller": "7f3359536a80d41c",
+      "service": "E",
+      "endpoint": "GET /e-early"
+    },
+    {
+      "entry": "2138e5192571d261",
+      "spans": [
+        "2138e5192571d261"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "endpoint": "GET /negative"
+    },
+    {
+      "entry": "e57f99baa0685df0",
+      "spans": [
+        "e57f99baa0685df0"
+      ],
+      "parent": "2138e5192571d261",
+      "caller": "2138e5192571d261",
+      "service": "E",
+      "endpoint": "GET /e-negative"
+    }
+  ],
+  "graphs": {
+    "graph-by-endpoint": [
+      {
+        "key": [
+          "A",
+          "GET /"
+        ],
+        "count": 1,
+        "durationNanos": 1000000000,
+        "selfTimeNanos": 420000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /seq"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 100000000,
+        "selfTimeNanos": 50000000
+      },
+      {
+        "key": [
+          "C",
+          "GET /c1"
+        ],
+        "parent": 1,
+        "count": 1,
+        "durationNanos": 20000000,
+        "selfTimeNanos": 20000000
+      },
+      {
+        "key": [
+          "C",
+          "GET /c2"
+        ],
+        "parent": 1,
+        "count": 1,
+        "durationNanos": 30000000,
+        "selfTimeNanos": 30000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /con"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 100000000,
+        "selfTimeNanos": 60000000
+      },
+      {
+        "key": [
+          "D",
+          "GET /d1"
+        ],
+        "parent": 4,
+        "count": 1,
+        "durationNanos": 20000000,
+        "selfTimeNanos": 20000000
+      },
+      {
+        "key": [
+          "D",
+          "GET /d2"
+        ],
+        "parent": 4,
+        "count": 1,
+        "durationNanos": 30000000,
+        "selfTimeNanos": 30000000
+      },
+      {
+        "key": [
+          "D",
+          "GET /d3"
+        ],
+        "parent": 4,
+        "count": 1,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 10000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /out"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 100000000,
+        "selfTimeNanos": 90000000
+      },
+      {
+        "key": [
+          "E",
+          "GET /e"
+        ],
+        "parent": 8,
+        "count": 1,
+        "durationNanos": 30000000,
+        "selfTimeNanos": 30000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /msg"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 100000000,
+        "selfTimeNanos": 100000000
+      },
+      {
+        "key": [
+          "F",
+          "receive"
+        ],
+        "parent": 10,
+        "count": 1,
+        "durationNanos": 50000000,
+        "selfTimeNanos": 50000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /syn"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 100000000,
+        "selfTimeNanos": 60000000
+      },
+      {
+        "key": [
+          "G",
+          "GET /g"
+        ],
+        "parent": 12,
+        "count": 1,
+        "synthetic": true,
+        "durationNanos": 40000000,
+        "selfTimeNanos": 40000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /handled"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 10000000
+      },
+      {
+        "key": [
+          "H",
+          "GET /timeout"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 5000000,
+        "selfTimeNanos": 5000000,
+        "errors": 1
+      },
+      {
+        "key": [
+          "I",
+          "SELECT"
+        ],
+        "parent": 0,
+        "count": 1,
+        "synthetic": true,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 10000000,
+        "errors": 1
+      },
+      {
+        "key": [
+          "J",
+          "GET /j"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 5000000,
+        "selfTimeNanos": 5000000
+      },
+      {
+        "key": [
+          "K",
+          "GET /fail"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 10000000,
+        "errors": 1
+      },
+      {
+        "key": [
+          "L",
+          "GET /l"
+        ],
+        "parent": 0,
+        "count": 2,
+        "durationNanos": 30000000,
+        "selfTimeNanos": 30000000,
+        "errors": 1
+      },
+      {
+        "key": [
+          "B",
+          "GET /early"
+        ],
+        "parent": 0,
+        "count": 1,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 5000000
+      },
+      {
+        "key": [
+          "E",
+          "GET /e-early"
+        ],
+        "parent": 20,
+        "count": 1,
+        "durationNanos": 10000000,
+        "selfTimeNanos": 10000000
+      },
+      {
+        "key": [
+          "B",
+          "GET /negative"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "E",
+          "GET /e-negative"
+        ],
+        "parent": 22,
+        "count": 1,
+        "durationNanos": 5000000,
+        "selfTimeNanos": 5000000
+      }
+    ]
+  }
+}
