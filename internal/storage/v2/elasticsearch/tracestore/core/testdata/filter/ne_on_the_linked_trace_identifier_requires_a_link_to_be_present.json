@@ -1,0 +1,24 @@
+{
+  "bool": {
+    "must": {
+      "nested": {
+        "path": "references",
+        "query": {
+          "exists": {
+            "field": "references.traceID"
+          }
+        }
+      }
+    },
+    "must_not": {
+      "nested": {
+        "path": "references",
+        "query": {
+          "term": {
+            "references.traceID": "0af7651916cd43dd8448eb211c80319c"
+          }
+        }
+      }
+    }
+  }
+}

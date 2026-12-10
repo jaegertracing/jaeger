@@ -98,17 +98,23 @@ type attributeLocation struct {
 type valueMatch func(field string) esquery.Query
 
 // FilterCapabilities declares the part of the RFC 0005 filter model this reader evaluates.
-// It omits the scope and link levels, which the schema does not index separately,
-// and the `some` quantifier, whose correlated matching over a span's events is not
-// implemented yet. Which built-in fields are served is not declarable — a field name is
-// indistinguishable from an attribute key — so buildFilterQuery refuses the ones this
-// schema has no field for.
+// It omits the scope and link levels, which the schema does not index separately, and the
+// `some` quantifier, whose correlated matching over a span's events is not implemented yet.
+// The link level is declared by its two served fields instead: the write path indexes a
+// link's trace and span IDs in the nested references type (dbmodel.Reference) but drops
+// link attributes, so link.traceID and link.spanID are readable while link.attr(...)
+// stays refused. The remaining built-in fields are refused by buildFilterQuery, which
+// knows which column each served field lives in.
 func FilterCapabilities() tracestore.FilterCapabilities {
 	return tracestore.FilterCapabilities{
 		Levels: []expression.Level{
 			expression.LevelSpan,
 			expression.LevelResource,
 			expression.LevelEvent,
+		},
+		Fields: []tracestore.Field{
+			{Level: expression.LevelLink, Name: expression.LinkFieldTraceID},
+			{Level: expression.LevelLink, Name: expression.LinkFieldSpanID},
 		},
 		Operators: []expression.Operator{
 			expression.OpAnd,
@@ -307,6 +313,10 @@ func (s *SpanReader) buildComparison(
 		return buildTextComparison(traceIDField, op, ref, lowercaseHex(op, text))
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return buildTextComparison(spanIDField, op, ref, lowercaseHex(op, text))
+	case ref.isField(expression.LevelLink, expression.LinkFieldTraceID):
+		return buildLinkIDComparison(traceIDField, op, ref, text)
+	case ref.isField(expression.LevelLink, expression.LinkFieldSpanID):
+		return buildLinkIDComparison(spanIDField, op, ref, text)
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildEventNameComparison(op, ref, text)
 	default:
@@ -416,6 +426,12 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return esquery.NewExistsQuery(traceIDField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
+	case ref.isField(expression.LevelLink, expression.LinkFieldTraceID):
+		return esquery.NewNestedQuery(referencesField,
+			esquery.NewExistsQuery(nestedField(referencesField, traceIDField))), nil
+	case ref.isField(expression.LevelLink, expression.LinkFieldSpanID):
+		return esquery.NewNestedQuery(referencesField,
+			esquery.NewExistsQuery(nestedField(referencesField, spanIDField))), nil
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
@@ -463,6 +479,25 @@ func (s *SpanReader) buildEventNameComparison(
 		return nil, err
 	}
 	return s.attributeQuery(attributeLocations[eventNameAsAttribute.level], eventNameKey, match), nil
+}
+
+// buildLinkIDComparison compares a linked span's trace or span ID, which the write path
+// indexes as a keyword inside the nested references type (dbmodel.Reference). Outside a
+// `some`, a link reference matches any link of the span (RFC 0005 §5.5), which is what
+// the nested query says: one references entry holding the ID. The IDs are keywords like
+// the span's own, so they take the same comparison and the same hex lowering.
+func buildLinkIDComparison(
+	field string,
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	match, err := buildTextComparison(
+		nestedField(referencesField, field), op, ref, lowercaseHex(op, value))
+	if err != nil {
+		return nil, err
+	}
+	return esquery.NewNestedQuery(referencesField, match), nil
 }
 
 // attributeQuery matches an attribute in every field its level keeps attributes in.
@@ -772,8 +807,12 @@ func errRefAgainstConstant(predicate *expression.Call) error {
 		tracestore.ErrFilterUnsupported, predicate.Op)
 }
 
+// errUnsupportedLevel refuses an attribute at a level whose attributes this schema does
+// not index. It names the attributes rather than the level, because a level can still
+// serve its built-in fields — the link level does — while its attributes are dropped.
 func errUnsupportedLevel(level expression.Level) error {
-	return fmt.Errorf("%w: it does not index the %q level", tracestore.ErrFilterUnsupported, level)
+	return fmt.Errorf("%w: it does not index the attributes of the %q level",
+		tracestore.ErrFilterUnsupported, level)
 }
 
 func errUnsupportedField(ref reference) error {

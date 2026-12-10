@@ -21,6 +21,18 @@ func TestFilterCapabilities_IsEmpty(t *testing.T) {
 	assert.True(t, (&FilterCapabilities{Levels: []expression.Level{}, Operators: []expression.Operator{}}).IsEmpty())
 	assert.False(t, (&FilterCapabilities{Operators: []expression.Operator{expression.OpEq}}).IsEmpty())
 	assert.False(t, (&FilterCapabilities{Levels: []expression.Level{expression.LevelSpan}}).IsEmpty())
+	assert.False(t, (&FilterCapabilities{Fields: []Field{{Level: expression.LevelLink, Name: expression.LinkFieldTraceID}}}).IsEmpty())
+}
+
+// TestFilterCapabilities_SupportsField pins that a field listing admits exactly that field at
+// that level, so a schema that stores a level's identity fields without its attributes can
+// say so without widening anything else.
+func TestFilterCapabilities_SupportsField(t *testing.T) {
+	caps := FilterCapabilities{Fields: []Field{{Level: expression.LevelLink, Name: expression.LinkFieldTraceID}}}
+	assert.True(t, caps.SupportsField(expression.LevelLink, expression.LinkFieldTraceID))
+	assert.False(t, caps.SupportsField(expression.LevelLink, expression.LinkFieldSpanID))
+	assert.False(t, caps.SupportsField(expression.LevelSpan, expression.LinkFieldTraceID))
+	assert.False(t, FilterCapabilities{}.SupportsField(expression.LevelLink, expression.LinkFieldTraceID))
 }
 
 func TestFilterCapabilities_SupportsLevel(t *testing.T) {

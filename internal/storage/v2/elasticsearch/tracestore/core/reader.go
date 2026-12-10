@@ -39,6 +39,7 @@ const (
 	parentSpanIDField      = "parentSpanID"
 	objectTagsField        = "tag"
 	objectProcessTagsField = "process.tag"
+	referencesField        = "references"
 	nestedTagsField        = "tags"
 	nestedProcessTagsField = "process.tags"
 	nestedLogFieldsField   = "logs.fields"

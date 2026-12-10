@@ -1,0 +1,26 @@
+{
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "term": {
+              "references.traceID": "0af7651916cd43dd8448eb211c80319c"
+            }
+          }
+        }
+      },
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "term": {
+              "references.traceID": "00f067aa0ba902b7b7ad6b7169203331"
+            }
+          }
+        }
+      }
+    ]
+  }
+}
