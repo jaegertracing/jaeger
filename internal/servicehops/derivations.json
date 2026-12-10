@@ -1,0 +1,38 @@
+{
+  "derivations": [
+    {
+      "name": "nodes",
+      "output": "nodes"
+    },
+    {
+      "name": "graph-by-service",
+      "key": ["service"],
+      "output": "graph"
+    },
+    {
+      "name": "graph-by-endpoint",
+      "key": ["service", "endpoint"],
+      "output": "graph"
+    },
+    {
+      "name": "graph-by-service-and-instance",
+      "key": ["service", "instance"],
+      "output": "graph"
+    },
+    {
+      "name": "graph-by-endpoint-and-instance",
+      "key": ["service", "instance", "endpoint"],
+      "output": "graph"
+    },
+    {
+      "name": "paths",
+      "key": ["service", "endpoint"],
+      "output": "paths"
+    },
+    {
+      "name": "links",
+      "key": ["service"],
+      "output": "links"
+    }
+  ]
+}

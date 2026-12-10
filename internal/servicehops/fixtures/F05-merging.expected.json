@@ -1,0 +1,690 @@
+{
+  "spanIds": {
+    "a": "af63dc4c8601ec8c",
+    "a2": "089c1407b54546da",
+    "c": "af63de4c8601eff2",
+    "cd": "08a25207b54a1be2",
+    "e1": "088e7b07b539b883",
+    "e2": "088e7c07b539ba36",
+    "e3": "088e7d07b539bbe9",
+    "q1": "08d21307b572d497",
+    "q2": "08d21407b572d64a",
+    "x1": "08f10707b58d70c2",
+    "x1e": "beff99197f566bc5",
+    "x2": "08f10607b58d6f0f",
+    "x2e": "befca9197f54511e",
+    "x3": "08f10507b58d6d5c",
+    "x4": "08f10407b58d6ba9",
+    "y": "af63f44c86021554",
+    "yd": "08ed4e07b58a0090"
+  },
+  "nodes": [
+    {
+      "entry": "af63dc4c8601ec8c",
+      "spans": [
+        "af63dc4c8601ec8c",
+        "08d21307b572d497",
+        "08d21407b572d64a",
+        "088e7b07b539b883",
+        "088e7d07b539bbe9"
+      ],
+      "service": "A",
+      "instance": "a-1",
+      "endpoint": "GET /"
+    },
+    {
+      "entry": "08f10707b58d70c2",
+      "spans": [
+        "08f10707b58d70c2"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "instance": "b-1",
+      "endpoint": "GET /x"
+    },
+    {
+      "entry": "beff99197f566bc5",
+      "spans": [
+        "beff99197f566bc5"
+      ],
+      "parent": "08f10707b58d70c2",
+      "caller": "08f10707b58d70c2",
+      "service": "D",
+      "endpoint": "GET /e"
+    },
+    {
+      "entry": "08f10607b58d6f0f",
+      "spans": [
+        "08f10607b58d6f0f"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "instance": "b-2",
+      "endpoint": "GET /x"
+    },
+    {
+      "entry": "befca9197f54511e",
+      "spans": [
+        "befca9197f54511e"
+      ],
+      "parent": "08f10607b58d6f0f",
+      "caller": "08f10607b58d6f0f",
+      "service": "D",
+      "endpoint": "GET /e"
+    },
+    {
+      "entry": "08f10507b58d6d5c",
+      "spans": [
+        "08f10507b58d6d5c"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "instance": "b-3",
+      "endpoint": "GET /x"
+    },
+    {
+      "entry": "08f10407b58d6ba9",
+      "spans": [
+        "08f10407b58d6ba9"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "instance": "b-1",
+      "endpoint": "GET /x"
+    },
+    {
+      "entry": "af63f44c86021554",
+      "spans": [
+        "af63f44c86021554"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "B",
+      "instance": "b-1",
+      "endpoint": "GET /y"
+    },
+    {
+      "entry": "08ed4e07b58a0090",
+      "spans": [
+        "08ed4e07b58a0090"
+      ],
+      "parent": "af63f44c86021554",
+      "caller": "af63f44c86021554",
+      "service": "D",
+      "endpoint": "GET /d"
+    },
+    {
+      "entry": "af63de4c8601eff2",
+      "spans": [
+        "af63de4c8601eff2"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "C",
+      "endpoint": "GET /c"
+    },
+    {
+      "entry": "08a25207b54a1be2",
+      "spans": [
+        "08a25207b54a1be2"
+      ],
+      "parent": "af63de4c8601eff2",
+      "caller": "af63de4c8601eff2",
+      "service": "D",
+      "endpoint": "GET /d"
+    },
+    {
+      "entry": "089c1407b54546da",
+      "spans": [
+        "089c1407b54546da"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "A",
+      "instance": "a-2",
+      "endpoint": "GET /internal"
+    },
+    {
+      "parent": "af63dc4c8601ec8c",
+      "caller": "08d21307b572d497",
+      "synthetic": true,
+      "service": "orders-db",
+      "endpoint": "SELECT"
+    },
+    {
+      "parent": "af63dc4c8601ec8c",
+      "caller": "08d21407b572d64a",
+      "synthetic": true,
+      "service": "orders-db",
+      "endpoint": "SELECT"
+    },
+    {
+      "parent": "af63dc4c8601ec8c",
+      "caller": "088e7b07b539b883",
+      "synthetic": true,
+      "service": "E",
+      "endpoint": "GET /e"
+    },
+    {
+      "entry": "088e7c07b539ba36",
+      "spans": [
+        "088e7c07b539ba36"
+      ],
+      "parent": "af63dc4c8601ec8c",
+      "caller": "af63dc4c8601ec8c",
+      "service": "E",
+      "endpoint": "GET /e"
+    },
+    {
+      "parent": "af63dc4c8601ec8c",
+      "caller": "088e7d07b539bbe9",
+      "synthetic": true,
+      "service": "E",
+      "endpoint": "GET /e"
+    }
+  ],
+  "links": [
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "A"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "B"
+      ],
+      "hops": 5
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "C"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "E"
+      ],
+      "hops": 3
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "orders-db"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "B"
+      ],
+      "callee": [
+        "D"
+      ],
+      "hops": 3
+    },
+    {
+      "caller": [
+        "C"
+      ],
+      "callee": [
+        "D"
+      ],
+      "hops": 1
+    }
+  ],
+  "graphs": {
+    "graph-by-endpoint": [
+      {
+        "key": [
+          "A",
+          "GET /"
+        ],
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "GET /x"
+        ],
+        "parent": 0,
+        "count": 4
+      },
+      {
+        "key": [
+          "D",
+          "GET /e"
+        ],
+        "parent": 1,
+        "count": 2
+      },
+      {
+        "key": [
+          "B",
+          "GET /y"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          "GET /d"
+        ],
+        "parent": 3,
+        "count": 1
+      },
+      {
+        "key": [
+          "C",
+          "GET /c"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          "GET /d"
+        ],
+        "parent": 5,
+        "count": 1
+      },
+      {
+        "key": [
+          "A",
+          "GET /internal"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "orders-db",
+          "SELECT"
+        ],
+        "parent": 0,
+        "count": 2,
+        "synthetic": true
+      },
+      {
+        "key": [
+          "E",
+          "GET /e"
+        ],
+        "parent": 0,
+        "count": 3
+      }
+    ],
+    "graph-by-endpoint-and-instance": [
+      {
+        "key": [
+          "A",
+          "a-1",
+          "GET /"
+        ],
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-1",
+          "GET /x"
+        ],
+        "parent": 0,
+        "count": 2
+      },
+      {
+        "key": [
+          "D",
+          "",
+          "GET /e"
+        ],
+        "parent": 1,
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-2",
+          "GET /x"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          "",
+          "GET /e"
+        ],
+        "parent": 3,
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-3",
+          "GET /x"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-1",
+          "GET /y"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          "",
+          "GET /d"
+        ],
+        "parent": 6,
+        "count": 1
+      },
+      {
+        "key": [
+          "C",
+          "",
+          "GET /c"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          "",
+          "GET /d"
+        ],
+        "parent": 8,
+        "count": 1
+      },
+      {
+        "key": [
+          "A",
+          "a-2",
+          "GET /internal"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "orders-db",
+          "",
+          "SELECT"
+        ],
+        "parent": 0,
+        "count": 2,
+        "synthetic": true
+      },
+      {
+        "key": [
+          "E",
+          "",
+          "GET /e"
+        ],
+        "parent": 0,
+        "count": 3
+      }
+    ],
+    "graph-by-service": [
+      {
+        "key": [
+          "A"
+        ],
+        "count": 1
+      },
+      {
+        "key": [
+          "B"
+        ],
+        "parent": 0,
+        "count": 5
+      },
+      {
+        "key": [
+          "D"
+        ],
+        "parent": 1,
+        "count": 3
+      },
+      {
+        "key": [
+          "C"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D"
+        ],
+        "parent": 3,
+        "count": 1
+      },
+      {
+        "key": [
+          "A"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "orders-db"
+        ],
+        "parent": 0,
+        "count": 2,
+        "synthetic": true
+      },
+      {
+        "key": [
+          "E"
+        ],
+        "parent": 0,
+        "count": 3
+      }
+    ],
+    "graph-by-service-and-instance": [
+      {
+        "key": [
+          "A",
+          "a-1"
+        ],
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-1"
+        ],
+        "parent": 0,
+        "count": 3
+      },
+      {
+        "key": [
+          "D",
+          ""
+        ],
+        "parent": 1,
+        "count": 2
+      },
+      {
+        "key": [
+          "B",
+          "b-2"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          ""
+        ],
+        "parent": 3,
+        "count": 1
+      },
+      {
+        "key": [
+          "B",
+          "b-3"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "C",
+          ""
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "D",
+          ""
+        ],
+        "parent": 6,
+        "count": 1
+      },
+      {
+        "key": [
+          "A",
+          "a-2"
+        ],
+        "parent": 0,
+        "count": 1
+      },
+      {
+        "key": [
+          "orders-db",
+          ""
+        ],
+        "parent": 0,
+        "count": 2,
+        "synthetic": true
+      },
+      {
+        "key": [
+          "E",
+          ""
+        ],
+        "parent": 0,
+        "count": 3
+      }
+    ]
+  },
+  "paths": [
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "B",
+        "GET /x"
+      ],
+      [
+        "D",
+        "GET /e"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "B",
+        "GET /x"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "B",
+        "GET /y"
+      ],
+      [
+        "D",
+        "GET /d"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "C",
+        "GET /c"
+      ],
+      [
+        "D",
+        "GET /d"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "A",
+        "GET /internal"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "orders-db",
+        "SELECT"
+      ]
+    ],
+    [
+      [
+        "A",
+        "GET /"
+      ],
+      [
+        "E",
+        "GET /e"
+      ]
+    ]
+  ]
+}

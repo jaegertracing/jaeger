@@ -4,8 +4,10 @@
     "config:best-practices",
     ":gitSignOff"
   ],
-  "dependencyDashboard": true,
-  "dependencyDashboardHeader": "Project settings are at https://developer.mend.io/",
+  "dependencyDashboard": {
+    "enabled": true,
+    "header": "Project settings are at https://developer.mend.io/"
+  },
   "labels": [
     "changelog:dependencies"
   ],
@@ -14,6 +16,8 @@
     "gomodUpdateImportPaths"
   ],
   "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 20,
+  "branchConcurrentLimit": 50,
   "vulnerabilityAlerts": {
     "enabled": true,
     "labels": ["security", "changelog:dependencies"],
@@ -39,11 +43,64 @@
         "/\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>helm) depName=(?<depName>\\S+) registryUrl=(?<registryUrl>\\S+)\\s+[A-Z][A-Z0-9_]*_CHART_VERSION=\"(?<currentValue>[^\"]+)\""
+        "# renovate: datasource=(?<datasource>helm|docker) depName=(?<depName>\\S+)(?: registryUrl=(?<registryUrl>\\S+))?\\s+[A-Z][A-Z0-9_]*=\"(?:\\$\\{[A-Z][A-Z0-9_]*:-)?(?<currentValue>[^\"}]+)\\}?\""
       ]
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts\\/demo\\/jaeger-chart\\.sh$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>git-refs) depName=(?<depName>\\S+)\\s+JAEGER_CHART_REF=\"(?<currentValue>[^\"]+)\"\\s+JAEGER_CHART_COMMIT=\"(?<currentDigest>[a-f0-9]+)\""
+      ],
+      "versioningTemplate": "git"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^examples\\/otel-demo\\/otel-demo-values\\.yaml$/"
+      ],
+      "matchStrings": [
+        "imageOverride:\\s+repository: (?<depName>\\S+)\\s+tag: \"(?<currentValue>[^\"@]+)(?:@(?<currentDigest>sha256:[a-f0-9]+))?\""
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [
+    {
+      "description": "Keep examples excluded except the two hosted demos",
+      "matchFileNames": [
+        "**/examples/**",
+        "!examples/oci/**",
+        "!examples/otel-demo/**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Review hosted demo updates daily, independently of the monthly repository schedule",
+      "matchFileNames": [
+        "examples/oci/**",
+        "examples/otel-demo/**",
+        "scripts/demo/jaeger-chart.sh"
+      ],
+      "schedule": [
+        "at any time"
+      ],
+      "automerge": false
+    },
+    {
+      "matchFileNames": [
+        "examples/oci/**"
+      ],
+      "groupName": "OCI demo Jaeger"
+    },
+    {
+      "matchFileNames": [
+        "examples/otel-demo/**"
+      ],
+      "groupName": "OTel demo Jaeger"
+    },
     {
       "description": "Require review for OTel Demo Helm chart upgrades",
       "matchManagers": [
@@ -122,6 +179,8 @@
     {
       "groupName": "All OTEL SDK + contrib packages",
       "groupSlug": "go-otel-sdk",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchDatasources": [
         "go"
       ],
@@ -136,6 +195,8 @@
     },
     {
       "groupName": "All OTEL Collector packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
@@ -148,6 +209,8 @@
     },
     {
       "groupName": "All OTEL Collector contrib packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
@@ -230,7 +293,7 @@
     },
     {
       "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the March line, so only versions with minor 3 are allowed.",
-      "groupName": "ClickHouse March LTS docker image",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -259,8 +322,8 @@
       "enabled": true
     },
     {
-      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the August line, so only versions with minor 8 are allowed.",
-      "groupName": "ClickHouse August LTS docker image",
+      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. These files follow the August line, so only versions with minor 8 are allowed.",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -268,7 +331,8 @@
         "clickhouse/clickhouse-server"
       ],
       "matchFileNames": [
-        "docker-compose/clickhouse/docker-compose-lts-august.yml"
+        "docker-compose/clickhouse/docker-compose-lts-august.yml",
+        "docker-compose/monitor/docker-compose-clickhouse.yml"
       ],
       "allowedVersions": "/^\\d+\\.8\\./"
     },
@@ -315,6 +379,107 @@
         "docker-compose/monitor/docker-compose-elasticsearch.yml"
       ],
       "allowedVersions": "9.x"
+    },
+    {
+      "matchFileNames": [
+        "examples/oci/monitoring-values.yaml"
+      ],
+      "groupName": "OCI demo monitoring"
+    },
+    {
+      "matchFileNames": [
+        "examples/otel-demo/otel-demo-values.yaml"
+      ],
+      "groupName": "OTel demo application"
+    },
+    {
+      "matchFileNames": [
+        "examples/oci/load-generator/**"
+      ],
+      "groupName": "OCI demo Jaeger"
+    },
+    {
+      "matchFileNames": [
+        "examples/otel-demo/load-generator*"
+      ],
+      "groupName": "OTel demo Jaeger"
+    },
+    {
+      "matchFileNames": [
+        "examples/otel-demo/jaeger-values.yaml"
+      ],
+      "groupName": "OTel demo Jaeger"
+    },
+    {
+      "matchPackageNames": [
+        "kube-prometheus-stack"
+      ],
+      "groupName": "OCI demo monitoring"
+    },
+    {
+      "matchPackageNames": [
+        "opentelemetry-demo"
+      ],
+      "matchDatasources": [
+        "helm"
+      ],
+      "groupName": "OTel demo application"
+    },
+    {
+      "matchPackageNames": [
+        "https://github.com/jaegertracing/helm-charts.git"
+      ],
+      "groupName": "Hosted demo Jaeger chart"
+    },
+    {
+      "description": "PostgreSQL major upgrades need an explicit migration before changing the supported line",
+      "matchFileNames": [
+        "examples/otel-demo/otel-demo-values.yaml"
+      ],
+      "matchPackageNames": [
+        "docker.io/library/postgres"
+      ],
+      "allowedVersions": "/^17\\./"
+    },
+    {
+      "description": "Valkey major upgrades need an explicit compatibility review before changing the supported line",
+      "matchFileNames": [
+        "examples/otel-demo/otel-demo-values.yaml"
+      ],
+      "matchPackageNames": [
+        "docker.io/valkey/valkey"
+      ],
+      "allowedVersions": "/^8\\./"
+    },
+    {
+      "matchFileNames": [
+        "examples/oci/**",
+        "examples/otel-demo/**"
+      ],
+      "matchDatasources": [
+        "kubernetes-api"
+      ],
+      "enabled": false
     }
-  ]
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "docs/rfc/**"
+  ],
+  "kubernetes": {
+    "managerFilePatterns": [
+      "/^examples\\/(?:oci|otel-demo)\\/.*\\.ya?ml$/"
+    ]
+  },
+  "helm-values": {
+    "managerFilePatterns": [
+      "/^examples\\/(?:oci|otel-demo)\\/.*values\\.yaml$/"
+    ]
+  }
 }
