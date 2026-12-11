@@ -1334,7 +1334,7 @@ func TestBucketsToLatenciesChoosesClosestPercentile(t *testing.T) {
 	for range 100 {
 		result := bucketsToLatencies(buckets, 7.000000000000079)
 		require.Len(t, result, 1)
-		assert.Equal(t, 80.0, result[0].Value)
+		assert.InDelta(t, 80.0, result[0].Value, 1e-9)
 	}
 }
 
