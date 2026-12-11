@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 )
 
 // DependencyStore handles all queries and insertions to Badger dependencies
@@ -26,8 +28,6 @@ func NewDependencyStore(store spanstore.Reader) *DependencyStore {
 
 // GetDependencies returns all interservice dependencies, implements DependencyReader
 func (s *DependencyStore) GetDependencies(ctx context.Context, endTs time.Time, lookback time.Duration) ([]model.DependencyLink, error) {
-	deps := map[string]*model.DependencyLink{}
-
 	params := &spanstore.TraceQueryParameters{
 		StartTimeMin: endTs.Add(-1 * lookback),
 		StartTimeMax: endTs,
@@ -45,11 +45,18 @@ func (s *DependencyStore) GetDependencies(ctx context.Context, endTs time.Time, 
 	if err != nil {
 		return nil, err
 	}
-	for _, tr := range traces {
-		processTrace(deps, tr)
+	if !servicehops.DependencyGraphGate.IsEnabled() {
+		deps := map[string]*model.DependencyLink{}
+		for _, tr := range traces {
+			processTrace(deps, tr)
+		}
+		return depMapToSlice(deps), nil
 	}
-
-	return depMapToSlice(deps), err
+	var graph servicehops.DependencyGraph
+	for _, trace := range traces {
+		graph.AddTrace(v1adapter.V1TraceToOtelTrace(trace))
+	}
+	return graph.DependencyLinks(), nil
 }
 
 // depMapToSlice modifies the spans to DependencyLink in the same way as the memory storage plugin
@@ -61,7 +68,10 @@ func depMapToSlice(deps map[string]*model.DependencyLink) []model.DependencyLink
 	return retMe
 }
 
-// processTrace is copy from the memory storage plugin
+// processTrace is the rule that the store used before RFC 0023: one call for
+// each span whose parent has a different service name. It runs while
+// servicehops.DependencyGraphGate is disabled, and it is deleted when the gate
+// becomes Stable.
 func processTrace(deps map[string]*model.DependencyLink, trace *model.Trace) {
 	for _, s := range trace.Spans {
 		parentSpan := seekToSpan(trace, s.ParentSpanID())

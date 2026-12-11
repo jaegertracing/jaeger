@@ -211,7 +211,7 @@ func (ext *rsExtension) startAdaptiveStrategyProvider(host component.Host) error
 		ext.distLock = ep
 	}
 
-	provider := adaptive.NewProvider(adaptiveCfg.Options, ext.telemetry.Logger, ext.distLock, store)
+	provider := adaptive.NewProvider(adaptiveCfg.Options, ext.telemetry.Logger, store)
 	if err := provider.Start(); err != nil {
 		return fmt.Errorf("failed to start the adaptive strategy store: %w", err)
 	}
