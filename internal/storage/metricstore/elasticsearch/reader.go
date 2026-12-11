@@ -225,8 +225,9 @@ func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue floa
 			if err != nil {
 				continue
 			}
-			// tolerance absorbs float error from quantile*100 (e.g. 0.9999*100).
-			if math.Abs(keyValue-percentileValue) < 1e-9 {
+			// tolerance absorbs float error from quantile*100 (e.g. 0.07*100 = 7.000000000000001),
+			// which is far below the spacing between real percentile keys.
+			if math.Abs(keyValue-percentileValue) < 1e-12 {
 				return aggMapValue
 			}
 		}

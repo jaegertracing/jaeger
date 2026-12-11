@@ -1281,6 +1281,40 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 	snapshottest.AssertByVersion(t, "testdata/get_error_rates", getErrorRates)
 }
 
+func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
+	tests := []struct {
+		name            string
+		key             string
+		percentileValue float64
+		wantNaN         bool
+	}{
+		// 0.07*100 is 7.000000000000001 in float64; the tolerance must still match "7.0".
+		{name: "float error from quantile times 100", key: "7.0", percentileValue: 0.07 * 100},
+		// A key one part in 1e10 away from the requested rank is a different percentile.
+		{name: "nearby key is not a match", key: "95.0000000001", percentileValue: 95, wantNaN: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buckets := []esclient.HistogramBucket{
+				{
+					Key:      1749894900000,
+					DocCount: 1,
+					Aggregations: esclient.Aggregations{
+						percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
+					},
+				},
+			}
+			result := bucketsToLatencies(buckets, tt.percentileValue)
+			require.Len(t, result, 1)
+			if tt.wantNaN {
+				assert.True(t, math.IsNaN(result[0].Value), "expected NaN for key %s", tt.key)
+			} else {
+				assert.Equal(t, 42500.0, result[0].Value, "expected value for key %s", tt.key)
+			}
+		})
+	}
+}
+
 func TestBucketsToLatenciesHighPrecisionPercentile(t *testing.T) {
 	tests := []struct {
 		name            string
