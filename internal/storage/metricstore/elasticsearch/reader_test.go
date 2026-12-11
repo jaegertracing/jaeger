@@ -1289,6 +1289,7 @@ func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
 		key             string
 		percentileValue float64
 		wantNaN         bool
+		missingAgg      bool
 	}{
 		// Runtime multiplication of this float64 quantile rounds to 7.000000000000001.
 		{name: "float error from quantile times 100", key: "7.0", percentileValue: percentileValue},
@@ -1297,18 +1298,21 @@ func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
 		{name: "response key carries float error", key: "7.000000000000001", percentileValue: percentileValue},
 		// A key one part in 1e10 away from the requested rank is a different percentile.
 		{name: "nearby key is not a match", key: "95.0000000001", percentileValue: 95, wantNaN: true},
+		{name: "invalid percentile key", key: "not-a-number", percentileValue: 95, wantNaN: true},
+		{name: "missing percentile aggregation", percentileValue: 95, wantNaN: true, missingAgg: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			buckets := []esclient.HistogramBucket{
-				{
-					Key:      1749894900000,
-					DocCount: 1,
-					Aggregations: esclient.Aggregations{
-						percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
-					},
-				},
+			bucket := esclient.HistogramBucket{
+				Key:      1749894900000,
+				DocCount: 1,
 			}
+			if !tt.missingAgg {
+				bucket.Aggregations = esclient.Aggregations{
+					percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
+				}
+			}
+			buckets := []esclient.HistogramBucket{bucket}
 			result := bucketsToLatencies(buckets, tt.percentileValue)
 			require.Len(t, result, 1)
 			if tt.wantNaN {
