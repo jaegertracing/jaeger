@@ -180,13 +180,17 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 }
 
 func (h *samplingProvider) updateSamplingStrategy(dataBytes []byte) error {
-	var strategies strategies
+	var strategies *strategies
 	if err := json.Unmarshal(dataBytes, &strategies); err != nil {
 		return fmt.Errorf("failed to unmarshal sampling strategies: %w", err)
 	}
 	if err := h.parseStrategies(&strategies); err != nil {
 		return fmt.Errorf("failed to parse sampling strategies: %w", err)
 	}
+	if strategies == nil {
+		return errors.New("sampling strategies are null")
+	}
+	h.parseStrategies(strategies)
 	h.logger.Info("Updated sampling strategies:" + string(dataBytes))
 	return nil
 }
