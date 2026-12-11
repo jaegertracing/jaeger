@@ -47,7 +47,9 @@ type storageExt struct {
 	tenancyOptions   map[string]tenancy.Options
 }
 
-// ConfigureTenancy supplies server tenancy options for its storage backends before acquiring a factory.
+// ConfigureTenancy supplies a server's tenancy options for the storage backends it uses.
+// It can be called before or after a backend's factory is created: a memory store that
+// already exists receives the tenant list.
 func ConfigureTenancy(host component.Host, options tenancy.Options, storageNames ...string) error {
 	ext, err := findExtension(host)
 	if err != nil {
@@ -79,9 +81,14 @@ func (s *storageExt) SetTenancyOptions(options tenancy.Options, storageNames ...
 				continue
 			}
 		}
-		if _, initialized := s.factories[name]; initialized && s.config.TraceBackends[name].Memory != nil {
+		if factory, initialized := s.factories[name]; initialized && s.config.TraceBackends[name].Memory != nil {
 			if err := memory.ValidateTenancy(options); err != nil {
 				return fmt.Errorf("failed to initialize storage '%s': %w", name, err)
+			}
+			// The list is applied through *memory.Factory below. Refuse a factory of
+			// another type rather than leave the store accepting every tenant.
+			if _, ok := factory.(*memory.Factory); !ok && options.Enabled {
+				return fmt.Errorf("cannot apply multi_tenancy tenant list to storage %q: unexpected factory type %T", name, factory)
 			}
 		}
 		toStore = append(toStore, name)

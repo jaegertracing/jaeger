@@ -127,14 +127,6 @@ func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
 	return st.getOrCreateLocked(tenantID), nil
 }
 
-// getTenant returns the per-tenant storage, creating it if needed, without
-// checking the tenant list. Only tests call it; the store goes through tenantFor.
-func (st *Store) getTenant(tenantID string) *Tenant {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.getOrCreateLocked(tenantID)
-}
-
 func (st *Store) getOrCreateLocked(tenantID string) *Tenant {
 	tenant, ok := st.perTenant[tenantID]
 	if !ok {
