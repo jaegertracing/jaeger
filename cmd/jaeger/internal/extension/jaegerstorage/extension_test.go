@@ -58,6 +58,10 @@ func (e errorFactory) Close() error {
 	return e.closeErr
 }
 
+type wrappedFactory struct {
+	tracestore.Factory
+}
+
 func setupMockServer(t *testing.T, response []byte, statusCode int) *httptest.Server {
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -166,6 +170,20 @@ func TestStorageTenancyOptions(t *testing.T) {
 			writer.WriteTraces(tenancy.WithTenant(t.Context(), "outside"), traces),
 			"tenant is not in the configured tenant list")
 		require.NoError(t, writer.WriteTraces(tenancy.WithTenant(t.Context(), "allowed"), traces))
+	})
+
+	t.Run("list is refused when the memory factory cannot take it", func(t *testing.T) {
+		ext := startStorageExtension(t, "memory", "").(*storageExt)
+		host := storagetest.NewStorageHost().WithExtension(ID, ext)
+		_, err := GetTraceStoreFactory("memory", host)
+		require.NoError(t, err)
+		// Stands in for a decorator that wraps the memory factory.
+		ext.factories["memory"] = wrappedFactory{ext.factories["memory"]}
+
+		err = ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}}, "memory")
+		require.ErrorContains(t, err, `cannot apply multi_tenancy tenant list to storage "memory"`)
+		require.NotContains(t, ext.tenancyOptions, "memory")
+		require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "memory"))
 	})
 
 	t.Run("unknown storage extension", func(t *testing.T) {
