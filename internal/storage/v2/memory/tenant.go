@@ -30,14 +30,14 @@ type Tenant struct {
 	config *Configuration
 
 	ids        map[pcommon.TraceID]int // maps trace id to index in traces[]
-	traces     []traceAndId            // ring buffer to store traces
+	traces     []traceAndID            // ring buffer to store traces
 	mostRecent int                     // position in traces[] of the most recently added trace
 
 	services   map[string]struct{}
 	operations map[string]map[tracestore.Operation]struct{}
 }
 
-type traceAndId struct {
+type traceAndID struct {
 	id        pcommon.TraceID
 	trace     ptrace.Traces
 	startTime time.Time
@@ -55,10 +55,10 @@ type matchedSpan struct {
 // matchedTrace is a matching trace with its sort key.
 type matchedTrace struct {
 	key   traceKey
-	entry traceAndId
+	entry traceAndID
 }
 
-func (t traceAndId) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
+func (t traceAndID) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
 	for _, span := range jptrace.SpanIter(t.trace) {
 		spanStart := span.StartTimestamp().AsTime()
 		if endTime.IsZero() {
@@ -76,17 +76,17 @@ func newTenant(cfg *Configuration) *Tenant {
 	return &Tenant{
 		config:     cfg,
 		ids:        make(map[pcommon.TraceID]int),
-		traces:     make([]traceAndId, cfg.MaxTraces),
+		traces:     make([]traceAndID, cfg.MaxTraces),
 		mostRecent: -1,
 		services:   map[string]struct{}{},
 		operations: map[string]map[tracestore.Operation]struct{}{},
 	}
 }
 
-func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpansSlice) {
+func (t *Tenant) storeTraces(tracesByID map[pcommon.TraceID]ptrace.ResourceSpansSlice) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	for traceId, sameTraceIDResourceSpan := range tracesById {
+	for traceID, sameTraceIDResourceSpan := range tracesByID {
 		var startTime time.Time
 		var endTime time.Time
 		for _, resourceSpan := range sameTraceIDResourceSpan.All() {
@@ -115,7 +115,7 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 				}
 			}
 		}
-		if index, ok := t.ids[traceId]; ok {
+		if index, ok := t.ids[traceID]; ok {
 			sameTraceIDResourceSpan.MoveAndAppendTo(t.traces[index].trace.ResourceSpans())
 			if startTime.Before(t.traces[index].startTime) {
 				t.traces[index].startTime = startTime
@@ -133,9 +133,9 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 			delete(t.ids, t.traces[t.mostRecent].id)
 		}
 		// update the ring with the trace id
-		t.ids[traceId] = t.mostRecent
-		t.traces[t.mostRecent] = traceAndId{
-			id:        traceId,
+		t.ids[traceID] = t.mostRecent
+		t.traces[t.mostRecent] = traceAndID{
+			id:        traceID,
 			trace:     traces,
 			startTime: startTime,
 			endTime:   endTime,
@@ -143,10 +143,10 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	}
 }
 
-// findTraceAndIds returns references to stored traces so ID-only searches avoid copies.
+// findTraceAndIDs returns references to stored traces so ID-only searches avoid copies.
 // Callers must hold t.mu.RLock while reading the referenced trace data and make
 // independent copies before handing traces to a reader.
-func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
+func (t *Tenant) findTraceAndIDs(query tracestore.TraceQueryParams) ([]traceAndID, error) {
 	if query.SearchDepth == 0 {
 		return nil, errInvalidSearchDepth
 	}
@@ -159,24 +159,24 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	traceAndIds := make([]traceAndId, 0, searchDepth)
+	traceAndIDs := make([]traceAndID, 0, searchDepth)
 	n := len(t.traces)
 	for i := range t.traces {
-		if uint64(len(traceAndIds)) == uint64(searchDepth) {
+		if uint64(len(traceAndIDs)) == uint64(searchDepth) {
 			break
 		}
 		index := (t.mostRecent - i + n) % n
-		traceById := t.traces[index]
-		if traceById.id.IsEmpty() {
+		traceByID := t.traces[index]
+		if traceByID.id.IsEmpty() {
 			// Finding an empty ID means we reached a gap in the ring buffer
 			// that has not yet been filled with traces.
 			break
 		}
-		if validTrace(traceById.trace, query, filter) {
-			traceAndIds = append(traceAndIds, traceById)
+		if validTrace(traceByID.trace, query, filter) {
+			traceAndIDs = append(traceAndIDs, traceByID)
 		}
 	}
-	return traceAndIds, nil
+	return traceAndIDs, nil
 }
 
 // findSpans returns one page of the spans, across all traces, that start
@@ -260,12 +260,12 @@ func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sorti
 	return result, last, nil
 }
 
-// findTraceAndIdsPage is findTraceAndIds for a query with Pagination: the
+// findTraceAndIDsPage is findTraceAndIDs for a query with Pagination: the
 // matching traces sorted by traceKey, starting after the cursor `after` (at
 // the beginning when nil), at most PageSize of them. The returned cursor ends
-// the page if more matches remain, and is nil otherwise. Like findTraceAndIds
+// the page if more matches remain, and is nil otherwise. Like findTraceAndIDs
 // it returns references, not copies.
-func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *cursor[traceKey]) ([]traceAndId, *cursor[traceKey], error) {
+func (t *Tenant) findTraceAndIDsPage(query tracestore.TraceQueryParams, after *cursor[traceKey]) ([]traceAndID, *cursor[traceKey], error) {
 	if query.Pagination.PageSize <= 0 {
 		return nil, nil, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
 	}
@@ -289,11 +289,11 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 	}
 	slices.SortStableFunc(matches, func(a, b matchedTrace) int { return compareTraceKeys(a.key, b.key) })
 	matches, last := page(matches, func(m matchedTrace) traceKey { return m.key }, compareTraceKeys, after, query.Pagination.PageSize)
-	traceAndIds := make([]traceAndId, len(matches))
+	traceAndIDs := make([]traceAndID, len(matches))
 	for i, m := range matches {
-		traceAndIds[i] = m.entry
+		traceAndIDs[i] = m.entry
 	}
-	return traceAndIds, last, nil
+	return traceAndIDs, last, nil
 }
 
 func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bool {
@@ -309,13 +309,13 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 
 // getTraces snapshots references to the requested traces under the tenant read lock.
 // Callers must copy each trace under the read lock before handing it to a reader.
-func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Traces {
+func (t *Tenant) getTraces(traceIDs ...tracestore.GetTraceParams) []ptrace.Traces {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
 	traces := make([]ptrace.Traces, 0)
-	for i := range traceIds {
-		index, ok := t.ids[traceIds[i].TraceID]
+	for i := range traceIDs {
+		index, ok := t.ids[traceIDs[i].TraceID]
 		if ok {
 			traces = append(traces, t.traces[index].trace)
 		}
@@ -377,7 +377,7 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 						continue
 					}
 					spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
-					parentSpanServiceName, found := findServiceNameWithSpanId(traceWithTime.trace, span.ParentSpanID())
+					parentSpanServiceName, found := findServiceNameWithSpanID(traceWithTime.trace, span.ParentSpanID())
 					if !found || parentSpanServiceName == spanServiceName {
 						continue
 					}
@@ -402,11 +402,11 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 	return retMe
 }
 
-func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
+func findServiceNameWithSpanID(trace ptrace.Traces, spanID pcommon.SpanID) (string, bool) {
 	for _, resourceSpan := range trace.ResourceSpans().All() {
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			for _, span := range scopeSpan.Spans().All() {
-				if span.SpanID() == spanId {
+				if span.SpanID() == spanID {
 					return getServiceNameFromResource(resourceSpan.Resource()), true
 				}
 			}

@@ -74,7 +74,7 @@ func (b *Binary) Start(t *testing.T) {
 			t.Logf("Failed to close error log file: %v", err)
 		}
 	})
-	client := testingHttpClient(t)
+	client := testingHTTPClient(t)
 	// Wait for the binary to start and become ready to serve requests.
 	require.Eventually(t, func() bool { return b.doHealthCheck(t, client) },
 		time.Minute, time.Second, "%s did not start", b.Name)

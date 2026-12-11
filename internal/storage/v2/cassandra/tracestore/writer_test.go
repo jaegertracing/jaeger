@@ -19,7 +19,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
-var traceId = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+var traceID = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
 
 func TestErrNewTraceWriter(t *testing.T) {
 	session := getSessionWithError(errors.New("test error"))
@@ -34,7 +34,7 @@ func TestWriteTraces(t *testing.T) {
 	resourceSpan := td.ResourceSpans().AppendEmpty()
 	resourceSpan.Resource().Attributes().PutStr("service.name", "service-a")
 	span := resourceSpan.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	span.SetTraceID(traceId)
+	span.SetTraceID(traceID)
 	span.SetName("operation-a")
 	span.Attributes().PutStr("x", "y")
 	mockWriter := &storemocks.CoreSpanWriter{}

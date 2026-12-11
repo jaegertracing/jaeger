@@ -14,11 +14,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type testHttpHandler struct {
+type testHTTPHandler struct {
 	reached bool
 }
 
-func (thh *testHttpHandler) ServeHTTP(http.ResponseWriter, *http.Request) {
+func (thh *testHTTPHandler) ServeHTTP(http.ResponseWriter, *http.Request) {
 	thh.reached = true
 }
 
@@ -57,7 +57,7 @@ func TestProgationHandler(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := &testHttpHandler{}
+			handler := &testHTTPHandler{}
 			propH := ExtractTenantHTTPHandler(test.tenancyMgr, handler)
 			req, err := http.NewRequest(http.MethodGet, "/", strings.NewReader(""))
 			for k, vs := range test.requestHeaders {
