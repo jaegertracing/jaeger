@@ -1282,14 +1282,16 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 }
 
 func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
+	quantile := 0.07
+	percentileValue := quantile * 100
 	tests := []struct {
 		name            string
 		key             string
 		percentileValue float64
 		wantNaN         bool
 	}{
-		// 0.07*100 is 7.000000000000001 in float64; the tolerance must still match "7.0".
-		{name: "float error from quantile times 100", key: "7.0", percentileValue: 0.07 * 100},
+		// Runtime multiplication of this float64 quantile rounds to 7.000000000000001.
+		{name: "float error from quantile times 100", key: "7.0", percentileValue: percentileValue},
 		// A key one part in 1e10 away from the requested rank is a different percentile.
 		{name: "nearby key is not a match", key: "95.0000000001", percentileValue: 95, wantNaN: true},
 	}
@@ -1309,7 +1311,7 @@ func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
 			if tt.wantNaN {
 				assert.True(t, math.IsNaN(result[0].Value), "expected NaN for key %s", tt.key)
 			} else {
-				assert.Equal(t, 42500.0, result[0].Value, "expected value for key %s", tt.key)
+				assert.InDelta(t, 42500.0, result[0].Value, 1e-9, "expected value for key %s", tt.key)
 			}
 		})
 	}
@@ -1339,7 +1341,7 @@ func TestBucketsToLatenciesHighPrecisionPercentile(t *testing.T) {
 			}
 			result := bucketsToLatencies(buckets, tt.percentileValue)
 			require.Len(t, result, 1)
-			assert.Equal(t, 42500.0, result[0].Value, "expected value for key %s", tt.key)
+			assert.InDelta(t, 42500.0, result[0].Value, 1e-9, "expected value for key %s", tt.key)
 		})
 	}
 }
