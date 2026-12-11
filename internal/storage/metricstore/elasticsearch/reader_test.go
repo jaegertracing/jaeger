@@ -1292,6 +1292,9 @@ func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
 	}{
 		// Runtime multiplication of this float64 quantile rounds to 7.000000000000001.
 		{name: "float error from quantile times 100", key: "7.0", percentileValue: percentileValue},
+		// Elasticsearch and OpenSearch key the response by the unrounded rank, so the
+		// key itself carries the float error. The old "%.1f" lookup would miss this.
+		{name: "response key carries float error", key: "7.000000000000001", percentileValue: percentileValue},
 		// A key one part in 1e10 away from the requested rank is a different percentile.
 		{name: "nearby key is not a match", key: "95.0000000001", percentileValue: 95, wantNaN: true},
 	}
