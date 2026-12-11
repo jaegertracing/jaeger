@@ -912,7 +912,7 @@ func TestGetTraces_IterBreak(t *testing.T) {
 
 func TestGetTraces_WriteBetweenResults(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	traceID1 := pcommon.TraceID{1}
 	traceID2 := pcommon.TraceID{2}
@@ -950,7 +950,7 @@ func TestGetTraces_WriteBetweenResults(t *testing.T) {
 
 func TestGetTraces_EvictionBetweenResults(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(Configuration{MaxTraces: 2})
+	store, err := NewStore(Configuration{MaxTraces: 2}, tenancy.Options{})
 	require.NoError(t, err)
 
 	traceID1 := pcommon.TraceID{1}
