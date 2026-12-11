@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -216,12 +217,20 @@ func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue floa
 		if !ok {
 			return math.NaN()
 		}
-		percentileKey := fmt.Sprintf("%.1f", percentileValue)
-		aggMapValue, ok := percentiles.Values[percentileKey]
-		if !ok {
-			return math.NaN()
+		// Elasticsearch/OpenSearch key the values by the percentile's string form
+		// (e.g. "95.0", "99.91", "99.99"), so match by numeric value instead of
+		// formatting the requested percentile, which would round high-precision ones.
+		for key, aggMapValue := range percentiles.Values {
+			keyValue, err := strconv.ParseFloat(key, 64)
+			if err != nil {
+				continue
+			}
+			// tolerance absorbs float error from quantile*100 (e.g. 0.9999*100).
+			if math.Abs(keyValue-percentileValue) < 1e-9 {
+				return aggMapValue
+			}
 		}
-		return aggMapValue
+		return math.NaN()
 	}
 	return bucketsToPoints(buckets, valueExtractor)
 }

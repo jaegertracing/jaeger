@@ -1280,3 +1280,32 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 	snapshottest.AssertByVersion(t, "testdata/get_call_rates", getCallRates)
 	snapshottest.AssertByVersion(t, "testdata/get_error_rates", getErrorRates)
 }
+
+func TestBucketsToLatenciesHighPrecisionPercentile(t *testing.T) {
+	tests := []struct {
+		name            string
+		key             string
+		percentileValue float64
+	}{
+		{name: "single decimal key", key: "95.0", percentileValue: 95},
+		{name: "two decimal key", key: "99.91", percentileValue: 99.91},
+		{name: "four nines", key: "99.99", percentileValue: 99.99},
+		{name: "99.95", key: "99.95", percentileValue: 99.95},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buckets := []esclient.HistogramBucket{
+				{
+					Key:      1749894900000,
+					DocCount: 1,
+					Aggregations: esclient.Aggregations{
+						percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
+					},
+				},
+			}
+			result := bucketsToLatencies(buckets, tt.percentileValue)
+			require.Len(t, result, 1)
+			assert.Equal(t, 42500.0, result[0].Value, "expected value for key %s", tt.key)
+		})
+	}
+}
