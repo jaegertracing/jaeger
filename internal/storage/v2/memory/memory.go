@@ -139,12 +139,12 @@ func (st *Store) getOrCreateLocked(tenantID string) *Tenant {
 // WriteTraces write the traces into the tenant by grouping all the spans with same trace id together.
 // The traces will not be saved as they are coming, rather they would be reshuffled.
 func (st *Store) WriteTraces(ctx context.Context, td ptrace.Traces) error {
-	resourceSpansByTraceId := reshuffleResourceSpans(td.ResourceSpans())
+	resourceSpansByTraceID := reshuffleResourceSpans(td.ResourceSpans())
 	m, err := st.tenantFor(ctx)
 	if err != nil {
 		return err
 	}
-	m.storeTraces(resourceSpansByTraceId)
+	m.storeTraces(resourceSpansByTraceID)
 	return nil
 }
 
@@ -267,14 +267,14 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 			yield(nil, tenantErr)
 			return
 		}
-		traceAndIds, err := m.findTraceAndIds(query)
+		traceAndIDs, err := m.findTraceAndIDs(query)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
 
-		for i := range traceAndIds {
-			trace, err := m.cloneTrace(traceAndIds[i].trace)
+		for i := range traceAndIDs {
+			trace, err := m.cloneTrace(traceAndIDs[i].trace)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -302,10 +302,10 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 		fail := func(err error) {
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 		}
-		var traceAndIds []traceAndId
+		var traceAndIDs []traceAndID
 		if query.Pagination == nil {
 			var err error
-			if traceAndIds, err = m.findTraceAndIds(query); err != nil {
+			if traceAndIDs, err = m.findTraceAndIDs(query); err != nil {
 				fail(err)
 				return
 			}
@@ -321,7 +321,7 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 				return
 			}
 			var last *cursor[traceKey]
-			if traceAndIds, last, err = m.findTraceAndIdsPage(query, after); err != nil {
+			if traceAndIDs, last, err = m.findTraceAndIDsPage(query, after); err != nil {
 				fail(err)
 				return
 			}
@@ -332,9 +332,9 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 				}
 			}
 		}
-		chunk.Results = make([]tracestore.FoundTraceID, len(traceAndIds))
-		for i := range traceAndIds {
-			chunk.Results[i] = tracestore.FoundTraceID{TraceID: traceAndIds[i].id}
+		chunk.Results = make([]tracestore.FoundTraceID, len(traceAndIDs))
+		for i := range traceAndIDs {
+			chunk.Results[i] = tracestore.FoundTraceID{TraceID: traceAndIDs[i].id}
 		}
 		yield(chunk, nil)
 	}
@@ -425,27 +425,27 @@ func (st *Store) Purge() error {
 // For TraceID1: [ResourceSpan1:[ScopeSpan1:[Span(TraceID1)],ScopeSpan2:[Span(TraceID1)], ResourceSpan2:[ScopeSpan1:[Span(TraceID1)],ScopeSpan2:[Span(TraceID1)]
 // A similar structure will be there for TraceID2
 func reshuffleResourceSpans(resourceSpanSlice ptrace.ResourceSpansSlice) map[pcommon.TraceID]ptrace.ResourceSpansSlice {
-	resourceSpansByTraceId := make(map[pcommon.TraceID]ptrace.ResourceSpansSlice)
+	resourceSpansByTraceID := make(map[pcommon.TraceID]ptrace.ResourceSpansSlice)
 	for _, resourceSpan := range resourceSpanSlice.All() {
-		scopeSpansByTraceId := reshuffleScopeSpans(resourceSpan.ScopeSpans())
+		scopeSpansByTraceID := reshuffleScopeSpans(resourceSpan.ScopeSpans())
 		// All the  scope spans here will have the same resource as of resourceSpan. Therefore:
 		// Copy the resource to an empty resourceSpan. After this, append the scope spans with same
 		// trace id to this empty resource span. Finally move this resource span to the resourceSpanSlice
 		// containing other resource spans and having same trace id.
-		for traceId, scopeSpansSlice := range scopeSpansByTraceId {
-			resourceSpanByTraceId := ptrace.NewResourceSpans()
-			resourceSpan.Resource().CopyTo(resourceSpanByTraceId.Resource())
-			resourceSpanByTraceId.SetSchemaUrl(resourceSpan.SchemaUrl())
-			scopeSpansSlice.MoveAndAppendTo(resourceSpanByTraceId.ScopeSpans())
-			resourceSpansSlice, ok := resourceSpansByTraceId[traceId]
+		for traceID, scopeSpansSlice := range scopeSpansByTraceID {
+			resourceSpanByTraceID := ptrace.NewResourceSpans()
+			resourceSpan.Resource().CopyTo(resourceSpanByTraceID.Resource())
+			resourceSpanByTraceID.SetSchemaUrl(resourceSpan.SchemaUrl())
+			scopeSpansSlice.MoveAndAppendTo(resourceSpanByTraceID.ScopeSpans())
+			resourceSpansSlice, ok := resourceSpansByTraceID[traceID]
 			if !ok {
 				resourceSpansSlice = ptrace.NewResourceSpansSlice()
-				resourceSpansByTraceId[traceId] = resourceSpansSlice
+				resourceSpansByTraceID[traceID] = resourceSpansSlice
 			}
-			resourceSpanByTraceId.MoveTo(resourceSpansSlice.AppendEmpty())
+			resourceSpanByTraceID.MoveTo(resourceSpansSlice.AppendEmpty())
 		}
 	}
-	return resourceSpansByTraceId
+	return resourceSpansByTraceID
 }
 
 // reshuffleScopeSpans reshuffles all the scope spans of a resource span to group
@@ -454,36 +454,36 @@ func reshuffleResourceSpans(resourceSpanSlice ptrace.ResourceSpansSlice) map[pco
 // trace id to this empty scope span. Finally move this scope span to the scope span
 // slice containing other scope spans and having same trace id.
 func reshuffleScopeSpans(scopeSpanSlice ptrace.ScopeSpansSlice) map[pcommon.TraceID]ptrace.ScopeSpansSlice {
-	scopeSpansByTraceId := make(map[pcommon.TraceID]ptrace.ScopeSpansSlice)
+	scopeSpansByTraceID := make(map[pcommon.TraceID]ptrace.ScopeSpansSlice)
 	for _, scopeSpan := range scopeSpanSlice.All() {
-		spansByTraceId := reshuffleSpans(scopeSpan.Spans())
-		for traceId, spansSlice := range spansByTraceId {
-			scopeSpanByTraceId := ptrace.NewScopeSpans()
-			scopeSpan.Scope().CopyTo(scopeSpanByTraceId.Scope())
-			scopeSpanByTraceId.SetSchemaUrl(scopeSpan.SchemaUrl())
-			spansSlice.MoveAndAppendTo(scopeSpanByTraceId.Spans())
-			scopeSpansSlice, ok := scopeSpansByTraceId[traceId]
+		spansByTraceID := reshuffleSpans(scopeSpan.Spans())
+		for traceID, spansSlice := range spansByTraceID {
+			scopeSpanByTraceID := ptrace.NewScopeSpans()
+			scopeSpan.Scope().CopyTo(scopeSpanByTraceID.Scope())
+			scopeSpanByTraceID.SetSchemaUrl(scopeSpan.SchemaUrl())
+			spansSlice.MoveAndAppendTo(scopeSpanByTraceID.Spans())
+			scopeSpansSlice, ok := scopeSpansByTraceID[traceID]
 			if !ok {
 				scopeSpansSlice = ptrace.NewScopeSpansSlice()
-				scopeSpansByTraceId[traceId] = scopeSpansSlice
+				scopeSpansByTraceID[traceID] = scopeSpansSlice
 			}
-			scopeSpanByTraceId.MoveTo(scopeSpansSlice.AppendEmpty())
+			scopeSpanByTraceID.MoveTo(scopeSpansSlice.AppendEmpty())
 		}
 	}
-	return scopeSpansByTraceId
+	return scopeSpansByTraceID
 }
 
 func reshuffleSpans(spanSlice ptrace.SpanSlice) map[pcommon.TraceID]ptrace.SpanSlice {
-	spansByTraceId := make(map[pcommon.TraceID]ptrace.SpanSlice)
+	spansByTraceID := make(map[pcommon.TraceID]ptrace.SpanSlice)
 	for _, span := range spanSlice.All() {
-		spansSlice, ok := spansByTraceId[span.TraceID()]
+		spansSlice, ok := spansByTraceID[span.TraceID()]
 		if !ok {
 			spansSlice = ptrace.NewSpanSlice()
-			spansByTraceId[span.TraceID()] = spansSlice
+			spansByTraceID[span.TraceID()] = spansSlice
 		}
 		span.CopyTo(spansSlice.AppendEmpty())
 	}
-	return spansByTraceId
+	return spansByTraceID
 }
 
 func getServiceNameFromResource(resource pcommon.Resource) string {

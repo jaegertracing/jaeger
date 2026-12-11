@@ -22,15 +22,15 @@ func (u UniqueTraceIDs) Add(traceID TraceID) {
 }
 
 // IntersectTraceIDs takes a list of UniqueTraceIDs and intersects them.
-func IntersectTraceIDs(uniqueTraceIdsList []UniqueTraceIDs) UniqueTraceIDs {
-	if len(uniqueTraceIdsList) == 0 {
+func IntersectTraceIDs(uniqueTraceIDsList []UniqueTraceIDs) UniqueTraceIDs {
+	if len(uniqueTraceIDsList) == 0 {
 		return UniqueTraceIDs{}
 	}
 
 	// Find the smallest set to iterate over, as the intersection
 	// can never be larger than the smallest input set.
-	smallest := uniqueTraceIdsList[0]
-	for _, s := range uniqueTraceIdsList[1:] {
+	smallest := uniqueTraceIDsList[0]
+	for _, s := range uniqueTraceIDsList[1:] {
 		if len(s) < len(smallest) {
 			smallest = s
 		}
@@ -39,8 +39,8 @@ func IntersectTraceIDs(uniqueTraceIdsList []UniqueTraceIDs) UniqueTraceIDs {
 	retMe := UniqueTraceIDs{}
 	for key, value := range smallest {
 		keyExistsInAll := true
-		for _, otherTraceIds := range uniqueTraceIdsList {
-			if _, ok := otherTraceIds[key]; !ok {
+		for _, otherTraceIDs := range uniqueTraceIDsList {
+			if _, ok := otherTraceIDs[key]; !ok {
 				keyExistsInAll = false
 				break
 			}
