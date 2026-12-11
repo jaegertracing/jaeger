@@ -220,16 +220,23 @@ func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue floa
 		// Elasticsearch/OpenSearch key the values by the percentile's string form
 		// (e.g. "95.0", "99.91", "99.99"), so match by numeric value instead of
 		// formatting the requested percentile, which would round high-precision ones.
-		for key, aggMapValue := range percentiles.Values {
+		bestKey := ""
+		bestDiff := math.Inf(1)
+		for key := range percentiles.Values {
 			keyValue, err := strconv.ParseFloat(key, 64)
 			if err != nil {
 				continue
 			}
 			// tolerance absorbs float error from quantile*100 (e.g. 0.07*100 = 7.000000000000001),
 			// which is far below the spacing between real percentile keys.
-			if math.Abs(keyValue-percentileValue) < 1e-12 {
-				return aggMapValue
+			diff := math.Abs(keyValue - percentileValue)
+			if diff < bestDiff || (diff == bestDiff && key < bestKey) {
+				bestKey = key
+				bestDiff = diff
 			}
+		}
+		if bestDiff < 1e-12 {
+			return percentiles.Values[bestKey]
 		}
 		return math.NaN()
 	}

@@ -1317,6 +1317,24 @@ func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
 	}
 }
 
+func TestBucketsToLatenciesChoosesClosestPercentile(t *testing.T) {
+	buckets := []esclient.HistogramBucket{
+		{
+			Key:      1749894900000,
+			DocCount: 1,
+			Aggregations: esclient.Aggregations{
+				percentilesAggName: json.RawMessage(`{"values": {"7.00000000000007": 70.0, "7.00000000000008": 80.0, "7.00000000000009": 90.0}}`),
+			},
+		},
+	}
+
+	for range 100 {
+		result := bucketsToLatencies(buckets, 7.000000000000079)
+		require.Len(t, result, 1)
+		assert.Equal(t, 80.0, result[0].Value)
+	}
+}
+
 func TestBucketsToLatenciesHighPrecisionPercentile(t *testing.T) {
 	tests := []struct {
 		name            string
