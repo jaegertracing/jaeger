@@ -912,7 +912,7 @@ func TestGetTraces_IterBreak(t *testing.T) {
 
 func TestGetTraces_WriteBetweenResults(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	traceID1 := pcommon.TraceID{1}
 	traceID2 := pcommon.TraceID{2}
@@ -950,7 +950,7 @@ func TestGetTraces_WriteBetweenResults(t *testing.T) {
 
 func TestGetTraces_EvictionBetweenResults(t *testing.T) {
 	ctx := context.Background()
-	store, err := NewStore(Configuration{MaxTraces: 2})
+	store, err := NewStore(Configuration{MaxTraces: 2}, tenancy.Options{})
 	require.NoError(t, err)
 
 	traceID1 := pcommon.TraceID{1}
@@ -1037,6 +1037,14 @@ func TestWriteTraces_WriteTraceWithTwoResourceSpans(t *testing.T) {
 	traceIndex := tenant.ids[traceId]
 	// All spans have same trace id, so output should be same as input (that is no reshuffling, effectively)
 	assert.Equal(t, td, tenant.traces[traceIndex].trace)
+}
+
+// getTenant returns the storage of tenantID, creating it if needed, without
+// checking the tenant list, so tests can inspect a tenant's rings.
+func (st *Store) getTenant(tenantID string) *Tenant {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.getOrCreateLocked(tenantID)
 }
 
 func TestNewStore_TracesLimit(t *testing.T) {
