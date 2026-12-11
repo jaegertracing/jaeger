@@ -265,9 +265,9 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 	}, nil)
 	reader := TraceReader{spanReader: coreReader}
 	expected := []tracestore.FoundTraceID{
-		{TraceID: fromDBTraceId(t, "00000000000000010000000000000000").TraceID, Start: start, End: end},
-		{TraceID: fromDBTraceId(t, "00000000000000020000000000000000").TraceID, Start: start, End: end},
-		{TraceID: fromDBTraceId(t, "00000000000000030000000000000000").TraceID, Start: start, End: end},
+		{TraceID: fromDBTraceID(t, "00000000000000010000000000000000").TraceID, Start: start, End: end},
+		{TraceID: fromDBTraceID(t, "00000000000000020000000000000000").TraceID, Start: start, End: end},
+		{TraceID: fromDBTraceID(t, "00000000000000030000000000000000").TraceID, Start: start, End: end},
 	}
 	var found []tracestore.FoundTraceID
 	for chunk, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
@@ -287,7 +287,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 	tests := []struct {
 		name                   string
 		errFromCoreReader      error
-		traceIdsFromCoreReader []dbmodel.TraceID
+		traceIDsFromCoreReader []dbmodel.TraceID
 		expectedErr            string
 	}{
 		{
@@ -297,7 +297,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 		},
 		{
 			name:                   "wrong trace id sent from core reader",
-			traceIdsFromCoreReader: []dbmodel.TraceID{"wrong-id"},
+			traceIDsFromCoreReader: []dbmodel.TraceID{"wrong-id"},
 			expectedErr:            "encoding/hex: invalid byte: U+0077 'w'",
 		},
 	}
@@ -327,7 +327,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 				DurationMax:   1 * time.Hour,
 				SearchDepth:   10,
 			}
-			coreReader.On("FindTraceIDs", mock.Anything, dbTraceQueryParams).Return(test.traceIdsFromCoreReader, test.errFromCoreReader)
+			coreReader.On("FindTraceIDs", mock.Anything, dbTraceQueryParams).Return(test.traceIDsFromCoreReader, test.errFromCoreReader)
 			reader := TraceReader{spanReader: coreReader}
 			var errs []error
 			for chunk, err := range reader.FindTraceIDs(context.Background(), traceQueryParams) {
@@ -374,10 +374,10 @@ func Test_NewTraceReader(t *testing.T) {
 	assert.IsType(t, &core.SpanReader{}, reader.spanReader)
 }
 
-func fromDBTraceId(t *testing.T, traceID dbmodel.TraceID) tracestore.FoundTraceID {
-	traceId, err := traceID.ToOTEL()
+func fromDBTraceID(t *testing.T, dbTraceID dbmodel.TraceID) tracestore.FoundTraceID {
+	traceID, err := dbTraceID.ToOTEL()
 	require.NoError(t, err)
 	return tracestore.FoundTraceID{
-		TraceID: traceId,
+		TraceID: traceID,
 	}
 }

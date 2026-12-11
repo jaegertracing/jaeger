@@ -72,16 +72,16 @@ func dbSpansToSpans(dbSpans []dbmodel.Span, resourceSpans ptrace.ResourceSpansSl
 }
 
 func dbSpanToSpan(dbSpan *dbmodel.Span, span ptrace.Span) error {
-	traceId, err := dbSpan.TraceID.ToOTEL()
+	traceID, err := dbSpan.TraceID.ToOTEL()
 	if err != nil {
 		return err
 	}
-	spanId, err := dbSpan.SpanID.ToOTEL()
+	spanID, err := dbSpan.SpanID.ToOTEL()
 	if err != nil {
 		return err
 	}
-	span.SetTraceID(traceId)
-	span.SetSpanID(spanId)
+	span.SetTraceID(traceID)
+	span.SetSpanID(spanID)
 	span.SetName(dbSpan.OperationName)
 	span.SetFlags(dbSpan.Flags)
 
@@ -109,16 +109,16 @@ func dbSpanToSpan(dbSpan *dbmodel.Span, span ptrace.Span) error {
 	if attrs.Len() == 0 {
 		attrs.Clear()
 	}
-	dbParentSpanId := getParentSpanId(dbSpan)
-	if dbParentSpanId != "" {
-		parentSpanId, err := dbParentSpanId.ToOTEL()
+	dbParentSpanID := getParentSpanID(dbSpan)
+	if dbParentSpanID != "" {
+		parentSpanID, err := dbParentSpanID.ToOTEL()
 		if err != nil {
 			return err
 		}
-		span.SetParentSpanID(parentSpanId)
+		span.SetParentSpanID(parentSpanID)
 	}
 	dbSpanLogsToSpanEvents(dbSpan.Logs, span.Events())
-	return dbSpanRefsToSpanEvents(dbSpan.References, dbParentSpanId, span.Links())
+	return dbSpanRefsToSpanEvents(dbSpan.References, dbParentSpanID, span.Links())
 }
 
 func dbTagsToAttributes(tags []dbmodel.KeyValue, attributes pcommon.Map) {
@@ -340,16 +340,16 @@ func dbSpanRefsToSpanEvents(refs []dbmodel.Reference, excludeParentID dbmodel.Sp
 		}
 
 		link := spanLinks.AppendEmpty()
-		refTraceId, err := ref.TraceID.ToOTEL()
+		refTraceID, err := ref.TraceID.ToOTEL()
 		if err != nil {
 			return err
 		}
-		refSpanId, err := ref.SpanID.ToOTEL()
+		refSpanID, err := ref.SpanID.ToOTEL()
 		if err != nil {
 			return err
 		}
-		link.SetTraceID(refTraceId)
-		link.SetSpanID(refSpanId)
+		link.SetTraceID(refTraceID)
+		link.SetSpanID(refSpanID)
 		link.Attributes().PutStr(conventions.AttributeOpentracingRefType, dbRefTypeToAttribute(ref.RefType))
 	}
 	return nil

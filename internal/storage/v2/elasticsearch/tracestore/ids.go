@@ -7,7 +7,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
 
-func getParentSpanId(dbSpan *dbmodel.Span) dbmodel.SpanID {
+func getParentSpanID(dbSpan *dbmodel.Span) dbmodel.SpanID {
 	if dbSpan.ParentSpanID != "" {
 		return dbSpan.ParentSpanID
 	}

@@ -573,9 +573,9 @@ func TestServerGRPCTLS(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			tlsHttp := disabledTLSCfg
+			tlsHTTP := disabledTLSCfg
 			if test.HTTPTLSEnabled {
-				tlsHttp = enabledTLSCfg
+				tlsHTTP = enabledTLSCfg
 			}
 			serverOptions := &QueryOptions{
 				RequestTimeout:         DefaultRequestTimeout,
@@ -585,7 +585,7 @@ func TestServerGRPCTLS(t *testing.T) {
 						Endpoint:  ":0",
 						Transport: confignet.TransportTypeTCP,
 					},
-					TLS: optionalFromPtr(tlsHttp),
+					TLS: optionalFromPtr(tlsHTTP),
 				},
 				GRPC: configgrpc.ServerConfig{
 					NetAddr: confignet.AddrConfig{
