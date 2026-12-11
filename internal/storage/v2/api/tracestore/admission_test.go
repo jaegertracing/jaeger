@@ -112,6 +112,16 @@ func TestEnsureSupported(t *testing.T) {
 		require.NoError(t, caps.EnsureSupported(p.Attr("http.route").Eq("/cart")))
 	})
 
+	t.Run("an attribute at an undeclared level is refused", func(t *testing.T) {
+		err := caps.EnsureSupported(p.Link().Attr("peer.service").Eq("cart"))
+		require.ErrorIs(t, err, ErrFilterUnsupported)
+		require.ErrorContains(t, err, `it does not index the "link" level`)
+	})
+
+	t.Run("a built-in field at an undeclared attribute level reaches the reader", func(t *testing.T) {
+		require.NoError(t, caps.EnsureSupported(p.Link().TraceID.Eq(p.String("0af7651916cd43dd8448eb211c80319c"))))
+	})
+
 	t.Run("an operator not declared", func(t *testing.T) {
 		err := caps.EnsureSupported(p.Span().Attr("http.route").Matches("/cart/.*"))
 		require.ErrorContains(t, err, `it does not support the operator "regex"`)

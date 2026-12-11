@@ -62,6 +62,7 @@ func TestPrepareFilteredQuery_PassesFilterToADeclaringReader(t *testing.T) {
 	}}
 	filter := p.And(
 		p.Span().Duration.Gt(p.Duration(2*time.Second)),
+		p.Link().TraceID.Eq(p.String("0af7651916cd43dd8448eb211c80319c")),
 		p.Or(
 			tag(expression.OpEq, "http.status_code", "500"),
 			p.Span().Attr("http.route").Matches("/cart/.*")),
@@ -124,15 +125,6 @@ func TestPrepareFilteredQuery_RefusesWhatAReaderDidNotDeclare(t *testing.T) {
 			},
 			filter:      p.Link().Attr("peer.service").Eq("cart"),
 			expectedErr: `does not index the "link" level`,
-		},
-		{
-			name: "a built-in field at a level it does not index",
-			caps: tracestore.FilterCapabilities{
-				Levels:    []expression.Level{expression.LevelSpan},
-				Operators: []expression.Operator{expression.OpEq},
-			},
-			filter:      p.Scope().Name.Eq(p.String("otelhttp")),
-			expectedErr: `does not index the "scope" level`,
 		},
 		{
 			name: "a collection it does not index",

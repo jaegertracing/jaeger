@@ -195,6 +195,42 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().SpanID.Exists(),
 		},
 		{
+			name:   "link.traceID is the trace identifier in the nested references",
+			filter: p.Link().TraceID.Eq("0af7651916cd43dd8448eb211c80319c"),
+		},
+		{
+			name:   "link.spanID is the span identifier in the nested references",
+			filter: p.Link().SpanID.Eq("b7ad6b7169203331"),
+		},
+		{
+			name:   "an uppercase link trace identifier is lowered to the hex the write path stores",
+			filter: p.Link().TraceID.Eq("0AF7651916CD43DD8448EB211C80319C"),
+		},
+		{
+			name:   "an uppercase link span identifier is lowered in every member of in",
+			filter: p.Link().SpanID.In("B7AD6B7169203331", "00F067AA0BA902B7"),
+		},
+		{
+			name:   "a regex on the link trace identifier folds case in the nested references",
+			filter: p.Link().TraceID.Matches("0AF7[A-F].*"),
+		},
+		{
+			name:   "not_in on the link trace identifier requires the identifier to be present",
+			filter: p.Link().TraceID.NotIn("0af7651916cd43dd8448eb211c80319c"),
+		},
+		{
+			name:   "ne on the link span identifier requires the identifier to be present",
+			filter: p.Link().SpanID.Ne("b7ad6b7169203331"),
+		},
+		{
+			name:   "exists on the link trace identifier",
+			filter: p.Link().TraceID.Exists(),
+		},
+		{
+			name:   "exists on the link span identifier",
+			filter: p.Link().SpanID.Exists(),
+		},
+		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
 			filter: p.Span().Duration.Gt("2s"),
 		},
@@ -537,19 +573,25 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			name:    "the scope level is folded into the span's own tags",
 			filter:  p.Scope().Attr("otel.scope.name").Eq("lib"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "scope" level`,
+			wantMsg: `does not index attributes of the "scope" level`,
 		},
 		{
 			name:    "link attributes are not indexed at all",
 			filter:  p.Link().Attr("k").Eq("v"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "link" level`,
+			wantMsg: `does not index attributes of the "link" level`,
 		},
 		{
 			name:    "a built-in field this schema has no field for",
 			filter:  p.Span().Kind.Eq("server"),
 			wantErr: tracestore.ErrFilterUnsupported,
 			wantMsg: `built-in field "kind" of the "span" level`,
+		},
+		{
+			name:    "a built-in link field this schema does not store",
+			filter:  p.Link().TraceState.Eq("congo=t61rcWkgMzE"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `built-in field "traceState" of the "link" level`,
 		},
 		{
 			name:    "the trace identifier is a keyword, so it carries no order",
@@ -564,10 +606,22 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			wantMsg: `indexes "spanID" as a keyword rather than a number`,
 		},
 		{
-			name:    "exists on a built-in field this schema has no field for",
-			filter:  p.Link().TraceID.Exists(),
+			name:    "the link trace identifier is a keyword, so it carries no order",
+			filter:  p.Link().TraceID.Gt("0af7651916cd43dd8448eb211c80319c"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `built-in field "traceID" of the "link" level`,
+			wantMsg: `indexes "traceID" as a keyword rather than a number`,
+		},
+		{
+			name:    "the link span identifier is a keyword, so it carries no order",
+			filter:  p.Link().SpanID.Lte("b7ad6b7169203331"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `indexes "spanID" as a keyword rather than a number`,
+		},
+		{
+			name:    "exists on a built-in field this schema has no field for",
+			filter:  p.Link().TraceState.Exists(),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `built-in field "traceState" of the "link" level`,
 		},
 		{
 			name:    "ordering an attribute without the typed index",
@@ -921,7 +975,7 @@ func TestBuildFilterQueryRefusalFromWithin(t *testing.T) {
 			query, err := r.reader.buildFilterQuery(filter)
 			assert.Nil(t, query)
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-			assert.Contains(t, err.Error(), `does not index the "link" level`)
+			assert.Contains(t, err.Error(), `does not index attributes of the "link" level`)
 		})
 	}
 }
