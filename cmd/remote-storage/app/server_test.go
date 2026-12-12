@@ -43,6 +43,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var testCertKeyLocation = "../../../internal/config/tlscfg/testdata"
@@ -338,6 +339,7 @@ func init() {
 }
 
 func TestServerChecksTenantBeforeDecodingRequest(t *testing.T) {
+	testutils.SetFeatureGate(t, TenantCheckBeforeDecodeGate, true)
 	type traceIDsChunk = tracestore.PageChunk[[]tracestore.FoundTraceID]
 	traceID := pcommon.TraceID{1}
 	reader := new(tracestoremocks.Reader)
@@ -404,6 +406,40 @@ func TestServerChecksTenantBeforeDecodingRequest(t *testing.T) {
 			assert.Equal(t, traceID[:], res.TraceIds[0].TraceId)
 		})
 	}
+}
+
+func TestServerDecodesBeforeCheckingTenantWithGateDisabled(t *testing.T) {
+	testutils.SetFeatureGate(t, TenantCheckBeforeDecodeGate, false)
+	tm := tenancy.NewManager(&tenancy.Options{Enabled: true, Tenants: []string{"acme"}})
+	f := &fakeFactory{reader: new(tracestoremocks.Reader)}
+	server, err := NewServer(
+		context.Background(),
+		configgrpc.ServerConfig{
+			NetAddr: confignet.AddrConfig{Endpoint: ":0"},
+		},
+		f,
+		f,
+		tm,
+		telemetry.NoopSettings(),
+	)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(context.Background()))
+	defer server.Close()
+	client := newGRPCClient(t, server.GRPCAddr(), nil, tm)
+	defer client.conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ctx = metadata.NewOutgoingContext(ctx, metadata.MD{tm.Header: {"megacorp"}})
+	decodedBefore := serverDecodes.decoded.Load()
+	_, err = client.FindTraceIDs(
+		ctx,
+		&storage.FindTraceIDsRequest{Query: &storage.TraceQueryParameters{ServiceName: "service"}},
+		grpc.ForceCodecV2(&decodeCounter{CodecV2: encoding.GetCodecV2(proto.Name)}),
+	)
+	// With the gate disabled only the guarding interceptor checks the tenant, after the request is decoded.
+	require.Equalf(t, codes.PermissionDenied, status.Code(err), "error: %v", err)
+	assert.Equal(t, int64(1), serverDecodes.decoded.Load()-decodedBefore)
 }
 
 var errNoCredentials = errors.New("no credentials")

@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confignet"
+	"go.opentelemetry.io/collector/featuregate"
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/health"
@@ -25,6 +26,21 @@ import (
 	grpcstorage "github.com/jaegertracing/jaeger/internal/storage/v2/grpc"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+)
+
+// TenantCheckBeforeDecodeGate makes the server reject a request with a missing, unknown or
+// duplicated tenant header from its headers, before it reads the request message.
+var TenantCheckBeforeDecodeGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.remoteStorage.tenantCheckBeforeDecode",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default) and tenancy is enabled without an authenticator, the remote "+
+			"storage server rejects a request with an invalid tenant header before reading the "+
+			"request message. Disable the gate to check the tenant only in the interceptors, "+
+			"after a unary request is decoded.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10449"),
 )
 
 // Server runs a gRPC server
@@ -98,7 +114,7 @@ func createGRPCServer(
 		// interceptor, configgrpc's authenticator included. With an authenticator configured, the
 		// tenant is checked only after authentication, so an unauthenticated caller gets the same
 		// answer whatever tenant it sends.
-		if !cfg.Auth.HasValue() {
+		if !cfg.Auth.HasValue() && TenantCheckBeforeDecodeGate.IsEnabled() {
 			serverOptions = append(serverOptions, configgrpc.WithGrpcServerOption(grpc.InTapHandle(tenancy.NewGuardingTapHandle(tm))))
 		}
 	}

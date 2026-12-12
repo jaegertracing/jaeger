@@ -123,6 +123,8 @@ func NewGuardingUnaryInterceptor(tc *Manager) grpc.UnaryServerInterceptor {
 // is: attaching the tenant remains the guarding interceptors' job, and a server needs them as well.
 // It also runs before any interceptor that authenticates the caller, so a server that authenticates
 // in an interceptor should not install it, or the tenant check would answer unauthenticated callers.
+// grpc-go does not cancel the stream context of an RPC that a tap rejects, so a rejected RPC that
+// carries a deadline keeps its context and timer, a few hundred bytes, until the deadline passes.
 func NewGuardingTapHandle(tc *Manager) tap.ServerInHandle {
 	return func(ctx context.Context, info *tap.Info) (context.Context, error) {
 		if _, err := GetValidTenant(metadata.NewIncomingContext(ctx, info.Header), tc); err != nil {
