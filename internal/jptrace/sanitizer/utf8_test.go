@@ -494,3 +494,88 @@ func TestUTF8Sanitizer_SanitizesMultipleAttributesWithInvalidKeys(t *testing.T) 
 	require.NotEqual(t, checked, value)
 	require.Contains(t, expectedValues, value)
 }
+
+func TestUTF8Sanitizer_PreservesExistingMarkerAttributes(t *testing.T) {
+	traces := ptrace.NewTraces()
+	span := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty()
+	span.SetName(invalidUTF8())
+	span.Status().SetMessage(invalidUTF8())
+	span.Attributes().PutStr(invalidSpanName, "user-span-name")
+	span.Attributes().PutStr(invalidStatusMessage, "user-status-message")
+	span.Attributes().PutStr(invalidStatusMessage+"-1", "user-status-message-1")
+	event := span.Events().AppendEmpty()
+	event.SetName(invalidUTF8())
+	event.Attributes().PutStr(invalidEventName, "user-event-name")
+
+	sanitizedSpan := NewUTF8Sanitizer()(traces).
+		ResourceSpans().
+		At(0).
+		ScopeSpans().
+		At(0).
+		Spans().
+		At(0)
+	sanitizedEvent := sanitizedSpan.Events().At(0)
+
+	expected := map[string]pcommon.Value{
+		invalidSpanName:             pcommon.NewValueStr("user-span-name"),
+		invalidSpanName + "-1":      getBytesValueFromString(invalidUTF8()),
+		invalidStatusMessage:        pcommon.NewValueStr("user-status-message"),
+		invalidStatusMessage + "-1": pcommon.NewValueStr("user-status-message-1"),
+		invalidStatusMessage + "-2": getBytesValueFromString(invalidUTF8()),
+	}
+	require.Equal(t, len(expected), sanitizedSpan.Attributes().Len())
+	for key, want := range expected {
+		value, ok := sanitizedSpan.Attributes().Get(key)
+		require.True(t, ok, key)
+		require.Equal(t, want, value, key)
+	}
+
+	require.Equal(t, 2, sanitizedEvent.Attributes().Len())
+	value, ok := sanitizedEvent.Attributes().Get(invalidEventName)
+	require.True(t, ok)
+	require.Equal(t, pcommon.NewValueStr("user-event-name"), value)
+	value, ok = sanitizedEvent.Attributes().Get(invalidEventName + "-1")
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), value)
+}
+
+func TestUTF8Sanitizer_InvalidKeyDoesNotOverwriteExistingGeneratedKey(t *testing.T) {
+	traces := ptrace.NewTraces()
+	attributes := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty().
+		Events().
+		AppendEmpty().
+		Attributes()
+	attributes.PutStr(invalidTagKey+"-1", "user-value")
+	attributes.PutStr(invalidUTF8(), "value")
+
+	sanitized := NewUTF8Sanitizer()(traces).
+		ResourceSpans().
+		At(0).
+		ScopeSpans().
+		At(0).
+		Spans().
+		At(0).
+		Events().
+		At(0).
+		Attributes()
+
+	require.Equal(t, 2, sanitized.Len())
+	value, ok := sanitized.Get(invalidTagKey + "-1")
+	require.True(t, ok)
+	require.Equal(t, pcommon.NewValueStr("user-value"), value)
+	value, ok = sanitized.Get(invalidTagKey + "-2")
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()+":value"), value)
+}

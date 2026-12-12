@@ -132,8 +132,22 @@ func attributesNeedUTF8Sanitization(attributes pcommon.Map) bool {
 }
 
 func preserveInvalidString(attributes pcommon.Map, key, value string) {
-	newVal := attributes.PutEmptyBytes(key)
+	newVal := attributes.PutEmptyBytes(unusedKey(attributes, key))
 	newVal.Append([]byte(value)...)
+}
+
+// unusedKey returns key, or key with the smallest numeric suffix that is not yet an attribute,
+// so that the debugging copy of an invalid string never replaces an attribute the sender set.
+func unusedKey(attributes pcommon.Map, key string) string {
+	if _, exists := attributes.Get(key); !exists {
+		return key
+	}
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", key, i)
+		if _, exists := attributes.Get(candidate); !exists {
+			return candidate
+		}
+	}
 }
 
 func sanitizeAttributes(attributes pcommon.Map) {
@@ -165,6 +179,10 @@ func sanitizeAttributes(attributes pcommon.Map) {
 		}
 
 		newKey := fmt.Sprintf("%s-%d", invalidTagKey, i)
+		for _, exists := attributes.Get(newKey); exists; _, exists = attributes.Get(newKey) {
+			i++
+			newKey = fmt.Sprintf("%s-%d", invalidTagKey, i)
+		}
 		newVal := attributes.PutEmptyBytes(newKey)
 		newVal.Append(sanitized...)
 		i++

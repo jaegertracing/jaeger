@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"go.opentelemetry.io/collector/consumer/consumererror"
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -19,6 +20,14 @@ import (
 )
 
 var _ tracestore.Writer = (*TraceWriter)(nil)
+
+var permanentWriteErrorsGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.storage.grpc.permanentWriteErrors",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription("Marks remote-storage trace export errors with non-retryable gRPC status codes as permanent, so the exporter drops the batch instead of retrying it."),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10450"),
+)
 
 type TraceWriter struct {
 	client ptraceotlp.GRPCClient
@@ -45,6 +54,9 @@ func (tw *TraceWriter) WriteTraces(ctx context.Context, td ptrace.Traces) error 
 
 func classifyTraceWriterError(err error) error {
 	err = fmt.Errorf("failed to export traces: %w", err)
+	if !permanentWriteErrorsGate.IsEnabled() {
+		return err
+	}
 	grpcStatus, ok := status.FromError(err)
 	if !ok || isRetryableGRPCStatus(grpcStatus) {
 		return err
@@ -54,7 +66,10 @@ func classifyTraceWriterError(err error) error {
 
 func isRetryableGRPCStatus(grpcStatus *status.Status) bool {
 	switch grpcStatus.Code() {
-	case codes.Canceled,
+	// Unknown is what a remote storage server built on Handler returns for every backend error,
+	// including transient ones such as a lost database connection.
+	case codes.Unknown,
+		codes.Canceled,
 		codes.DeadlineExceeded,
 		codes.Aborted,
 		codes.OutOfRange,
