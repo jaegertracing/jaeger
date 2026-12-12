@@ -1,0 +1,66 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# This file configures the second process of TestTenancyWithRemoteStorage: a
+# jaeger binary that serves a memory store through remote_storage, with
+# multi-tenancy for the tenants "a" and "b". The first process, which
+# config-tenancy-remote-storage.yaml configures, sends its queries to the
+# remote_storage endpoint and its spans to the OTLP receiver. The exporter has
+# no queue, so that the first process receives the error when the exporter
+# rejects the tenant of a span.
+
+service:
+  extensions: [jaeger_storage, remote_storage, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      attributes:
+        - name: service.name
+          value: jaeger
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                # The ports of this file differ from the defaults, which the
+                # first process uses.
+                port: 8887
+    logs:
+      level: debug
+
+extensions:
+  healthcheckv2:
+    use_v2: true
+    http:
+      endpoint: 0.0.0.0:12133
+
+  jaeger_storage:
+    multi_tenancy:
+      enabled: true
+      tenants: [a, b]
+    backends:
+      some_storage:
+        memory:
+          max_traces: 100000
+
+  remote_storage:
+    endpoint: localhost:17271
+    storage: some_storage
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4316
+        # `include_metadata` copies the tenancy header of a request into the
+        # client metadata, where jaeger_storage_exporter reads it.
+        include_metadata: true
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: some_storage
