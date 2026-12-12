@@ -14,7 +14,10 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger/internal/distributedlock"
+	"github.com/jaegertracing/jaeger/internal/hostname"
 	"github.com/jaegertracing/jaeger/internal/metrics"
+	eslock "github.com/jaegertracing/jaeger/internal/storage/distributedlock/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/indices"
@@ -224,6 +227,23 @@ func (f *FactoryBase) CreateSamplingStore(int /* maxBuckets */) (samplingstore.S
 	}
 
 	return store, nil
+}
+
+// CreateLock implements storage.SamplingStoreFactory. The lock is backed by lease
+// documents in the cluster that holds the rest of the sampling data, so adaptive
+// sampling needs no second backend to elect a leader.
+func (f *FactoryBase) CreateLock() (distributedlock.Lock, error) {
+	owner, err := hostname.AsIdentifier()
+	if err != nil {
+		return nil, fmt.Errorf("failed to determine the lock owner identifier: %w", err)
+	}
+	index := f.config.Indices.IndexPrefix.Apply(config.LeasesIndexName)
+	f.logger.Info(
+		"Using Elasticsearch leases index for the distributed lock",
+		zap.String("index", index),
+		zap.String("participantName", owner),
+	)
+	return eslock.NewLock(f.esClient, index, owner, f.config.QueryTimeout), nil
 }
 
 // indicesClient builds the esclient admin client used to install index
