@@ -923,6 +923,13 @@ func TestMatchesFilter_UnspecifiedSpanKind(t *testing.T) {
 	assert.True(t, f.matches(kind.Eq("unspecified")))
 	assert.True(t, f.matches(kind.In("unspecified", "server")))
 	assert.False(t, f.evaluates(kind.Eq("")))
+	// The zero kind is a value of the vocabulary, not an absent field, so existence holds and
+	// a negation that names a recorded kind keeps the span while one naming the zero kind does not.
+	assert.True(t, f.matches(kind.Exists()))
+	assert.True(t, f.matches(kind.Ne("server")))
+	assert.True(t, f.matches(kind.NotIn("consumer")))
+	assert.False(t, f.matches(kind.Ne("unspecified")))
+	assert.False(t, f.matches(kind.NotIn("unspecified", "server")))
 }
 
 func TestMatchesFilter_NaNNeverCompares(t *testing.T) {
