@@ -3,6 +3,269 @@
 
 package otlpreceiver
 
-import impl "go.opentelemetry.io/collector/receiver/otlpreceiver"
+import (
+	"context"
+	"fmt"
+	"sync"
 
-var NewFactory = impl.NewFactory
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componentstatus"
+	"go.opentelemetry.io/collector/config/configmiddleware"
+	"go.opentelemetry.io/collector/consumer"
+	"go.opentelemetry.io/collector/consumer/xconsumer"
+	"go.opentelemetry.io/collector/receiver"
+	impl "go.opentelemetry.io/collector/receiver/otlpreceiver"
+	"go.opentelemetry.io/collector/receiver/xreceiver"
+
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
+)
+
+// profilesURLPath is the fixed OTLP/HTTP profiles route that the upstream
+// receiver registers when profiles are enabled.
+const profilesURLPath = "/v1development/profiles"
+
+type signal uint8
+
+const (
+	signalTraces signal = 1 << iota
+	signalMetrics
+	signalLogs
+	signalProfiles
+)
+
+// NewFactory wraps the upstream OTLP receiver with a transport middleware that
+// rejects structurally excessive trace requests before pdata unmarshalling.
+func NewFactory() receiver.Factory {
+	base, ok := impl.NewFactory().(xreceiver.Factory)
+	if !ok {
+		panic("otlpreceiver: upstream factory no longer implements xreceiver.Factory")
+	}
+	return wrapFactory(base, traceguard.ID, func(tracesURLPath string, otherURLPaths []string) component.Component {
+		return traceguard.New(tracesURLPath, otherURLPaths...)
+	})
+}
+
+func wrapFactory(
+	base xreceiver.Factory,
+	middlewareID component.ID,
+	newMiddleware func(tracesURLPath string, otherURLPaths []string) component.Component,
+) receiver.Factory {
+	// The upstream receiver is shared by every signal created from the same
+	// config and builds one HTTP mux for all of them at Start, so the guard
+	// needs the full set of enabled signals to replicate its route selection.
+	var mu sync.Mutex
+	enabled := make(map[*impl.Config]signal)
+
+	prepare := func(cfg component.Config, s signal) (*impl.Config, error) {
+		otlpCfg, ok := cfg.(*impl.Config)
+		if !ok {
+			return nil, fmt.Errorf("unexpected OTLP receiver config type %T", cfg)
+		}
+		if s == signalTraces {
+			injectMiddleware(otlpCfg, middlewareID)
+		}
+		return otlpCfg, nil
+	}
+	wrap := func(c component.Component, otlpCfg *impl.Config, s signal) component.Component {
+		mu.Lock()
+		enabled[otlpCfg] |= s
+		mu.Unlock()
+		return &guardedComponent{
+			Component:    c,
+			middlewareID: middlewareID,
+			middleware: func() component.Component {
+				mu.Lock()
+				signals := enabled[otlpCfg]
+				mu.Unlock()
+				if signals&signalTraces == 0 {
+					return nil
+				}
+				return newMiddleware(httpRoutes(otlpCfg, signals))
+			},
+			release: func() {
+				mu.Lock()
+				delete(enabled, otlpCfg)
+				mu.Unlock()
+			},
+		}
+	}
+
+	return xreceiver.NewFactory(
+		base.Type(),
+		base.CreateDefaultConfig,
+		xreceiver.WithTraces(
+			func(ctx context.Context, set receiver.Settings, cfg component.Config, next consumer.Traces) (receiver.Traces, error) {
+				if !traceguard.FeatureGate.IsEnabled() {
+					return base.CreateTraces(ctx, set, cfg, next)
+				}
+				otlpCfg, err := prepare(cfg, signalTraces)
+				if err != nil {
+					return nil, err
+				}
+				r, err := base.CreateTraces(ctx, set, cfg, next)
+				if err != nil {
+					return nil, err
+				}
+				return wrap(r, otlpCfg, signalTraces), nil
+			},
+			base.TracesStability(),
+		),
+		xreceiver.WithMetrics(
+			func(ctx context.Context, set receiver.Settings, cfg component.Config, next consumer.Metrics) (receiver.Metrics, error) {
+				if !traceguard.FeatureGate.IsEnabled() {
+					return base.CreateMetrics(ctx, set, cfg, next)
+				}
+				otlpCfg, err := prepare(cfg, signalMetrics)
+				if err != nil {
+					return nil, err
+				}
+				r, err := base.CreateMetrics(ctx, set, cfg, next)
+				if err != nil {
+					return nil, err
+				}
+				return wrap(r, otlpCfg, signalMetrics), nil
+			},
+			base.MetricsStability(),
+		),
+		xreceiver.WithLogs(
+			func(ctx context.Context, set receiver.Settings, cfg component.Config, next consumer.Logs) (receiver.Logs, error) {
+				if !traceguard.FeatureGate.IsEnabled() {
+					return base.CreateLogs(ctx, set, cfg, next)
+				}
+				otlpCfg, err := prepare(cfg, signalLogs)
+				if err != nil {
+					return nil, err
+				}
+				r, err := base.CreateLogs(ctx, set, cfg, next)
+				if err != nil {
+					return nil, err
+				}
+				return wrap(r, otlpCfg, signalLogs), nil
+			},
+			base.LogsStability(),
+		),
+		xreceiver.WithProfiles(
+			func(ctx context.Context, set receiver.Settings, cfg component.Config, next xconsumer.Profiles) (xreceiver.Profiles, error) {
+				if !traceguard.FeatureGate.IsEnabled() {
+					return base.CreateProfiles(ctx, set, cfg, next)
+				}
+				otlpCfg, err := prepare(cfg, signalProfiles)
+				if err != nil {
+					return nil, err
+				}
+				r, err := base.CreateProfiles(ctx, set, cfg, next)
+				if err != nil {
+					return nil, err
+				}
+				return wrap(r, otlpCfg, signalProfiles), nil
+			},
+			base.ProfilesStability(),
+		),
+	)
+}
+
+func httpRoutes(cfg *impl.Config, signals signal) (tracesURLPath string, otherURLPaths []string) {
+	if !cfg.Protocols.HTTP.HasValue() {
+		return "", nil
+	}
+	httpCfg := cfg.Protocols.HTTP.Get()
+	if signals&signalMetrics != 0 {
+		otherURLPaths = append(otherURLPaths, string(httpCfg.MetricsURLPath))
+	}
+	if signals&signalLogs != 0 {
+		otherURLPaths = append(otherURLPaths, string(httpCfg.LogsURLPath))
+	}
+	if signals&signalProfiles != 0 {
+		otherURLPaths = append(otherURLPaths, profilesURLPath)
+	}
+	return string(httpCfg.TracesURLPath), otherURLPaths
+}
+
+func injectMiddleware(otlpCfg *impl.Config, middlewareID component.ID) {
+	if otlpCfg.Protocols.GRPC.HasValue() {
+		grpcCfg := otlpCfg.Protocols.GRPC.Get()
+		grpcCfg.Middlewares = ensureMiddlewareLast(grpcCfg.Middlewares, middlewareID)
+	}
+	if otlpCfg.Protocols.HTTP.HasValue() {
+		httpCfg := otlpCfg.Protocols.HTTP.Get()
+		httpCfg.ServerConfig.Middlewares = ensureMiddlewareFirst(httpCfg.ServerConfig.Middlewares, middlewareID)
+	}
+}
+
+func ensureMiddlewareFirst(middlewares []configmiddleware.Config, middlewareID component.ID) []configmiddleware.Config {
+	ordered := make([]configmiddleware.Config, 1, len(middlewares)+1)
+	ordered[0] = configmiddleware.Config{ID: middlewareID}
+	for _, middleware := range middlewares {
+		if middleware.ID != middlewareID {
+			ordered = append(ordered, middleware)
+		}
+	}
+	return ordered
+}
+
+func ensureMiddlewareLast(middlewares []configmiddleware.Config, middlewareID component.ID) []configmiddleware.Config {
+	ordered := make([]configmiddleware.Config, 0, len(middlewares)+1)
+	for _, middleware := range middlewares {
+		if middleware.ID != middlewareID {
+			ordered = append(ordered, middleware)
+		}
+	}
+	return append(ordered, configmiddleware.Config{ID: middlewareID})
+}
+
+type guardedComponent struct {
+	component.Component
+	middlewareID component.ID
+	// middleware returns nil when traces are not enabled on the receiver.
+	middleware func() component.Component
+	release    func()
+}
+
+func (c *guardedComponent) Start(ctx context.Context, host component.Host) error {
+	if middleware := c.middleware(); middleware != nil {
+		host = decorateHost(host, c.middlewareID, middleware)
+	}
+	return c.Component.Start(ctx, host)
+}
+
+func (c *guardedComponent) Shutdown(ctx context.Context) error {
+	c.release()
+	return c.Component.Shutdown(ctx)
+}
+
+type guardedHost struct {
+	component.Host
+	middlewareID component.ID
+	middleware   component.Component
+}
+
+func (h guardedHost) GetExtensions() map[component.ID]component.Component {
+	extensions := h.Host.GetExtensions()
+	guarded := make(map[component.ID]component.Component, len(extensions)+1)
+	for id, extension := range extensions {
+		guarded[id] = extension
+	}
+	guarded[h.middlewareID] = h.middleware
+	return guarded
+}
+
+type reportingGuardedHost struct {
+	guardedHost
+	reporter componentstatus.Reporter
+}
+
+func (h reportingGuardedHost) Report(event *componentstatus.Event) {
+	h.reporter.Report(event)
+}
+
+func decorateHost(host component.Host, middlewareID component.ID, middleware component.Component) component.Host {
+	guarded := guardedHost{
+		Host:         host,
+		middlewareID: middlewareID,
+		middleware:   middleware,
+	}
+	if reporter, ok := host.(componentstatus.Reporter); ok {
+		return reportingGuardedHost{guardedHost: guarded, reporter: reporter}
+	}
+	return guarded
+}

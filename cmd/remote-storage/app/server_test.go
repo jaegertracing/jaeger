@@ -4,8 +4,10 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,15 +18,19 @@ import (
 	"go.opentelemetry.io/collector/config/confignet"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/encoding"
+	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/grpctest"
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
@@ -33,6 +39,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var testCertKeyLocation = "../../../internal/config/tlscfg/testdata"
@@ -71,6 +78,65 @@ func TestNewServer_CreateStorageErrors(t *testing.T) {
 	require.NoError(t, s.Start(context.Background()))
 	validateGRPCServer(t, s.GRPCAddr())
 	require.NoError(t, s.grpcConn.Close())
+}
+
+func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			testutils.SetFeatureGate(t, traceguard.FeatureGate, enabled)
+			writer := tracestoremocks.NewWriter(t)
+			if !enabled {
+				writer.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Once()
+			}
+			server, err := NewServer(
+				context.Background(),
+				configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0"}},
+				&fakeFactory{writer: writer},
+				&fakeFactory{},
+				tenancy.NewManager(&tenancy.Options{}),
+				telemetry.NoopSettings(),
+			)
+			require.NoError(t, err)
+			require.NoError(t, server.Start(context.Background()))
+			t.Cleanup(func() {
+				require.NoError(t, server.Close())
+			})
+
+			conn, err := grpc.NewClient(server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, conn.Close())
+			})
+
+			payload := bytes.Repeat([]byte{0x0a, 0x00}, traceguard.DefaultMaxResourceSpans+1)
+			codec := rawRequestCodec{
+				CodecV2: encoding.GetCodecV2("proto"),
+				payload: payload,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = ptraceotlp.NewGRPCClient(conn).Export(
+				ctx,
+				ptraceotlp.NewExportRequest(),
+				grpc.ForceCodecV2(codec),
+			)
+			if enabled {
+				require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
+			} else {
+				require.NoError(t, err)
+			}
+			validateGRPCServer(t, server.GRPCAddr())
+		})
+	}
+}
+
+type rawRequestCodec struct {
+	encoding.CodecV2
+	payload []byte
+}
+
+func (c rawRequestCodec) Marshal(any) (mem.BufferSlice, error) {
+	return mem.BufferSlice{mem.SliceBuffer(bytes.Clone(c.payload))}, nil
 }
 
 func TestServerStart_BadPortErrors(t *testing.T) {
