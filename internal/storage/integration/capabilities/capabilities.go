@@ -31,9 +31,11 @@ const (
 	// Filter cases on built-in fields that a backend's lowering does not map, which the levels and
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
 	// needs no entry here: the battery reads the declaration and expects a refusal instead.
-	filterEventNameTest  = "the_name_of_one_of_the_span's_events"
-	filterSpanKindTest   = "the_span_kind"
-	filterSpanStatusTest = "the_span_status"
+	filterEventNameTest   = "the_name_of_one_of_the_span's_events"
+	filterLinkTraceIDTest = "the_trace_identifier_of_one_of_the_span's_links"
+	filterLinkSpanIDTest  = "the_span_identifier_of_one_of_the_span's_links"
+	filterSpanKindTest    = "the_span_kind"
+	filterSpanStatusTest  = "the_span_status"
 )
 
 // AttributeComparison is the outcome a deployment produces for an ordered comparison on an
@@ -252,8 +254,11 @@ func clickHouseSkipList() []string {
 		// The trace searches do not page yet.
 		traceIDPaginationTest,
 		summaryPaginationTest,
-		// The lowering maps five built-in fields; event.name has a column but is not among them yet.
+		// The lowering maps five built-in fields; event.name and link identifiers have columns
+		// but are not among them yet.
 		filterEventNameTest,
+		filterLinkTraceIDTest,
+		filterLinkSpanIDTest,
 		// The lowering declares the ordered comparisons but evaluates them on span.duration only, and
 		// refuses one on an attribute inside the lowering (RFC 0005 M3, first increment).
 		attributeComparisonTest,
