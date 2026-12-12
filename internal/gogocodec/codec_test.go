@@ -5,6 +5,7 @@ package gogocodec
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"reflect"
 	"testing"
@@ -243,6 +244,68 @@ func TestCodecRejectsAllocationAmplificationBeforeUnmarshal(t *testing.T) {
 	err := newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req)
 	require.ErrorIs(t, err, errPostSpansRequestTooLarge)
 	require.Empty(t, req.Batch.Spans)
+}
+
+func TestCodecPostSpansLimitsFollowFeatureGate(t *testing.T) {
+	wire := postSpansRequestWire(repeatedBytesField(1, nil, maxPostSpansRequestSpans+1))
+
+	t.Run("enabled", func(t *testing.T) {
+		testutils.SetFeatureGate(t, boundPostSpansDecodingGate, true)
+		req := &api_v2.PostSpansRequest{}
+		err := newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req)
+		require.ErrorIs(t, err, errPostSpansRequestTooLarge)
+		require.Empty(t, req.Batch.Spans)
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		testutils.SetFeatureGate(t, boundPostSpansDecodingGate, false)
+		req := &api_v2.PostSpansRequest{}
+		err := newCodec().Unmarshal(mem.BufferSlice{mem.SliceBuffer(wire)}, req)
+		require.NoError(t, err)
+		require.Len(t, req.Batch.Spans, maxPostSpansRequestSpans+1)
+	})
+}
+
+func TestCodecAcceptsRealisticMaxSpanBatch(t *testing.T) {
+	newSpan := func(i int) *model.Span {
+		id := uint64(i + 1)
+		span := &model.Span{
+			TraceID:       model.NewTraceID(id, id),
+			SpanID:        model.NewSpanID(id),
+			OperationName: "GET /api/orders",
+			References:    []model.SpanRef{model.NewChildOfRef(model.NewTraceID(id, id), model.NewSpanID(id+1))},
+		}
+		for j := range 10 {
+			span.Tags = append(span.Tags, model.String(fmt.Sprintf("tag.%d", j), "value"))
+		}
+		for range 2 {
+			span.Logs = append(span.Logs, model.Log{Fields: []model.KeyValue{
+				model.String("event", "retry"),
+				model.Int64("attempt", 2),
+				model.String("message", "upstream timeout"),
+			}})
+		}
+		return span
+	}
+
+	req := &api_v2.PostSpansRequest{Batch: model.Batch{
+		Process: model.NewProcess("orders", []model.KeyValue{
+			model.String("hostname", "orders-1"),
+			model.String("ip", "10.0.0.1"),
+		}),
+	}}
+	for i := range maxPostSpansRequestSpans {
+		req.Batch.Spans = append(req.Batch.Spans, newSpan(i))
+	}
+	// 1 span + 1 reference + 10 tags + 2 logs + 6 log fields = 20 elements per span.
+
+	c := newCodec()
+	data, err := c.Marshal(req)
+	require.NoError(t, err)
+
+	decoded := &api_v2.PostSpansRequest{}
+	require.NoError(t, c.Unmarshal(data, decoded))
+	require.Len(t, decoded.Batch.Spans, maxPostSpansRequestSpans)
 }
 
 func postSpansRequestWire(batch []byte) []byte {

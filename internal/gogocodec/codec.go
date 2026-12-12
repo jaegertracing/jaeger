@@ -79,7 +79,7 @@ func (*gogoCodec) Unmarshal(data mem.BufferSlice, v any) error {
 	// use gogo proto only for Jaeger types
 	if useGogo(elem) {
 		raw := data.Materialize()
-		if _, ok := v.(*api_v2.PostSpansRequest); ok {
+		if _, ok := v.(*api_v2.PostSpansRequest); ok && boundPostSpansDecodingGate.IsEnabled() {
 			if err := validatePostSpansRequest(raw); err != nil {
 				return err
 			}

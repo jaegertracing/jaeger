@@ -7,12 +7,30 @@ import (
 	"errors"
 	"fmt"
 
+	"go.opentelemetry.io/collector/featuregate"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
+var boundPostSpansDecodingGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.receiver.jaeger.boundPostSpansDecoding",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default), a Jaeger gRPC PostSpans request with more than "+
+			"10,000 spans or 262,144 spans, references, tags, logs, log fields and "+
+			"warnings in total is rejected before it is decoded. Disable the gate to "+
+			"decode requests of any size, as before.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10448"),
+)
+
+// The element limit is 4 MiB (the default gRPC max receive size) / 16 bytes, about the
+// wire size of a short tag or log field, so legitimate batches that fit the default
+// message size pass, while 2-byte empty elements that each decode into a ~120-byte
+// struct cannot allocate more than ~30 MiB per request.
 const (
 	maxPostSpansRequestSpans    = 10_000
-	maxPostSpansRequestElements = 100_000
+	maxPostSpansRequestElements = 4 * 1024 * 1024 / 16
 )
 
 var errPostSpansRequestTooLarge = errors.New("Jaeger PostSpans request exceeds safe decoding limits")
