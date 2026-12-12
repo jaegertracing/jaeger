@@ -56,6 +56,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		return unexpectedJSONToken(token, "message object")
 	}
 
+	var seen fieldSet
 	for decoder.More() {
 		nameToken, err := decoder.Token()
 		if err != nil {
@@ -64,6 +65,12 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		name, ok := nameToken.(string)
 		if !ok {
 			return unexpectedJSONToken(nameToken, "object field name")
+		}
+		singular, repeatedSingular := seen.observeJSON(kind, name)
+		if repeatedSingular {
+			if err := budget.consumeAllocation(); err != nil {
+				return err
+			}
 		}
 
 		child, repeated, ok := jsonChild(kind, name)
@@ -77,7 +84,8 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 			if err := skipJSONValue(decoder, budget, depth); err != nil {
 				return err
 			}
-			if jsonAllocation(kind, name) {
+			// pdata allocates the name of every unknown field it skips.
+			if jsonAllocation(kind, name) || !singular {
 				if err := budget.consumeAllocation(); err != nil {
 					return err
 				}

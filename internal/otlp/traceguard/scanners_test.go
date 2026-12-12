@@ -735,3 +735,76 @@ func TestJSONErrorsDescribeTokensWithoutValues(t *testing.T) {
 	require.EqualError(t, malformedJSON(io.ErrUnexpectedEOF), "malformed OTLP JSON payload: unexpected end of input")
 	require.EqualError(t, malformedJSON(errors.New("value \"secret\"")), "malformed OTLP JSON payload: invalid JSON")
 }
+
+// pdata decodes every occurrence of a non-repeated field, so each occurrence
+// after the first in one message counts as a node.
+func TestValidateProtobufCountsRepeatedSingularFields(t *testing.T) {
+	name := protowire.AppendBytes(protowire.AppendTag(nil, 5, protowire.BytesType), []byte("checkout"))
+	status := bytesField(15, nil)
+	tests := []struct {
+		name    string
+		payload []byte
+		// nodes is the request, ResourceSpans, ScopeSpans and Span plus one
+		// for each repeated singular field occurrence.
+		nodes int
+	}{
+		{name: "name once", payload: requestWithSpan(name), nodes: 4},
+		{name: "name three times", payload: requestWithSpan(bytes.Repeat(name, 3)), nodes: 6},
+		{name: "status twice", payload: requestWithSpan(append(status, status...)), nodes: 5},
+		{name: "one name in each of two spans", payload: bytesField(1, bytesField(2, append(bytesField(2, name), bytesField(2, name)...))), nodes: 5},
+		{name: "unknown field twice", payload: requestWithSpan(append(bytesField(100, nil), bytesField(100, nil)...)), nodes: 4},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			limits := defaultLimits
+			limits.maxNodes = test.nodes
+			require.NoError(t, validateProtobuf(test.payload, limits))
+			limits.maxNodes = test.nodes - 1
+			require.ErrorIs(t, validateProtobuf(test.payload, limits), errMaxNodes)
+		})
+	}
+}
+
+func TestValidateJSONCountsRepeatedSingularFields(t *testing.T) {
+	span := func(fields string) string {
+		return `{"resourceSpans":[{"scopeSpans":[{"spans":[` + fields + `]}]}]}`
+	}
+	tests := []struct {
+		name    string
+		payload string
+		nodes   int
+	}{
+		{name: "name once", payload: span(`{"name":"checkout"}`), nodes: 4},
+		{name: "name three times", payload: span(`{"name":"checkout","name":"checkout","name":"checkout"}`), nodes: 6},
+		{name: "field and its alias", payload: span(`{"traceState":"a","trace_state":"b"}`), nodes: 5},
+		{name: "status twice", payload: span(`{"status":{},"status":{}}`), nodes: 5},
+		{name: "one name in each of two spans", payload: span(`{"name":"checkout"},{"name":"checkout"}`), nodes: 5},
+		// pdata allocates the name of each unknown field it skips.
+		{name: "unknown field twice", payload: span(`{"other":1,"other":1}`), nodes: 6},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			limits := defaultLimits
+			limits.maxNodes = test.nodes
+			require.NoError(t, validateJSON([]byte(test.payload), limits))
+			limits.maxNodes = test.nodes - 1
+			require.ErrorIs(t, validateJSON([]byte(test.payload), limits), errMaxNodes)
+		})
+	}
+}
+
+func TestFieldSetIgnoresUntrackedFields(t *testing.T) {
+	for _, field := range singularFields {
+		require.LessOrEqual(t, field.number, protowire.Number(maxSingularFieldNumber))
+	}
+	var seen fieldSet
+	require.False(t, seen.observe(messageSpan, 5))
+	require.True(t, seen.observe(messageSpan, 5))
+	require.False(t, seen.observe(messageSpan, 9), "repeated field")
+	require.False(t, seen.observe(messageSpan, 9), "repeated field")
+	require.False(t, seen.observe(messageSpan, maxSingularFieldNumber+1))
+	require.False(t, seen.observe(messageAnyValue, 1), "oneof field")
+	known, repeated := seen.observeJSON(messageSpan, "unknown")
+	require.False(t, known)
+	require.False(t, repeated)
+}

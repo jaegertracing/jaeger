@@ -34,6 +34,7 @@ func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
 	}
 
 	visited := make(map[protoreflect.FullName]bool)
+	singularNames := 0
 	var walk func(protoreflect.MessageDescriptor)
 	walk = func(message protoreflect.MessageDescriptor) {
 		if visited[message.FullName()] {
@@ -46,6 +47,18 @@ func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
 		fields := message.Fields()
 		for index := 0; index < fields.Len(); index++ {
 			field := fields.Get(index)
+			number := protowire.Number(field.Number())
+			singular := field.Cardinality() != protoreflect.Repeated && field.ContainingOneof() == nil
+			require.Equalf(t, singular, protobufSingular[parentKind]&(fieldSet(1)<<number) != 0,
+				"singular tracking of %s", field.FullName())
+			for _, name := range []string{field.JSONName(), field.TextName()} {
+				jsonNumber, tracked := jsonSingular[parentKind][name]
+				require.Equalf(t, singular, tracked, "JSON singular tracking of %s as %q", field.FullName(), name)
+				if tracked {
+					require.Equal(t, number, jsonNumber, field.FullName())
+					singularNames++
+				}
+			}
 			childKind, recognized := protobufChild(parentKind, protowire.Number(field.Number()))
 			if field.Message() == nil {
 				require.Falsef(t, recognized, "scalar field %s is incorrectly mapped as a message", field.FullName())
@@ -87,6 +100,16 @@ func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
 
 	walk((&collectortracev1.ExportTraceServiceRequest{}).ProtoReflect().Descriptor())
 	require.Len(t, visited, len(kinds))
+	// Every tracked singular field and JSON alias exists in the descriptors.
+	// A field whose JSON and proto names match is counted twice above.
+	tableNames := 0
+	for _, field := range singularFields {
+		tableNames += len(field.names)
+		if len(field.names) == 1 {
+			tableNames++
+		}
+	}
+	require.Equal(t, tableNames, singularNames)
 
 	// pdata temporarily accepts this migration-only field even though it is not
 	// present in the canonical OTLP descriptor.

@@ -128,12 +128,19 @@ func walkProtobuf(data []byte, kind messageKind, budget *budget, depth int) erro
 		return err
 	}
 
+	var seen fieldSet
 	for len(data) > 0 {
 		number, wireType, tagLen := protowire.ConsumeTag(data)
 		if tagLen < 0 {
 			return malformedProtobuf(tagLen)
 		}
 		data = data[tagLen:]
+
+		if seen.observe(kind, number) {
+			if err := budget.consumeAllocation(); err != nil {
+				return err
+			}
+		}
 
 		if childKind, ok := protobufChild(kind, number); ok {
 			if wireType != protowire.BytesType {
