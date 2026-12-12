@@ -266,6 +266,60 @@ func TestFindTracesHandler_Handle_LimitEnforced(t *testing.T) {
 	}
 }
 
+func TestFindTracesHandler_Handle_ChunkedDelivery(t *testing.T) {
+	trace := func(name string) tracestore.TraceSummary { return makeTraceSummary("svc", name, false) }
+	tests := []struct {
+		name          string
+		chunks        [][]tracestore.TraceSummary
+		wantTraces    int
+		wantTruncated bool
+	}{
+		{
+			name:       "a first chunk fills the page exactly and nothing follows",
+			chunks:     [][]tracestore.TraceSummary{{trace("/a"), trace("/b")}},
+			wantTraces: 2,
+		},
+		{
+			name:          "a first chunk fills the page and a second chunk carries one more",
+			chunks:        [][]tracestore.TraceSummary{{trace("/a"), trace("/b")}, {trace("/c")}},
+			wantTraces:    2,
+			wantTruncated: true,
+		},
+		{
+			name:          "one chunk carries the page and one more",
+			chunks:        [][]tracestore.TraceSummary{{trace("/a"), trace("/b"), trace("/c")}},
+			wantTraces:    2,
+			wantTruncated: true,
+		},
+		{
+			name:       "the page is filled across two chunks",
+			chunks:     [][]tracestore.TraceSummary{{trace("/a")}, {trace("/b")}},
+			wantTraces: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockQueryService{
+				findTraceSummariesFunc: func(_ context.Context, _ querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error] {
+					return func(yield func([]tracestore.TraceSummary, error) bool) {
+						for _, chunk := range tt.chunks {
+							if !yield(chunk, nil) {
+								return
+							}
+						}
+					}
+				},
+			}
+			handler := &findTracesHandler{queryService: mock, maxResults: 100}
+			sql := "SELECT DISTINCT trace_id FROM spans " + findTracesWindow + " LIMIT 2"
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.FindTracesInput{SQL: sql})
+			require.NoError(t, err)
+			assert.Len(t, output.Traces, tt.wantTraces)
+			assert.Equal(t, tt.wantTruncated, output.Truncated)
+		})
+	}
+}
+
 func TestFindTracesHandler_BuildQuery_Shapes(t *testing.T) {
 	const window = findTracesWindow + " AND service = 'checkout'"
 	tests := []struct {
