@@ -165,10 +165,10 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	cmd.Start(t)
 	s.binary = &cmd
 
-	s.TraceWriter, err = createTraceWriter(logger, otlpPort)
+	s.TraceWriter, err = createTraceWriter(logger, otlpPort, nil)
 	require.NoError(t, err)
 
-	traceReader, err := createTraceReader(logger, ports.QueryGRPC)
+	traceReader, err := createTraceReader(logger, ports.QueryGRPC, nil)
 	require.NoError(t, err)
 	s.TraceReader = traceReader
 	s.DependencyReader = &dependencyReader{client: traceReader.client}
