@@ -1,7 +1,7 @@
 # ADR-008: ClickHouse Storage Schema
 
 * **Status**: Implemented
-* **Date**: 2026-04-25 (limitations extended 2026-10-08; hoisted attributes added 2026-11-10)
+* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10)
 
 ## Context
 
@@ -229,7 +229,7 @@ Two skip indexes are defined on the `spans` table:
 
 The `spans` and `trace_id_timestamps` tables accept an optional TTL on their time columns (`start_time` and `end`, respectively). When configured, ClickHouse automatically deletes rows past the TTL during background merges, so retention has no separate write path.
 
-The remaining tables (`services`, `operations`, `attribute_metadata`, `dependencies`) do not carry a TTL. They are small relative to `spans` — they accumulate at most one row per unique `(service)`, `(service, span_kind)`, or `(attribute_key, type, level)` triple — and `AggregatingMergeTree` deduplicates them in the background, so unbounded growth is not a practical concern in the alpha. If a service or attribute key permanently disappears from the workload, its row in these tables will linger; that is an accepted trade-off for the simpler write path. Adding TTL (or a periodic compaction step) to these tables is something we may revisit if long-running deployments accumulate enough stale entries to hurt query-builder performance.
+The remaining tables (`services`, `operations`, `attribute_metadata`, `dependencies`) do not carry a TTL. They are small relative to `spans` — they accumulate at most one row per unique `(service)`, `(service, span_kind, name)`, or `(attribute_key, type, level)` triple — and `AggregatingMergeTree` deduplicates them in the background, so unbounded growth is not a practical concern in the alpha. If a service or attribute key permanently disappears from the workload, its row in these tables will linger; that is an accepted trade-off for the simpler write path. Adding TTL (or a periodic compaction step) to these tables is something we may revisit if long-running deployments accumulate enough stale entries to hurt query-builder performance.
 
 ---
 
@@ -245,9 +245,62 @@ DDL: [`create_services_table.sql`](../../internal/storage/v2/clickhouse/sql/crea
 
 ### `operations`
 
-Used by `GetOperations`. The composite key `(service_name, span_kind)` covers both query patterns supported by the API: filtering by service alone, or by service + span kind.
+Used by `GetOperations`. The composite key `(service_name, span_kind, name)` deduplicates each unique operation while covering both query patterns supported by the API: filtering by service alone, or by service + span kind.
 
 DDL: [`create_operations_table.sql`](../../internal/storage/v2/clickhouse/sql/create_operations_table.sql), populated by [`create_operations_mv.sql`](../../internal/storage/v2/clickhouse/sql/create_operations_mv.sql).
+
+#### Upgrading Existing Schemas
+
+Schema creation uses `CREATE TABLE IF NOT EXISTS`, so existing deployments with the old `(service_name, span_kind)` sorting key must rebuild the storage table and materialized view manually. With `table_engine.cluster` configured, the storage table is `operations_local`; leave the public `Distributed` table `operations` in place because its columns and target do not change.
+
+Run the rebuild in the Jaeger database during an off-peak maintenance window. Pause span ingestion and let any queued `Distributed` writes finish before dropping the view. Operation lookups may be unavailable or incomplete during the rebuild, and the backfill scans all retained spans. The rebuild does not modify the span storage table.
+
+Before dropping anything, save the storage table definition with `SHOW CREATE TABLE operations` (or `SHOW CREATE TABLE operations_local` for the `Distributed` layout) and the view definition with `SHOW CREATE TABLE operations_mv`.
+The following snippet is for single-node deployments using `AggregatingMergeTree` without a `Distributed` table. For replicated or `Distributed` deployments, use the steps below the snippet instead:
+
+```sql
+DROP VIEW IF EXISTS operations_mv;
+DROP TABLE IF EXISTS operations;
+
+CREATE TABLE IF NOT EXISTS operations (
+    service_name String,
+    name String,
+    span_kind String
+) ENGINE = AggregatingMergeTree
+ORDER BY (service_name, span_kind, name);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS operations_mv TO operations AS
+SELECT
+    name,
+    kind AS span_kind,
+    service_name
+FROM spans
+GROUP BY
+    service_name,
+    name,
+    kind;
+
+INSERT INTO operations (service_name, name, span_kind)
+SELECT
+    service_name,
+    name,
+    kind AS span_kind
+FROM spans
+GROUP BY
+    service_name,
+    name,
+    kind;
+```
+
+For replicated or `Distributed` deployments, use `operations_local` and `spans_local` in the `Distributed` layout, or `operations` and `spans` otherwise. The view is always named `operations_mv`. Complete each DDL step on all nodes before starting the next. With an `Atomic` database, run the statements on each node. With a `Replicated` database, submit each DDL statement once to the database and verify it has taken effect on all nodes before proceeding. Jaeger does not emit `ON CLUSTER` DDL.
+
+1. Drop `operations_mv` with `DROP VIEW IF EXISTS operations_mv`.
+2. Drop the storage table with `DROP TABLE IF EXISTS operations_local SYNC` (or `DROP TABLE IF EXISTS operations SYNC` without the `Distributed` layout). When reusing the Keeper path for a replicated table, wait for the synchronous drops to finish on every replica before recreating the table anywhere. Otherwise old metadata in Keeper can reject the new sorting key.
+3. Recreate the storage table from its saved definition with `ORDER BY (service_name, span_kind, name)`. Preserve the existing engine and any configured Keeper path and replica arguments. If the original DDL used `ReplicatedAggregatingMergeTree` without arguments, keep that form so ClickHouse uses its defaults.
+4. Recreate `operations_mv` using the `GROUP BY` in the snippet above. In the `Distributed` layout, the view must read from `spans_local` and write to `operations_local`.
+5. Run the backfill **once per shard**, on one up-to-date replica of that shard. In the `Distributed` layout, use `INSERT INTO operations_local ... SELECT ... FROM spans_local`, not the public `Distributed` tables. For a replicated storage table, the inserted rows replicate within the shard.
+
+Resume ingestion after the rebuild. If the source spans have already expired due to TTL, operation names that only existed in expired data cannot be recovered by the backfill.
 
 ### `trace_id_timestamps`
 
