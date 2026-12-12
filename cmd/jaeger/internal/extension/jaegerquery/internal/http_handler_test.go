@@ -328,6 +328,59 @@ func TestGetMetricsSuccess(t *testing.T) {
 	}
 }
 
+func TestLatenciesQuantileValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		quantile string
+	}{
+		{name: "NaN", quantile: "NaN"},
+		{name: "positive infinity", quantile: "Inf"},
+		{name: "negative infinity", quantile: "-Inf"},
+		{name: "below zero", quantile: "-1"},
+		{name: "above one", quantile: "2"},
+		{name: "percent scale", quantile: "100"},
+	} {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			mr := &metricsmocks.Reader{}
+			ts := initializeTestServer(t, HandlerOptions.MetricsQueryService(mr))
+
+			var response metrics.MetricFamily
+			err := getJSON(ts.server.URL+"/api/metrics/latencies?service=emailservice&quantile="+tc.quantile, &response)
+
+			var httpErr *HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			assert.Equal(t, http.StatusBadRequest, httpErr.StatusCode)
+			mr.AssertNotCalled(t, "GetLatencies", mock.Anything, mock.Anything)
+		})
+	}
+
+	for _, tc := range []struct {
+		name     string
+		quantile string
+	}{
+		{name: "zero", quantile: "0"},
+		{name: "fraction", quantile: "0.95"},
+		{name: "one", quantile: "1"},
+	} {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			mr := &metricsmocks.Reader{}
+			ts := initializeTestServer(t, HandlerOptions.MetricsQueryService(mr))
+			expected := &metrics.MetricFamily{Name: "the metrics"}
+			mr.On(
+				"GetLatencies",
+				mock.Anything,
+				mock.AnythingOfType("*metricstore.LatenciesQueryParameters"),
+			).Return(expected, nil).Once()
+
+			var response metrics.MetricFamily
+			err := getJSON(ts.server.URL+"/api/metrics/latencies?service=emailservice&quantile="+tc.quantile, &response)
+
+			require.NoError(t, err)
+			assert.Equal(t, expected, &response)
+		})
+	}
+}
+
 func TestGetQualityMetrics(t *testing.T) {
 	handler := &APIHandler{}
 	req := httptest.NewRequest(http.MethodGet, "/quality-metrics", http.NoBody)
