@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/encoding/proto"
 	"google.golang.org/grpc/mem"
+
+	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 )
 
 const (
@@ -76,7 +78,13 @@ func (*gogoCodec) Unmarshal(data mem.BufferSlice, v any) error {
 	elem := t.Elem() // only for collections
 	// use gogo proto only for Jaeger types
 	if useGogo(elem) {
-		return gogoproto.Unmarshal(data.Materialize(), v.(gogoproto.Message))
+		raw := data.Materialize()
+		if _, ok := v.(*api_v2.PostSpansRequest); ok {
+			if err := validatePostSpansRequest(raw); err != nil {
+				return err
+			}
+		}
+		return gogoproto.Unmarshal(raw, v.(gogoproto.Message))
 	}
 	return defaultCodec.Unmarshal(data, v)
 }
