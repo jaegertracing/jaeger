@@ -40,15 +40,15 @@ func NewFactory() receiver.Factory {
 	if !ok {
 		panic("otlpreceiver: upstream factory no longer implements xreceiver.Factory")
 	}
-	return wrapFactory(base, traceguard.ID, func(tracesURLPath string, otherURLPaths []string) component.Component {
-		return traceguard.New(tracesURLPath, otherURLPaths...)
+	return wrapFactory(base, traceguard.ID, func(cfg traceguard.HTTPConfig) (component.Component, error) {
+		return traceguard.New(cfg)
 	})
 }
 
 func wrapFactory(
 	base xreceiver.Factory,
 	middlewareID component.ID,
-	newMiddleware func(tracesURLPath string, otherURLPaths []string) component.Component,
+	newMiddleware func(traceguard.HTTPConfig) (component.Component, error),
 ) receiver.Factory {
 	// The upstream receiver is shared by every signal created from the same
 	// config and builds one HTTP mux for all of them at Start, so the guard
@@ -56,32 +56,38 @@ func wrapFactory(
 	var mu sync.Mutex
 	enabled := make(map[*impl.Config]signal)
 
-	prepare := func(cfg component.Config, s signal) (*impl.Config, error) {
+	prepare := func(cfg component.Config) (*impl.Config, error) {
 		otlpCfg, ok := cfg.(*impl.Config)
 		if !ok {
 			return nil, fmt.Errorf("unexpected OTLP receiver config type %T", cfg)
 		}
-		if s == signalTraces {
-			injectMiddleware(otlpCfg, middlewareID)
-		}
 		return otlpCfg, nil
 	}
+	// wrap runs only after the upstream receiver was created, so a failed
+	// creation leaves the config untouched. The upstream receiver keeps the
+	// config pointer and reads the middleware list at Start.
 	wrap := func(c component.Component, otlpCfg *impl.Config, s signal) component.Component {
 		mu.Lock()
 		enabled[otlpCfg] |= s
+		if s == signalTraces {
+			injectMiddleware(otlpCfg, middlewareID)
+		}
 		mu.Unlock()
 		return &guardedComponent{
 			Component:    c,
 			middlewareID: middlewareID,
-			middleware: func() component.Component {
+			middleware: func() (component.Component, error) {
 				mu.Lock()
 				signals := enabled[otlpCfg]
 				mu.Unlock()
 				if signals&signalTraces == 0 {
-					return nil
+					return nil, nil
 				}
-				return newMiddleware(httpRoutes(otlpCfg, signals))
+				return newMiddleware(httpConfig(otlpCfg, signals))
 			},
+			// The upstream shared receiver shuts down and forgets its
+			// config on the first Shutdown of any signal, so the signal
+			// set is dropped at the same point.
 			release: func() {
 				mu.Lock()
 				delete(enabled, otlpCfg)
@@ -98,7 +104,7 @@ func wrapFactory(
 				if !traceguard.FeatureGate.IsEnabled() {
 					return base.CreateTraces(ctx, set, cfg, next)
 				}
-				otlpCfg, err := prepare(cfg, signalTraces)
+				otlpCfg, err := prepare(cfg)
 				if err != nil {
 					return nil, err
 				}
@@ -115,7 +121,7 @@ func wrapFactory(
 				if !traceguard.FeatureGate.IsEnabled() {
 					return base.CreateMetrics(ctx, set, cfg, next)
 				}
-				otlpCfg, err := prepare(cfg, signalMetrics)
+				otlpCfg, err := prepare(cfg)
 				if err != nil {
 					return nil, err
 				}
@@ -132,7 +138,7 @@ func wrapFactory(
 				if !traceguard.FeatureGate.IsEnabled() {
 					return base.CreateLogs(ctx, set, cfg, next)
 				}
-				otlpCfg, err := prepare(cfg, signalLogs)
+				otlpCfg, err := prepare(cfg)
 				if err != nil {
 					return nil, err
 				}
@@ -149,7 +155,7 @@ func wrapFactory(
 				if !traceguard.FeatureGate.IsEnabled() {
 					return base.CreateProfiles(ctx, set, cfg, next)
 				}
-				otlpCfg, err := prepare(cfg, signalProfiles)
+				otlpCfg, err := prepare(cfg)
 				if err != nil {
 					return nil, err
 				}
@@ -164,11 +170,12 @@ func wrapFactory(
 	)
 }
 
-func httpRoutes(cfg *impl.Config, signals signal) (tracesURLPath string, otherURLPaths []string) {
+func httpConfig(cfg *impl.Config, signals signal) traceguard.HTTPConfig {
 	if !cfg.Protocols.HTTP.HasValue() {
-		return "", nil
+		return traceguard.HTTPConfig{}
 	}
 	httpCfg := cfg.Protocols.HTTP.Get()
+	var otherURLPaths []string
 	if signals&signalMetrics != 0 {
 		otherURLPaths = append(otherURLPaths, string(httpCfg.MetricsURLPath))
 	}
@@ -178,7 +185,11 @@ func httpRoutes(cfg *impl.Config, signals signal) (tracesURLPath string, otherUR
 	if signals&signalProfiles != 0 {
 		otherURLPaths = append(otherURLPaths, profilesURLPath)
 	}
-	return string(httpCfg.TracesURLPath), otherURLPaths
+	return traceguard.HTTPConfig{
+		TracesURLPath:      string(httpCfg.TracesURLPath),
+		OtherURLPaths:      otherURLPaths,
+		MaxRequestBodySize: httpCfg.ServerConfig.MaxRequestBodySize,
+	}
 }
 
 func injectMiddleware(otlpCfg *impl.Config, middlewareID component.ID) {
@@ -217,12 +228,16 @@ type guardedComponent struct {
 	component.Component
 	middlewareID component.ID
 	// middleware returns nil when traces are not enabled on the receiver.
-	middleware func() component.Component
+	middleware func() (component.Component, error)
 	release    func()
 }
 
 func (c *guardedComponent) Start(ctx context.Context, host component.Host) error {
-	if middleware := c.middleware(); middleware != nil {
+	middleware, err := c.middleware()
+	if err != nil {
+		return fmt.Errorf("failed to create OTLP trace request guard: %w", err)
+	}
+	if middleware != nil {
 		host = decorateHost(host, c.middlewareID, middleware)
 	}
 	return c.Component.Start(ctx, host)

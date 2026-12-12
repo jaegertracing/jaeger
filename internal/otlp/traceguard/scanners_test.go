@@ -6,11 +6,16 @@ package traceguard
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -122,7 +127,7 @@ func TestValidateProtobufFullTree(t *testing.T) {
 	require.NoError(t, validateProtobuf(bytesField(1, resourceSpans), defaultLimits))
 }
 
-func TestValidateProtobufAllocationBypasses(t *testing.T) {
+func TestValidateProtobufCountsEveryAllocation(t *testing.T) {
 	t.Run("duplicate AnyValue oneofs", func(t *testing.T) {
 		anyValue := bytes.Repeat(appendVarintField(nil, 2, 1), 3)
 		payload := requestWithSpan(bytesField(9, bytesField(2, anyValue)))
@@ -259,15 +264,32 @@ func TestProtobufAllocationClassification(t *testing.T) {
 	}
 }
 
-func TestDefaultLimitsAllowRealisticTransportSizedBatch(t *testing.T) {
-	anyValue := appendVarintField(nil, 2, 1)
-	keyValue := bytesField(2, anyValue)
-	span := bytes.Repeat(bytesField(9, keyValue), 25)
-	span = append(span, bytesField(11, bytesField(3, keyValue))...)
-	scopeSpans := bytes.Repeat(bytesField(2, span), 8_192)
-	scopeSpans = append(bytesField(1, bytesField(3, keyValue)), scopeSpans...)
-	resourceSpans := append(bytesField(1, bytesField(1, keyValue)), bytesField(2, scopeSpans)...)
-	payload := bytesField(1, resourceSpans)
+// A batch of ordinary spans that fills the default gRPC receive limit (4 MiB)
+// must pass the default limits.
+func TestDefaultLimitsAllowRealisticBatchAtGRPCDefaultMessageSize(t *testing.T) {
+	const grpcDefaultMaxRecvMsgSize = 4 * 1024 * 1024
+	traces := ptrace.NewTraces()
+	resourceSpans := traces.ResourceSpans().AppendEmpty()
+	resourceSpans.Resource().Attributes().PutStr("service.name", "checkout")
+	scopeSpans := resourceSpans.ScopeSpans().AppendEmpty()
+	scopeSpans.Scope().SetName("io.opentelemetry.http")
+	for i := range 7_000 {
+		span := scopeSpans.Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{15: byte(i)})
+		span.SetSpanID(pcommon.SpanID{7: byte(i)})
+		span.SetParentSpanID(pcommon.SpanID{0: 1})
+		span.SetName("GET /api/v1/orders/{id}")
+		span.SetKind(ptrace.SpanKindServer)
+		span.SetStartTimestamp(1_700_000_000_000_000_000)
+		span.SetEndTimestamp(1_700_000_000_123_456_789)
+		for attribute := range 10 {
+			span.Attributes().PutStr(fmt.Sprintf("http.attribute.%02d", attribute), "value-of-moderate-size")
+		}
+	}
+	payload, err := ptraceotlp.NewExportRequestFromTraces(traces).MarshalProto()
+	require.NoError(t, err)
+	require.Greater(t, len(payload), grpcDefaultMaxRecvMsgSize*9/10)
+	require.LessOrEqual(t, len(payload), grpcDefaultMaxRecvMsgSize)
 
 	require.NoError(t, validateProtobuf(payload, defaultLimits))
 }
@@ -304,7 +326,7 @@ func TestValidateJSONFullTreeAndAliases(t *testing.T) {
 	require.NoError(t, validateJSON([]byte(payload), defaultLimits))
 }
 
-func TestValidateJSONAllocationBypasses(t *testing.T) {
+func TestValidateJSONCountsEveryAllocation(t *testing.T) {
 	t.Run("duplicate AnyValue oneofs", func(t *testing.T) {
 		payload := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"value":{"boolValue":true,"bool_value":false,"intValue":"1"}}]}]}]}]}`
 		limits := defaultLimits
@@ -454,8 +476,19 @@ func TestValidateLimits(t *testing.T) {
 }
 
 func TestNew(t *testing.T) {
-	require.Equal(t, defaultTracesURL, New("").tracesURLPath)
-	require.Equal(t, "/custom/traces", New("/custom/traces").tracesURLPath)
+	guard, err := New(HTTPConfig{})
+	require.NoError(t, err)
+	require.Equal(t, defaultTracesURL, guard.tracesURLPath)
+	require.Equal(t, defaultMaxRequestBodySize, guard.maxRequestBodySize)
+	guard, err = New(HTTPConfig{TracesURLPath: "/custom/traces", MaxRequestBodySize: 10})
+	require.NoError(t, err)
+	require.Equal(t, "/custom/traces", guard.tracesURLPath)
+	require.Equal(t, int64(10), guard.maxRequestBodySize)
+
+	invalid := defaultLimits
+	invalid.maxSpans = 0
+	_, err = newGuard(HTTPConfig{}, invalid)
+	require.Error(t, err)
 	require.Equal(t, "jaeger_otlp_trace_guard", ID.String())
 	require.Equal(t, 750_000, DefaultMaxNodes)
 }
@@ -497,8 +530,7 @@ func FuzzValidateJSON(f *testing.F) {
 	})
 }
 
-// An unknown array of short strings does not consume the node budget, so
-// skipping it must not allocate per element.
+// Skipping an unknown array must not allocate per element.
 func TestValidateJSONSkipsLargeUnknownArrayWithoutPerElementAllocations(t *testing.T) {
 	small := unknownStringArrayJSON(10)
 	large := unknownStringArrayJSON(100_000)
@@ -540,4 +572,34 @@ func BenchmarkValidateProtobufDefaultBatch(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestJSONErrorsDescribeTokensWithoutValues(t *testing.T) {
+	tests := []struct {
+		token    json.Token
+		expected string
+	}{
+		{token: json.Delim('{'), expected: "start of object"},
+		{token: json.Delim('}'), expected: "end of object"},
+		{token: json.Delim('['), expected: "start of array"},
+		{token: json.Delim(']'), expected: "end of array"},
+		{token: json.Delim(':'), expected: "delimiter"},
+		{token: "secret", expected: "string"},
+		{token: json.Number("12"), expected: "number"},
+		{token: 1.5, expected: "number"},
+		{token: true, expected: "boolean"},
+		{token: nil, expected: "null"},
+		{token: struct{}{}, expected: "token"},
+	}
+	for _, test := range tests {
+		require.Equal(t, test.expected, jsonTokenKind(test.token))
+	}
+
+	err := unexpectedJSONToken("secret", "message object")
+	require.ErrorIs(t, err, errMalformedJSON)
+	require.EqualError(t, err, "malformed OTLP JSON payload: unexpected string, expected message object")
+
+	require.EqualError(t, malformedJSON(&json.SyntaxError{Offset: 7}), "malformed OTLP JSON payload: syntax error at offset 7")
+	require.EqualError(t, malformedJSON(io.ErrUnexpectedEOF), "malformed OTLP JSON payload: unexpected end of input")
+	require.EqualError(t, malformedJSON(errors.New("value \"secret\"")), "malformed OTLP JSON payload: invalid JSON")
 }

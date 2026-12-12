@@ -13,9 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/encoding"
+	grpcproto "google.golang.org/grpc/encoding/proto"
 	"google.golang.org/grpc/mem"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 )
 
@@ -24,7 +27,7 @@ func TestGuardCodec(t *testing.T) {
 	limits := defaultLimits
 	limits.maxSpans = 1
 	codec := &guardCodec{
-		delegate:    delegate,
+		delegate:    func() encoding.CodecV2 { return delegate },
 		limits:      limits,
 		shouldGuard: func(any) bool { return true },
 	}
@@ -74,7 +77,7 @@ func TestGRPCServerOptionAPIs(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, option)
 
-	options, err := New("").GetGRPCServerOptions(context.Background())
+	options, err := mustNewGuard(t, HTTPConfig{}, defaultLimits).GetGRPCServerOptions(context.Background())
 	require.NoError(t, err)
 	require.Len(t, options, 1)
 
@@ -82,10 +85,10 @@ func TestGRPCServerOptionAPIs(t *testing.T) {
 	invalid.maxNodes = 0
 	_, err = buildGRPCServerOption(invalid)
 	require.Error(t, err)
-	_, err = newGRPCServerOptionWithCodec(defaultLimits, nil)
+	_, err = newGRPCServerOptionWithCodec(defaultLimits, func() encoding.CodecV2 { return nil })
 	require.ErrorContains(t, err, "not registered")
 
-	guard := newGuard("/v1/traces", invalid)
+	guard := &Guard{limits: invalid}
 	_, err = guard.GetGRPCServerOptions(context.Background())
 	require.Error(t, err)
 }
@@ -132,6 +135,7 @@ func TestGRPCServerOptionGuardsPdataRequest(t *testing.T) {
 	spans.AppendEmpty()
 	spans.AppendEmpty()
 	_, err = client.Export(context.Background(), rejectedRequest)
+	require.Equal(t, codes.Internal, status.Code(err))
 	require.ErrorContains(t, err, "span budget")
 	require.False(t, service.called.Load())
 }
@@ -175,10 +179,27 @@ func (s *recordingTraceServer) Export(context.Context, ptraceotlp.ExportRequest)
 
 func TestGuardCodecDelegateErrors(t *testing.T) {
 	delegateErr := errors.New("delegate failure")
+	delegate := &recordingCodec{name: "proto", unmarshalErr: delegateErr}
 	codec := &guardCodec{
-		delegate:    &recordingCodec{name: "proto", unmarshalErr: delegateErr},
+		delegate:    func() encoding.CodecV2 { return delegate },
 		limits:      defaultLimits,
 		shouldGuard: func(any) bool { return false },
 	}
 	require.ErrorIs(t, codec.Unmarshal(nil, nil), delegateErr)
+}
+
+// The guard resolves the registered proto codec on each call, as the server's
+// default codec selection does, instead of keeping the one present when the
+// option was built.
+func TestGuardCodecUsesCurrentlyRegisteredProtoCodec(t *testing.T) {
+	original := encoding.GetCodecV2(grpcproto.Name)
+	t.Cleanup(func() { encoding.RegisterCodecV2(original) })
+
+	codec := &guardCodec{delegate: registeredProtoCodec, limits: defaultLimits, shouldGuard: isTraceExportRequest}
+	replacement := &recordingCodec{name: grpcproto.Name}
+	encoding.RegisterCodecV2(replacement)
+
+	require.Equal(t, grpcproto.Name, codec.Name())
+	require.NoError(t, codec.Unmarshal(mem.BufferSlice{}, new(any)))
+	require.True(t, replacement.unmarshalCalled.Load())
 }

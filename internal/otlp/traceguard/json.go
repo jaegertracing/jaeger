@@ -25,7 +25,7 @@ func validateJSON(data []byte, limits limits) error {
 		if err != nil {
 			return malformedJSON(err)
 		}
-		return fmt.Errorf("malformed OTLP JSON payload: unexpected trailing token %v", token)
+		return unexpectedJSONToken(token, "end of input")
 	}
 	return nil
 }
@@ -53,7 +53,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		return nil
 	}
 	if token != json.Delim('{') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected message object, got %v", token)
+		return unexpectedJSONToken(token, "message object")
 	}
 
 	for decoder.More() {
@@ -63,7 +63,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		}
 		name, ok := nameToken.(string)
 		if !ok {
-			return fmt.Errorf("malformed OTLP JSON payload: expected object field name, got %v", nameToken)
+			return unexpectedJSONToken(nameToken, "object field name")
 		}
 
 		child, repeated, ok := jsonChild(kind, name)
@@ -106,7 +106,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		return malformedJSON(err)
 	}
 	if closing != json.Delim('}') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected end of message object, got %v", closing)
+		return unexpectedJSONToken(closing, "end of message object")
 	}
 	return nil
 }
@@ -120,7 +120,7 @@ func walkJSONAllocationArray(decoder *json.Decoder, budget *jsonBudget, depth in
 		return nil
 	}
 	if token != json.Delim('[') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected scalar array, got %v", token)
+		return unexpectedJSONToken(token, "scalar array")
 	}
 	for decoder.More() {
 		if err := skipJSONValue(decoder, budget, depth); err != nil {
@@ -135,7 +135,7 @@ func walkJSONAllocationArray(decoder *json.Decoder, budget *jsonBudget, depth in
 		return malformedJSON(err)
 	}
 	if closing != json.Delim(']') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected end of scalar array, got %v", closing)
+		return unexpectedJSONToken(closing, "end of scalar array")
 	}
 	return nil
 }
@@ -149,7 +149,7 @@ func walkJSONArray(decoder *json.Decoder, child messageKind, budget *jsonBudget,
 		return nil
 	}
 	if token != json.Delim('[') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected message array, got %v", token)
+		return unexpectedJSONToken(token, "message array")
 	}
 	for decoder.More() {
 		if err := walkJSONMessage(decoder, child, budget, depth); err != nil {
@@ -161,7 +161,7 @@ func walkJSONArray(decoder *json.Decoder, child messageKind, budget *jsonBudget,
 		return malformedJSON(err)
 	}
 	if closing != json.Delim(']') {
-		return fmt.Errorf("malformed OTLP JSON payload: expected end of message array, got %v", closing)
+		return unexpectedJSONToken(closing, "end of message array")
 	}
 	return nil
 }
@@ -209,8 +209,56 @@ func checkJSONDepth(value []byte, baseDepth, maxDepth int) error {
 	return nil
 }
 
+// errMalformedJSON is the root of every JSON syntax error. Error messages never
+// include decoded values, so a rejected request is not echoed back to the
+// client.
+var errMalformedJSON = errors.New("malformed OTLP JSON payload")
+
+// malformedJSON reports a decoder error without its message, which can quote
+// input bytes.
 func malformedJSON(err error) error {
-	return fmt.Errorf("malformed OTLP JSON payload: %w", err)
+	var syntaxError *json.SyntaxError
+	switch {
+	case errors.As(err, &syntaxError):
+		return fmt.Errorf("%w: syntax error at offset %d", errMalformedJSON, syntaxError.Offset)
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return fmt.Errorf("%w: unexpected end of input", errMalformedJSON)
+	default:
+		return fmt.Errorf("%w: invalid JSON", errMalformedJSON)
+	}
+}
+
+func unexpectedJSONToken(token json.Token, expected string) error {
+	return fmt.Errorf("%w: unexpected %s, expected %s", errMalformedJSON, jsonTokenKind(token), expected)
+}
+
+// jsonTokenKind names the type of token without its value.
+func jsonTokenKind(token json.Token) string {
+	switch value := token.(type) {
+	case json.Delim:
+		switch value {
+		case '{':
+			return "start of object"
+		case '}':
+			return "end of object"
+		case '[':
+			return "start of array"
+		case ']':
+			return "end of array"
+		default:
+			return "delimiter"
+		}
+	case string:
+		return "string"
+	case json.Number, float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case nil:
+		return "null"
+	default:
+		return "token"
+	}
 }
 
 func jsonAllocation(parent messageKind, field string) bool {

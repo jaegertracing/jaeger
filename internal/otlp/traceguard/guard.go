@@ -1,12 +1,14 @@
 // Copyright (c) 2026 The Jaeger Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-// Package traceguard rejects OTLP trace requests whose wire structure would
-// cause excessive allocations while pdata unmarshals them.
+// Package traceguard enforces structural limits on OTLP trace requests before
+// they are unmarshaled.
 package traceguard
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"go.opentelemetry.io/collector/component"
@@ -37,6 +39,10 @@ const (
 	DefaultMaxDepth         = 64
 
 	defaultTracesURL = "/v1/traces"
+
+	// defaultMaxRequestBodySize mirrors the confighttp server default that
+	// applies when max_request_body_size is not set.
+	defaultMaxRequestBodySize int64 = 20 * 1024 * 1024
 )
 
 // ID is the component ID under which the guard is exposed to Collector server
@@ -65,9 +71,10 @@ var defaultLimits = limits{
 
 // Guard supplies pre-unmarshal HTTP and gRPC checks for OTLP trace requests.
 type Guard struct {
-	limits        limits
-	tracesURLPath string
-	tracesMux     *http.ServeMux
+	limits             limits
+	tracesURLPath      string
+	tracesMux          *http.ServeMux
+	maxRequestBodySize int64
 }
 
 var (
@@ -76,32 +83,72 @@ var (
 	_ extensionmiddleware.GRPCServer = (*Guard)(nil)
 )
 
-// New creates a guard for the configured OTLP/HTTP traces path. An empty path
-// selects the OTLP default, /v1/traces. otherURLPaths are the receiver's other
-// enabled HTTP routes; a request is guarded only when the traces route is the
-// one the receiver's mux would select for it.
-func New(tracesURLPath string, otherURLPaths ...string) *Guard {
+// HTTPConfig describes the OTLP/HTTP server that the guard is installed on.
+type HTTPConfig struct {
+	// TracesURLPath is the receiver's traces route. Empty selects the OTLP
+	// default, /v1/traces.
+	TracesURLPath string
+	// OtherURLPaths are the receiver's other enabled HTTP routes. A request is
+	// guarded only when the traces route is the one the receiver's mux would
+	// select for it.
+	OtherURLPaths []string
+	// MaxRequestBodySize bounds how many (decompressed) body bytes the guard
+	// reads. Zero or negative selects the confighttp default of 20 MiB.
+	MaxRequestBodySize int64
+}
+
+// New creates a guard for the given OTLP/HTTP server configuration. It returns
+// an error if a route is not a valid http.ServeMux pattern or two routes
+// conflict.
+func New(cfg HTTPConfig) (*Guard, error) {
+	return newGuard(cfg, defaultLimits)
+}
+
+func newGuard(cfg HTTPConfig, limits limits) (*Guard, error) {
+	if err := validateLimits(limits); err != nil {
+		return nil, err
+	}
+	tracesURLPath := cfg.TracesURLPath
 	if tracesURLPath == "" {
 		tracesURLPath = defaultTracesURL
 	}
-	return newGuard(tracesURLPath, defaultLimits, otherURLPaths...)
-}
+	maxRequestBodySize := cfg.MaxRequestBodySize
+	if maxRequestBodySize <= 0 {
+		maxRequestBodySize = defaultMaxRequestBodySize
+	}
 
-func newGuard(tracesURLPath string, limits limits, otherURLPaths ...string) *Guard {
 	tracesMux := http.NewServeMux()
-	registered := map[string]bool{tracesURLPath: true}
-	tracesMux.HandleFunc(tracesURLPath, func(http.ResponseWriter, *http.Request) {})
-	for _, path := range otherURLPaths {
-		if !registered[path] {
-			registered[path] = true
-			tracesMux.HandleFunc(path, func(http.ResponseWriter, *http.Request) {})
+	registered := map[string]bool{}
+	for _, path := range append([]string{tracesURLPath}, cfg.OtherURLPaths...) {
+		if registered[path] {
+			continue
+		}
+		registered[path] = true
+		if err := registerRoute(tracesMux, path); err != nil {
+			return nil, err
 		}
 	}
 	return &Guard{
-		limits:        limits,
-		tracesURLPath: tracesURLPath,
-		tracesMux:     tracesMux,
+		limits:             limits,
+		tracesURLPath:      tracesURLPath,
+		tracesMux:          tracesMux,
+		maxRequestBodySize: maxRequestBodySize,
+	}, nil
+}
+
+// registerRoute adds pattern to mux, converting the panic that http.ServeMux
+// raises for an invalid or conflicting pattern into an error.
+func registerRoute(mux *http.ServeMux, pattern string) (err error) {
+	if pattern == "" {
+		return errors.New("invalid OTLP HTTP route: empty path")
 	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("invalid OTLP HTTP route %q: %v", pattern, recovered)
+		}
+	}()
+	mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
+	return nil
 }
 
 // Start implements component.Component.

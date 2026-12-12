@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"sync"
 
 	"go.opentelemetry.io/collector/extension/extensionmiddleware"
 	spb "google.golang.org/genproto/googleapis/rpc/status"
@@ -37,14 +38,16 @@ func (g *Guard) GetHTTPHandler(context.Context) (extensionmiddleware.WrapHTTPHan
 				return
 			}
 
-			body, err := readAndRestoreBody(request)
+			body, err := readAndRestoreBody(response, request, g.maxRequestBodySize)
 			if err != nil {
 				statusCode := http.StatusBadRequest
+				message := "failed to read request body"
 				var maxBytesError *http.MaxBytesError
 				if errors.As(err, &maxBytesError) {
 					statusCode = http.StatusRequestEntityTooLarge
+					message = "request body too large"
 				}
-				writeHTTPError(response, contentType, statusCode, err)
+				writeHTTPError(response, contentType, statusCode, message)
 				return
 			}
 
@@ -59,7 +62,7 @@ func (g *Guard) GetHTTPHandler(context.Context) (extensionmiddleware.WrapHTTPHan
 				if isLimitError(err) {
 					statusCode = http.StatusRequestEntityTooLarge
 				}
-				writeHTTPError(response, contentType, statusCode, err)
+				writeHTTPError(response, contentType, statusCode, err.Error())
 				return
 			}
 
@@ -73,13 +76,19 @@ func (g *Guard) matchesTracesRoute(request *http.Request) bool {
 	return pattern == g.tracesURLPath
 }
 
-func readAndRestoreBody(request *http.Request) ([]byte, error) {
+// readAndRestoreBody reads at most maxBytes from the request body. The upstream
+// confighttp server already wraps the decompressed body in an
+// http.MaxBytesReader before any middleware runs; the guard applies its own
+// bound as well so that it never buffers more than maxBytes regardless of how
+// it is installed.
+func readAndRestoreBody(response http.ResponseWriter, request *http.Request, maxBytes int64) ([]byte, error) {
 	body := request.Body
 	if body == nil {
 		body = http.NoBody
 	}
-	data, readErr := io.ReadAll(body)
-	closeErr := body.Close()
+	limited := http.MaxBytesReader(response, body, maxBytes)
+	data, readErr := io.ReadAll(limited)
+	closeErr := limited.Close()
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -92,12 +101,16 @@ func readAndRestoreBody(request *http.Request) ([]byte, error) {
 
 // releasingBody drops its reference to the guard's body copy as soon as the
 // downstream OTLP handler has read it. pdata can then decode from its own copy
-// without retaining both buffers for the duration of the request.
+// without retaining both buffers for the duration of the request. Read and
+// Close may be called from different goroutines.
 type releasingBody struct {
+	mu   sync.Mutex
 	data []byte
 }
 
 func (b *releasingBody) Read(destination []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if len(b.data) == 0 {
 		b.data = nil
 		return 0, io.EOF
@@ -112,16 +125,20 @@ func (b *releasingBody) Read(destination []byte) (int, error) {
 }
 
 func (b *releasingBody) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.data = nil
 	return nil
 }
 
-func writeHTTPError(response http.ResponseWriter, contentType string, statusCode int, err error) {
+// writeHTTPError writes an OTLP status response. message must be a fixed,
+// bounded description that does not include request content.
+func writeHTTPError(response http.ResponseWriter, contentType string, statusCode int, message string) {
 	grpcCode := codes.InvalidArgument
 	if statusCode == http.StatusRequestEntityTooLarge {
 		grpcCode = codes.ResourceExhausted
 	}
-	statusMessage := &spb.Status{Code: int32(grpcCode), Message: err.Error()}
+	statusMessage := &spb.Status{Code: int32(grpcCode), Message: message}
 
 	var body []byte
 	if contentType == protobufContentType {

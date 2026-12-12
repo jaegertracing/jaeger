@@ -4,7 +4,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	"go.opentelemetry.io/collector/config/confignet"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -25,8 +25,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/encoding"
-	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/grpctest"
@@ -85,9 +83,11 @@ func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
 		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
 			testutils.SetFeatureGate(t, traceguard.FeatureGate, enabled)
 			writer := tracestoremocks.NewWriter(t)
+			writes := 1
 			if !enabled {
-				writer.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Once()
+				writes = 2
 			}
+			writer.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Times(writes)
 			server, err := NewServer(
 				context.Background(),
 				configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0"}},
@@ -107,20 +107,22 @@ func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, conn.Close())
 			})
-
-			payload := bytes.Repeat([]byte{0x0a, 0x00}, traceguard.DefaultMaxResourceSpans+1)
-			codec := rawRequestCodec{
-				CodecV2: encoding.GetCodecV2("proto"),
-				payload: payload,
+			client := ptraceotlp.NewGRPCClient(conn)
+			export := func(resourceSpans int) error {
+				traces := ptrace.NewTraces()
+				for range resourceSpans {
+					traces.ResourceSpans().AppendEmpty()
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_, err := client.Export(ctx, ptraceotlp.NewExportRequestFromTraces(traces))
+				return err
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, err = ptraceotlp.NewGRPCClient(conn).Export(
-				ctx,
-				ptraceotlp.NewExportRequest(),
-				grpc.ForceCodecV2(codec),
-			)
+
+			require.NoError(t, export(traceguard.DefaultMaxResourceSpans))
+			err = export(traceguard.DefaultMaxResourceSpans + 1)
 			if enabled {
+				require.Equal(t, codes.Internal, status.Code(err))
 				require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
 			} else {
 				require.NoError(t, err)
@@ -128,15 +130,6 @@ func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
 			validateGRPCServer(t, server.GRPCAddr())
 		})
 	}
-}
-
-type rawRequestCodec struct {
-	encoding.CodecV2
-	payload []byte
-}
-
-func (c rawRequestCodec) Marshal(any) (mem.BufferSlice, error) {
-	return mem.BufferSlice{mem.SliceBuffer(bytes.Clone(c.payload))}, nil
 }
 
 func TestServerStart_BadPortErrors(t *testing.T) {

@@ -7,11 +7,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	spb "google.golang.org/genproto/googleapis/rpc/status"
 	"google.golang.org/grpc/codes"
@@ -20,7 +24,7 @@ import (
 )
 
 func TestGuardLifecycle(t *testing.T) {
-	guard := New("")
+	guard := mustNewGuard(t, HTTPConfig{}, defaultLimits)
 	require.NoError(t, guard.Start(context.Background(), nil))
 	require.NoError(t, guard.Shutdown(context.Background()))
 }
@@ -36,7 +40,7 @@ func TestHTTPGuardRestoresAndReleasesBody(t *testing.T) {
 	var actual []byte
 	var readErr error
 	var released bool
-	handler := wrapHTTPGuard(t, New("/custom/traces"), http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+	handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{TracesURLPath: "/custom/traces"}, defaultLimits), http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		restoredBody, restoredBodyOK = request.Body.(*releasingBody)
 		actual, readErr = io.ReadAll(request.Body)
 		if restoredBodyOK {
@@ -72,7 +76,7 @@ func TestHTTPGuardPassesUnmatchedRequestsThrough(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			called := false
-			handler := wrapHTTPGuard(t, New(""), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{}, defaultLimits), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				called = true
 			}))
 			request := httptest.NewRequest(test.method, test.path, bytes.NewReader([]byte{0x80}))
@@ -94,7 +98,7 @@ func TestHTTPGuardMirrorsServeMuxPatterns(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := wrapHTTPGuard(t, New(test.pattern), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{TracesURLPath: test.pattern}, defaultLimits), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatal("downstream handler must not be called")
 			}))
 			request := httptest.NewRequest(http.MethodPost, test.path, bytes.NewReader([]byte{0x80}))
@@ -107,7 +111,7 @@ func TestHTTPGuardMirrorsServeMuxPatterns(t *testing.T) {
 }
 
 func TestHTTPGuardSkipsMoreSpecificSignalRoutes(t *testing.T) {
-	guard := New("/", "/v1/metrics", "/v1/logs", "/v1/metrics")
+	guard := mustNewGuard(t, HTTPConfig{TracesURLPath: "/", OtherURLPaths: []string{"/v1/metrics", "/v1/logs", "/v1/metrics"}}, defaultLimits)
 	tests := []struct {
 		path    string
 		guarded bool
@@ -143,7 +147,7 @@ func TestHTTPGuardRejectsMalformedPayload(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			called := false
-			handler := wrapHTTPGuard(t, New(""), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{}, defaultLimits), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				called = true
 			}))
 			request := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewReader(test.payload))
@@ -167,7 +171,7 @@ func TestHTTPGuardRejectsMalformedPayload(t *testing.T) {
 func TestHTTPGuardRejectsLimits(t *testing.T) {
 	limits := defaultLimits
 	limits.maxSpans = 1
-	guard := newGuard("/v1/traces", limits)
+	guard := mustNewGuard(t, HTTPConfig{}, limits)
 	tests := []struct {
 		name        string
 		contentType string
@@ -218,7 +222,7 @@ func TestHTTPGuardBodyErrors(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			handler := wrapHTTPGuard(t, New(""), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{}, defaultLimits), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatal("downstream handler must not be called")
 			}))
 			request := httptest.NewRequest(http.MethodPost, "/v1/traces", http.NoBody)
@@ -243,7 +247,7 @@ func TestReleasingBodyCloseDropsData(t *testing.T) {
 
 func TestReadAndRestoreNilBody(t *testing.T) {
 	request := &http.Request{}
-	data, err := readAndRestoreBody(request)
+	data, err := readAndRestoreBody(httptest.NewRecorder(), request, defaultMaxRequestBodySize)
 	require.NoError(t, err)
 	require.Empty(t, data)
 	require.IsType(t, &releasingBody{}, request.Body)
@@ -257,6 +261,12 @@ func TestReleasingBodyPartialRead(t *testing.T) {
 	require.Equal(t, 2, count)
 	require.Equal(t, []byte("pa"), buffer)
 	require.Equal(t, []byte("yload"), body.data)
+}
+
+func mustNewGuard(t *testing.T, cfg HTTPConfig, limits limits) *Guard {
+	guard, err := newGuard(cfg, limits)
+	require.NoError(t, err)
+	return guard
 }
 
 func wrapHTTPGuard(t *testing.T, guard *Guard, next http.Handler) http.Handler {
@@ -306,4 +316,102 @@ func (b *failingBody) Read(destination []byte) (int, error) {
 
 func (b *failingBody) Close() error {
 	return b.closeErr
+}
+
+func TestHTTPGuardBoundsBodyRead(t *testing.T) {
+	payload := traceRequestWithSpans(4, 2)
+	tests := []struct {
+		name       string
+		limit      int64
+		statusCode int
+	}{
+		{name: "at limit", limit: int64(len(payload)), statusCode: http.StatusNoContent},
+		{name: "over limit", limit: int64(len(payload)) - 1, statusCode: http.StatusRequestEntityTooLarge},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			guard := mustNewGuard(t, HTTPConfig{MaxRequestBodySize: test.limit}, defaultLimits)
+			handler := wrapHTTPGuard(t, guard, http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				body, err := io.ReadAll(request.Body)
+				assert.NoError(t, err)
+				assert.Equal(t, payload, body)
+				response.WriteHeader(http.StatusNoContent)
+			}))
+			request := httptest.NewRequest(http.MethodPost, "/v1/traces", bytes.NewReader(payload))
+			request.Header.Set("Content-Type", protobufContentType)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			require.Equal(t, test.statusCode, response.Code)
+			if test.statusCode == http.StatusRequestEntityTooLarge {
+				statusMessage := decodeHTTPStatus(t, protobufContentType, response.Body.Bytes())
+				require.Equal(t, int32(codes.ResourceExhausted), statusMessage.Code)
+				require.Equal(t, "request body too large", statusMessage.Message)
+			}
+		})
+	}
+}
+
+func TestHTTPGuardErrorDoesNotEchoPayload(t *testing.T) {
+	const marker = "payload-marker-value"
+	payloads := []string{
+		`{"resourceSpans":"` + marker + `"}`,
+		`{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"` + marker + `"}]}]}],"x":"` + marker + `"} "` + marker + `"`,
+		`{"resourceSpans":[` + marker + `]}`,
+		`{"resourceSpans":[{"resource":{"entityRefs":[{"idKeys":"` + marker + `"}]}}]}`,
+		`{"resourceSpans":[{"scopeSpans":[{"spans":[{"events":{"` + marker + `":1}}]}]}]}`,
+	}
+	for index, payload := range payloads {
+		t.Run(fmt.Sprintf("case_%d", index), func(t *testing.T) {
+			handler := wrapHTTPGuard(t, mustNewGuard(t, HTTPConfig{}, defaultLimits), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("downstream handler must not be called")
+			}))
+			request := httptest.NewRequest(http.MethodPost, "/v1/traces", strings.NewReader(payload))
+			request.Header.Set("Content-Type", jsonContentType)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			require.Equal(t, http.StatusBadRequest, response.Code)
+			statusMessage := decodeHTTPStatus(t, jsonContentType, response.Body.Bytes())
+			require.Contains(t, statusMessage.Message, "malformed OTLP JSON payload")
+			require.NotContains(t, statusMessage.Message, marker)
+		})
+	}
+}
+
+func TestReleasingBodyConcurrentReadAndClose(t *testing.T) {
+	for range 100 {
+		body := &releasingBody{data: bytes.Repeat([]byte("x"), 4096)}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			buffer := make([]byte, 16)
+			for {
+				if _, err := body.Read(buffer); err != nil {
+					return
+				}
+			}
+		})
+		wg.Go(func() {
+			_ = body.Close()
+		})
+		wg.Wait()
+		count, err := body.Read(make([]byte, 1))
+		require.Zero(t, count)
+		require.ErrorIs(t, err, io.EOF)
+	}
+}
+
+func TestNewRejectsInvalidRoutes(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  HTTPConfig
+	}{
+		{name: "empty other path", cfg: HTTPConfig{OtherURLPaths: []string{""}}},
+		{name: "invalid wildcard", cfg: HTTPConfig{TracesURLPath: "/v1/{traces"}},
+		{name: "conflicting wildcards", cfg: HTTPConfig{TracesURLPath: "/{a}/x", OtherURLPaths: []string{"/y/{b}"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := New(test.cfg)
+			require.ErrorContains(t, err, "invalid OTLP HTTP route")
+		})
+	}
 }
