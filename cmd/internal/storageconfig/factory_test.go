@@ -8,13 +8,22 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configgrpc"
+	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/extension/extensionauth"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
+	googlegrpc "google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
@@ -149,6 +158,80 @@ func TestCreateTraceStorageFactory_GRPC(t *testing.T) {
 			require.NoError(t, closer.Close())
 		}
 	})
+}
+
+// A gRPC backend has no legacy block here, so the client sends the tenant
+// only when the factory receives the tenancy options of the caller.
+func TestCreateTraceStorageFactory_GRPCSendsTenant(t *testing.T) {
+	tenants := make(chan []string, 1)
+	server := googlegrpc.NewServer(googlegrpc.UnknownServiceHandler(
+		func(_ any, stream googlegrpc.ServerStream) error {
+			md, _ := metadata.FromIncomingContext(stream.Context())
+			tenants <- md.Get("x-tenant")
+			return status.Error(codes.Unimplemented, "test server implements no services")
+		},
+	))
+	listener, err := net.Listen("tcp", "localhost:0")
+	require.NoError(t, err)
+	go func() { server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	backend := TraceBackend{
+		GRPC: &grpc.Config{
+			ClientConfig: configgrpc.ClientConfig{
+				Endpoint: listener.Addr().String(),
+				TLS:      configtls.ClientConfig{Insecure: true},
+			},
+		},
+	}
+	factory, err := CreateTraceStorageFactory(
+		t.Context(),
+		"grpc-test",
+		backend,
+		getTelemetrySettings(),
+		nil,
+		tenancy.Options{Enabled: true},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, factory.(io.Closer).Close())
+	})
+
+	reader, err := factory.CreateTraceReader()
+	require.NoError(t, err)
+	_, err = reader.GetServices(tenancy.WithTenant(t.Context(), "acme"))
+	require.Equal(t, codes.Unimplemented, status.Code(err))
+	require.Equal(t, []string{"acme"}, <-tenants)
+}
+
+func TestCreateTraceStorageFactory_GRPCLegacyTenancyWarningNamesBackend(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	telset := getTelemetrySettings()
+	telset.Logger = zap.New(core)
+	backend := TraceBackend{
+		GRPC: &grpc.Config{
+			ClientConfig: configgrpc.ClientConfig{
+				Endpoint: "localhost:12345",
+			},
+			TenancyLegacy: tenancy.Options{Enabled: true},
+		},
+	}
+	factory, err := CreateTraceStorageFactory(
+		t.Context(),
+		"grpc-test",
+		backend,
+		telset,
+		nil,
+		tenancy.Options{},
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, factory.(io.Closer).Close())
+	})
+
+	warnings := logs.FilterMessage("multi_tenancy is deprecated in this location").All()
+	require.Len(t, warnings, 1)
+	require.Equal(t, "grpc-test", warnings[0].ContextMap()["storage"])
 }
 
 func TestCreateTraceStorageFactory_Cassandra(t *testing.T) {

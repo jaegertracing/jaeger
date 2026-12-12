@@ -29,7 +29,9 @@ import (
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 
 	app "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
@@ -124,6 +126,8 @@ type fakeStorageExt struct{}
 
 func (fakeStorageExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
 
+func (fakeStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
+
 type recordingStorageExt struct {
 	fakeStorageExt
 	options      tenancy.Options
@@ -139,7 +143,7 @@ func (s *recordingStorageExt) SetTenancyOptions(options tenancy.Options, storage
 func TestServerPassesTenancyToStorage(t *testing.T) {
 	options := tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}
 	cfg := createDefaultConfig().(*Config)
-	cfg.Tenancy = options
+	cfg.TenancyLegacy = options
 	cfg.Storage.TracesPrimary = "primary"
 	cfg.Storage.TracesArchive = "archive"
 	ext := &recordingStorageExt{}
@@ -153,6 +157,89 @@ func TestServerPassesTenancyToStorage(t *testing.T) {
 	require.ErrorContains(t, err, "tenancy rejected")
 	require.Equal(t, options, ext.options)
 	require.Equal(t, []string{"primary", "archive"}, ext.storageNames)
+}
+
+// tenancyStorageExt is a storage extension with a multi_tenancy block.
+type tenancyStorageExt struct {
+	fakeStorageExt
+	options tenancy.Options
+}
+
+func (s tenancyStorageExt) TenancyOptions() tenancy.Options { return s.options }
+
+func TestServerTenancyOptions(t *testing.T) {
+	legacy := tenancy.Options{
+		Enabled: true,
+		Header:  "x-legacy",
+		Tenants: []string{"globex"},
+	}
+	tests := []struct {
+		name            string
+		storage         tenancy.Options
+		expectedHeader  string
+		expectedTenant  string
+		expectedWarning string
+		rejectedTenant  string
+	}{
+		{
+			name: "block of the storage extension is enabled",
+			storage: tenancy.Options{
+				Enabled: true,
+				Header:  "x-storage",
+				Tenants: []string{"acme"},
+			},
+			expectedHeader:  "x-storage",
+			expectedTenant:  "acme",
+			rejectedTenant:  "globex",
+			expectedWarning: "multi_tenancy is deprecated in this location and is ignored",
+		},
+		{
+			name:            "block of the storage extension is not enabled",
+			storage:         tenancy.Options{},
+			expectedHeader:  "x-legacy",
+			expectedTenant:  "globex",
+			rejectedTenant:  "acme",
+			expectedWarning: "multi_tenancy is deprecated in this location",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+			cfg := createDefaultConfig().(*Config)
+			cfg.TenancyLegacy = legacy
+			cfg.Storage.TracesPrimary = "jaeger_storage"
+			cfg.HTTP.NetAddr.Endpoint = "localhost:0"
+			cfg.GRPC.NetAddr.Endpoint = "localhost:0"
+			host := storagetest.NewStorageHost().
+				WithExtension(jaegerstorage.ID, tenancyStorageExt{options: test.storage})
+			core, logs := observer.New(zapcore.WarnLevel)
+			s := newServer(cfg, component.TelemetrySettings{
+				Logger:         zap.New(core),
+				MeterProvider:  noopmetric.NewMeterProvider(),
+				TracerProvider: nooptrace.NewTracerProvider(),
+			})
+			require.NoError(t, s.Start(t.Context(), host))
+			require.Equal(t, 1, logs.FilterMessage(test.expectedWarning).Len())
+			t.Cleanup(func() {
+				require.NoError(t, s.Shutdown(context.Background()))
+			})
+
+			tm := s.TenancyManager()
+			assert.Equal(t, test.expectedHeader, tm.Header)
+			assert.True(t, tm.Valid(test.expectedTenant))
+			assert.False(t, tm.Valid(test.rejectedTenant))
+		})
+	}
+}
+
+func TestServerStartFailsWithoutStorageExtension(t *testing.T) {
+	s := newServer(createDefaultConfig().(*Config), component.TelemetrySettings{
+		Logger:         zap.NewNop(),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	err := s.Start(t.Context(), componenttest.NewNopHost())
+	require.ErrorContains(t, err, "cannot find tenancy options")
 }
 
 var _ jaegerstorage.Extension = (*fakeStorageExt)(nil)

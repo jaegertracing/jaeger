@@ -45,6 +45,8 @@ type mockStorageExt struct {
 
 func (*mockStorageExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
 
+func (*mockStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
+
 var _ jaegerstorage.Extension = (*mockStorageExt)(nil)
 
 func (*mockStorageExt) Start(context.Context, component.Host) error {
@@ -95,6 +97,8 @@ type fakeFactoryExt struct {
 }
 
 func (*fakeFactoryExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
+
+func (*fakeFactoryExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
 
 var _ jaegerstorage.Extension = (*fakeFactoryExt)(nil)
 

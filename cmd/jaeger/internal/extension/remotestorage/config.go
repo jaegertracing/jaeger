@@ -12,11 +12,16 @@ import (
 
 type Config struct {
 	configgrpc.ServerConfig `mapstructure:",squash"`
-	Tenancy                 tenancy.Options `mapstructure:"multi_tenancy"`
-	Storage                 string          `mapstructure:"storage" valid:"required"`
+	// TenancyLegacy is the legacy multi_tenancy block of this component. The
+	// block of the jaeger_storage extension replaces it (RFC 0024).
+	TenancyLegacy tenancy.Options `mapstructure:"multi_tenancy"`
+	Storage       string          `mapstructure:"storage" valid:"required"`
 }
 
 func (cfg *Config) Validate() error {
+	if err := tenancy.ValidateLegacyOptions(cfg.TenancyLegacy); err != nil {
+		return err
+	}
 	_, err := govalidator.ValidateStruct(cfg)
 	return err
 }

@@ -81,7 +81,13 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	if archive := s.config.Storage.TracesArchive; archive != "" {
 		storageNames = append(storageNames, archive)
 	}
-	if err := jaegerstorage.ConfigureTenancy(host, s.config.Tenancy, storageNames...); err != nil {
+	tenancyOpts, err := jaegerstorage.GetTenancyOptionsWithFallback(host, s.config.TenancyLegacy, telset.Logger)
+	if err != nil {
+		return fmt.Errorf("cannot find tenancy options: %w", err)
+	}
+	tm := tenancy.NewManager(&tenancyOpts)
+	// The storage extension ignores this call when its own block is enabled.
+	if err := jaegerstorage.ConfigureTenancy(host, s.config.TenancyLegacy, storageNames...); err != nil {
 		return fmt.Errorf("cannot configure storage tenancy: %w", err)
 	}
 	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage.TracesPrimary, host)
@@ -123,7 +129,6 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 		return err
 	}
 
-	tm := tenancy.NewManager(&s.config.Tenancy)
 	s.tenancyManager = tm
 
 	s.aiHealth = buildAIHealthChecker(&s.config.QueryOptions, telset.Logger)
