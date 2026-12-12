@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	grpcstorage "github.com/jaegertracing/jaeger/internal/storage/v2/grpc"
@@ -100,12 +101,17 @@ func createGRPCServer(
 	if telset.Host != nil {
 		extensions = telset.Host.GetExtensions()
 	}
+	traceGuardOption, err := traceguard.NewGRPCServerOption()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create OTLP trace request guard: %w", err)
+	}
 	server, err := cfg.ToServer(
 		ctx,
 		extensions,
 		telset.ToOtelComponent(),
 		configgrpc.WithGrpcServerOption(grpc.ChainUnaryInterceptor(unaryInterceptors...)),
 		configgrpc.WithGrpcServerOption(grpc.ChainStreamInterceptor(streamInterceptors...)),
+		configgrpc.WithGrpcServerOption(traceGuardOption),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gRPC server: %w", err)

@@ -1,0 +1,504 @@
+// Copyright (c) 2026 The Jaeger Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package traceguard
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/encoding/protowire"
+)
+
+func TestValidateProtobufDefaultSpanLimit(t *testing.T) {
+	require.NoError(t, validateProtobuf(traceRequestWithSpans(DefaultMaxSpans, 2), defaultLimits))
+	require.ErrorIs(t, validateProtobuf(traceRequestWithSpans(DefaultMaxSpans+1, 2), defaultLimits), errMaxSpans)
+}
+
+func TestValidateProtobufDeprecatedScopeSpans(t *testing.T) {
+	limits := defaultLimits
+	limits.maxSpans = 1
+	require.NoError(t, validateProtobuf(traceRequestWithSpans(1, 1000), limits))
+	require.ErrorIs(t, validateProtobuf(traceRequestWithSpans(2, 1000), limits), errMaxSpans)
+}
+
+func TestValidateProtobufTypedLimits(t *testing.T) {
+	tests := []struct {
+		name   string
+		data   []byte
+		adjust func(*limits)
+		err    error
+	}{
+		{
+			name: "resource spans",
+			data: append(bytesField(1, nil), bytesField(1, nil)...),
+			adjust: func(limits *limits) {
+				limits.maxResourceSpans = 1
+			},
+			err: errMaxResourceSpans,
+		},
+		{
+			name: "scope spans",
+			data: bytesField(1, append(bytesField(2, nil), bytesField(2, nil)...)),
+			adjust: func(limits *limits) {
+				limits.maxScopeSpans = 1
+			},
+			err: errMaxScopeSpans,
+		},
+		{
+			name: "spans",
+			data: traceRequestWithSpans(2, 2),
+			adjust: func(limits *limits) {
+				limits.maxSpans = 1
+			},
+			err: errMaxSpans,
+		},
+		{
+			name: "events",
+			data: requestWithSpan(append(bytesField(11, nil), bytesField(11, nil)...)),
+			adjust: func(limits *limits) {
+				limits.maxEvents = 1
+			},
+			err: errMaxEvents,
+		},
+		{
+			name: "links",
+			data: requestWithSpan(append(bytesField(13, nil), bytesField(13, nil)...)),
+			adjust: func(limits *limits) {
+				limits.maxLinks = 1
+			},
+			err: errMaxLinks,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			limits := defaultLimits
+			test.adjust(&limits)
+			require.ErrorIs(t, validateProtobuf(test.data, limits), test.err)
+		})
+	}
+}
+
+func TestValidateProtobufTotalAllocationLimit(t *testing.T) {
+	anyValue := appendVarintField(nil, 2, 1)
+	keyValue := bytesField(2, anyValue)
+	payload := requestWithSpan(bytesField(9, keyValue))
+
+	// Root, ResourceSpans, ScopeSpans, Span, KeyValue, AnyValue, and the
+	// AnyValue oneof wrapper are allocation-bearing nodes.
+	limits := defaultLimits
+	limits.maxNodes = 7
+	require.NoError(t, validateProtobuf(payload, limits))
+	limits.maxNodes = 6
+	require.ErrorIs(t, validateProtobuf(payload, limits), errMaxNodes)
+}
+
+func TestValidateProtobufFullTree(t *testing.T) {
+	scalarAnyValue := appendVarintField(nil, 2, 1)
+	scalarKeyValue := bytesField(2, scalarAnyValue)
+	arrayValue := bytesField(1, scalarAnyValue)
+	arrayKeyValue := bytesField(2, bytesField(5, arrayValue))
+	keyValueList := bytesField(1, scalarKeyValue)
+	listKeyValue := bytesField(2, bytesField(6, keyValueList))
+
+	entityRef := append(bytesField(3, nil), bytesField(4, nil)...)
+	resource := append(bytesField(1, arrayKeyValue), bytesField(3, entityRef)...)
+	instrumentationScope := bytesField(3, listKeyValue)
+	event := bytesField(3, scalarKeyValue)
+	link := bytesField(4, scalarKeyValue)
+	span := bytesField(9, scalarKeyValue)
+	span = append(span, bytesField(11, event)...)
+	span = append(span, bytesField(13, link)...)
+	span = append(span, bytesField(15, nil)...)
+	scopeSpans := append(bytesField(1, instrumentationScope), bytesField(2, span)...)
+	resourceSpans := append(bytesField(1, resource), bytesField(2, scopeSpans)...)
+	resourceSpans = append(resourceSpans, bytesField(1000, nil)...)
+
+	require.NoError(t, validateProtobuf(bytesField(1, resourceSpans), defaultLimits))
+}
+
+func TestValidateProtobufAllocationBypasses(t *testing.T) {
+	t.Run("duplicate AnyValue oneofs", func(t *testing.T) {
+		anyValue := bytes.Repeat(appendVarintField(nil, 2, 1), 3)
+		payload := requestWithSpan(bytesField(9, bytesField(2, anyValue)))
+		limits := defaultLimits
+		limits.maxNodes = 8
+		require.ErrorIs(t, validateProtobuf(payload, limits), errMaxNodes)
+	})
+
+	t.Run("EntityRef repeated strings", func(t *testing.T) {
+		entityRef := append(bytesField(3, nil), bytesField(4, nil)...)
+		payload := bytesField(1, bytesField(1, bytesField(3, entityRef)))
+		limits := defaultLimits
+		limits.maxNodes = 4
+		require.ErrorIs(t, validateProtobuf(payload, limits), errMaxNodes)
+	})
+}
+
+func TestValidateProtobufDepth(t *testing.T) {
+	innerAnyValue := appendVarintField(nil, 2, 1)
+	outerAnyValue := bytesField(5, bytesField(1, innerAnyValue))
+	payload := requestWithSpan(bytesField(9, bytesField(2, outerAnyValue)))
+
+	limits := defaultLimits
+	limits.maxDepth = 8
+	require.NoError(t, validateProtobuf(payload, limits))
+	limits.maxDepth = 7
+	require.ErrorIs(t, validateProtobuf(payload, limits), errMaxDepth)
+
+	innerKeyValue := bytesField(2, innerAnyValue)
+	listAnyValue := bytesField(6, bytesField(1, innerKeyValue))
+	payload = requestWithSpan(bytesField(9, bytesField(2, listAnyValue)))
+	limits.maxDepth = 9
+	require.NoError(t, validateProtobuf(payload, limits))
+	limits.maxDepth = 8
+	require.ErrorIs(t, validateProtobuf(payload, limits), errMaxDepth)
+}
+
+func TestValidateProtobufUnknownFieldsAndGroups(t *testing.T) {
+	payload := appendVarintField(nil, 99, 1)
+	payload = append(payload, bytesField(100, []byte{0xff, 0xff})...)
+	require.NoError(t, validateProtobuf(payload, defaultLimits))
+
+	group := protowire.AppendTag(nil, 50, protowire.StartGroupType)
+	group = appendVarintField(group, 1, 1)
+	group = protowire.AppendTag(group, 50, protowire.EndGroupType)
+	require.NoError(t, validateProtobuf(group, defaultLimits))
+
+	limits := defaultLimits
+	limits.maxDepth = 1
+	require.ErrorIs(t, validateProtobuf(group, limits), errMaxDepth)
+}
+
+func TestValidateProtobufMalformed(t *testing.T) {
+	tests := map[string][]byte{
+		"bad tag":               {0x80},
+		"truncated child":       protowire.AppendTag(nil, 1, protowire.BytesType),
+		"wrong child wire type": appendVarintField(nil, 1, 1),
+		"unexpected end group":  protowire.AppendTag(nil, 20, protowire.EndGroupType),
+		"unclosed group":        protowire.AppendTag(nil, 20, protowire.StartGroupType),
+		"mismatched group": append(
+			protowire.AppendTag(nil, 20, protowire.StartGroupType),
+			protowire.AppendTag(nil, 21, protowire.EndGroupType)...,
+		),
+	}
+	for name, payload := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorContains(t, validateProtobuf(payload, defaultLimits), "malformed OTLP protobuf payload")
+		})
+	}
+}
+
+func TestValidateProtobufEdgeBranches(t *testing.T) {
+	t.Run("invalid limits", func(t *testing.T) {
+		limits := defaultLimits
+		limits.maxNodes = 0
+		require.Error(t, validateProtobuf(nil, limits))
+	})
+
+	t.Run("nested AnyValue wrapper exceeds total", func(t *testing.T) {
+		payload := requestWithSpan(bytesField(9, bytesField(2, bytesField(5, nil))))
+		limits := defaultLimits
+		limits.maxNodes = 6
+		require.ErrorIs(t, validateProtobuf(payload, limits), errMaxNodes)
+	})
+
+	t.Run("malformed unknown scalar", func(t *testing.T) {
+		payload := protowire.AppendTag(nil, 99, protowire.Fixed32Type)
+		require.Error(t, validateProtobuf(payload, defaultLimits))
+	})
+
+	t.Run("malformed tag inside group", func(t *testing.T) {
+		payload := append(protowire.AppendTag(nil, 50, protowire.StartGroupType), 0x80)
+		require.Error(t, validateProtobuf(payload, defaultLimits))
+	})
+
+	t.Run("nested group exceeds depth", func(t *testing.T) {
+		payload := protowire.AppendTag(nil, 50, protowire.StartGroupType)
+		payload = protowire.AppendTag(payload, 51, protowire.StartGroupType)
+		payload = protowire.AppendTag(payload, 51, protowire.EndGroupType)
+		payload = protowire.AppendTag(payload, 50, protowire.EndGroupType)
+		limits := defaultLimits
+		limits.maxDepth = 2
+		require.ErrorIs(t, validateProtobuf(payload, limits), errMaxDepth)
+	})
+
+	t.Run("malformed scalar inside group", func(t *testing.T) {
+		payload := protowire.AppendTag(nil, 50, protowire.StartGroupType)
+		payload = protowire.AppendTag(payload, 51, protowire.Fixed64Type)
+		require.Error(t, validateProtobuf(payload, defaultLimits))
+	})
+}
+
+func TestProtobufAllocationClassification(t *testing.T) {
+	tests := []struct {
+		parent   messageKind
+		field    protowire.Number
+		wireType protowire.Type
+		expected bool
+	}{
+		{parent: messageEntityRef, field: 3, wireType: protowire.BytesType, expected: true},
+		{parent: messageEntityRef, field: 3, wireType: protowire.VarintType, expected: false},
+		{parent: messageAnyValue, field: 1, wireType: protowire.BytesType, expected: true},
+		{parent: messageAnyValue, field: 7, wireType: protowire.BytesType, expected: true},
+		{parent: messageAnyValue, field: 2, wireType: protowire.VarintType, expected: true},
+		{parent: messageAnyValue, field: 3, wireType: protowire.VarintType, expected: true},
+		{parent: messageAnyValue, field: 8, wireType: protowire.VarintType, expected: true},
+		{parent: messageAnyValue, field: 4, wireType: protowire.Fixed64Type, expected: true},
+		{parent: messageAnyValue, field: 4, wireType: protowire.VarintType, expected: false},
+		{parent: messageSpan, field: 1, wireType: protowire.BytesType, expected: false},
+		{parent: messageAnyValue, field: 99, wireType: protowire.BytesType, expected: false},
+	}
+	for _, test := range tests {
+		require.Equal(t, test.expected, protobufAllocation(test.parent, test.field, test.wireType))
+	}
+}
+
+func TestDefaultLimitsAllowRealisticTransportSizedBatch(t *testing.T) {
+	anyValue := appendVarintField(nil, 2, 1)
+	keyValue := bytesField(2, anyValue)
+	span := bytes.Repeat(bytesField(9, keyValue), 25)
+	span = append(span, bytesField(11, bytesField(3, keyValue))...)
+	scopeSpans := bytes.Repeat(bytesField(2, span), 8_192)
+	scopeSpans = append(bytesField(1, bytesField(3, keyValue)), scopeSpans...)
+	resourceSpans := append(bytesField(1, bytesField(1, keyValue)), bytesField(2, scopeSpans)...)
+	payload := bytesField(1, resourceSpans)
+
+	require.NoError(t, validateProtobuf(payload, defaultLimits))
+}
+
+func TestValidateJSONLimitsAndAliases(t *testing.T) {
+	aliases := []string{
+		`{"resourceSpans":[{"scopeSpans":[{"spans":[{}]}]}]}`,
+		`{"resource_spans":[{"scope_spans":[{"spans":[{}]}]}]}`,
+		`{"resourceSpans":[{"deprecatedScopeSpans":[{"spans":[{}]}]}]}`,
+		`{"resourceSpans":[{"deprecated_scope_spans":[{"spans":[{}]}]}]}`,
+	}
+	for _, payload := range aliases {
+		require.NoError(t, validateJSON([]byte(payload), defaultLimits), payload)
+	}
+
+	limits := defaultLimits
+	limits.maxSpans = 1
+	require.NoError(t, validateJSON([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{}]}]}]}`), limits))
+	require.ErrorIs(t, validateJSON([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{},{}]}]}]}`), limits), errMaxSpans)
+	require.ErrorIs(t, validateJSON([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[null,null]}]}]}`), limits), errMaxSpans)
+}
+
+func TestValidateJSONFullTreeAndAliases(t *testing.T) {
+	payload := `{
+		"resource_spans":[{
+			"resource":{"attributes":[{"value":{"array_value":{"values":[{"bool_value":true}]}}}],"entity_refs":[{"id_keys":["a"],"descriptionKeys":["b"]}]},
+			"scope_spans":[{
+				"scope":{"attributes":[{"value":{"kvlist_value":{"values":[{"value":{"intValue":"1"}}]}}}]},
+				"spans":[{"attributes":[{"value":{"string_value":"v"}}],"events":[{"attributes":[{"value":{"doubleValue":1}}]}],"links":[{"attributes":[{"value":{"bytes_value":""}}]}],"status":{}}]
+			}],
+			"deprecated_scope_spans":[null]
+		}]
+	}`
+	require.NoError(t, validateJSON([]byte(payload), defaultLimits))
+}
+
+func TestValidateJSONAllocationBypasses(t *testing.T) {
+	t.Run("duplicate AnyValue oneofs", func(t *testing.T) {
+		payload := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"value":{"boolValue":true,"bool_value":false,"intValue":"1"}}]}]}]}]}`
+		limits := defaultLimits
+		limits.maxNodes = 8
+		require.ErrorIs(t, validateJSON([]byte(payload), limits), errMaxNodes)
+	})
+
+	t.Run("EntityRef repeated strings", func(t *testing.T) {
+		payload := `{"resourceSpans":[{"resource":{"entityRefs":[{"idKeys":["",""],"description_keys":[""]}]}}]}`
+		limits := defaultLimits
+		limits.maxNodes = 5
+		require.ErrorIs(t, validateJSON([]byte(payload), limits), errMaxNodes)
+	})
+}
+
+func TestValidateJSONDepth(t *testing.T) {
+	known := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"value":{"arrayValue":{"values":[{"boolValue":true}]}}}]}]}]}]}`
+	limits := defaultLimits
+	limits.maxDepth = 8
+	require.NoError(t, validateJSON([]byte(known), limits))
+	limits.maxDepth = 7
+	require.ErrorIs(t, validateJSON([]byte(known), limits), errMaxDepth)
+
+	limits = defaultLimits
+	limits.maxDepth = 3
+	require.NoError(t, validateJSON([]byte(`{"unknown":{"nested":{}}}`), limits))
+	limits.maxDepth = 2
+	require.ErrorIs(t, validateJSON([]byte(`{"unknown":{"nested":{}}}`), limits), errMaxDepth)
+}
+
+func TestValidateJSONMalformed(t *testing.T) {
+	tests := []string{
+		``,
+		`{`,
+		`[]`,
+		`{} {}`,
+		`{} x`,
+		`{"resourceSpans":{}}`,
+		`{"resourceSpans":[1]}`,
+		`{"unknown":]}`,
+	}
+	for index, payload := range tests {
+		t.Run(fmt.Sprintf("case_%d", index), func(t *testing.T) {
+			require.Error(t, validateJSON([]byte(payload), defaultLimits))
+		})
+	}
+}
+
+func TestValidateJSONEdgeBranches(t *testing.T) {
+	t.Run("invalid limits", func(t *testing.T) {
+		limits := defaultLimits
+		limits.maxDepth = 0
+		require.Error(t, validateJSON(nil, limits))
+	})
+
+	t.Run("null arrays", func(t *testing.T) {
+		require.NoError(t, validateJSON([]byte(`{"resourceSpans":null}`), defaultLimits))
+		require.NoError(t, validateJSON([]byte(`{"resourceSpans":[{"resource":{"entityRefs":[{"idKeys":null}]}}]}`), defaultLimits))
+	})
+
+	t.Run("truncated field name", func(t *testing.T) {
+		require.Error(t, validateJSON([]byte(`{"unknown"`), defaultLimits))
+	})
+
+	t.Run("truncated unknown value", func(t *testing.T) {
+		require.Error(t, validateJSON([]byte(`{"unknown":`), defaultLimits))
+	})
+
+	t.Run("unknown container is truncated", func(t *testing.T) {
+		require.Error(t, validateJSON([]byte(`{"unknown":{`), defaultLimits))
+	})
+
+	t.Run("nested oneof wrapper exceeds total", func(t *testing.T) {
+		payload := []byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[{"value":{"arrayValue":null}}]}]}]}]}`)
+		limits := defaultLimits
+		limits.maxNodes = 6
+		require.ErrorIs(t, validateJSON(payload, limits), errMaxNodes)
+	})
+
+	t.Run("allocation array variants", func(t *testing.T) {
+		limits := defaultLimits
+		allocationBudget := &budget{limits: limits}
+
+		decoder := json.NewDecoder(strings.NewReader(``))
+		require.Error(t, walkJSONAllocationArray(decoder, allocationBudget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`null`))
+		require.NoError(t, walkJSONAllocationArray(decoder, allocationBudget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`{}`))
+		require.Error(t, walkJSONAllocationArray(decoder, allocationBudget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`[`))
+		require.Error(t, walkJSONAllocationArray(decoder, allocationBudget, 1))
+
+		limited := defaultLimits
+		limited.maxNodes = 1
+		limitedBudget := &budget{limits: limited, nodes: 1}
+		decoder = json.NewDecoder(strings.NewReader(`[""]`))
+		require.ErrorIs(t, walkJSONAllocationArray(decoder, limitedBudget, 1), errMaxNodes)
+	})
+
+	t.Run("message array variants", func(t *testing.T) {
+		budget := &budget{limits: defaultLimits}
+		decoder := json.NewDecoder(strings.NewReader(``))
+		require.Error(t, walkJSONArray(decoder, messageSpan, budget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`null`))
+		require.NoError(t, walkJSONArray(decoder, messageSpan, budget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`{}`))
+		require.Error(t, walkJSONArray(decoder, messageSpan, budget, 1))
+		decoder = json.NewDecoder(strings.NewReader(`[`))
+		require.Error(t, walkJSONArray(decoder, messageSpan, budget, 1))
+	})
+
+	t.Run("skip invalid delimiter", func(t *testing.T) {
+		require.Error(t, skipJSONValue(json.NewDecoder(strings.NewReader(``)), json.Delim('}'), 1, DefaultMaxDepth))
+	})
+
+	t.Run("allocation classification fallback", func(t *testing.T) {
+		require.False(t, jsonAllocation(messageSpan, "boolValue"))
+		require.False(t, jsonAllocation(messageAnyValue, "unknown"))
+	})
+}
+
+func TestValidateLimits(t *testing.T) {
+	fields := []func(*limits){
+		func(value *limits) { value.maxNodes = 0 },
+		func(value *limits) { value.maxResourceSpans = 0 },
+		func(value *limits) { value.maxScopeSpans = 0 },
+		func(value *limits) { value.maxSpans = 0 },
+		func(value *limits) { value.maxEvents = 0 },
+		func(value *limits) { value.maxLinks = 0 },
+		func(value *limits) { value.maxDepth = 0 },
+	}
+	for index, adjust := range fields {
+		t.Run(fmt.Sprintf("case_%d", index), func(t *testing.T) {
+			limits := defaultLimits
+			adjust(&limits)
+			require.Error(t, validateLimits(limits))
+		})
+	}
+}
+
+func TestNew(t *testing.T) {
+	require.Equal(t, defaultTracesURL, New("").tracesURLPath)
+	require.Equal(t, "/custom/traces", New("/custom/traces").tracesURLPath)
+	require.Equal(t, "jaeger_otlp_trace_guard", ID.String())
+	require.Equal(t, 750_000, DefaultMaxNodes)
+}
+
+func bytesField(number protowire.Number, value []byte) []byte {
+	result := protowire.AppendTag(nil, number, protowire.BytesType)
+	return protowire.AppendBytes(result, value)
+}
+
+func appendVarintField(destination []byte, number protowire.Number, value uint64) []byte {
+	destination = protowire.AppendTag(destination, number, protowire.VarintType)
+	return protowire.AppendVarint(destination, value)
+}
+
+func requestWithSpan(span []byte) []byte {
+	return bytesField(1, bytesField(2, bytesField(2, span)))
+}
+
+func traceRequestWithSpans(count int, scopeSpansField protowire.Number) []byte {
+	spans := bytes.Repeat(bytesField(2, nil), count)
+	return bytesField(1, bytesField(scopeSpansField, spans))
+}
+
+func FuzzValidateProtobuf(f *testing.F) {
+	f.Add([]byte{})
+	f.Add(traceRequestWithSpans(2, 2))
+	f.Add([]byte{0x0a, 0xff})
+	f.Fuzz(func(_ *testing.T, payload []byte) {
+		_ = validateProtobuf(payload, defaultLimits)
+	})
+}
+
+func FuzzValidateJSON(f *testing.F) {
+	f.Add([]byte(`{}`))
+	f.Add([]byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{}]}]}]}`))
+	f.Add([]byte(`{"unknown":[[[null]]]}`))
+	f.Fuzz(func(_ *testing.T, payload []byte) {
+		_ = validateJSON(payload, defaultLimits)
+	})
+}
+
+func BenchmarkValidateProtobufDefaultBatch(b *testing.B) {
+	anyValue := appendVarintField(nil, 2, 1)
+	keyValue := bytesField(2, anyValue)
+	span := bytes.Repeat(bytesField(9, keyValue), 25)
+	payload := bytesField(1, bytesField(2, bytes.Repeat(bytesField(2, span), 8_192)))
+	b.SetBytes(int64(len(payload)))
+	b.ResetTimer()
+	for range b.N {
+		if err := validateProtobuf(payload, defaultLimits); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

@@ -1,0 +1,100 @@
+// Copyright (c) 2026 The Jaeger Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package traceguard
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	collectortracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
+	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
+	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
+	kinds := map[protoreflect.MessageDescriptor]messageKind{
+		(&collectortracev1.ExportTraceServiceRequest{}).ProtoReflect().Descriptor(): messageExportRequest,
+		(&tracev1.ResourceSpans{}).ProtoReflect().Descriptor():                      messageResourceSpans,
+		(&resourcev1.Resource{}).ProtoReflect().Descriptor():                        messageResource,
+		(&tracev1.ScopeSpans{}).ProtoReflect().Descriptor():                         messageScopeSpans,
+		(&commonv1.InstrumentationScope{}).ProtoReflect().Descriptor():              messageInstrumentationScope,
+		(&tracev1.Span{}).ProtoReflect().Descriptor():                               messageSpan,
+		(&tracev1.Span_Event{}).ProtoReflect().Descriptor():                         messageSpanEvent,
+		(&tracev1.Span_Link{}).ProtoReflect().Descriptor():                          messageSpanLink,
+		(&tracev1.Status{}).ProtoReflect().Descriptor():                             messageStatus,
+		(&commonv1.KeyValue{}).ProtoReflect().Descriptor():                          messageKeyValue,
+		(&commonv1.AnyValue{}).ProtoReflect().Descriptor():                          messageAnyValue,
+		(&commonv1.ArrayValue{}).ProtoReflect().Descriptor():                        messageArrayValue,
+		(&commonv1.KeyValueList{}).ProtoReflect().Descriptor():                      messageKeyValueList,
+		(&commonv1.EntityRef{}).ProtoReflect().Descriptor():                         messageEntityRef,
+	}
+
+	visited := make(map[protoreflect.FullName]bool)
+	var walk func(protoreflect.MessageDescriptor)
+	walk = func(message protoreflect.MessageDescriptor) {
+		if visited[message.FullName()] {
+			return
+		}
+		visited[message.FullName()] = true
+		parentKind, ok := kinds[message]
+		require.Truef(t, ok, "missing scanner kind for %s", message.FullName())
+
+		fields := message.Fields()
+		for index := 0; index < fields.Len(); index++ {
+			field := fields.Get(index)
+			childKind, recognized := protobufChild(parentKind, protowire.Number(field.Number()))
+			if field.Message() == nil {
+				require.Falsef(t, recognized, "scalar field %s is incorrectly mapped as a message", field.FullName())
+				if field.Cardinality() == protoreflect.Repeated {
+					require.Truef(
+						t,
+						protobufAllocation(parentKind, protowire.Number(field.Number()), protowire.BytesType),
+						"repeated scalar field %s is not guarded",
+						field.FullName(),
+					)
+					require.Truef(
+						t,
+						jsonAllocationArray(parentKind, field.JSONName()),
+						"JSON repeated scalar field %s is not guarded",
+						field.FullName(),
+					)
+				}
+				continue
+			}
+
+			expectedKind, exists := kinds[field.Message()]
+			require.Truef(t, exists, "missing scanner kind for child %s", field.Message().FullName())
+			require.Truef(t, recognized, "message field %s is not guarded", field.FullName())
+			require.Equal(t, expectedKind, childKind, field.FullName())
+
+			jsonKind, repeated, jsonRecognized := jsonChild(parentKind, field.JSONName())
+			require.Truef(t, jsonRecognized, "JSON message field %s is not guarded", field.FullName())
+			require.Equal(t, expectedKind, jsonKind, field.FullName())
+			require.Equal(t, field.Cardinality() == protoreflect.Repeated, repeated, field.FullName())
+			if field.TextName() != field.JSONName() {
+				aliasKind, aliasRepeated, aliasRecognized := jsonChild(parentKind, field.TextName())
+				require.Truef(t, aliasRecognized, "JSON alias %s is not guarded", field.TextName())
+				require.Equal(t, expectedKind, aliasKind, field.FullName())
+				require.Equal(t, repeated, aliasRepeated, field.FullName())
+			}
+			walk(field.Message())
+		}
+	}
+
+	walk((&collectortracev1.ExportTraceServiceRequest{}).ProtoReflect().Descriptor())
+	require.Len(t, visited, len(kinds))
+
+	// pdata temporarily accepts this migration-only field even though it is not
+	// present in the canonical OTLP descriptor.
+	kind, ok := protobufChild(messageResourceSpans, 1000)
+	require.True(t, ok)
+	require.Equal(t, messageScopeSpans, kind)
+	jsonKind, repeated, ok := jsonChild(messageResourceSpans, "deprecated_scope_spans")
+	require.True(t, ok)
+	require.True(t, repeated)
+	require.Equal(t, messageScopeSpans, jsonKind)
+}
