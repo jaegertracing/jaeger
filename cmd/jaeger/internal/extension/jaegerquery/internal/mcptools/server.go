@@ -9,8 +9,11 @@ package mcptools
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
+	"reflect"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/zap"
 
@@ -163,6 +166,32 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"Higher self_time_us values indicate where time is concentrated on the critical path.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
+
+	if s.params.MetricsQueryService != nil {
+		// error not possible: the input is a struct of plain JSON types
+		metricsInputSchema, _ := jsonschema.For[types.GetServiceMetricsInput](&jsonschema.ForOptions{
+			TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+				reflect.TypeFor[types.MetricType](): {
+					Type: "string",
+					Enum: []any{
+						string(types.MetricTypeLatency),
+						string(types.MetricTypeCallRate),
+						string(types.MetricTypeErrorRate),
+					},
+				},
+			},
+		})
+		mcp.AddTool(s.mcpServer, &mcp.Tool{
+			Name: "get_service_metrics",
+			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
+				"as time series from Service Performance Monitoring. " +
+				"Each series is per-bucket data points over the query window. " +
+				fmt.Sprintf("A call may return at most %d data points across all series; "+
+					"use a larger step for a longer window.", s.params.MaxDataPoints),
+			InputSchema: metricsInputSchema,
+			Annotations: toolAnnotations,
+		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, s.params.MaxDataPoints))
+	}
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_service_dependencies",

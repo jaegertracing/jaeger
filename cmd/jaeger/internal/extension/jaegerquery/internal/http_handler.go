@@ -104,6 +104,9 @@ func NewAPIHandler(queryService *querysvc.QueryService, options ...HandlerOption
 	if aH.tracer == nil {
 		aH.tracer = nooptrace.NewTracerProvider()
 	}
+	if aH.metricsQueryService == nil {
+		aH.metricsQueryService = &disabled.MetricsReader{}
+	}
 	return aH
 }
 

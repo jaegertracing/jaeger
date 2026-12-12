@@ -38,6 +38,9 @@ extensions:
 | `max_span_details_per_request` | spans per call | `get_span_details`, `get_trace_errors`, `get_trace_topology` |
 | `max_read_file_size` | bytes served | `read_skill` |
 
+`get_service_metrics` returns at most 1000 data points per call, summed over all
+series. That cap is fixed and has no setting.
+
 `server_name` (default `jaeger`) sets the name the server advertises to clients.
 
 Leave a setting out, or set it to `0`, to keep its default. A value outside the

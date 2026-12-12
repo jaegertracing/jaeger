@@ -6,6 +6,7 @@ package mcptools
 import (
 	"io/fs"
 
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -16,6 +17,7 @@ const (
 	DefaultMaxSpanDetailsPerRequest = 20
 	DefaultMaxSearchResults         = 100
 	DefaultMaxReadFileSize          = 512 * 1024
+	DefaultMaxDataPoints            = 1000
 
 	// Upper bounds an operator may raise a tunable to, preserved from the
 	// retired jaeger_mcp extension's config validation. They exist so a typo
@@ -27,10 +29,11 @@ const (
 	MaxReadFileSizeLimit          = 10 * 1024 * 1024
 )
 
-// ServerParams holds what NewHandler needs beyond its dependencies: the tool
-// limits and server identity, which DefaultServerParams supplies and the query
-// server then overlays with the operator-set parts of ai.mcp (the tunables, the
-// custom skills directory, and the transport options).
+// ServerParams holds the rest of what NewHandler needs: the tool limits and
+// server identity, which DefaultServerParams supplies and the query server then
+// overlays with the operator-set parts of ai.mcp (the tunables, the custom
+// skills directory, and the transport options), and the metrics reader, set
+// only when metrics storage is configured.
 type ServerParams struct {
 	ServerName               string
 	ServerVersion            string
@@ -38,11 +41,17 @@ type ServerParams struct {
 	MaxSearchResults         uint32
 	// MaxReadFileSize bounds the size (bytes) of a file served by read_skill.
 	MaxReadFileSize int64
+	// MaxDataPoints bounds the data points one get_service_metrics call may
+	// return, summed over all series.
+	MaxDataPoints int
 	// CustomSkillsFS is the operator's skills directory (ai.skills_dir),
 	// already opened by the caller, served by read_skill under custom/ beside
 	// the built-in skills. Nil means none is configured, and only the built-ins
 	// are served.
 	CustomSkillsFS fs.FS
+	// MetricsQueryService backs the get_service_metrics tool. Nil means no
+	// metrics storage is configured, and the tool is not registered.
+	MetricsQueryService metricstore.Reader
 	// StreamableHTTP holds the options of the MCP Streamable HTTP transport the
 	// endpoint is served over. They shape how requests are accepted and answered
 	// on the wire and leave the tools untouched.
@@ -85,5 +94,6 @@ func DefaultServerParams() ServerParams {
 		MaxSpanDetailsPerRequest: DefaultMaxSpanDetailsPerRequest,
 		MaxSearchResults:         DefaultMaxSearchResults,
 		MaxReadFileSize:          DefaultMaxReadFileSize,
+		MaxDataPoints:            DefaultMaxDataPoints,
 	}
 }
