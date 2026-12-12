@@ -68,9 +68,10 @@ func startWriterServer(t *testing.T, testServer ptraceotlp.GRPCServer) *grpc.Cli
 }
 
 func TestTraceWriter_WriteTraces(t *testing.T) {
-	resourceExhaustedWithRetryInfo, err := status.New(codes.ResourceExhausted, "try later").WithDetails(&errdetails.RetryInfo{})
+	resourceExhaustedWithRetryInfo, err := status.New(codes.ResourceExhausted, "test").WithDetails(&errdetails.RetryInfo{})
 	require.NoError(t, err)
 
+	// One row per gRPC code, so that changing the classification of any code fails a test.
 	tests := []struct {
 		name              string
 		serverErr         error
@@ -78,55 +79,102 @@ func TestTraceWriter_WriteTraces(t *testing.T) {
 		expectedPermanent bool
 	}{
 		{
-			name: "no error",
+			// status.Error returns nil for OK, so the export succeeds.
+			name:      "OK",
+			serverErr: status.Error(codes.OK, "test"),
 		},
 		{
-			name:              "undecodable request is permanent",
-			serverErr:         status.Error(codes.Internal, grpcUnmarshalErrorPrefix+": test"),
-			expectedCode:      codes.Internal,
-			expectedPermanent: true,
+			name:         "Canceled",
+			serverErr:    status.Error(codes.Canceled, "test"),
+			expectedCode: codes.Canceled,
 		},
 		{
-			name:         "other internal error is retryable",
-			serverErr:    status.Error(codes.Internal, "test"),
-			expectedCode: codes.Internal,
+			name:         "Unknown",
+			serverErr:    status.Error(codes.Unknown, "test"),
+			expectedCode: codes.Unknown,
 		},
 		{
-			name:              "invalid argument is permanent",
+			name:              "InvalidArgument",
 			serverErr:         status.Error(codes.InvalidArgument, "test"),
 			expectedCode:      codes.InvalidArgument,
 			expectedPermanent: true,
 		},
 		{
-			name:         "unknown server error is retryable",
-			serverErr:    assert.AnError,
-			expectedCode: codes.Unknown,
+			name:         "DeadlineExceeded",
+			serverErr:    status.Error(codes.DeadlineExceeded, "test"),
+			expectedCode: codes.DeadlineExceeded,
 		},
 		{
-			name:         "unavailable is retryable",
-			serverErr:    status.Error(codes.Unavailable, "test"),
-			expectedCode: codes.Unavailable,
+			name:         "NotFound",
+			serverErr:    status.Error(codes.NotFound, "test"),
+			expectedCode: codes.NotFound,
 		},
 		{
-			name:         "unauthenticated is retryable",
-			serverErr:    status.Error(codes.Unauthenticated, "test"),
-			expectedCode: codes.Unauthenticated,
+			name:         "AlreadyExists",
+			serverErr:    status.Error(codes.AlreadyExists, "test"),
+			expectedCode: codes.AlreadyExists,
 		},
 		{
-			name:         "unimplemented is retryable",
-			serverErr:    status.Error(codes.Unimplemented, "test"),
-			expectedCode: codes.Unimplemented,
+			name:         "PermissionDenied",
+			serverErr:    status.Error(codes.PermissionDenied, "test"),
+			expectedCode: codes.PermissionDenied,
 		},
 		{
-			name:              "resource exhausted without retry info is permanent",
+			name:              "ResourceExhausted without retry info",
 			serverErr:         status.Error(codes.ResourceExhausted, "test"),
 			expectedCode:      codes.ResourceExhausted,
 			expectedPermanent: true,
 		},
 		{
-			name:         "resource exhausted with retry info is retryable",
+			name:         "ResourceExhausted with retry info",
 			serverErr:    resourceExhaustedWithRetryInfo.Err(),
 			expectedCode: codes.ResourceExhausted,
+		},
+		{
+			name:         "FailedPrecondition",
+			serverErr:    status.Error(codes.FailedPrecondition, "test"),
+			expectedCode: codes.FailedPrecondition,
+		},
+		{
+			name:         "Aborted",
+			serverErr:    status.Error(codes.Aborted, "test"),
+			expectedCode: codes.Aborted,
+		},
+		{
+			name:         "OutOfRange",
+			serverErr:    status.Error(codes.OutOfRange, "test"),
+			expectedCode: codes.OutOfRange,
+		},
+		{
+			name:         "Unimplemented",
+			serverErr:    status.Error(codes.Unimplemented, "test"),
+			expectedCode: codes.Unimplemented,
+		},
+		{
+			name:         "Internal",
+			serverErr:    status.Error(codes.Internal, "test"),
+			expectedCode: codes.Internal,
+		},
+		{
+			name:         "Unavailable",
+			serverErr:    status.Error(codes.Unavailable, "test"),
+			expectedCode: codes.Unavailable,
+		},
+		{
+			name:         "DataLoss",
+			serverErr:    status.Error(codes.DataLoss, "test"),
+			expectedCode: codes.DataLoss,
+		},
+		{
+			name:         "Unauthenticated",
+			serverErr:    status.Error(codes.Unauthenticated, "test"),
+			expectedCode: codes.Unauthenticated,
+		},
+		{
+			// grpc-go reports a handler error without a gRPC status as Unknown.
+			name:         "error without status",
+			serverErr:    assert.AnError,
+			expectedCode: codes.Unknown,
 		},
 	}
 
@@ -202,7 +250,8 @@ func TestTraceWriter_BackendErrorThroughHandler(t *testing.T) {
 	}
 }
 
-// rawCodec sends a []byte request as is, so the test can deliver a body the server cannot decode.
+// rawCodec passes []byte messages through unchanged, so a test can send or reply with a body
+// that the other side cannot decode.
 type rawCodec struct{}
 
 func (rawCodec) Marshal(v any) ([]byte, error) {
@@ -217,18 +266,58 @@ func (rawCodec) Unmarshal([]byte, any) error { return nil }
 
 func (rawCodec) Name() string { return "raw" }
 
-// The status grpc-go returns for an undecodable request must be the one treated as permanent.
-func TestClassifyTraceWriterError_UndecodableRequestIsPermanent(t *testing.T) {
-	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
-	conn := startWriterServer(t, &testWriterServer{})
+const traceExportMethod = "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
 
-	err := conn.Invoke(
-		context.Background(),
-		"/opentelemetry.proto.collector.trace.v1.TraceService/Export",
-		[]byte{0xff},
-		new([]byte),
-		grpc.ForceCodec(rawCodec{}),
-	)
-	require.Equal(t, codes.Internal, status.Code(err))
-	assert.True(t, consumererror.IsPermanent(classifyTraceWriterError(err)))
+// startRawResponseServer starts a server whose Export replies with a body the client cannot decode.
+func startRawResponseServer(t *testing.T) *grpc.ClientConn {
+	listener, err := net.Listen("tcp", ":0")
+	require.NoError(t, err)
+
+	server := grpc.NewServer(grpc.ForceServerCodec(rawCodec{}))
+	server.RegisterService(&grpc.ServiceDesc{
+		ServiceName: "opentelemetry.proto.collector.trace.v1.TraceService",
+		HandlerType: (*any)(nil),
+		Methods: []grpc.MethodDesc{{
+			MethodName: "Export",
+			Handler: func(_ any, _ context.Context, dec func(any) error, _ grpc.UnaryServerInterceptor) (any, error) {
+				if err := dec(new([]byte)); err != nil {
+					return nil, err
+				}
+				return []byte{0xff}, nil
+			},
+		}},
+	}, nil)
+	go func() {
+		server.Serve(listener)
+	}()
+
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		conn.Close()
+		server.Stop()
+		listener.Close()
+	})
+	return conn
+}
+
+// grpc-go returns Internal both when the server cannot decode the request and when the client
+// cannot decode the response, so neither may be treated as a rejection of the payload.
+func TestTraceWriter_DecodingFailuresAreRetryable(t *testing.T) {
+	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
+
+	t.Run("undecodable request", func(t *testing.T) {
+		conn := startWriterServer(t, &testWriterServer{})
+		err := conn.Invoke(context.Background(), traceExportMethod, []byte{0xff}, new([]byte), grpc.ForceCodec(rawCodec{}))
+		require.Equal(t, codes.Internal, status.Code(err))
+		assert.False(t, consumererror.IsPermanent(classifyTraceWriterError(err)))
+	})
+
+	t.Run("undecodable response", func(t *testing.T) {
+		conn := startRawResponseServer(t)
+		err := NewTraceWriter(conn).WriteTraces(context.Background(), ptrace.NewTraces())
+		require.ErrorContains(t, err, "failed to export traces")
+		require.Equal(t, codes.Internal, status.Code(err))
+		assert.False(t, consumererror.IsPermanent(err))
+	})
 }
