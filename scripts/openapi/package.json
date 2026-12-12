@@ -1,0 +1,10 @@
+{
+  "name": "jaeger-api-v3-openapi-fixtures",
+  "private": true,
+  "description": "Validates the api_v3 response snapshot fixtures against the published OpenAPI document.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@apidevtools/swagger-parser": "10.1.0",
+    "openapi-response-validator": "12.1.3"
+  }
+}
