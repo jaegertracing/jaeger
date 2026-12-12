@@ -192,6 +192,13 @@ func (c Capabilities) WithNumericAttributesEnabledAtUpgrade() Capabilities {
 	return c
 }
 
+// WithoutGetOperationsSpanKind declares a deployment where GetOperations reads indices written
+// by an older release that did not populate the spanKind field on service documents.
+func (c Capabilities) WithoutGetOperationsSpanKind() Capabilities {
+	c.getOperationsMissingSpanKind = true
+	return c
+}
+
 // Memory returns the capabilities for the in-process memory storage backend.
 func Memory() Capabilities {
 	return Capabilities{
@@ -316,9 +323,6 @@ func Badger() Capabilities {
 // its mapping and its lowering, so OpenSearch and ElasticsearchSmokeTest derive from it.
 func Elasticsearch() Capabilities {
 	return Capabilities{
-		// TODO: remove this flag after ES supports returning spanKind
-		//  Issue https://github.com/jaegertracing/jaeger/issues/1923
-		getOperationsMissingSpanKind: true,
 		// The direct-mode suite runs this set against OpenSearch as well, with the reader's
 		// default configuration, so the drop applies there too.
 		pagingDropsTiedSpans: true,

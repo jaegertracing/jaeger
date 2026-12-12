@@ -258,20 +258,7 @@ func (s *SpanReader) GetOperations(
 	defer span.End()
 	currentTime := time.Now()
 	jaegerIndices := s.serviceRotation.ReadTargets(currentTime.Add(-s.servicesMaxLookback), currentTime)
-	operations, err := s.serviceOperationStorage.getOperations(ctx, jaegerIndices, query.ServiceName, s.maxDocCount)
-	if err != nil {
-		return nil, err
-	}
-
-	// TODO: https://github.com/jaegertracing/jaeger/issues/1923
-	// 	- return the operations with actual span kind that meet requirement
-	var result []dbmodel.Operation
-	for _, operation := range operations {
-		result = append(result, dbmodel.Operation{
-			Name: operation,
-		})
-	}
-	return result, err
+	return s.serviceOperationStorage.getOperations(ctx, jaegerIndices, query, s.maxDocCount)
 }
 
 // FindTraces retrieves traces that match the traceQuery

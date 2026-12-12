@@ -12,6 +12,15 @@
   "body": {
     "aggregations": {
       "distinct_operations": {
+        "aggregations": {
+          "distinct_span_kinds": {
+            "terms": {
+              "field": "spanKind",
+              "missing": "",
+              "size": 10
+            }
+          }
+        },
         "terms": {
           "field": "operationName",
           "size": 10

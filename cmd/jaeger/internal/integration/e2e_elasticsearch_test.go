@@ -64,14 +64,14 @@ func TestElasticsearchStorage_BackwardCompatibility(t *testing.T) {
 			NewGates:     paginationGates,
 			OldEnv:       map[string]string{numericAttributesEnvVar: "false"},
 			NewEnv:       map[string]string{numericAttributesEnvVar: "false"},
-			Capabilities: capabilities.Elasticsearch().WithoutNumericAttributes().WithoutNonFiniteDoubles(),
+			Capabilities: capabilities.Elasticsearch().WithoutNumericAttributes().WithoutNonFiniteDoubles().WithoutGetOperationsSpanKind(),
 		},
 		compatScenario{
 			Name:         "numeric attributes turned on at upgrade, over indices written without them",
 			NewGates:     paginationGates,
 			OldEnv:       map[string]string{numericAttributesEnvVar: "false"},
 			NewEnv:       map[string]string{numericAttributesEnvVar: "true"},
-			Capabilities: capabilities.Elasticsearch().WithNumericAttributesEnabledAtUpgrade().WithoutNonFiniteDoubles(),
+			Capabilities: capabilities.Elasticsearch().WithNumericAttributesEnabledAtUpgrade().WithoutNonFiniteDoubles().WithoutGetOperationsSpanKind(),
 		},
 	)
 }

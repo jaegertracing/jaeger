@@ -10,6 +10,7 @@ package query
 type TermsAggregation struct {
 	field   string
 	size    uint64
+	missing *string
 	order   []map[string]string
 	subAggs map[string]Aggregation
 }
@@ -22,6 +23,12 @@ func NewTermsAggregation(field string) *TermsAggregation {
 // Size bounds the number of distinct buckets returned.
 func (a *TermsAggregation) Size(size uint64) *TermsAggregation {
 	a.size = size
+	return a
+}
+
+// Missing assigns a fallback bucket key to documents that lack the field.
+func (a *TermsAggregation) Missing(value string) *TermsAggregation {
+	a.missing = &value
 	return a
 }
 
@@ -46,6 +53,9 @@ func (a *TermsAggregation) Source() (any, error) {
 	terms := map[string]any{"field": a.field}
 	if a.size > 0 {
 		terms["size"] = a.size
+	}
+	if a.missing != nil {
+		terms["missing"] = *a.missing
 	}
 	if len(a.order) > 0 {
 		order := make([]any, len(a.order))
