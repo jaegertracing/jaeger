@@ -19,7 +19,7 @@ about the second.
 
 ## Tuning the tool limits
 
-Three settings bound what six tools may return. Each has a default and can be
+Four settings bound what six tools may return. Each has a default and can be
 set under the same `ai.mcp` block:
 
 ```yaml
@@ -29,13 +29,15 @@ extensions:
       mcp:
         max_search_results: 500          # default 100, at most 1000
         max_span_details_per_request: 50 # default 20,  at most 100
+        max_topology_spans: 2000         # default 1000, at most 10000
         max_read_file_size: 1048576      # default 512 KiB, at most 10 MiB
 ```
 
 | Setting | Bounds | Tools it limits |
 | --- | --- | --- |
 | `max_search_results` | traces searched, spans returned | `find_traces`, `find_spans` |
-| `max_span_details_per_request` | spans per call | `get_span_details`, `get_trace_errors`, `get_trace_topology` |
+| `max_span_details_per_request` | spans per call | `get_span_details`, `get_trace_errors` |
+| `max_topology_spans` | the `max_spans` an agent may ask for | `get_trace_topology` |
 | `max_read_file_size` | bytes served | `read_skill` |
 
 `server_name` (default `jaeger`) sets the name the server advertises to clients.
@@ -46,5 +48,10 @@ limit an operator raised deliberately is the limit that takes effect.
 
 The bounds are per call, not per client: they bound what one call returns, and
 do not cap what a client can ask for across many requests. They apply after the
-data is loaded, so a tool whose cap is small, such as `get_trace_topology`, may
+data is loaded, so a tool whose cap is small, such as `get_trace_errors`, may
 still read the whole trace before trimming its answer.
+
+`get_trace_topology` returns 200 spans unless the agent asks for more with
+`max_spans`, and reports `truncated` when that cap cut the list.
+`max_topology_spans` bounds how high the agent may go; a larger `max_spans` is
+reduced to it.

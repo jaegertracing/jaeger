@@ -20,22 +20,27 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
+// defaultTopologySpans is the number of spans the tool returns when the agent does not
+// set max_spans. A topology entry is far smaller than a span detail, so this is set
+// apart from max_span_details_per_request and covers most traces whole.
+const defaultTopologySpans = 200
+
 // getTraceTopologyHandler implements the get_trace_topology MCP tool.
 // This tool returns the structural tree of a trace showing parent-child relationships,
 // timing, and error locations WITHOUT returning attributes or logs to keep the response compact.
 type getTraceTopologyHandler struct {
-	queryService             queryServiceGetTracesInterface
-	maxSpanDetailsPerRequest int
+	queryService     queryServiceGetTracesInterface
+	maxTopologySpans int
 }
 
 // NewGetTraceTopologyHandler creates a new get_trace_topology handler and returns the handler function.
 func NewGetTraceTopologyHandler(
 	queryService *querysvc.QueryService,
-	maxSpanDetailsPerRequest int,
+	maxTopologySpans int,
 ) mcp.ToolHandlerFor[types.GetTraceTopologyInput, types.GetTraceTopologyOutput] {
 	h := &getTraceTopologyHandler{
-		queryService:             queryService,
-		maxSpanDetailsPerRequest: maxSpanDetailsPerRequest,
+		queryService:     queryService,
+		maxTopologySpans: maxTopologySpans,
 	}
 	return h.handle
 }
@@ -93,15 +98,35 @@ func (h *getTraceTopologyHandler) handle(
 	}
 
 	totalSpans := len(spans)
-	topology := h.buildFlatTopology(spans, input.Depth, h.maxSpanDetailsPerRequest)
+	// Walk one span past the cap: the walk is a DFS prefix, so a span beyond maxSpans
+	// exists exactly when the cap, and not the depth limit, cut the list.
+	maxSpans := h.maxSpans(input.MaxSpans)
+	topology := h.buildFlatTopology(spans, input.Depth, maxSpans+1)
+	truncated := len(topology) > maxSpans
+	if truncated {
+		topology = topology[:maxSpans]
+	}
 
 	output := types.GetTraceTopologyOutput{
 		TraceID:        input.TraceID,
 		TotalSpanCount: totalSpans,
+		Truncated:      truncated,
 		Spans:          topology,
 	}
 
 	return nil, output, nil
+}
+
+// maxSpans applies the tool's default and the server's cap to the max_spans the agent
+// asks for; zero means the agent did not set it.
+func (h *getTraceTopologyHandler) maxSpans(requested int) int {
+	if requested == 0 {
+		requested = defaultTopologySpans
+	}
+	if h.maxTopologySpans > 0 && requested > h.maxTopologySpans {
+		requested = h.maxTopologySpans
+	}
+	return requested
 }
 
 // buildQuery converts GetTraceTopologyInput to querysvc.GetTraceParams.
@@ -109,6 +134,9 @@ func (*getTraceTopologyHandler) buildQuery(input types.GetTraceTopologyInput) (q
 	// Validate input
 	if input.TraceID == "" {
 		return querysvc.GetTraceParams{}, errors.New("trace_id is required")
+	}
+	if input.MaxSpans < 0 {
+		return querysvc.GetTraceParams{}, errors.New("max_spans must not be negative")
 	}
 
 	traceID, err := jptrace.TraceIDFromString(input.TraceID)

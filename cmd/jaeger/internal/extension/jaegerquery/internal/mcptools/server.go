@@ -149,12 +149,13 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Description: "Get the structural overview of a trace as a flat, depth-first span list. " +
 			"Each span includes a 'path' field encoding ancestry as slash-delimited span IDs " +
 			"(e.g. 'rootID/parentID/spanID'). " +
-			"Results may be truncated to the server limit, keeping a depth-first prefix " +
+			"Returns at most max_spans spans (default 200), keeping a depth-first prefix " +
 			"(later roots and sibling subtrees are omitted); " +
-			"compare total_span_count with the number of returned spans to detect truncation. " +
+			"when truncated is true, call again with a larger max_spans to get more. " +
+			"The server caps max_spans, so the spans past that cap cannot be retrieved with this tool. " +
 			"Does NOT include attributes, events, or links.",
 		Annotations: toolAnnotations,
-	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
+	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxTopologySpans))
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_critical_path",
