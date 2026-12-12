@@ -6,6 +6,7 @@ package tracestore
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
@@ -52,6 +53,11 @@ var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpGte: ">=",
 	expression.OpLte: "<=",
 }
+
+// errorAttributeKey is the legacy error-filter spelling. At the span level it is derived from
+// the OTLP status, rather than read from the span's attribute map, matching the memory and
+// Elasticsearch readers. A resource attribute with this name remains an ordinary attribute.
+const errorAttributeKey = "error"
 
 // builtinFieldColumn is one built-in field's SQL column and the type its constant is read as.
 type builtinFieldColumn struct {
@@ -326,6 +332,9 @@ func (q *sqlBuilder) buildAttributeComparison(
 	ref expression.AttributeRef,
 	valueExpr expression.Expression,
 ) ([]any, error) {
+	if isErrorAttribute(ref) {
+		return q.buildErrorAttributeComparison(indent, args, valueExpr)
+	}
 	levels, err := attributeLevelsToSearch(ref.Level)
 	if err != nil {
 		return nil, err
@@ -343,6 +352,48 @@ func (q *sqlBuilder) buildAttributeComparison(
 		return q.buildUntypedAttributeEq(metadata, indent, args, ref.Key, levels, v.Value)
 	default:
 		return nil, errTypedConstant(valueExpr)
+	}
+}
+
+// isErrorAttribute reports whether ref names the legacy status-derived error attribute. An
+// unqualified filter searches span and resource attributes, but the legacy error convention
+// applies to it as it does to an explicitly span-level reference.
+func isErrorAttribute(ref expression.AttributeRef) bool {
+	return ref.Key == errorAttributeKey && (ref.Level == "" || ref.Level == expression.LevelSpan)
+}
+
+// buildErrorAttributeComparison lowers the legacy error attribute to the status column. The
+// accepted values deliberately mirror the memory store: an untyped boolean spelling or an
+// explicitly boolean constant. A malformed value matches nothing instead of being read as a
+// literal attribute.
+func (q *sqlBuilder) buildErrorAttributeComparison(
+	indent int,
+	args []any,
+	valueExpr expression.Expression,
+) ([]any, error) {
+	value, valid := errorAttributeValue(valueExpr)
+	q.appendNewlineAndIndent(indent)
+	if !valid {
+		q.WriteString("1 = 0")
+		return args, nil
+	}
+	operator := "="
+	if !value {
+		operator = "!="
+	}
+	q.WriteString("s.status_code " + operator + " ?")
+	return append(args, "Error"), nil
+}
+
+func errorAttributeValue(valueExpr expression.Expression) (bool, bool) {
+	switch v := valueExpr.(type) {
+	case *expression.BoolValue:
+		return v.Value, true
+	case *expression.AnyValue:
+		value, err := strconv.ParseBool(v.Value)
+		return value, err == nil
+	default:
+		return false, false
 	}
 }
 
@@ -425,7 +476,7 @@ func collectUntypedAttributeKeys(predicate *expression.Call, keys pcommon.Map) {
 			return
 		}
 		ref, ok := predicate.Args[0].(*expression.AttributeRef)
-		if !ok {
+		if !ok || isErrorAttribute(*ref) {
 			return
 		}
 		if _, ok := predicate.Args[1].(*expression.AnyValue); ok {
