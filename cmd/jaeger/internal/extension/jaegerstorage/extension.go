@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"sync"
 
 	"go.opentelemetry.io/collector/component"
@@ -25,7 +24,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
@@ -36,7 +34,6 @@ type Extension interface {
 	extension.Extension
 	TraceStorageFactory(name string) (tracestore.Factory, error)
 	MetricStorageFactory(name string) (storage.MetricStoreFactory, error)
-	SetTenancyOptions(tenancy.Options, ...string) error
 	// TenancyOptions returns the multi_tenancy block of the extension.
 	TenancyOptions() tenancy.Options
 }
@@ -74,79 +71,10 @@ type storageExt struct {
 	factories        map[string]tracestore.Factory
 	metricsFactories map[string]storage.MetricStoreFactory
 	factoryMu        sync.Mutex
-	tenancyOptions   map[string]tenancy.Options
-}
-
-// ConfigureTenancy supplies a server's tenancy options for the storage backends it uses.
-// It can be called before or after a backend's factory is created: a memory store that
-// already exists receives the tenant list.
-func ConfigureTenancy(host component.Host, options tenancy.Options, storageNames ...string) error {
-	ext, err := findExtension(host)
-	if err != nil {
-		return err
-	}
-	return ext.SetTenancyOptions(options, storageNames...)
 }
 
 func (s *storageExt) TenancyOptions() tenancy.Options {
 	return s.config.Tenancy
-}
-
-func (s *storageExt) SetTenancyOptions(options tenancy.Options, storageNames ...string) error {
-	// A backend receives the block of the extension when it is built, and a
-	// block of a server must not replace that tenant list afterwards.
-	if s.config.Tenancy.Enabled {
-		return nil
-	}
-	s.factoryMu.Lock()
-	defer s.factoryMu.Unlock()
-
-	tenants := slices.Clone(options.Tenants)
-	slices.Sort(tenants)
-	tenants = slices.Compact(tenants)
-	options.Tenants = tenants
-	if s.tenancyOptions == nil {
-		s.tenancyOptions = make(map[string]tenancy.Options)
-	}
-	// Validate every name before storing any, so an error leaves the map unchanged.
-	toStore := make([]string, 0, len(storageNames))
-	for _, name := range storageNames {
-		// Only a memory backend takes the block of a server. A gRPC backend
-		// would send the tenant under a block that is not its own.
-		if s.config.TraceBackends[name].Memory == nil {
-			continue
-		}
-		configuredOptions := s.tenancyOptions[name]
-		if s.config.TraceBackends[name].Memory != nil && configuredOptions.Enabled {
-			if options.Enabled && !slices.Equal(configuredOptions.Tenants, options.Tenants) {
-				return fmt.Errorf("conflicting multi_tenancy tenant lists for storage %q", name)
-			}
-			if !options.Enabled {
-				continue
-			}
-		}
-		if factory, initialized := s.factories[name]; initialized && s.config.TraceBackends[name].Memory != nil {
-			if err := memory.ValidateTenancy(options); err != nil {
-				return fmt.Errorf("failed to initialize storage '%s': %w", name, err)
-			}
-			// The list is applied through *memory.Factory below. Refuse a factory of
-			// another type rather than leave the store accepting every tenant.
-			if _, ok := factory.(*memory.Factory); !ok && options.Enabled {
-				return fmt.Errorf("cannot apply multi_tenancy tenant list to storage %q: unexpected factory type %T", name, factory)
-			}
-		}
-		toStore = append(toStore, name)
-	}
-	for _, name := range toStore {
-		s.tenancyOptions[name] = options
-		// A memory factory built before this call (for example by remote_sampling
-		// starting before jaeger_query) has to learn the list now, or it keeps
-		// accepting every tenant.
-		if f, ok := s.factories[name].(*memory.Factory); ok {
-			f.ApplyTenancy(options)
-		}
-	}
-	return nil
 }
 
 // getStorageFactory locates the extension in Host and retrieves
@@ -245,7 +173,6 @@ func newStorageExt(cfg *Config, telset component.TelemetrySettings) *storageExt 
 		telset:           tset,
 		factories:        make(map[string]tracestore.Factory),
 		metricsFactories: make(map[string]storage.MetricStoreFactory),
-		tenancyOptions:   make(map[string]tenancy.Options),
 	}
 }
 
@@ -307,11 +234,6 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 		)
 	}
 
-	tenancyOptions := s.tenancyOptions[name]
-	if s.config.Tenancy.Enabled {
-		tenancyOptions = s.config.Tenancy
-	}
-
 	// Create factory on demand
 	factory, err := storageconfig.CreateTraceStorageFactory(
 		context.Background(),
@@ -321,7 +243,7 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 		func(authCfg config.Authentication, backendType, backendName string) (extensionauth.HTTPClient, error) {
 			return s.resolveAuthenticator(s.telset.Host, authCfg, backendType, backendName)
 		},
-		tenancyOptions,
+		s.config.Tenancy,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage '%s': %w", name, err)

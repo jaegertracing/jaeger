@@ -43,10 +43,6 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	if err != nil {
 		return fmt.Errorf("cannot find tenancy options: %w", err)
 	}
-	// The storage extension ignores this call when its own block is enabled.
-	if err := jaegerstorage.ConfigureTenancy(host, s.config.TenancyLegacy, s.config.Storage); err != nil {
-		return fmt.Errorf("cannot configure storage tenancy: %w", err)
-	}
 	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage, host)
 	if err != nil {
 		return fmt.Errorf("cannot find factory for trace storage %s: %w", s.config.Storage, err)
