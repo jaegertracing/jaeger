@@ -391,3 +391,87 @@ func TestIndexFilterWithUnbalancedPrefix(t *testing.T) {
 	}
 	assert.Equal(t, indices[:1], filter.Filter(indices))
 }
+
+func TestIndexFilterByPeriodEnd(t *testing.T) {
+	cutoff := time.Date(2024, time.March, 10, 12, 0, 0, 0, time.UTC)
+	// The creation time must not matter: monthly indices are created at the
+	// start of the month, long before their last documents.
+	created := time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)
+	index := func(name string, aliases ...string) esclient.Index {
+		in := esclient.Index{Index: name, CreationTime: created, Aliases: map[string]bool{}}
+		for _, a := range aliases {
+			in.Aliases[a] = true
+		}
+		return in
+	}
+	names := func(indices []esclient.Index) []string {
+		var out []string
+		for _, in := range indices {
+			out = append(out, in.Index)
+		}
+		return out
+	}
+
+	tests := []struct {
+		name     string
+		prefix   string
+		layout   string
+		indices  []esclient.Index
+		expected []string
+	}{
+		{
+			name:   "monthly",
+			layout: "2006-01",
+			indices: []esclient.Index{
+				index("jaeger-span-2024-01"),
+				index("jaeger-service-2024-02"),
+				index("jaeger-span-2024-03"),
+				index("jaeger-dependencies-2023-12"),
+				index("jaeger-span-archive-2024-01"),
+				index("other-2024-01"),
+				index("jaeger-span-2024-02", "jaeger-span-write"),
+			},
+			expected: []string{"jaeger-span-2024-01", "jaeger-service-2024-02", "jaeger-dependencies-2023-12"},
+		},
+		{
+			name:   "yearly with prefix",
+			prefix: "tenant1-",
+			layout: "2006",
+			indices: []esclient.Index{
+				index("tenant1-jaeger-span-2023"),
+				index("tenant1-jaeger-span-2024"),
+				index("jaeger-span-2022"),
+			},
+			expected: []string{"tenant1-jaeger-span-2023"},
+		},
+		{
+			name:   "daily keeps the day of the cutoff",
+			layout: "2006.01.02",
+			indices: []esclient.Index{
+				index("jaeger-span-2024.03.09"),
+				index("jaeger-span-2024.03.10"),
+				index("jaeger-span-2024-03-09"),
+			},
+			expected: []string{"jaeger-span-2024.03.09"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &IndexFilter{
+				IndexPrefix:          tt.prefix,
+				IndexDateLayout:      tt.layout,
+				DeleteBeforeThisDate: cutoff,
+			}
+			assert.Equal(t, tt.expected, names(f.Filter(tt.indices)))
+		})
+	}
+}
+
+func TestIndexFilterByPeriodEndRejectsSubHourLayout(t *testing.T) {
+	f := &IndexFilter{
+		IndexDateLayout:      "2006-01-02-15-04",
+		DeleteBeforeThisDate: time.Now(),
+	}
+	indices := []esclient.Index{{Index: "jaeger-span-2020-01-01-00-00", Aliases: map[string]bool{}}}
+	assert.Empty(t, f.Filter(indices))
+}

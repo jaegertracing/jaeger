@@ -127,8 +127,8 @@ func withSpanReader(t *testing.T, fn func(r *spanReaderTest)) {
 			TagDotReplacement:      "@",
 			MaxDocCount:            defaultMaxDocCount,
 			SpanSearchTieBreakByID: true,
-			SpanRotation:           indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour),
-			ServiceRotation:        indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+			SpanRotation:           indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay),
+			ServiceRotation:        indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 		}),
 	}
 	fn(r)
@@ -149,8 +149,8 @@ func withArchiveSpanReader(t *testing.T, readAlias bool, readAliasSuffix string,
 		spanRotation = indices.NewAliasedRotation(config.SpanIndexName+config.IndexSeparator+suffix, config.SpanIndexName+config.IndexSeparator+suffix)
 		serviceRotation = indices.NewAliasedRotation(config.ServiceIndexName+config.IndexSeparator+suffix, config.ServiceIndexName+config.IndexSeparator+suffix)
 	} else {
-		spanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
-		serviceRotation = indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour)
+		spanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
+		serviceRotation = indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay)
 	}
 
 	r := &spanReaderTest{
@@ -203,7 +203,7 @@ func TestSpanReader_ServiceQueriesUseBoundedLookback(t *testing.T) {
 		MaxDocCount:         defaultMaxDocCount,
 		Logger:              zap.NewNop(),
 		Tracer:              noop.NewTracerProvider().Tracer("test"),
-		ServiceRotation:     indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+		ServiceRotation:     indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 	})
 
 	_, err := reader.GetServices(context.Background())
@@ -227,8 +227,8 @@ func TestSpanReaderRotations(t *testing.T) {
 	}{
 		{
 			name:            "periodic rotations",
-			spanRotation:    indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", 24*time.Hour),
-			serviceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+			spanRotation:    indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", config.RolloverPeriodDay),
+			serviceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 			expectedIndices: []string{"jaeger-span-2019-10-10-05", "jaeger-service-2019-10-10"},
 		},
 		{
@@ -240,11 +240,11 @@ func TestSpanReaderRotations(t *testing.T) {
 		{
 			name: "with remote clusters",
 			spanRotation: indices.NewRemoteClusterRotation(
-				indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", 24*time.Hour),
+				indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", config.RolloverPeriodDay),
 				[]string{"cluster_one", "cluster_two"},
 			),
 			serviceRotation: indices.NewRemoteClusterRotation(
-				indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+				indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 				[]string{"cluster_one", "cluster_two"},
 			),
 			expectedIndices: []string{
@@ -618,7 +618,7 @@ func TestSpanReaderFindIndices(t *testing.T) {
 			},
 		},
 	}
-	rotation := indices.NewPeriodicRotation(config.SpanIndexName, dateLayout, 24*time.Hour)
+	rotation := indices.NewPeriodicRotation(config.SpanIndexName, dateLayout, config.RolloverPeriodDay)
 	for _, testCase := range testCases {
 		actual := rotation.ReadTargets(testCase.startTime, testCase.endTime)
 		assert.Equal(t, testCase.expected, actual)
