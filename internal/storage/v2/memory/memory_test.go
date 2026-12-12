@@ -117,6 +117,14 @@ func TestNewStoreTenancy(t *testing.T) {
 		{name: "disabled"},
 		{name: "enabled without tenants", options: tenancy.Options{Enabled: true}, wantErr: "multi-tenancy is enabled with an empty tenant list"},
 		{name: "enabled with tenants", options: tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}},
+		{
+			name:    "enabled with an empty name in the tenant list",
+			options: tenancy.Options{Enabled: true, Tenants: []string{"team-a", ""}},
+			wantErr: "multi_tenancy.tenants holds an empty tenant name; " +
+				"the memory store accepts no call without a tenant when multi-tenancy is enabled; " +
+				"remove the empty entry",
+		},
+		{name: "not enabled with an empty name in the tenant list", options: tenancy.Options{Tenants: []string{""}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,47 +167,68 @@ func TestStoreRejectsUnlistedTenantsWithoutAllocatingRings(t *testing.T) {
 	}
 	traceQuery := tracestore.TraceQueryParams{ServiceName: "service-x", SearchDepth: 10, Attributes: pcommon.NewMap()}
 
-	for _, tenant := range []string{"outside-a", "outside-b"} {
-		t.Run(tenant, func(t *testing.T) {
-			ctx := tenancy.WithTenant(context.Background(), tenant)
+	rejectedCalls := []struct {
+		name          string
+		ctx           context.Context
+		expectedError error
+	}{
+		{
+			name:          "outside-a",
+			ctx:           tenancy.WithTenant(context.Background(), "outside-a"),
+			expectedError: errUnknownTenant,
+		},
+		{
+			name:          "outside-b",
+			ctx:           tenancy.WithTenant(context.Background(), "outside-b"),
+			expectedError: errUnknownTenant,
+		},
+		{
+			name:          "no tenant",
+			ctx:           context.Background(),
+			expectedError: errTenantRequired,
+		},
+	}
+	for _, test := range rejectedCalls {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := test.ctx
 
-			require.ErrorIs(t, store.WriteTraces(ctx, newTrace()), errUnknownTenant)
+			require.ErrorIs(t, store.WriteTraces(ctx, newTrace()), test.expectedError)
 			_, err := store.GetServices(ctx)
-			require.ErrorIs(t, err, errUnknownTenant)
+			require.ErrorIs(t, err, test.expectedError)
 			_, err = store.GetOperations(ctx, tracestore.OperationQueryParams{ServiceName: "service-x"})
-			require.ErrorIs(t, err, errUnknownTenant)
+			require.ErrorIs(t, err, test.expectedError)
 			_, err = store.GetDependencies(ctx, depstore.QueryParameters{})
-			require.ErrorIs(t, err, errUnknownTenant)
+			require.ErrorIs(t, err, test.expectedError)
 			require.ErrorIs(t, firstErr(func(yield func(any, error) bool) {
 				for v, err := range store.FindTraces(ctx, traceQuery) {
 					if !yield(v, err) {
 						return
 					}
 				}
-			}), errUnknownTenant)
+			}), test.expectedError)
 			require.ErrorIs(t, firstErr(func(yield func(any, error) bool) {
 				for v, err := range store.FindTraceIDs(ctx, traceQuery) {
 					if !yield(v, err) {
 						return
 					}
 				}
-			}), errUnknownTenant)
+			}), test.expectedError)
 			require.ErrorIs(t, firstErr(func(yield func(any, error) bool) {
 				for v, err := range store.FindSpans(ctx, tracestore.SpanQueryParams{}) {
 					if !yield(v, err) {
 						return
 					}
 				}
-			}), errUnknownTenant)
+			}), test.expectedError)
 			require.ErrorIs(t, firstErr(func(yield func(any, error) bool) {
 				for v, err := range store.GetTraces(ctx, tracestore.GetTraceParams{TraceID: fromString(t, "00000000000000010000000000000000")}) {
 					if !yield(v, err) {
 						return
 					}
 				}
-			}), errUnknownTenant)
+			}), test.expectedError)
 
-			require.Empty(t, store.perTenant, "an unlisted tenant must not allocate a ring")
+			require.Empty(t, store.perTenant, "a rejected tenant must not allocate a ring")
 		})
 	}
 
@@ -216,14 +245,26 @@ func TestStoreRejectsUnlistedTenantsWithoutAllocatingRings(t *testing.T) {
 		require.Contains(t, store.perTenant, "allowed")
 	})
 
-	t.Run("untenanted writes share one ring", func(t *testing.T) {
-		store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}})
-		require.NoError(t, err)
-		require.NoError(t, store.WriteTraces(context.Background(), newTrace()))
-		require.NoError(t, store.WriteTraces(context.Background(), newTrace()))
-		require.Len(t, store.perTenant, 1)
-		require.Contains(t, store.perTenant, "")
+	t.Run("the error for a call without a tenant names what the store accepts", func(t *testing.T) {
+		_, err := store.GetServices(context.Background())
+		require.EqualError(t, err,
+			"no tenant in the call, but multi_tenancy is enabled; "+
+				"the store accepts only the tenants of multi_tenancy.tenants")
 	})
+}
+
+func TestStorePurgeDropsTheRingsOfAllTenants(t *testing.T) {
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{Enabled: true, Tenants: []string{"a", "b"}})
+	require.NoError(t, err)
+	for _, tenant := range []string{"a", "b"} {
+		_, err := store.GetServices(tenancy.WithTenant(context.Background(), tenant))
+		require.NoError(t, err)
+	}
+	require.Len(t, store.perTenant, 2)
+
+	require.NoError(t, store.Purge())
+
+	require.Empty(t, store.perTenant)
 }
 
 func TestStoreWithoutTenancyAcceptsOnlyEmptyTenant(t *testing.T) {

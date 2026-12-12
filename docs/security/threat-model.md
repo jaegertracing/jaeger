@@ -77,7 +77,7 @@ Storage backends configured under `jaeger_storage`:
 
 | Trace backend | Notes |
 | --- | --- |
-| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config) per tenant. With multi-tenancy, the store only accepts tenants in `multi_tenancy.tenants`, plus one untenanted ring, so the bound is `max_traces` × (tenants + 1). |
+| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config) per tenant. With multi-tenancy enabled, the store accepts only the tenants in `multi_tenancy.tenants`, so the bound is `max_traces` × the number of configured tenants. Without it the store accepts only calls without a tenant, and the bound is `max_traces`. |
 | `badger` | Local disk. |
 | `elasticsearch`, `opensearch` | HTTP client. TLS and basic, bearer, or API-key auth are config. |
 | `cassandra` | CQL. TLS and basic auth are config. |
