@@ -1,0 +1,77 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# This file configures Jaeger with multi-tenancy on the memory backend, for the
+# tenants "a" and "b", and with batching in the queue of the exporter.
+
+service:
+  extensions: [jaeger_storage, jaeger_query, healthcheckv2]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    resource:
+      attributes:
+        - name: service.name
+          value: jaeger
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+    logs:
+      level: debug
+
+extensions:
+  healthcheckv2:
+    use_v2: true
+    http:
+
+  jaeger_query:
+    storage:
+      traces: some_storage
+
+  jaeger_storage:
+    multi_tenancy:
+      enabled: true
+      tenants: [a, b]
+    backends:
+      some_storage:
+        memory:
+          max_traces: 100000
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        # `include_metadata` copies the tenancy header of a request into the
+        # client metadata, where jaeger_storage_exporter reads it.
+        include_metadata: true
+      http:
+        include_metadata: true
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: some_storage
+    queue:
+      enabled: true
+      sizer: requests
+      num_consumers: 1
+      queue_size: 8192
+      block_on_overflow: true
+      wait_for_result: false
+      batch:
+        enabled: true
+        sizer: items
+        min_size: 8192
+        max_size: 0
+        flush_timeout: 200ms
+        partition:
+          # This key keeps the spans of each tenant in a batch of their own.
+          # Without it the queue merges requests into one batch, and that
+          # batch has no tenancy header.
+          metadata_keys: [x-tenant]

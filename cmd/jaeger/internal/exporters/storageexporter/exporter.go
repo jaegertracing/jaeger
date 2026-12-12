@@ -5,9 +5,11 @@ package storageexporter
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
@@ -15,6 +17,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/internal/jptrace/sanitizer"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // TraceWriter is the write step behind jaeger_storage_exporter: at Start it resolves
@@ -23,10 +26,11 @@ import (
 // which needs the same write path, such as a connector that re-routes the spans the
 // storage rejects, resolves and writes to storage exactly as the exporter does.
 type TraceWriter struct {
-	config    *Config
-	logger    *zap.Logger
-	storage   tracestore.Writer
-	sanitizer sanitizer.Func
+	config         *Config
+	logger         *zap.Logger
+	storage        tracestore.Writer
+	sanitizer      sanitizer.Func
+	tenancyManager *tenancy.Manager
 }
 
 // NewTraceWriter returns a TraceWriter that resolves config.TraceStorage at Start.
@@ -41,6 +45,12 @@ func NewTraceWriter(config *Config, otel component.TelemetrySettings) *TraceWrit
 // Start resolves the trace storage named in the config from the host's
 // jaeger_storage extension and creates its writer.
 func (w *TraceWriter) Start(_ context.Context, host component.Host) error {
+	tenancyOptions, err := jaegerstorage.GetTenancyOptions(host)
+	if err != nil {
+		return fmt.Errorf("cannot find tenancy options: %w", err)
+	}
+	w.tenancyManager = tenancy.NewManager(&tenancyOptions)
+
 	f, err := jaegerstorage.GetTraceStoreFactory(w.config.TraceStorage, host)
 	if err != nil {
 		return fmt.Errorf("cannot find storage factory: %w", err)
@@ -109,6 +119,27 @@ func (*TraceWriter) close(_ context.Context) error {
 
 // WriteTraces sanitizes the batch and writes it to the resolved storage, returning
 // the storage's error verbatim.
+//
+// When tenancy is enabled, WriteTraces is where the tenancy header of the request
+// becomes the tenant that the storage reads, because a tenant that is put into the
+// context earlier does not survive the queue of the exporter (RFC 0024 §3.4). A
+// batch without a valid tenant fails with a permanent error, so it is not retried.
 func (w *TraceWriter) WriteTraces(ctx context.Context, td ptrace.Traces) error {
+	if w.tenancyManager.Enabled {
+		tenant, err := tenancy.GetValidTenant(ctx, w.tenancyManager)
+		if err != nil {
+			// Only a missing header can be the fault of the pipeline. An unknown
+			// tenant or a duplicated header came from the sender.
+			if errors.Is(err, tenancy.ErrMissingTenantHeader) {
+				err = fmt.Errorf(
+					"%w: no %q header in the request context; if the sender set it, "+
+						"set include_metadata on each receiver and add the header to metadata_keys of each batching stage",
+					err, w.tenancyManager.Header,
+				)
+			}
+			return consumererror.NewPermanent(err)
+		}
+		ctx = tenancy.WithTenant(ctx, tenant)
+	}
 	return w.storage.WriteTraces(ctx, w.sanitizer(td))
 }
