@@ -44,7 +44,6 @@ Consumers depend on narrow interfaces, not one god-object:
 * `BulkWriter` — `Add` only
 * `IndexAPI` (via `IndicesClient`) — index/alias/template/rollover administration
 * `IndexManagementLifecycleAPI` (via `ILMClient`) — lifecycle-policy existence
-* `IndexExistenceChecker` — the sampling store's one-method probe
 
 The storage factory constructs one `esclient.Client` and composes these surfaces over it, so a single version probe backs everything.
 
