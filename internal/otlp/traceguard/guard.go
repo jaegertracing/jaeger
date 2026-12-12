@@ -29,13 +29,13 @@ var FeatureGate = featuregate.GlobalRegistry().MustRegister(
 const (
 	// DefaultMaxNodes is the maximum number of allocation-bearing structural
 	// nodes represented by one OTLP ExportTraceServiceRequest.
-	DefaultMaxNodes = 750_000
+	DefaultMaxNodes = 2_000_000
 
-	DefaultMaxResourceSpans = 10_000
-	DefaultMaxScopeSpans    = 10_000
-	DefaultMaxSpans         = 100_000
-	DefaultMaxEvents        = 100_000
-	DefaultMaxLinks         = 100_000
+	DefaultMaxResourceSpans = 100_000
+	DefaultMaxScopeSpans    = 100_000
+	DefaultMaxSpans         = 300_000
+	DefaultMaxEvents        = 400_000
+	DefaultMaxLinks         = 400_000
 	DefaultMaxDepth         = 64
 
 	defaultTracesURL = "/v1/traces"

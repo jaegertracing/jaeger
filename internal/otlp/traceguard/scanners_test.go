@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -264,34 +265,165 @@ func TestProtobufAllocationClassification(t *testing.T) {
 	}
 }
 
-// A batch of ordinary spans that fills the default gRPC receive limit (4 MiB)
-// must pass the default limits.
-func TestDefaultLimitsAllowRealisticBatchAtGRPCDefaultMessageSize(t *testing.T) {
-	const grpcDefaultMaxRecvMsgSize = 4 * 1024 * 1024
-	traces := ptrace.NewTraces()
-	resourceSpans := traces.ResourceSpans().AppendEmpty()
-	resourceSpans.Resource().Attributes().PutStr("service.name", "checkout")
-	scopeSpans := resourceSpans.ScopeSpans().AppendEmpty()
-	scopeSpans.Scope().SetName("io.opentelemetry.http")
-	for i := range 7_000 {
-		span := scopeSpans.Spans().AppendEmpty()
-		span.SetTraceID(pcommon.TraceID{15: byte(i)})
-		span.SetSpanID(pcommon.SpanID{7: byte(i)})
-		span.SetParentSpanID(pcommon.SpanID{0: 1})
-		span.SetName("GET /api/v1/orders/{id}")
-		span.SetKind(ptrace.SpanKindServer)
-		span.SetStartTimestamp(1_700_000_000_000_000_000)
-		span.SetEndTimestamp(1_700_000_000_123_456_789)
-		for attribute := range 10 {
-			span.Attributes().PutStr(fmt.Sprintf("http.attribute.%02d", attribute), "value-of-moderate-size")
-		}
+func TestValidateProtobufDefaultLimitBoundaries(t *testing.T) {
+	repeated := func(field protowire.Number, count int) []byte {
+		return bytes.Repeat(bytesField(field, nil), count)
 	}
-	payload, err := ptraceotlp.NewExportRequestFromTraces(traces).MarshalProto()
-	require.NoError(t, err)
-	require.Greater(t, len(payload), grpcDefaultMaxRecvMsgSize*9/10)
-	require.LessOrEqual(t, len(payload), grpcDefaultMaxRecvMsgSize)
+	tests := []struct {
+		name    string
+		payload func(count int) []byte
+		limit   int
+		err     error
+	}{
+		{name: "resource spans", payload: func(n int) []byte { return repeated(1, n) }, limit: DefaultMaxResourceSpans, err: errMaxResourceSpans},
+		{name: "scope spans", payload: func(n int) []byte { return bytesField(1, repeated(2, n)) }, limit: DefaultMaxScopeSpans, err: errMaxScopeSpans},
+		{name: "events", payload: func(n int) []byte { return requestWithSpan(repeated(11, n)) }, limit: DefaultMaxEvents, err: errMaxEvents},
+		{name: "links", payload: func(n int) []byte { return requestWithSpan(repeated(13, n)) }, limit: DefaultMaxLinks, err: errMaxLinks},
+		// The request, ResourceSpans, ScopeSpans and Span use four nodes.
+		{name: "nodes", payload: func(n int) []byte { return requestWithSpan(repeated(9, n-4)) }, limit: DefaultMaxNodes, err: errMaxNodes},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			require.NoError(t, validateProtobuf(test.payload(test.limit), defaultLimits))
+			require.ErrorIs(t, validateProtobuf(test.payload(test.limit+1), defaultLimits), test.err)
+		})
+	}
+}
 
-	require.NoError(t, validateProtobuf(payload, defaultLimits))
+type realisticSpanShape struct {
+	attributes      int
+	events          int
+	eventAttributes int
+	links           int
+	linkAttributes  int
+	// resourcePerSpan gives every span its own ResourceSpans with five
+	// resource attributes, as after per-pod resource enrichment.
+	resourcePerSpan bool
+}
+
+// realisticTraces returns as many spans of the given shape as fit in maxSize
+// bytes of protobuf.
+func realisticTraces(t *testing.T, shape realisticSpanShape, maxSize int) []byte {
+	build := func(count int) []byte {
+		traces := ptrace.NewTraces()
+		var scopeSpans ptrace.ScopeSpans
+		for i := range count {
+			if i == 0 || shape.resourcePerSpan {
+				resourceSpans := traces.ResourceSpans().AppendEmpty()
+				resourceSpans.Resource().Attributes().PutStr("service.name", "checkout")
+				if shape.resourcePerSpan {
+					for attribute := range 4 {
+						resourceSpans.Resource().Attributes().PutStr(fmt.Sprintf("k8s.attribute.%d", attribute), "resource-value")
+					}
+				}
+				scopeSpans = resourceSpans.ScopeSpans().AppendEmpty()
+				scopeSpans.Scope().SetName("io.opentelemetry.http")
+			}
+			span := scopeSpans.Spans().AppendEmpty()
+			span.SetTraceID(pcommon.TraceID{0: 1, 15: byte(i)})
+			span.SetSpanID(pcommon.SpanID{0: 1, 7: byte(i)})
+			span.SetParentSpanID(pcommon.SpanID{0: 1})
+			span.SetName("GET /api/v1/orders/{id}")
+			span.SetKind(ptrace.SpanKindServer)
+			span.SetStartTimestamp(1_700_000_000_000_000_000)
+			span.SetEndTimestamp(1_700_000_000_123_456_789)
+			for attribute := range shape.attributes {
+				span.Attributes().PutStr(fmt.Sprintf("http.attribute.%02d", attribute), "value-of-moderate-size")
+			}
+			for range shape.events {
+				event := span.Events().AppendEmpty()
+				event.SetName("exception")
+				event.SetTimestamp(1_700_000_000_000_000_001)
+				for attribute := range shape.eventAttributes {
+					event.Attributes().PutStr(fmt.Sprintf("event.attribute.%d", attribute), "event-value")
+				}
+			}
+			for range shape.links {
+				link := span.Links().AppendEmpty()
+				link.SetTraceID(pcommon.TraceID{0: 9, 15: byte(i)})
+				link.SetSpanID(pcommon.SpanID{0: 9, 7: byte(i)})
+				for attribute := range shape.linkAttributes {
+					link.Attributes().PutStr(fmt.Sprintf("link.attribute.%d", attribute), "link-value")
+				}
+			}
+		}
+		payload, err := ptraceotlp.NewExportRequestFromTraces(traces).MarshalProto()
+		require.NoError(t, err)
+		return payload
+	}
+	// pdata encodes one span; the batch repeats its encoding so that large
+	// batches stay cheap to build under the race detector.
+	resourceSpans := protobufField(t, build(1), 1)
+	var payload []byte
+	if shape.resourcePerSpan {
+		unit := bytesField(1, resourceSpans)
+		payload = bytes.Repeat(unit, maxSize*97/100/len(unit))
+	} else {
+		resource := bytesField(1, protobufField(t, resourceSpans, 1))
+		scopeSpans := protobufField(t, resourceSpans, 2)
+		scope := bytesField(1, protobufField(t, scopeSpans, 1))
+		span := bytesField(2, protobufField(t, scopeSpans, 2))
+		spans := bytes.Repeat(span, maxSize*97/100/len(span))
+		payload = bytesField(1, append(resource, bytesField(2, append(scope, spans...))...))
+	}
+	require.Greater(t, len(payload), maxSize*9/10)
+	require.LessOrEqual(t, len(payload), maxSize)
+	return payload
+}
+
+// protobufField returns the value of the only occurrence of a length-delimited
+// field in message.
+func protobufField(t *testing.T, message []byte, field protowire.Number) []byte {
+	var value []byte
+	found := 0
+	for len(message) > 0 {
+		number, wireType, tagLen := protowire.ConsumeTag(message)
+		require.GreaterOrEqual(t, tagLen, 0)
+		message = message[tagLen:]
+		fieldLen := protowire.ConsumeFieldValue(number, wireType, message)
+		require.GreaterOrEqual(t, fieldLen, 0)
+		if number == field {
+			require.Equal(t, protowire.BytesType, wireType)
+			value, _ = protowire.ConsumeBytes(message)
+			found++
+		}
+		message = message[fieldLen:]
+	}
+	require.Equal(t, 1, found, "field %d", field)
+	return value
+}
+
+// Batches of ordinary spans that fill the default OTLP/HTTP body limit
+// (20 MiB, five times the default gRPC message size) must pass the default
+// limits with headroom: no budget may be more than 80% used.
+func TestDefaultLimitsAllowRealisticBatchesAtHTTPBodyLimit(t *testing.T) {
+	shapes := []realisticSpanShape{
+		{attributes: 0},
+		{attributes: 2},
+		{attributes: 5},
+		{attributes: 10},
+		{attributes: 20},
+		{events: 3, links: 2},
+		{attributes: 5, events: 3, eventAttributes: 1, links: 2, linkAttributes: 1},
+		{attributes: 10, events: 3, eventAttributes: 2, links: 2, linkAttributes: 1},
+		{attributes: 2, resourcePerSpan: true},
+	}
+	for _, shape := range shapes {
+		t.Run(fmt.Sprintf("%+v", shape), func(t *testing.T) {
+			payload := realisticTraces(t, shape, int(defaultMaxRequestBodySize))
+
+			// Equivalent to validateProtobuf, keeping the counts.
+			used := &budget{limits: defaultLimits}
+			require.NoError(t, walkProtobuf(payload, messageExportRequest, used, 1))
+			withinHeadroom := func(count, limit int) bool { return count*5 <= limit*4 }
+			assert.True(t, withinHeadroom(used.nodes, DefaultMaxNodes), "nodes %d", used.nodes)
+			assert.True(t, withinHeadroom(used.spans, DefaultMaxSpans), "spans %d", used.spans)
+			assert.True(t, withinHeadroom(used.events, DefaultMaxEvents), "events %d", used.events)
+			assert.True(t, withinHeadroom(used.links, DefaultMaxLinks), "links %d", used.links)
+			assert.True(t, withinHeadroom(used.resourceSpans, DefaultMaxResourceSpans), "resource spans %d", used.resourceSpans)
+			assert.True(t, withinHeadroom(used.scopeSpans, DefaultMaxScopeSpans), "scope spans %d", used.scopeSpans)
+		})
+	}
 }
 
 func TestValidateJSONLimitsAndAliases(t *testing.T) {
@@ -490,7 +622,7 @@ func TestNew(t *testing.T) {
 	_, err = newGuard(HTTPConfig{}, invalid)
 	require.Error(t, err)
 	require.Equal(t, "jaeger_otlp_trace_guard", ID.String())
-	require.Equal(t, 750_000, DefaultMaxNodes)
+	require.Equal(t, 2_000_000, DefaultMaxNodes)
 }
 
 func bytesField(number protowire.Number, value []byte) []byte {

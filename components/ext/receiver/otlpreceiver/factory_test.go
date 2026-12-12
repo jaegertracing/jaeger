@@ -142,7 +142,7 @@ func TestNewFactoryGuardsOnlyTheTracesRouteOfAMultiSignalReceiver(t *testing.T) 
 // The guard runs after confighttp's decompression and body size limit, and
 // bounds what it reads by the configured limit.
 func TestNewFactoryGuardsCompressedHTTPRequests(t *testing.T) {
-	const maxRequestBodySize = 256 * 1024
+	const maxRequestBodySize = 4 * 1024 * 1024
 	factory := NewFactory()
 	cfg := factory.CreateDefaultConfig().(*impl.Config)
 	httpCfg := cfg.Protocols.HTTP.GetOrInsertDefault()
