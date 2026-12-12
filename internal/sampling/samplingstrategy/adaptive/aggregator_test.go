@@ -383,7 +383,7 @@ func TestRecordThroughputDoesNotBlockDuringStorageIO(t *testing.T) {
 			}
 
 			mockEP := &epmocks.ElectionParticipant{}
-			mockEP.On("IsLeader").Return(true)
+			mockEP.On("Leadership").Return(true, uint64(1))
 
 			opts := Options{
 				TargetSamplesPerSecond: 1.0,

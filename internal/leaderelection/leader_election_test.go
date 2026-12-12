@@ -482,8 +482,58 @@ func TestDistributedElectionParticipantLeaseTTLGapAdvancesTerm(t *testing.T) {
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Simulate a stall longer than the TTL while local leadership remains true, and verify
-	// advancing the term never passes through a transient false leadership state.
+	// Once local lease age reaches the effective TTL before the next Acquire completes,
+	// Leadership() reports not-leader while preserving the current term and mayHoldLease.
+	advanceTime(followerInterval + time.Second)
+	leader, term = p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(1), term)
+	require.True(t, p.mayHoldLease.Load())
+
+	// After that stall, a successful Acquire advances the term atomically to 2 without
+	// passing through a transient false transition on the state update itself.
+	mockLock.On("Acquire", "sampling_lock", followerInterval).Return(true, nil).Once()
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term = p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(2), term)
+
+	// Cover a cumulative gap exceeding the TTL when a slow Acquire finishes within TTL.
+	advanceTime(leaderInterval)
+	mockLock.EXPECT().
+		Acquire("sampling_lock", followerInterval).
+		RunAndReturn(func(string, time.Duration) (bool, error) {
+			advanceTime(followerInterval - leaderInterval + time.Second)
+			return true, nil
+		}).
+		Once()
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term = p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(3), term)
+
+	// If a single Acquire RPC itself spans >= effectiveTTL, term advances safely to 4, while
+	// Leadership() conservatively reports false until a timely renewal completes.
+	mockLock.EXPECT().
+		Acquire("sampling_lock", followerInterval).
+		RunAndReturn(func(string, time.Duration) (bool, error) {
+			advanceTime(followerInterval)
+			return true, nil
+		}).
+		Once()
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term = p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(4), term)
+	require.True(t, p.mayHoldLease.Load())
+
+	mockLock.On("Acquire", "sampling_lock", followerInterval).Return(true, nil).Once()
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term = p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(5), term)
+
+	// Verify concurrent readers never observe transient false state across updateLeadership(true, true).
 	stopReaders := make(chan struct{})
 	var sawFalse atomic.Bool
 	var readerWG sync.WaitGroup
@@ -499,31 +549,12 @@ func TestDistributedElectionParticipantLeaseTTLGapAdvancesTerm(t *testing.T) {
 			}
 		}
 	})
-
-	advanceTime(followerInterval + time.Second)
-	mockLock.On("Acquire", "sampling_lock", followerInterval).Return(true, nil).Once()
-	assert.Equal(t, leaderInterval, p.acquireLock())
-	leader, term = p.Leadership()
-	require.True(t, leader)
-	require.Equal(t, uint64(2), term)
-
-	// Also cover an Acquire RPC whose own execution exceeds the TTL while local leadership stays true.
-	advanceTime(leaderInterval)
-	mockLock.EXPECT().
-		Acquire("sampling_lock", followerInterval).
-		RunAndReturn(func(string, time.Duration) (bool, error) {
-			advanceTime(followerInterval)
-			return true, nil
-		}).
-		Once()
-	assert.Equal(t, leaderInterval, p.acquireLock())
-	leader, term = p.Leadership()
-	require.True(t, leader)
-	require.Equal(t, uint64(3), term)
-
+	for range 20 {
+		p.updateLeadership(true, true)
+	}
 	close(stopReaders)
 	readerWG.Wait()
-	assert.False(t, sawFalse.Load(), "advancing term after TTL gap must never expose transient false leadership")
+	assert.False(t, sawFalse.Load(), "advancing term directly on leader must never expose transient false leadership")
 
 	require.NoError(t, p.Close())
 	mockLock.AssertCalled(t, "Forfeit", "sampling_lock")
@@ -570,12 +601,26 @@ func TestDistributedElectionParticipantFractionalLeaseTTLGapAdvancesTerm(t *test
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Gap of 5.2s is below raw 5.5s but exceeds Cassandra's truncated 5s TTL, so term advances.
+	// Gap of 5.2s is below raw 5.5s but exceeds Cassandra's truncated 5s TTL:
+	// Leadership() reports not-leader even before the next Acquire completes,
+	// while preserving mayHoldLease so Close() still forfeits and next Acquire bumps term.
 	advanceTime(5200 * time.Millisecond)
+	leader, term = p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(1), term)
+	require.True(t, p.mayHoldLease.Load())
+
 	assert.Equal(t, leaderInterval, p.acquireLock())
 	leader, term = p.Leadership()
 	require.True(t, leader)
 	require.Equal(t, uint64(2), term)
+
+	// Close() still forfeits after the lease expires locally before the next Acquire.
+	advanceTime(5200 * time.Millisecond)
+	leader, term = p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(2), term)
+	require.True(t, p.mayHoldLease.Load())
 
 	require.NoError(t, p.Close())
 	mockLock.AssertCalled(t, "Forfeit", "sampling_lock")

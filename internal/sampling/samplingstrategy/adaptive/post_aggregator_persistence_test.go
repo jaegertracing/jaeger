@@ -857,6 +857,7 @@ func TestPostAggregatorLeadershipChangeBeforeCheckUsesPostPromotionRead(t *testi
 			}).
 			Return(true, uint64(1)).
 			Once()
+		mockEP.On("Leadership").Return(true, uint64(1)).Once()
 
 		node2Store := newWriteNotifyStore(sharedStore)
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "node-2", node2Store, mockEP, metrics.NullFactory, zap.NewNop())
@@ -984,8 +985,8 @@ func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
 			Once()
 
 		mockEP := &epmocks.ElectionParticipant{}
-		mockEP.On("Leadership").Return(true, uint64(1)).Twice()
-		mockEP.On("Leadership").Return(true, uint64(2)).Twice()
+		mockEP.On("Leadership").Return(true, uint64(1)).Times(3)
+		mockEP.On("Leadership").Return(true, uint64(2)).Times(3)
 
 		pa, err := newPostAggregator(newTestAdaptiveOpts(time.Second, 1.0, 0.1), "host", mockStorage, mockEP, metrics.NullFactory, zap.NewNop())
 		require.NoError(t, err)
@@ -1011,5 +1012,220 @@ func TestPostAggregatorRefreshErrorClearsStaleServiceCache(t *testing.T) {
 
 		require.InDelta(t, 0.025, tick3Saved["svcA"][http.MethodGet], 1e-9)
 		mockStorage.AssertExpectations(t)
+	})
+}
+
+type pausingParticipantLock struct {
+	testParticipantLock
+	pauseMu sync.Mutex
+	arm     bool
+	paused  chan struct{}
+	resume  chan struct{}
+}
+
+func (l *pausingParticipantLock) armNextAcquirePause() (paused, resume chan struct{}) {
+	l.pauseMu.Lock()
+	defer l.pauseMu.Unlock()
+	l.paused = make(chan struct{})
+	l.resume = make(chan struct{})
+	l.arm = true
+	return l.paused, l.resume
+}
+
+func (l *pausingParticipantLock) Acquire(resource string, ttl time.Duration) (bool, error) {
+	l.pauseMu.Lock()
+	shouldPause := l.arm
+	paused := l.paused
+	resume := l.resume
+	if shouldPause {
+		l.arm = false
+	}
+	l.pauseMu.Unlock()
+
+	if shouldPause {
+		close(paused)
+		<-resume
+	}
+	return l.testParticipantLock.Acquire(resource, ttl)
+}
+
+func TestPostAggregatorExpiredLeaseDoesNotPublishBeforeNextAcquire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sharedStore := memory.NewSamplingStore(10)
+		node1Store := newWriteNotifyStore(sharedStore)
+		reg := &testLockRegistry{}
+		lockA := &pausingParticipantLock{
+			testParticipantLock: testParticipantLock{reg: reg, id: "node-1"},
+		}
+		lockB := &testParticipantLock{reg: reg, id: "node-2"}
+
+		opts := newTestAdaptiveOpts(time.Second, 1.0, 0.1)
+		opts.LeaderLeaseRefreshInterval = 5 * time.Second
+		opts.FollowerLeaseRefreshInterval = 60 * time.Second
+
+		epA, closeEPA := startTestElection(t, lockA, opts)
+		synctest.Wait()
+		leaderA, termA := epA.Leadership()
+		require.True(t, leaderA)
+		require.Equal(t, uint64(1), termA)
+
+		paA, err := newPostAggregator(opts, "node-1", node1Store, epA, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		paA.Start()
+
+		// Tick 1: Collector A publishes initial probability (2 spans/s against target 1.0 -> 0.05).
+		time.Sleep(time.Second)
+		require.NoError(t, sharedStore.InsertThroughput([]*model.Throughput{
+			{Service: "svcA", Operation: http.MethodGet, Count: 2, Probabilities: map[string]struct{}{"0.100000": {}}},
+		}))
+		synctest.Wait()
+		paA.runCalculation()
+
+		recA1 := node1Store.awaitWrite(t, 2*time.Second)
+		require.Equal(t, "node-1", recA1.hostname)
+		require.InDelta(t, 0.05, recA1.probabilities["svcA"][http.MethodGet], 1e-9)
+		node1Store.requireNoPendingWrites(t)
+
+		// Pause A's next renewal Acquire at t=5s, then advance virtual clock past the 60s TTL.
+		paused, resume := lockA.armNextAcquirePause()
+		t.Cleanup(func() {
+			select {
+			case <-resume:
+			default:
+				close(resume)
+			}
+		})
+		time.Sleep(opts.LeaderLeaseRefreshInterval)
+		synctest.Wait()
+		<-paused
+
+		// Simulate lease TTL expiring while A is stalled, allowing Collector B to take over and publish 0.025.
+		time.Sleep(opts.FollowerLeaseRefreshInterval)
+		lockA.setFenced(true)
+
+		epB, closeEPB := startTestElection(t, lockB, opts)
+		synctest.Wait()
+		leaderB, termB := epB.Leadership()
+		require.True(t, leaderB)
+		require.Equal(t, uint64(1), termB)
+
+		node2Store := newWriteNotifyStore(sharedStore)
+		paB, err := newPostAggregator(opts, "node-2", node2Store, epB, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		paB.Start()
+
+		time.Sleep(time.Second)
+		require.NoError(t, sharedStore.InsertThroughput([]*model.Throughput{
+			{Service: "svcA", Operation: http.MethodGet, Count: 2, Probabilities: map[string]struct{}{"0.050000": {}}},
+		}))
+		synctest.Wait()
+		paB.runCalculation()
+
+		recB := node2Store.awaitWrite(t, 2*time.Second)
+		require.Equal(t, "node-2", recB.hostname)
+		require.InDelta(t, 0.025, recB.probabilities["svcA"][http.MethodGet], 1e-9)
+		closeEPB()
+
+		// Before A's stalled Acquire completes, A runs runCalculation(): Leadership() must already
+		// report not-leader so A skips publishing stale state over B's 0.025.
+		time.Sleep(time.Second)
+		require.NoError(t, sharedStore.InsertThroughput([]*model.Throughput{
+			{Service: "svcA", Operation: http.MethodGet, Count: 1, Probabilities: map[string]struct{}{"0.050000": {}}},
+		}))
+		synctest.Wait()
+		paA.runCalculation()
+
+		node1Store.requireNoPendingWrites(t)
+		persisted, err := sharedStore.GetLatestProbabilities()
+		require.NoError(t, err)
+		require.InDelta(t, 0.025, persisted["svcA"][http.MethodGet], 1e-9)
+
+		// Unblock A's stalled Acquire after B released the lock: because that RPC itself took >60s,
+		// Leadership() stays false until the next timely renewal establishes confirmed leadership in a newer term.
+		lockA.setFenced(false)
+		close(resume)
+		synctest.Wait()
+		leaderA, termA = epA.Leadership()
+		require.False(t, leaderA)
+		require.Equal(t, uint64(2), termA)
+
+		time.Sleep(opts.LeaderLeaseRefreshInterval)
+		synctest.Wait()
+		leaderA, termA = epA.Leadership()
+		require.True(t, leaderA)
+		require.Equal(t, uint64(3), termA)
+
+		time.Sleep(time.Second)
+		require.NoError(t, sharedStore.InsertThroughput([]*model.Throughput{
+			{Service: "svcA", Operation: http.MethodGet, Count: 12, Probabilities: map[string]struct{}{"0.025000": {}}},
+		}))
+		synctest.Wait()
+		paA.runCalculation()
+
+		recA2 := node1Store.awaitWrite(t, 2*time.Second)
+		require.Equal(t, "node-1", recA2.hostname)
+		require.InDelta(t, 0.0125, recA2.probabilities["svcA"][http.MethodGet], 1e-9)
+
+		closeEPA()
+	})
+}
+
+func TestPostAggregatorLeaseExpiresMidCalculationDoesNotPublish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		reg := &testLockRegistry{}
+		lock := &pausingParticipantLock{
+			testParticipantLock: testParticipantLock{reg: reg, id: "node-1"},
+		}
+		opts := newTestAdaptiveOpts(time.Second, 1.0, 0.1)
+		opts.LeaderLeaseRefreshInterval = 5 * time.Second
+		opts.FollowerLeaseRefreshInterval = 60 * time.Second
+
+		ep, closeEP := startTestElection(t, lock, opts)
+		synctest.Wait()
+		leader, term := ep.Leadership()
+		require.True(t, leader)
+		require.Equal(t, uint64(1), term)
+
+		// Park renewal Acquire at t=5s so local lease will expire during runCalculation() at t=60.5s.
+		paused, resume := lock.armNextAcquirePause()
+		t.Cleanup(func() {
+			select {
+			case <-resume:
+			default:
+				close(resume)
+			}
+		})
+		time.Sleep(opts.LeaderLeaseRefreshInterval)
+		synctest.Wait()
+		<-paused
+
+		// Advance to t=59.5s (0.5s remaining: Leadership() is still true at runCalculation() entry).
+		time.Sleep(opts.FollowerLeaseRefreshInterval - opts.LeaderLeaseRefreshInterval - 500*time.Millisecond)
+
+		mockStorage := &smocks.Store{}
+		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
+			{Service: "svcA", Operation: http.MethodGet, Count: 1, Probabilities: map[string]struct{}{"0.100000": {}}},
+		}, nil)
+		// First Start() call succeeds while lease is still valid (t=59.5s);
+		// second call during runCalculation() crosses t=60.5s so lease expires mid-tick.
+		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Once()
+		mockStorage.On("GetLatestProbabilities").
+			Run(func(mock.Arguments) {
+				time.Sleep(time.Second)
+			}).
+			Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).
+			Once()
+
+		pa, err := newPostAggregator(opts, "node-1", mockStorage, ep, metrics.NullFactory, zap.NewNop())
+		require.NoError(t, err)
+		pa.Start()
+		// Simulate promotion needing refresh when initial Start() saw non-leader or epoch change.
+		pa.leaderSynced = false
+
+		pa.runCalculation()
+
+		mockStorage.AssertNotCalled(t, "InsertProbabilitiesAndQPS", mock.Anything, mock.Anything, mock.Anything)
+		close(resume)
+		closeEP()
 	})
 }

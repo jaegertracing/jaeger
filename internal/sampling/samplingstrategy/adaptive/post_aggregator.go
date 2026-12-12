@@ -221,6 +221,13 @@ func (p *PostAggregator) runCalculation() {
 
 	calcStart := time.Now()
 	probabilities, qps := p.calculateProbabilitiesAndQPS()
+	// Re-verify leadership and epoch immediately before updating and persisting probabilities so
+	// a lease that expired or rotated during refresh or calculation cannot publish stale state.
+	if curLeader, curTerm := p.electionParticipant.Leadership(); !curLeader || curTerm != term {
+		p.leaderSynced = false
+		p.serviceCache = nil
+		return
+	}
 	p.mu.Lock()
 	p.probabilities = probabilities
 	p.qps = qps

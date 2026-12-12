@@ -25,9 +25,9 @@ type ElectionParticipant interface {
 	io.Closer
 
 	IsLeader() bool
-	// Leadership returns whether this participant currently holds leadership and a
-	// monotonic term counter incremented whenever leadership is acquired or renewed
-	// after exceeding the lease TTL.
+	// Leadership returns whether this participant currently holds valid confirmed
+	// leadership and a monotonic term counter incremented whenever leadership is
+	// acquired or renewed after exceeding the lease TTL.
 	Leadership() (isLeader bool, term uint64)
 	Start() error
 }
@@ -36,9 +36,11 @@ type ElectionParticipant interface {
 type DistributedElectionParticipant struct {
 	ElectionParticipantOptions
 	lock                dl.Lock
-	leadershipState     atomic.Uint64
-	mayHoldLease        atomic.Bool
+	mu                  sync.RWMutex
+	isLeader            bool
+	term                uint64
 	lastLeaseAcquiredAt time.Time
+	mayHoldLease        atomic.Bool
 	now                 func() time.Time
 	resourceName        string
 	closeChan           chan struct{}
@@ -103,10 +105,25 @@ func (p *DistributedElectionParticipant) Close() error {
 
 // Leadership returns whether this participant currently holds leadership and a
 // monotonic term counter incremented whenever leadership is acquired or renewed
-// after exceeding the lease TTL.
+// after exceeding the lease TTL. If the local lease age has reached the effective
+// lease TTL before the next Acquire completes, Leadership reports false while
+// keeping the current term intact.
 func (p *DistributedElectionParticipant) Leadership() (isLeader bool, term uint64) {
-	state := p.leadershipState.Load()
-	return (state & 1) == 1, state >> 1
+	p.mu.RLock()
+	confirmed := p.isLeader
+	term = p.term
+	acquiredAt := p.lastLeaseAcquiredAt
+	now := p.currentTime()
+	p.mu.RUnlock()
+
+	if !confirmed {
+		return false, term
+	}
+	effectiveTTL := p.effectiveLeaseTTL()
+	if !acquiredAt.IsZero() && effectiveTTL > 0 && now.Sub(acquiredAt) >= effectiveTTL {
+		return false, term
+	}
+	return true, term
 }
 
 // IsLeader returns true if this process is the leader.
@@ -139,32 +156,33 @@ func (p *DistributedElectionParticipant) currentTime() time.Time {
 	return time.Now()
 }
 
+func (p *DistributedElectionParticipant) effectiveLeaseTTL() time.Duration {
+	leaseTTL := p.FollowerLeaseRefreshInterval
+	if leaseTTL >= time.Second {
+		// Distributed backends like Cassandra truncate lease TTLs to whole seconds via int(ttl.Seconds()),
+		// so expire local lease tracking no later than the truncated server-side TTL.
+		return leaseTTL.Truncate(time.Second)
+	}
+	return leaseTTL
+}
+
 // acquireLock attempts to acquire the lock and returns the interval to sleep before the next retry.
 func (p *DistributedElectionParticipant) acquireLock() time.Duration {
 	leaseTTL := p.FollowerLeaseRefreshInterval
-	effectiveLeaseTTL := leaseTTL
-	if effectiveLeaseTTL >= time.Second {
-		// Distributed backends like Cassandra truncate lease TTLs to whole seconds via int(ttl.Seconds()),
-		// so expire local lease tracking no later than the truncated server-side TTL.
-		effectiveLeaseTTL = effectiveLeaseTTL.Truncate(time.Second)
-	}
+	effectiveLeaseTTL := p.effectiveLeaseTTL()
 	acquireStart := p.currentTime()
 	if acquiredLeaderLock, err := p.lock.Acquire(p.resourceName, leaseTTL); err == nil {
 		p.mayHoldLease.Store(acquiredLeaderLock)
 		if acquiredLeaderLock {
 			acquireEnd := p.currentTime()
-			leaseExpired := !p.lastLeaseAcquiredAt.IsZero() && effectiveLeaseTTL > 0 && acquireEnd.Sub(p.lastLeaseAcquiredAt) >= effectiveLeaseTTL
-			p.updateLeadership(true, leaseExpired)
-			p.lastLeaseAcquiredAt = acquireStart
+			p.confirmLease(acquireStart, acquireEnd, effectiveLeaseTTL)
 		} else {
 			p.setLeader(false)
-			p.lastLeaseAcquiredAt = time.Time{}
 		}
 	} else {
 		// Preserve mayHoldLease because an Acquire/renewal error does not prove the lease expired,
 		// while clearing confirmed leadership so callers do not publish unconfirmed state.
 		p.setLeader(false)
-		p.lastLeaseAcquiredAt = time.Time{}
 		p.Logger.Error(acquireLockErrMsg, zap.Error(err))
 	}
 	if p.mayHoldLease.Load() {
@@ -176,29 +194,32 @@ func (p *DistributedElectionParticipant) acquireLock() time.Duration {
 	return p.FollowerLeaseRefreshInterval
 }
 
+func (p *DistributedElectionParticipant) confirmLease(acquireStart, acquireEnd time.Time, effectiveLeaseTTL time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	leaseExpired := !p.lastLeaseAcquiredAt.IsZero() && effectiveLeaseTTL > 0 && acquireEnd.Sub(p.lastLeaseAcquiredAt) >= effectiveLeaseTTL
+	p.applyLeadershipLocked(true, leaseExpired)
+	p.lastLeaseAcquiredAt = acquireStart
+}
+
 func (p *DistributedElectionParticipant) setLeader(isLeader bool) {
 	p.updateLeadership(isLeader, false)
 }
 
 func (p *DistributedElectionParticipant) updateLeadership(isLeader, advanceTermIfLeader bool) {
-	for {
-		cur := p.leadershipState.Load()
-		wasLeader := (cur & 1) == 1
-		term := cur >> 1
-		var next uint64
-		if isLeader {
-			if wasLeader && !advanceTermIfLeader {
-				return
-			}
-			next = ((term + 1) << 1) | 1
-		} else {
-			if !wasLeader {
-				return
-			}
-			next = term << 1
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.applyLeadershipLocked(isLeader, advanceTermIfLeader)
+}
+
+func (p *DistributedElectionParticipant) applyLeadershipLocked(isLeader, advanceTermIfLeader bool) {
+	if isLeader {
+		if !p.isLeader || advanceTermIfLeader {
+			p.term++
 		}
-		if p.leadershipState.CompareAndSwap(cur, next) {
-			return
-		}
+		p.isLeader = true
+	} else {
+		p.isLeader = false
+		p.lastLeaseAcquiredAt = time.Time{}
 	}
 }
