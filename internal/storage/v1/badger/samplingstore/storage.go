@@ -127,28 +127,30 @@ func (s *SamplingStore) InsertProbabilitiesAndQPS(hostname string,
 // GetLatestProbabilities implements samplingstore.Reader#GetLatestProbabilities.
 func (s *SamplingStore) GetLatestProbabilities() (model.ServiceOperationProbabilities, error) {
 	var retVal model.ServiceOperationProbabilities
-	var unMarshalProbabilities ProbabilitiesAndQPS
 	prefix := []byte{probabilitiesKeyPrefix}
 
 	err := s.store.View(func(txn *badger.Txn) error {
 		opts := badger.DefaultIteratorOptions
+		opts.Reverse = true
+		opts.Prefix = prefix
+		opts.PrefetchValues = false
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
-		val := []byte{}
-		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
-			item := it.Item()
-			val, err := item.ValueCopy(val)
-			if err != nil {
-				return err
-			}
-			unMarshalProbabilities, err = decodeProbabilitiesValue(val)
-			if err != nil {
-				return err
-			}
-			retVal = unMarshalProbabilities.Probabilities
+		// Keys sort by start time, so the newest record is the last key with the prefix.
+		seekKey := append([]byte{probabilitiesKeyPrefix}, bytes.Repeat([]byte{0xFF}, 16)...)
+		it.Seek(seekKey)
+		if !it.ValidForPrefix(prefix) {
+			return nil
 		}
-		return nil
+		return it.Item().Value(func(val []byte) error {
+			probabilities, err := decodeProbabilitiesValue(val)
+			if err != nil {
+				return err
+			}
+			retVal = probabilities.Probabilities
+			return nil
+		})
 	})
 	if err != nil {
 		return nil, err

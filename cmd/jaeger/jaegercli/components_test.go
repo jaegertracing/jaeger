@@ -17,17 +17,20 @@ func TestComponents(t *testing.T) {
 	require.NoError(t, err)
 
 	// The IDs are pinned explicitly so that a component added to or removed
-	// from the standard binary fails this test. The otlp_grpc, otlphttp, and
-	// spanmetrics entries are deprecated aliases registered alongside the
-	// canonical types.
+	// from the standard binary fails this test. A renamed upstream component
+	// is registered under both its canonical type and its deprecated alias,
+	// so both names appear in the list.
+
+	// basicauth is the deprecated alias of basic_auth.
 	assert.Equal(t, []string{
-		"basicauth", "expvar", "healthcheckv2", "jaeger_query",
+		"basic_auth", "basicauth", "expvar", "healthcheckv2", "jaeger_query",
 		"jaeger_storage", "pprof", "remote_sampling", "remote_storage",
 		"sigv4auth", "zpages",
 	}, keys(factories.Extensions))
 	assert.Equal(t, []string{
 		"jaeger", "kafka", "nop", "otlp", "zipkin",
 	}, keys(factories.Receivers))
+	// otlp is the deprecated alias of otlp_grpc, and otlphttp of otlp_http.
 	assert.Equal(t, []string{
 		"debug", "jaeger_storage_exporter", "kafka", "nop", "otlp",
 		"otlp_grpc", "otlp_http", "otlphttp", "prometheus",
@@ -36,6 +39,7 @@ func TestComponents(t *testing.T) {
 		"adaptive_sampling", "attributes", "batch", "filter",
 		"memory_limiter", "queue_batch", "tail_sampling",
 	}, keys(factories.Processors))
+	// spanmetrics is the deprecated alias of span_metrics.
 	assert.Equal(t, []string{
 		"forward", "jaeger_storage_exporter", "span_metrics", "spanmetrics",
 	}, keys(factories.Connectors))
