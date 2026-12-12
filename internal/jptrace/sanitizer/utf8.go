@@ -12,17 +12,20 @@ import (
 )
 
 const (
-	invalidSpanName = "invalid-span-name"
-	invalidTagKey   = "invalid-tag-key"
+	invalidEventName     = "invalid-event-name"
+	invalidSpanName      = "invalid-span-name"
+	invalidStatusMessage = "invalid-status-message"
+	invalidTagKey        = "invalid-tag-key"
 )
 
 // NewUTF8Sanitizer returns a sanitizer function that performs the following sanitizations
 // on the trace data:
-//   - Checks all attributes of the span to ensure that the keys are valid UTF-8 strings
+//   - Checks all resource, scope, span, and event attributes to ensure that the keys are valid UTF-8 strings
 //     and all string typed values are valid UTF-8 strings. If any keys or values are invalid,
 //     they are replaced with a valid UTF-8 string containing debugging data related to the invalidations.
-//   - Explicitly checks that all span names are valid UTF-8 strings. If they are not, they are replaced
-//     with a valid UTF-8 string and debugging information is put into the attributes of the span.
+//   - Explicitly checks that all span names, event names, and status messages are valid UTF-8 strings.
+//     If they are not, they are replaced with valid UTF-8 strings and debugging information is put into
+//     the attributes of the corresponding span or event.
 func NewUTF8Sanitizer() Func {
 	return sanitizeUTF8
 }
@@ -57,13 +60,26 @@ func sanitizeUTF8(traces ptrace.Traces) ptrace.Traces {
 				span := spans.At(k)
 
 				if !utf8.ValidString(span.Name()) {
-					sanitized := []byte(span.Name())
-					newVal := span.Attributes().PutEmptyBytes(invalidSpanName)
-					newVal.Append(sanitized...)
+					preserveInvalidString(span.Attributes(), invalidSpanName, span.Name())
 					span.SetName(invalidSpanName)
 				}
 
+				if !utf8.ValidString(span.Status().Message()) {
+					preserveInvalidString(span.Attributes(), invalidStatusMessage, span.Status().Message())
+					span.Status().SetMessage(invalidStatusMessage)
+				}
+
 				sanitizeAttributes(span.Attributes())
+
+				events := span.Events()
+				for l := 0; l < events.Len(); l++ {
+					event := events.At(l)
+					if !utf8.ValidString(event.Name()) {
+						preserveInvalidString(event.Attributes(), invalidEventName, event.Name())
+						event.SetName(invalidEventName)
+					}
+					sanitizeAttributes(event.Attributes())
+				}
 			}
 		}
 	}
@@ -83,8 +99,16 @@ func tracesNeedUTF8Sanitization(traces ptrace.Traces) bool {
 			}
 
 			for _, span := range scopeSpan.Spans().All() {
-				if !utf8.ValidString(span.Name()) || attributesNeedUTF8Sanitization(span.Attributes()) {
+				if !utf8.ValidString(span.Name()) ||
+					!utf8.ValidString(span.Status().Message()) ||
+					attributesNeedUTF8Sanitization(span.Attributes()) {
 					return true
+				}
+
+				for _, event := range span.Events().All() {
+					if !utf8.ValidString(event.Name()) || attributesNeedUTF8Sanitization(event.Attributes()) {
+						return true
+					}
 				}
 			}
 		}
@@ -105,6 +129,11 @@ func attributesNeedUTF8Sanitization(attributes pcommon.Map) bool {
 		}
 	}
 	return needsSanitization
+}
+
+func preserveInvalidString(attributes pcommon.Map, key, value string) {
+	newVal := attributes.PutEmptyBytes(key)
+	newVal.Append([]byte(value)...)
 }
 
 func sanitizeAttributes(attributes pcommon.Map) {

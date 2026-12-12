@@ -10,10 +10,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 type testWriterServer struct {
@@ -58,17 +62,50 @@ func startWriterServer(t *testing.T, testServer *testWriterServer) *grpc.ClientC
 }
 
 func TestTraceWriter_WriteTraces(t *testing.T) {
+	resourceExhaustedWithRetryInfo, err := status.New(codes.ResourceExhausted, "try later").WithDetails(&errdetails.RetryInfo{})
+	require.NoError(t, err)
+
 	tests := []struct {
-		name        string
-		serverErr   error
-		expectedErr string
+		name              string
+		serverErr         error
+		expectedErr       string
+		expectedPermanent bool
 	}{
 		{
 			name: "no error",
 		},
 		{
-			name:        "server error",
-			serverErr:   assert.AnError,
+			name:              "internal error is permanent",
+			serverErr:         status.Error(codes.Internal, "invalid payload"),
+			expectedErr:       "failed to export traces",
+			expectedPermanent: true,
+		},
+		{
+			name:              "invalid argument is permanent",
+			serverErr:         status.Error(codes.InvalidArgument, "invalid request"),
+			expectedErr:       "failed to export traces",
+			expectedPermanent: true,
+		},
+		{
+			name:              "unknown server error is permanent",
+			serverErr:         assert.AnError,
+			expectedErr:       "failed to export traces",
+			expectedPermanent: true,
+		},
+		{
+			name:        "unavailable is retryable",
+			serverErr:   status.Error(codes.Unavailable, "try later"),
+			expectedErr: "failed to export traces",
+		},
+		{
+			name:              "resource exhausted without retry info is permanent",
+			serverErr:         status.Error(codes.ResourceExhausted, "overloaded"),
+			expectedErr:       "failed to export traces",
+			expectedPermanent: true,
+		},
+		{
+			name:        "resource exhausted with retry info is retryable",
+			serverErr:   resourceExhaustedWithRetryInfo.Err(),
 			expectedErr: "failed to export traces",
 		},
 	}
@@ -84,7 +121,14 @@ func TestTraceWriter_WriteTraces(t *testing.T) {
 				require.NoError(t, err)
 			} else {
 				require.ErrorContains(t, err, test.expectedErr)
+				assert.Equal(t, test.expectedPermanent, consumererror.IsPermanent(err))
 			}
 		})
 	}
+}
+
+func TestClassifyTraceWriterError_GenericErrorIsRetryable(t *testing.T) {
+	err := classifyTraceWriterError(assert.AnError)
+	require.ErrorContains(t, err, "failed to export traces")
+	assert.False(t, consumererror.IsPermanent(err))
 }

@@ -4,13 +4,21 @@
 package sanitizer
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
+	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
+	collecttrace "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 func invalidUTF8() string {
@@ -22,6 +30,45 @@ func getBytesValueFromString(s string) pcommon.Value {
 	b := pcommon.NewValueBytes()
 	b.Bytes().Append([]byte(s)...)
 	return b
+}
+
+type acceptingTraceServer struct {
+	collecttrace.UnimplementedTraceServiceServer
+}
+
+func (*acceptingTraceServer) Export(
+	context.Context,
+	*collecttrace.ExportTraceServiceRequest,
+) (*collecttrace.ExportTraceServiceResponse, error) {
+	return &collecttrace.ExportTraceServiceResponse{}, nil
+}
+
+func startOTLPGRPCServer(t *testing.T) *grpc.ClientConn {
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer()
+	collecttrace.RegisterTraceServiceServer(server, &acceptingTraceServer{})
+
+	go func() {
+		_ = server.Serve(listener)
+	}()
+
+	t.Cleanup(func() {
+		server.Stop()
+		require.NoError(t, listener.Close())
+	})
+
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return listener.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, conn.Close())
+	})
+	return conn
 }
 
 var utf8EncodingTests = []struct {
@@ -146,27 +193,114 @@ func TestUTF8Sanitizer_SanitizesSpanAttributes(t *testing.T) {
 	}
 }
 
+func TestUTF8Sanitizer_SanitizesSpanEventAttributes(t *testing.T) {
+	tests := utf8EncodingTests
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			traces := ptrace.NewTraces()
+			traces.
+				ResourceSpans().
+				AppendEmpty().
+				ScopeSpans().
+				AppendEmpty().
+				Spans().
+				AppendEmpty().
+				Events().
+				AppendEmpty().
+				Attributes().
+				PutStr(test.key, test.value)
+			sanitized := NewUTF8Sanitizer()(traces)
+			value, ok := sanitized.
+				ResourceSpans().
+				At(0).
+				ScopeSpans().
+				At(0).
+				Spans().
+				At(0).
+				Events().
+				At(0).
+				Attributes().
+				Get(test.expectedKey)
+			require.True(t, ok)
+			require.Equal(t, test.expectedValue, value)
+		})
+	}
+}
+
 func TestUTF8Sanitizer_SanitizesInvalidSpanName(t *testing.T) {
 	traces := ptrace.NewTraces()
-	traces.
+	span := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty()
+	span.SetName(invalidUTF8())
+
+	sanitizedSpan := NewUTF8Sanitizer()(traces).
+		ResourceSpans().
+		At(0).
+		ScopeSpans().
+		At(0).
+		Spans().
+		At(0)
+	require.Equal(t, invalidSpanName, sanitizedSpan.Name())
+	value, ok := sanitizedSpan.Attributes().Get(invalidSpanName)
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), value)
+}
+
+func TestUTF8Sanitizer_SanitizesInvalidSpanEventName(t *testing.T) {
+	traces := ptrace.NewTraces()
+	event := traces.
 		ResourceSpans().
 		AppendEmpty().
 		ScopeSpans().
 		AppendEmpty().
 		Spans().
 		AppendEmpty().
-		SetName(invalidUTF8())
-	sanitizer := NewUTF8Sanitizer()
-	sanitized := sanitizer(traces)
-	name := sanitized.
+		Events().
+		AppendEmpty()
+	event.SetName(invalidUTF8())
+
+	sanitizedEvent := NewUTF8Sanitizer()(traces).
 		ResourceSpans().
 		At(0).
 		ScopeSpans().
 		At(0).
 		Spans().
 		At(0).
-		Name()
-	require.Equal(t, "invalid-span-name", name)
+		Events().
+		At(0)
+	require.Equal(t, invalidEventName, sanitizedEvent.Name())
+	value, ok := sanitizedEvent.Attributes().Get(invalidEventName)
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), value)
+}
+
+func TestUTF8Sanitizer_SanitizesInvalidSpanStatusMessage(t *testing.T) {
+	traces := ptrace.NewTraces()
+	span := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty()
+	span.Status().SetMessage(invalidUTF8())
+
+	sanitizedSpan := NewUTF8Sanitizer()(traces).
+		ResourceSpans().
+		At(0).
+		ScopeSpans().
+		At(0).
+		Spans().
+		At(0)
+	require.Equal(t, invalidStatusMessage, sanitizedSpan.Status().Message())
+	value, ok := sanitizedSpan.Attributes().Get(invalidStatusMessage)
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), value)
 }
 
 func TestUTF8Sanitizer_DoesNotSanitizeValidSpanName(t *testing.T) {
@@ -190,6 +324,61 @@ func TestUTF8Sanitizer_DoesNotSanitizeValidSpanName(t *testing.T) {
 		At(0).
 		Name()
 	require.Equal(t, "name", name)
+}
+
+func TestUTF8Sanitizer_SanitizesReadOnlyEventAndStatus(t *testing.T) {
+	traces := ptrace.NewTraces()
+	span := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty()
+	event := span.Events().AppendEmpty()
+	event.SetName(invalidUTF8())
+	event.Attributes().PutStr("event-attribute", invalidUTF8())
+	span.Status().SetMessage(invalidUTF8())
+	traces.MarkReadOnly()
+
+	sanitized := NewUTF8Sanitizer()(traces)
+
+	originalSpan := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	require.Equal(t, invalidUTF8(), originalSpan.Events().At(0).Name())
+	require.Equal(t, invalidUTF8(), originalSpan.Status().Message())
+	originalValue, ok := originalSpan.Events().At(0).Attributes().Get("event-attribute")
+	require.True(t, ok)
+	require.Equal(t, invalidUTF8(), originalValue.Str())
+
+	sanitizedSpan := sanitized.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	require.Equal(t, invalidEventName, sanitizedSpan.Events().At(0).Name())
+	require.Equal(t, invalidStatusMessage, sanitizedSpan.Status().Message())
+	sanitizedValue, ok := sanitizedSpan.Events().At(0).Attributes().Get("event-attribute")
+	require.True(t, ok)
+	require.Equal(t, getBytesValueFromString(invalidUTF8()), sanitizedValue)
+}
+
+func TestUTF8Sanitizer_ProducesOTLPGRPCDecodableTrace(t *testing.T) {
+	traces := ptrace.NewTraces()
+	span := traces.
+		ResourceSpans().
+		AppendEmpty().
+		ScopeSpans().
+		AppendEmpty().
+		Spans().
+		AppendEmpty()
+	span.Status().SetMessage(invalidUTF8())
+	event := span.Events().AppendEmpty()
+	event.SetName(invalidUTF8())
+	event.Attributes().PutStr("event-attribute", invalidUTF8())
+
+	sanitized := NewUTF8Sanitizer()(traces)
+	client := ptraceotlp.NewGRPCClient(startOTLPGRPCServer(t))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	_, err := client.Export(ctx, ptraceotlp.NewExportRequestFromTraces(sanitized))
+	require.NoError(t, err)
 }
 
 func TestUTF8Sanitizer_RemovesInvalidKeys(t *testing.T) {
