@@ -130,6 +130,8 @@ storage:
 
 Enabling `multi_tenancy` does not authenticate callers. See [Trust boundary](#trust-boundary).
 
+Without an authenticator, the server rejects a request with a missing, unknown or duplicated tenant header from its headers, before it reads the request message. The `jaeger.remoteStorage.tenantCheckBeforeDecode` feature gate (Beta, enabled by default) controls this; `--feature-gates=-jaeger.remoteStorage.tenantCheckBeforeDecode` restores the earlier behavior, where the tenant is checked only after the request is decoded.
+
 ## Trust boundary
 
 The gRPC port is a trusted interface. `jaeger-remote-storage` and the [`remote_storage` extension](../jaeger/internal/extension/remotestorage/README.md#trust-boundary) serve the same API. The default endpoint is `:17271`, which listens on every interface. This binary has no caller authentication. Unless `multi_tenancy` is enabled with a `tenants` allowlist, anyone who can reach the port can read and write the backend. The allowlist rejects a missing or unlisted tenant, but it does not authenticate the caller, so mTLS with `client_ca_file` plus network policy are the controls.

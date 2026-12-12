@@ -11,6 +11,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 )
 
 // tenantedServerStream is a wrapper for ServerStream providing settable context
@@ -113,6 +114,19 @@ func NewGuardingUnaryInterceptor(tc *Manager) grpc.UnaryServerInterceptor {
 		}
 
 		return handler(WithTenant(ctx, tenant), req)
+	}
+}
+
+// NewGuardingTapHandle validates tenant metadata during RPC admission, before the request message is
+// read. It leaves the context as it is: attaching the tenant remains the guarding interceptors' job, so
+// a server needs them as well. It runs before every interceptor, including ones that authenticate the
+// caller, so install it only where that preserves the server's authentication order.
+func NewGuardingTapHandle(tc *Manager) tap.ServerInHandle {
+	return func(ctx context.Context, info *tap.Info) (context.Context, error) {
+		if _, err := GetValidTenant(metadata.NewIncomingContext(ctx, info.Header), tc); err != nil {
+			return nil, err
+		}
+		return ctx, nil
 	}
 }
 
