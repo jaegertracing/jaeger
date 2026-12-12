@@ -192,16 +192,23 @@ func TestSanitizeOverFlowingChildren(t *testing.T) {
 			},
 		},
 		{
-			name: "child with dropped parent - should be dropped",
+			name: "span whose parent is not in the trace - kept as a root",
 			input: map[pcommon.SpanID]CPSpan{
 				[8]byte{2}: {
 					SpanID:       [8]byte{2},
-					ParentSpanID: [8]byte{1}, // parent doesn't exist
+					ParentSpanID: [8]byte{1}, // parent was never in the trace
 					StartTime:    100,
 					Duration:     50,
 				},
 			},
-			expected: map[pcommon.SpanID]CPSpan{}, // child should be dropped
+			expected: map[pcommon.SpanID]CPSpan{
+				[8]byte{2}: {
+					SpanID:       [8]byte{2},
+					ParentSpanID: [8]byte{1},
+					StartTime:    100,
+					Duration:     50,
+				},
+			},
 		},
 		{
 			name: "root span without parent",

@@ -14,8 +14,10 @@ import (
 func removeOverflowingChildren(spanMap map[pcommon.SpanID]CPSpan) map[pcommon.SpanID]CPSpan {
 	// Get all span IDs
 	spanIDs := make([]pcommon.SpanID, 0, len(spanMap))
+	inTrace := make(map[pcommon.SpanID]struct{}, len(spanMap))
 	for spanID := range spanMap {
 		spanIDs = append(spanIDs, spanID)
+		inTrace[spanID] = struct{}{}
 	}
 
 	for _, spanID := range spanIDs {
@@ -27,8 +29,11 @@ func removeOverflowingChildren(spanMap map[pcommon.SpanID]CPSpan) map[pcommon.Sp
 		// parentSpan will be undefined when its parent was dropped previously
 		parentSpan, parentExists := spanMap[span.ParentSpanID]
 		if !parentExists {
-			// Drop the child spans of dropped parent span
-			delete(spanMap, span.SpanID)
+			// Drop the child spans of dropped parent span. A span whose parent was
+			// never in the trace is a root of a trace whose root is missing: keep it.
+			if _, dropped := inTrace[span.ParentSpanID]; dropped {
+				delete(spanMap, span.SpanID)
+			}
 			continue
 		}
 
