@@ -5,6 +5,7 @@ package adaptivesampling
 
 import (
 	"context"
+	"fmt"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/consumer"
@@ -34,7 +35,10 @@ func createTracesProcessor(
 	cfg component.Config,
 	nextConsumer consumer.Traces,
 ) (processor.Traces, error) {
-	oCfg := cfg.(*Config)
+	oCfg, ok := cfg.(*Config)
+	if !ok {
+		return nil, fmt.Errorf("unexpected config type: %T", cfg)
+	}
 	sp := newTraceProcessor(*oCfg, set.TelemetrySettings)
 	return processorhelper.NewTraces(
 		ctx,

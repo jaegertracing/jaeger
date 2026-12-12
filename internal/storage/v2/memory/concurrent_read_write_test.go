@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // TestConcurrentTraceReadWrite checks that public trace reads and writes can
@@ -22,7 +23,7 @@ func TestConcurrentTraceReadWrite(t *testing.T) {
 	for _, method := range []string{"GetTraces", "FindTraces"} {
 		t.Run(method, func(t *testing.T) {
 			ctx := context.Background()
-			store, err := NewStore(Configuration{MaxTraces: 10})
+			store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 			require.NoError(t, err)
 			id := pcommon.TraceID{1}
 			newBatch := func(sequence int) ptrace.Traces {
@@ -82,7 +83,7 @@ func TestTraceReadCopyLocking(t *testing.T) {
 	for _, method := range []string{"GetTraces", "FindTraces"} {
 		t.Run(method, func(t *testing.T) {
 			ctx := context.Background()
-			store, err := NewStore(Configuration{MaxTraces: 10})
+			store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 			require.NoError(t, err)
 			id := storeOneSpan(t, store, "key", "value")
 			tenant := store.getTenant("")
