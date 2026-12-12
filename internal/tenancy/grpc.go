@@ -117,14 +117,10 @@ func NewGuardingUnaryInterceptor(tc *Manager) grpc.UnaryServerInterceptor {
 	}
 }
 
-// NewGuardingTapHandle blocks RPCs whose tenancy header doesn't meet tenancy requirements as soon as
-// their headers arrive. grpc-go reads and decodes a unary request before it runs the interceptors, so
-// the guarding interceptors alone let a rejected request be decoded in full. It leaves the context as it
-// is: attaching the tenant remains the guarding interceptors' job, and a server needs them as well.
-// It also runs before any interceptor that authenticates the caller, so a server that authenticates
-// in an interceptor should not install it, or the tenant check would answer unauthenticated callers.
-// grpc-go does not cancel the stream context of an RPC that a tap rejects, so a rejected RPC that
-// carries a deadline keeps its context and timer, a few hundred bytes, until the deadline passes.
+// NewGuardingTapHandle validates tenant metadata during RPC admission, before the request message is
+// read. It leaves the context as it is: attaching the tenant remains the guarding interceptors' job, so
+// a server needs them as well. It runs before every interceptor, including ones that authenticate the
+// caller, so install it only where that preserves the server's authentication order.
 func NewGuardingTapHandle(tc *Manager) tap.ServerInHandle {
 	return func(ctx context.Context, info *tap.Info) (context.Context, error) {
 		if _, err := GetValidTenant(metadata.NewIncomingContext(ctx, info.Header), tc); err != nil {
