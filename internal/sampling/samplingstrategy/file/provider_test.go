@@ -704,14 +704,13 @@ func TestParseStrategiesValid(t *testing.T) {
 	}
 	require.NoError(t, h.parseStrategies(&s))
 
-	stored := h.storedStrategies.Load().(*storedStrategies)
-	require.Contains(t, stored.serviceStrategies, "example-service")
-	service := stored.serviceStrategies["example-service"]
-	assert.InDelta(t, 0.5, service.ProbabilisticSampling.SamplingRate, 0)
-	require.NotNil(t, service.OperationSampling)
-	require.Len(t, service.OperationSampling.PerOperationStrategies, 1)
-	assert.Equal(t, "example-operation", service.OperationSampling.PerOperationStrategies[0].Operation)
-	assert.InDelta(t, 0.25, service.OperationSampling.PerOperationStrategies[0].ProbabilisticSampling.SamplingRate, 0)
+	stored, err := h.GetSamplingStrategy(context.Background(), "example-service")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.5, stored.ProbabilisticSampling.SamplingRate, 0)
+	require.NotNil(t, stored.OperationSampling)
+	require.Len(t, stored.OperationSampling.PerOperationStrategies, 1)
+	assert.Equal(t, "example-operation", stored.OperationSampling.PerOperationStrategies[0].Operation)
+	assert.InDelta(t, 0.25, stored.OperationSampling.PerOperationStrategies[0].ProbabilisticSampling.SamplingRate, 0)
 }
 
 func TestNewProviderRejectsNullStrategies(t *testing.T) {
@@ -777,4 +776,24 @@ func TestReloadNullStrategiesPreservesLastGood(t *testing.T) {
 	s, err = provider.GetSamplingStrategy(context.Background(), "foo")
 	require.NoError(t, err)
 	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.9), *s)
+}
+
+func TestUpdateSamplingStrategyRejectsNull(t *testing.T) {
+	h := &samplingProvider{
+		logger:  zap.NewNop(),
+		options: Options{DefaultSamplingProbability: DefaultSamplingProbability},
+	}
+	h.storedStrategies.Store(defaultStrategies(DefaultSamplingProbability))
+
+	// A top-level null document is rejected.
+	require.EqualError(t, h.updateSamplingStrategy([]byte("null")), "sampling strategies are null")
+
+	// A null entry in the strategies collection is rejected with context.
+	require.EqualError(t, h.updateSamplingStrategy([]byte(`{"service_strategies":[null]}`)),
+		"failed to parse sampling strategies: service_strategies[0]: null service strategy")
+
+	// The previously stored strategies are still served after both failures.
+	s, err := h.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, DefaultSamplingProbability), *s)
 }
