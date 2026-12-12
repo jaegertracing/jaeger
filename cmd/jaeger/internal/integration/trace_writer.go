@@ -47,7 +47,11 @@ func createTraceWriter(logger *zap.Logger, port int) (*traceWriter, error) {
 	logger.Info("Creating the trace writer", zap.Int("port", port))
 
 	factory := otlpexporter.NewFactory()
-	cfg := factory.CreateDefaultConfig().(*otlpexporter.Config)
+	rawCfg := factory.CreateDefaultConfig()
+	cfg, ok := rawCfg.(*otlpexporter.Config)
+	if !ok {
+		return nil, fmt.Errorf("unexpected config type: %T", rawCfg)
+	}
 	cfg.ClientConfig.Endpoint = fmt.Sprintf("localhost:%d", port)
 	cfg.TimeoutConfig.Timeout = 30 * time.Second
 	cfg.RetryConfig.Enabled = false
