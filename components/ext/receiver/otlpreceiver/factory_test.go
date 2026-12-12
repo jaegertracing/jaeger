@@ -4,14 +4,18 @@
 package otlpreceiver
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
+	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/configmiddleware"
@@ -25,6 +29,7 @@ import (
 	"go.opentelemetry.io/collector/receiver/xreceiver"
 
 	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestNewFactoryPreservesUpstreamFactory(t *testing.T) {
@@ -63,7 +68,82 @@ func TestNewFactoryCreatesGuardedReceiver(t *testing.T) {
 	wrapped, ok := r.(*guardedComponent)
 	require.True(t, ok)
 	assert.Equal(t, traceguard.ID, wrapped.middlewareID)
-	assert.IsType(t, &traceguard.Guard{}, wrapped.middleware)
+	assert.IsType(t, &traceguard.Guard{}, wrapped.middleware())
+}
+
+func TestNewFactoryWithFeatureGateDisabledLeavesReceiverUnchanged(t *testing.T) {
+	testutils.SetFeatureGate(t, traceguard.FeatureGate, false)
+	factory := NewFactory()
+	cfg := factory.CreateDefaultConfig().(*impl.Config)
+	cfg.Protocols.GRPC.GetOrInsertDefault()
+	cfg.Protocols.HTTP.GetOrInsertDefault()
+	settings := receivertest.NewNopSettings(factory.Type())
+	next := consumertest.NewNop()
+
+	traces, err := factory.CreateTraces(context.Background(), settings, cfg, next)
+	require.NoError(t, err)
+	metrics, err := factory.CreateMetrics(context.Background(), settings, cfg, next)
+	require.NoError(t, err)
+	logs, err := factory.CreateLogs(context.Background(), settings, cfg, next)
+	require.NoError(t, err)
+	profiles, err := factory.(xreceiver.Factory).CreateProfiles(context.Background(), settings, cfg, next)
+	require.NoError(t, err)
+
+	for _, c := range []component.Component{traces, metrics, logs, profiles} {
+		_, guarded := c.(*guardedComponent)
+		assert.False(t, guarded)
+	}
+	assert.Empty(t, cfg.Protocols.GRPC.Get().Middlewares)
+	assert.Empty(t, cfg.Protocols.HTTP.Get().ServerConfig.Middlewares)
+	require.NoError(t, traces.Shutdown(context.Background()))
+}
+
+// With traces_url_path "/", the upstream mux sends /v1/metrics to the more
+// specific metrics handler, so the guard must not scan it as a trace request.
+func TestNewFactoryGuardsOnlyTheTracesRouteOfAMultiSignalReceiver(t *testing.T) {
+	factory := NewFactory()
+	cfg := factory.CreateDefaultConfig().(*impl.Config)
+	httpCfg := cfg.Protocols.HTTP.GetOrInsertDefault()
+	httpCfg.ServerConfig.NetAddr.Endpoint = availableLocalAddress(t)
+	httpCfg.TracesURLPath = "/"
+	settings := receivertest.NewNopSettings(factory.Type())
+
+	traces, err := factory.CreateTraces(context.Background(), settings, cfg, consumertest.NewNop())
+	require.NoError(t, err)
+	metrics, err := factory.CreateMetrics(context.Background(), settings, cfg, consumertest.NewNop())
+	require.NoError(t, err)
+	require.NoError(t, metrics.Start(context.Background(), componenttest.NewNopHost()))
+	require.NoError(t, traces.Start(context.Background(), componenttest.NewNopHost()))
+	t.Cleanup(func() {
+		require.NoError(t, traces.Shutdown(context.Background()))
+		require.NoError(t, metrics.Shutdown(context.Background()))
+	})
+
+	// Empty ResourceMetrics and ResourceSpans share field number 1, so this is
+	// a valid metrics request that exceeds the trace resource spans budget.
+	payload := bytes.Repeat([]byte{0x0a, 0x00}, traceguard.DefaultMaxResourceSpans+1)
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	post := func(path string) int {
+		request, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+			"http://"+httpCfg.ServerConfig.NetAddr.Endpoint+path, bytes.NewReader(payload))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/x-protobuf")
+		response, err := client.Do(request)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		return response.StatusCode
+	}
+
+	assert.Equal(t, http.StatusOK, post("/v1/metrics"))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, post("/v1/traces"))
+}
+
+func availableLocalAddress(t *testing.T) string {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+	return address
 }
 
 func TestInjectMiddlewarePreservesProtocolPresenceAndOrder(t *testing.T) {
@@ -76,9 +156,7 @@ func TestInjectMiddlewarePreservesProtocolPresenceAndOrder(t *testing.T) {
 		require.False(t, cfg.Protocols.GRPC.HasValue())
 		require.False(t, cfg.Protocols.HTTP.HasValue())
 
-		path, err := injectMiddleware(cfg, guardID)
-		require.NoError(t, err)
-		assert.Empty(t, path)
+		injectMiddleware(cfg, guardID)
 		assert.False(t, cfg.Protocols.GRPC.HasValue())
 		assert.False(t, cfg.Protocols.HTTP.HasValue())
 	})
@@ -99,9 +177,7 @@ func TestInjectMiddlewarePreservesProtocolPresenceAndOrder(t *testing.T) {
 		}
 
 		for range 2 {
-			path, err := injectMiddleware(cfg, guardID)
-			require.NoError(t, err)
-			assert.Equal(t, "/custom/traces", path)
+			injectMiddleware(cfg, guardID)
 		}
 
 		assert.Equal(t, []component.ID{firstID, guardID}, middlewareIDs(cfg.Protocols.GRPC.Get().Middlewares))
@@ -117,25 +193,21 @@ func TestInjectMiddlewarePreservesProtocolPresenceAndOrder(t *testing.T) {
 			},
 		}
 
-		_, err := injectMiddleware(cfg, guardID)
-		require.NoError(t, err)
+		injectMiddleware(cfg, guardID)
 		assert.False(t, cfg.Protocols.GRPC.HasValue())
 		assert.Equal(t, []component.ID{guardID}, middlewareIDs(cfg.Protocols.HTTP.Get().ServerConfig.Middlewares))
 	})
-
-	_, err := injectMiddleware(struct{}{}, guardID)
-	require.EqualError(t, err, "unexpected OTLP receiver config type struct {}")
 }
 
 func TestWrappedFactoryCreatesAndGuardsAllSignals(t *testing.T) {
 	guardID := component.MustNewID("private_trace_guard")
 	guard := &testComponent{}
-	var paths []string
+	var paths [][]string
 	factory := wrapFactory(
 		impl.NewFactory().(xreceiver.Factory),
 		guardID,
-		func(path string) component.Component {
-			paths = append(paths, path)
+		func(tracesURLPath string, otherURLPaths []string) component.Component {
+			paths = append(paths, append([]string{tracesURLPath}, otherURLPaths...))
 			return guard
 		},
 	)
@@ -159,16 +231,46 @@ func TestWrappedFactoryCreatesAndGuardsAllSignals(t *testing.T) {
 	for _, c := range components {
 		wrapped, ok := c.(*guardedComponent)
 		require.True(t, ok)
-		assert.Same(t, guard, wrapped.middleware)
+		assert.Same(t, guard, wrapped.middleware())
 		assert.Equal(t, guardID, wrapped.middlewareID)
 	}
-	assert.Equal(t, []string{"/custom/traces", "/custom/traces", "/custom/traces", "/custom/traces"}, paths)
+	routes := []string{"/custom/traces", "/v1/metrics", "/v1/logs", "/v1development/profiles"}
+	assert.Equal(t, [][]string{routes, routes, routes, routes}, paths)
 	assert.Equal(t, []component.ID{guardID}, middlewareIDs(cfg.Protocols.GRPC.Get().Middlewares))
 	assert.Equal(t, []component.ID{guardID}, middlewareIDs(cfg.Protocols.HTTP.Get().ServerConfig.Middlewares))
 
 	for i := len(components) - 1; i >= 0; i-- {
 		require.NoError(t, components[i].Shutdown(context.Background()))
 	}
+}
+
+func TestWrappedFactoryWithoutTracesInstallsNoGuard(t *testing.T) {
+	factory := wrapFactory(
+		impl.NewFactory().(xreceiver.Factory),
+		component.MustNewID("private_trace_guard"),
+		func(string, []string) component.Component {
+			t.Fatal("guard must not be created without traces")
+			return nil
+		},
+	)
+	cfg := enabledConfig()
+	cfg.Protocols.HTTP.Get().TracesURLPath = "/"
+	metrics, err := factory.CreateMetrics(context.Background(), receivertest.NewNopSettings(factory.Type()), cfg, consumertest.NewNop())
+	require.NoError(t, err)
+
+	wrapped, ok := metrics.(*guardedComponent)
+	require.True(t, ok)
+	assert.Nil(t, wrapped.middleware())
+	assert.Empty(t, cfg.Protocols.GRPC.Get().Middlewares)
+	assert.Empty(t, cfg.Protocols.HTTP.Get().ServerConfig.Middlewares)
+}
+
+func TestHTTPRoutesWithoutHTTP(t *testing.T) {
+	cfg := enabledConfig()
+	cfg.Protocols.HTTP = configoptional.None[impl.HTTPConfig]()
+	tracesURLPath, otherURLPaths := httpRoutes(cfg, signalTraces|signalMetrics)
+	assert.Empty(t, tracesURLPath)
+	assert.Empty(t, otherURLPaths)
 }
 
 func TestWrappedFactoryPropagatesCreationErrors(t *testing.T) {
@@ -205,7 +307,7 @@ func TestWrappedFactoryPropagatesCreationErrors(t *testing.T) {
 			component.StabilityLevelDevelopment,
 		),
 	)
-	factory := wrapFactory(base, component.MustNewID("private_trace_guard"), func(string) component.Component {
+	factory := wrapFactory(base, component.MustNewID("private_trace_guard"), func(string, []string) component.Component {
 		return &testComponent{}
 	})
 	settings := receivertest.NewNopSettings(typ)
@@ -225,7 +327,7 @@ func TestWrappedFactoryPropagatesConfigErrors(t *testing.T) {
 	factory := wrapFactory(
 		impl.NewFactory().(xreceiver.Factory),
 		component.MustNewID("private_trace_guard"),
-		func(string) component.Component { return &testComponent{} },
+		func(string, []string) component.Component { return &testComponent{} },
 	)
 	settings := receivertest.NewNopSettings(factory.Type())
 	next := consumertest.NewNop()
@@ -277,15 +379,24 @@ func TestGuardedComponentStartsWithDecoratedHost(t *testing.T) {
 		startedWith = host
 		return nil
 	}}
+	released := false
 	wrapped := &guardedComponent{
 		Component:    baseComponent,
 		middlewareID: guardID,
-		middleware:   guard,
+		middleware:   func() component.Component { return guard },
+		release:      func() { released = true },
 	}
 
 	require.NoError(t, wrapped.Start(context.Background(), baseHost))
 	require.NotNil(t, startedWith)
 	assert.Same(t, guard, startedWith.GetExtensions()[guardID])
+
+	wrapped.middleware = func() component.Component { return nil }
+	require.NoError(t, wrapped.Start(context.Background(), baseHost))
+	assert.Same(t, baseHost, startedWith)
+
+	require.NoError(t, wrapped.Shutdown(context.Background()))
+	assert.True(t, released)
 }
 
 func enabledConfig() *impl.Config {

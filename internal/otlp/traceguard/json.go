@@ -18,7 +18,7 @@ func validateJSON(data []byte, limits limits) error {
 
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	if err := walkJSONMessage(decoder, messageExportRequest, &budget{limits: limits}, 1); err != nil {
+	if err := walkJSONMessage(decoder, messageExportRequest, &jsonBudget{budget: budget{limits: limits}}, 1); err != nil {
 		return err
 	}
 	if token, err := decoder.Token(); !errors.Is(err, io.EOF) {
@@ -30,7 +30,14 @@ func validateJSON(data []byte, limits limits) error {
 	return nil
 }
 
-func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *budget, depth int) error {
+// jsonBudget carries a buffer reused by every skipped value so that skipping
+// does not allocate per value.
+type jsonBudget struct {
+	budget
+	skipped json.RawMessage
+}
+
+func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget, depth int) error {
 	if err := budget.consumeMessage(kind, depth); err != nil {
 		return err
 	}
@@ -67,11 +74,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *budget, de
 				}
 				continue
 			}
-			valueToken, err := decoder.Token()
-			if err != nil {
-				return malformedJSON(err)
-			}
-			if err := skipJSONValue(decoder, valueToken, depth, budget.limits.maxDepth); err != nil {
+			if err := skipJSONValue(decoder, budget, depth); err != nil {
 				return err
 			}
 			if jsonAllocation(kind, name) {
@@ -108,7 +111,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *budget, de
 	return nil
 }
 
-func walkJSONAllocationArray(decoder *json.Decoder, budget *budget, depth int) error {
+func walkJSONAllocationArray(decoder *json.Decoder, budget *jsonBudget, depth int) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return malformedJSON(err)
@@ -120,11 +123,7 @@ func walkJSONAllocationArray(decoder *json.Decoder, budget *budget, depth int) e
 		return fmt.Errorf("malformed OTLP JSON payload: expected scalar array, got %v", token)
 	}
 	for decoder.More() {
-		valueToken, err := decoder.Token()
-		if err != nil {
-			return malformedJSON(err)
-		}
-		if err := skipJSONValue(decoder, valueToken, depth, budget.limits.maxDepth); err != nil {
+		if err := skipJSONValue(decoder, budget, depth); err != nil {
 			return err
 		}
 		if err := budget.consumeAllocation(); err != nil {
@@ -141,7 +140,7 @@ func walkJSONAllocationArray(decoder *json.Decoder, budget *budget, depth int) e
 	return nil
 }
 
-func walkJSONArray(decoder *json.Decoder, child messageKind, budget *budget, depth int) error {
+func walkJSONArray(decoder *json.Decoder, child messageKind, budget *jsonBudget, depth int) error {
 	token, err := decoder.Token()
 	if err != nil {
 		return malformedJSON(err)
@@ -167,32 +166,36 @@ func walkJSONArray(decoder *json.Decoder, child messageKind, budget *budget, dep
 	return nil
 }
 
-// skipJSONValue consumes an unknown or scalar field without materializing it.
-// Unknown containers are iterated rather than recursively skipped, and still
-// participate in the guard's nesting limit.
-func skipJSONValue(decoder *json.Decoder, firstToken json.Token, baseDepth, maxDepth int) error {
-	delimiter, ok := firstToken.(json.Delim)
-	if !ok {
-		return nil
+// skipJSONValue consumes an unknown or scalar value without materializing its
+// tokens, then checks its nesting against the guard's depth limit.
+func skipJSONValue(decoder *json.Decoder, budget *jsonBudget, baseDepth int) error {
+	if err := decoder.Decode(&budget.skipped); err != nil {
+		return malformedJSON(err)
 	}
-	if delimiter != '{' && delimiter != '[' {
-		return fmt.Errorf("malformed OTLP JSON payload: unexpected delimiter %q", delimiter)
-	}
+	return checkJSONDepth(budget.skipped, baseDepth, budget.limits.maxDepth)
+}
 
-	nesting := 1
-	if baseDepth+nesting > maxDepth {
-		return errMaxDepth
-	}
-	for nesting > 0 {
-		token, err := decoder.Token()
-		if err != nil {
-			return malformedJSON(err)
-		}
-		delimiter, ok := token.(json.Delim)
-		if !ok {
+// checkJSONDepth expects syntactically valid JSON.
+func checkJSONDepth(value []byte, baseDepth, maxDepth int) error {
+	nesting := 0
+	inString := false
+	escaped := false
+	for _, c := range value {
+		if inString {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			default:
+			}
 			continue
 		}
-		switch delimiter {
+		switch c {
+		case '"':
+			inString = true
 		case '{', '[':
 			nesting++
 			if baseDepth+nesting > maxDepth {
@@ -201,7 +204,6 @@ func skipJSONValue(decoder *json.Decoder, firstToken json.Token, baseDepth, maxD
 		case '}', ']':
 			nesting--
 		default:
-			return fmt.Errorf("malformed OTLP JSON payload: unexpected delimiter %q", delimiter)
 		}
 	}
 	return nil

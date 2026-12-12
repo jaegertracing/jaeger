@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var testCertKeyLocation = "../../../internal/config/tlscfg/testdata"
@@ -78,41 +80,54 @@ func TestNewServer_CreateStorageErrors(t *testing.T) {
 	require.NoError(t, s.grpcConn.Close())
 }
 
-func TestServerRejectsOversizedOTLPTraceStructure(t *testing.T) {
-	server, err := NewServer(
-		context.Background(),
-		configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0"}},
-		&fakeFactory{},
-		&fakeFactory{},
-		tenancy.NewManager(&tenancy.Options{}),
-		telemetry.NoopSettings(),
-	)
-	require.NoError(t, err)
-	require.NoError(t, server.Start(context.Background()))
-	t.Cleanup(func() {
-		require.NoError(t, server.Close())
-	})
+func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			testutils.SetFeatureGate(t, traceguard.FeatureGate, enabled)
+			writer := tracestoremocks.NewWriter(t)
+			if !enabled {
+				writer.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Once()
+			}
+			server, err := NewServer(
+				context.Background(),
+				configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0"}},
+				&fakeFactory{writer: writer},
+				&fakeFactory{},
+				tenancy.NewManager(&tenancy.Options{}),
+				telemetry.NoopSettings(),
+			)
+			require.NoError(t, err)
+			require.NoError(t, server.Start(context.Background()))
+			t.Cleanup(func() {
+				require.NoError(t, server.Close())
+			})
 
-	conn, err := grpc.NewClient(server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		require.NoError(t, conn.Close())
-	})
+			conn, err := grpc.NewClient(server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, conn.Close())
+			})
 
-	payload := bytes.Repeat([]byte{0x0a, 0x00}, traceguard.DefaultMaxResourceSpans+1)
-	codec := rawRequestCodec{
-		CodecV2: encoding.GetCodecV2("proto"),
-		payload: payload,
+			payload := bytes.Repeat([]byte{0x0a, 0x00}, traceguard.DefaultMaxResourceSpans+1)
+			codec := rawRequestCodec{
+				CodecV2: encoding.GetCodecV2("proto"),
+				payload: payload,
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err = ptraceotlp.NewGRPCClient(conn).Export(
+				ctx,
+				ptraceotlp.NewExportRequest(),
+				grpc.ForceCodecV2(codec),
+			)
+			if enabled {
+				require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
+			} else {
+				require.NoError(t, err)
+			}
+			validateGRPCServer(t, server.GRPCAddr())
+		})
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, err = ptraceotlp.NewGRPCClient(conn).Export(
-		ctx,
-		ptraceotlp.NewExportRequest(),
-		grpc.ForceCodecV2(codec),
-	)
-	require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
-	validateGRPCServer(t, server.GRPCAddr())
 }
 
 type rawRequestCodec struct {

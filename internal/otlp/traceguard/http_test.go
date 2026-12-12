@@ -106,6 +106,31 @@ func TestHTTPGuardMirrorsServeMuxPatterns(t *testing.T) {
 	}
 }
 
+func TestHTTPGuardSkipsMoreSpecificSignalRoutes(t *testing.T) {
+	guard := New("/", "/v1/metrics", "/v1/logs", "/v1/metrics")
+	tests := []struct {
+		path    string
+		guarded bool
+	}{
+		{path: "/v1/traces", guarded: true},
+		{path: "/anything", guarded: true},
+		{path: "/v1/metrics", guarded: false},
+		{path: "/v1/logs", guarded: false},
+	}
+	for _, test := range tests {
+		t.Run(test.path, func(t *testing.T) {
+			called := false
+			handler := wrapHTTPGuard(t, guard, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				called = true
+			}))
+			request := httptest.NewRequest(http.MethodPost, test.path, bytes.NewReader([]byte{0x80}))
+			request.Header.Set("Content-Type", protobufContentType)
+			handler.ServeHTTP(httptest.NewRecorder(), request)
+			require.Equal(t, !test.guarded, called)
+		})
+	}
+}
+
 func TestHTTPGuardRejectsMalformedPayload(t *testing.T) {
 	tests := []struct {
 		name        string

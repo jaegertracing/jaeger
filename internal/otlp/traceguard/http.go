@@ -70,7 +70,7 @@ func (g *Guard) GetHTTPHandler(context.Context) (extensionmiddleware.WrapHTTPHan
 
 func (g *Guard) matchesTracesRoute(request *http.Request) bool {
 	_, pattern := g.tracesMux.Handler(request)
-	return pattern != ""
+	return pattern == g.tracesURLPath
 }
 
 func readAndRestoreBody(request *http.Request) ([]byte, error) {

@@ -386,7 +386,7 @@ func TestValidateJSONEdgeBranches(t *testing.T) {
 
 	t.Run("allocation array variants", func(t *testing.T) {
 		limits := defaultLimits
-		allocationBudget := &budget{limits: limits}
+		allocationBudget := &jsonBudget{budget: budget{limits: limits}}
 
 		decoder := json.NewDecoder(strings.NewReader(``))
 		require.Error(t, walkJSONAllocationArray(decoder, allocationBudget, 1))
@@ -399,13 +399,13 @@ func TestValidateJSONEdgeBranches(t *testing.T) {
 
 		limited := defaultLimits
 		limited.maxNodes = 1
-		limitedBudget := &budget{limits: limited, nodes: 1}
+		limitedBudget := &jsonBudget{budget: budget{limits: limited, nodes: 1}}
 		decoder = json.NewDecoder(strings.NewReader(`[""]`))
 		require.ErrorIs(t, walkJSONAllocationArray(decoder, limitedBudget, 1), errMaxNodes)
 	})
 
 	t.Run("message array variants", func(t *testing.T) {
-		budget := &budget{limits: defaultLimits}
+		budget := &jsonBudget{budget: budget{limits: defaultLimits}}
 		decoder := json.NewDecoder(strings.NewReader(``))
 		require.Error(t, walkJSONArray(decoder, messageSpan, budget, 1))
 		decoder = json.NewDecoder(strings.NewReader(`null`))
@@ -417,7 +417,15 @@ func TestValidateJSONEdgeBranches(t *testing.T) {
 	})
 
 	t.Run("skip invalid delimiter", func(t *testing.T) {
-		require.Error(t, skipJSONValue(json.NewDecoder(strings.NewReader(``)), json.Delim('}'), 1, DefaultMaxDepth))
+		budget := &jsonBudget{budget: budget{limits: defaultLimits}}
+		require.Error(t, skipJSONValue(json.NewDecoder(strings.NewReader(`}`)), budget, 1))
+	})
+
+	t.Run("skipped depth ignores delimiters inside strings", func(t *testing.T) {
+		limits := defaultLimits
+		limits.maxDepth = 3
+		require.NoError(t, validateJSON([]byte(`{"unknown":["[[[{{{\"\\",{"k":"]]]}}}"}]}`), limits))
+		require.ErrorIs(t, validateJSON([]byte(`{"unknown":["\\",[[]]]}`), limits), errMaxDepth)
 	})
 
 	t.Run("allocation classification fallback", func(t *testing.T) {
@@ -487,6 +495,37 @@ func FuzzValidateJSON(f *testing.F) {
 	f.Fuzz(func(_ *testing.T, payload []byte) {
 		_ = validateJSON(payload, defaultLimits)
 	})
+}
+
+// An unknown array of short strings does not consume the node budget, so
+// skipping it must not allocate per element.
+func TestValidateJSONSkipsLargeUnknownArrayWithoutPerElementAllocations(t *testing.T) {
+	small := unknownStringArrayJSON(10)
+	large := unknownStringArrayJSON(100_000)
+	smallAllocs := testing.AllocsPerRun(5, func() {
+		require.NoError(t, validateJSON(small, defaultLimits))
+	})
+	largeAllocs := testing.AllocsPerRun(5, func() {
+		require.NoError(t, validateJSON(large, defaultLimits))
+	})
+	require.Less(t, largeAllocs, smallAllocs+50)
+}
+
+func BenchmarkValidateJSONLargeUnknownArray(b *testing.B) {
+	payload := unknownStringArrayJSON(1_000_000)
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if err := validateJSON(payload, defaultLimits); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func unknownStringArrayJSON(count int) []byte {
+	elements := strings.TrimSuffix(strings.Repeat(`"ab",`, count), ",")
+	return []byte(`{"resourceSpans":[{"scopeSpans":[{"spans":[{"unknown":[` + elements + `]}]}]}]}`)
 }
 
 func BenchmarkValidateProtobufDefaultBatch(b *testing.B) {
