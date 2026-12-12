@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
+	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
@@ -81,7 +82,7 @@ func TestRegisterStaticHandler(t *testing.T) {
 			logAccess:                   true,
 			UIConfigPath:                "",
 			expectedUIConfig:            "JAEGER_CONFIG=DEFAULT_CONFIG;",
-			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false};`,
+			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false,"search":{}};`,
 		},
 		{
 			basePath:                    "/",
@@ -89,7 +90,7 @@ func TestRegisterStaticHandler(t *testing.T) {
 			archiveStorage:              false,
 			UIConfigPath:                "fixture/ui-config.json",
 			expectedUIConfig:            `JAEGER_CONFIG = {"x":"y"};`,
-			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false};`,
+			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false,"search":{}};`,
 		},
 		{
 			basePath:                    "/jaeger",
@@ -98,7 +99,7 @@ func TestRegisterStaticHandler(t *testing.T) {
 			archiveStorage:              true,
 			UIConfigPath:                "fixture/ui-config.js",
 			expectedUIConfig:            "function UIConfig(){",
-			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":true,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false};`,
+			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":true,"metricsStorage":false,"searchWithoutServiceName":false,"aiAssistant":false,"search":{}};`,
 		},
 		{
 			basePath:                    "/metrics",
@@ -107,7 +108,7 @@ func TestRegisterStaticHandler(t *testing.T) {
 			metricsStorage:              true,
 			UIConfigPath:                "fixture/ui-config.js",
 			expectedUIConfig:            "function UIConfig(){",
-			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":true,"searchWithoutServiceName":false,"aiAssistant":false};`,
+			expectedBackendCapabilities: `JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":false,"metricsStorage":true,"searchWithoutServiceName":false,"aiAssistant":false,"search":{}};`,
 		},
 	}
 	httpClient = &http.Client{
@@ -185,15 +186,15 @@ func TestStaticHandlerInjectsBackendCapabilities(t *testing.T) {
 		{
 			name: "everything supported",
 			caps: BackendCapabilities{
-				ArchiveStorage:           true,
-				MetricsStorage:           true,
-				SearchWithoutServiceName: true,
-				AIAssistant:              true,
+				ArchiveStorage: true,
+				MetricsStorage: true,
+				AIAssistant:    true,
+				Search:         &api_v3.SearchCapabilities{WithoutServiceName: true},
 			},
 		},
 		{
 			name: "one flag does not imply another",
-			caps: BackendCapabilities{SearchWithoutServiceName: true},
+			caps: BackendCapabilities{Search: &api_v3.SearchCapabilities{WithoutServiceName: true}},
 		},
 	}
 	for _, tt := range tests {
@@ -210,10 +211,15 @@ func TestStaticHandlerInjectsBackendCapabilities(t *testing.T) {
 			r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", http.NoBody))
 			body := rr.Body.String()
 
+			withoutServiceName := tt.caps.Search.GetWithoutServiceName()
+			searchJSON := `{}`
+			if withoutServiceName {
+				searchJSON = `{"withoutServiceName":true}`
+			}
 			expected := fmt.Sprintf(
-				`JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":%t,"metricsStorage":%t,"searchWithoutServiceName":%t,"aiAssistant":%t};`,
+				`JAEGER_BACKEND_CAPABILITIES = {"archiveStorage":%t,"metricsStorage":%t,"searchWithoutServiceName":%t,"aiAssistant":%t,"search":%s};`,
 				tt.caps.ArchiveStorage, tt.caps.MetricsStorage,
-				tt.caps.SearchWithoutServiceName, tt.caps.AIAssistant,
+				withoutServiceName, tt.caps.AIAssistant, searchJSON,
 			)
 			assert.Contains(t, body, expected, "backend capabilities injection mismatch")
 			assert.Equal(t, "no-store", rr.Header().Get("Cache-Control"), "a per-caller page must not be served from a shared cache")
@@ -259,7 +265,7 @@ func TestStaticHandlerReflectsSearchCapabilityPerRequest(t *testing.T) {
 		r, zap.NewNop(),
 		&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}, BasePath: ""},
 		func(*http.Request) BackendCapabilities {
-			return BackendCapabilities{SearchWithoutServiceName: supported.Load()}
+			return BackendCapabilities{Search: &api_v3.SearchCapabilities{WithoutServiceName: supported.Load()}}
 		},
 	)
 	defer closer.Close()
@@ -275,6 +281,78 @@ func TestStaticHandlerReflectsSearchCapabilityPerRequest(t *testing.T) {
 	supported.Store(true)
 	require.Contains(t, getBody(), `"searchWithoutServiceName":true`,
 		"a backend that has since answered must be reflected without a restart")
+}
+
+func decodeBackendCapabilities(t *testing.T, html string) map[string]json.RawMessage {
+	t.Helper()
+	parts := strings.SplitN(html, "JAEGER_BACKEND_CAPABILITIES = ", 2)
+	require.Len(t, parts, 2)
+	var blob map[string]json.RawMessage
+	require.NoError(t, json.NewDecoder(strings.NewReader(parts[1])).Decode(&blob))
+	return blob
+}
+
+func TestUIAdvertisesNestedSearchCapabilities(t *testing.T) {
+	handler, err := newStaticAssetsHandler(
+		&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}},
+		withCaps(BackendCapabilities{ArchiveStorage: true, MetricsStorage: true}),
+		zap.NewNop(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handler.Close()) })
+
+	html := string(handler.deriveIndexHTML(httptest.NewRequest(http.MethodGet, "/", http.NoBody)))
+	blob := decodeBackendCapabilities(t, html)
+	require.Contains(t, blob, "search", "the UI bootstrap must advertise the full search capability object")
+	require.JSONEq(t, `{}`, string(blob["search"]))
+	require.Equal(t, "true", string(blob["archiveStorage"]))
+	require.Equal(t, "true", string(blob["metricsStorage"]))
+	require.Equal(t, "false", string(blob["searchWithoutServiceName"]))
+	require.Equal(t, "false", string(blob["aiAssistant"]))
+}
+
+func TestUIReflectsLatestSearchCapabilities(t *testing.T) {
+	search := &api_v3.SearchCapabilities{}
+	handler, err := newStaticAssetsHandler(
+		&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}},
+		func(*http.Request) BackendCapabilities {
+			return BackendCapabilities{Search: search}
+		},
+		zap.NewNop(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handler.Close()) })
+
+	serve := func() map[string]json.RawMessage {
+		html := string(handler.deriveIndexHTML(httptest.NewRequest(http.MethodGet, "/", http.NoBody)))
+		return decodeBackendCapabilities(t, html)
+	}
+
+	blob := serve()
+	require.JSONEq(t, `{}`, string(blob["search"]))
+	require.Equal(t, "false", string(blob["searchWithoutServiceName"]))
+
+	search = &api_v3.SearchCapabilities{WithoutServiceName: true, SpanSearch: true}
+	blob = serve()
+	require.JSONEq(t, `{"withoutServiceName":true,"spanSearch":true}`, string(blob["search"]))
+	require.Equal(t, "true", string(blob["searchWithoutServiceName"]))
+}
+
+func TestUIEscapesSearchCapabilityMetadata(t *testing.T) {
+	handler, err := newStaticAssetsHandler(
+		&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}},
+		withCaps(BackendCapabilities{Search: &api_v3.SearchCapabilities{
+			Filter: &api_v3.FilterCapabilities{Operators: []string{"$1", "</script><script>alert(1)</script>"}},
+		}}),
+		zap.NewNop(),
+	)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, handler.Close()) })
+
+	html := string(handler.deriveIndexHTML(httptest.NewRequest(http.MethodGet, "/", http.NoBody)))
+	require.NotContains(t, html, "</script><script>alert(1)</script>")
+	blob := decodeBackendCapabilities(t, html)
+	require.JSONEq(t, `{"filter":{"operators":["$1","</script><script>alert(1)</script>"]}}`, string(blob["search"]))
 }
 
 func TestNewStaticAssetsHandlerErrors(t *testing.T) {
