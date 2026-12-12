@@ -846,7 +846,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 	}
 
 	serverOptions := &QueryOptions{
-		Tenancy: tenancy.Options{
+		TenancyLegacy: tenancy.Options{
 			Enabled: true,
 		}, HTTP: confighttp.ServerConfig{
 			NetAddr: confignet.AddrConfig{
@@ -861,7 +861,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 			},
 		},
 	}
-	tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+	tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 	querySvc := makeQuerySvc()
 	querySvc.traceReader.On("FindTraces", mock.Anything, mock.Anything).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
@@ -959,7 +959,7 @@ func TestServerHTTP_TracesRequest(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, tracerProvider.Shutdown(context.Background()))
 			})
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			querySvc := makeQuerySvc()
 			querySvc.traceReader.On("GetTraces", mock.Anything, mock.MatchedBy(func(params []tracestore.GetTraceParams) bool {
 				return len(params) == 1 && params[0].TraceID == v1adapter.FromV1TraceID(model.NewTraceID(0, 0x123456abc))
@@ -1014,7 +1014,7 @@ func TestServerAPINotFound(t *testing.T) {
 				},
 				BasePath: basePath,
 			}
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 
 			server, err := NewServer(context.Background(), querySvc.qs, nil, serverOptions, noBackendCaps, tenancyMgr, telset)
@@ -1118,11 +1118,11 @@ func TestServerGRPC_RecoversFromPanic(t *testing.T) {
 	qs := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{})
 
 	opts := &QueryOptions{
-		Tenancy: tenancy.Options{Enabled: true},
-		HTTP:    confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
-		GRPC:    configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		TenancyLegacy: tenancy.Options{Enabled: true},
+		HTTP:          confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		GRPC:          configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
 	}
-	tenancyMgr := tenancy.NewManager(&opts.Tenancy)
+	tenancyMgr := tenancy.NewManager(&opts.TenancyLegacy)
 	core, logs := observer.New(zap.ErrorLevel)
 	telset := initTelSet(zap.New(core), nooptrace.NewTracerProvider())
 	server, err := NewServer(context.Background(), qs, nil, opts, noBackendCaps, tenancyMgr, telset)

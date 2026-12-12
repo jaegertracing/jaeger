@@ -20,6 +20,7 @@ import (
 	es "github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/grpc"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 var (
@@ -139,6 +140,15 @@ func (cfg *TraceBackend) Validate() error {
 		if err := cfg.Memory.Validate(); err != nil {
 			return fmt.Errorf("memory: %w", err)
 		}
+	}
+	return nil
+}
+
+// ValidateTenancy fails when the selected backend cannot work with opts. Only
+// a memory backend restricts the multi_tenancy block.
+func (cfg *TraceBackend) ValidateTenancy(opts tenancy.Options) error {
+	if cfg.Memory != nil {
+		return memory.ValidateTenancy(opts)
 	}
 	return nil
 }

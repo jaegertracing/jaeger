@@ -16,6 +16,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 func TestConfigValidate(t *testing.T) {
@@ -480,6 +481,48 @@ func TestConfigValidateMemoryMaxTraces(t *testing.T) {
 	}
 	err := cfg.Validate()
 	require.ErrorContains(t, err, "max traces must be greater than zero")
+}
+
+func TestTraceBackendValidateTenancy(t *testing.T) {
+	unrestricted := tenancy.Options{Enabled: true}
+	tests := []struct {
+		name          string
+		backend       TraceBackend
+		opts          tenancy.Options
+		expectedError string
+	}{
+		{
+			name:          "empty tenant list with a memory backend",
+			backend:       TraceBackend{Memory: &memory.Configuration{MaxTraces: 1}},
+			opts:          unrestricted,
+			expectedError: "multi-tenancy is enabled with an empty tenant list",
+		},
+		{
+			name:    "tenant list with a memory backend",
+			backend: TraceBackend{Memory: &memory.Configuration{MaxTraces: 1}},
+			opts:    tenancy.Options{Enabled: true, Tenants: []string{"acme"}},
+		},
+		{
+			name:    "disabled tenancy with a memory backend",
+			backend: TraceBackend{Memory: &memory.Configuration{MaxTraces: 1}},
+			opts:    tenancy.Options{},
+		},
+		{
+			name:    "empty tenant list with a non-memory backend",
+			backend: TraceBackend{Badger: badger.DefaultConfig()},
+			opts:    unrestricted,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.backend.ValidateTenancy(test.opts)
+			if test.expectedError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.expectedError)
+		})
+	}
 }
 
 func TestMetricBackendExclusive(t *testing.T) {

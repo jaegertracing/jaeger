@@ -12,6 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/confmap/confmaptest"
+
+	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func loadConf(t *testing.T, config string) *confmap.Conf {
@@ -40,6 +43,95 @@ backends:
 	cfg := createDefaultConfig().(*Config)
 	require.NoError(t, conf.Unmarshal(cfg))
 	require.EqualError(t, cfg.Validate(), "trace storage 'some_storage': empty configuration")
+}
+
+// The collector validates a configuration with confmap.Validate, and only
+// that walk reaches the legacy multi_tenancy block inside a gRPC backend.
+func TestConfigValidateLegacyTenancyOfGRPCBackend(t *testing.T) {
+	conf := loadConf(t, `
+backends:
+  some_storage:
+    grpc:
+      endpoint: localhost:17271
+      multi_tenancy:
+        enabled: true
+`)
+	cfg := createDefaultConfig().(*Config)
+	require.NoError(t, conf.Unmarshal(cfg))
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, false)
+	require.NoError(t, confmap.Validate(cfg))
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, true)
+	require.ErrorContains(t, confmap.Validate(cfg), "backends::some_storage::grpc: multi_tenancy is not accepted in this location")
+}
+
+func TestConfigMultiTenancy(t *testing.T) {
+	conf := loadConf(t, `
+multi_tenancy:
+  enabled: true
+  header: x-scope
+  tenants: [acme, globex]
+backends:
+  some_storage:
+    memory:
+`)
+	cfg := createDefaultConfig().(*Config)
+	require.NoError(t, conf.Unmarshal(cfg))
+	assert.Equal(t,
+		tenancy.Options{
+			Enabled: true,
+			Header:  "x-scope",
+			Tenants: []string{"acme", "globex"},
+		},
+		cfg.Tenancy,
+	)
+}
+
+func TestConfigValidateMultiTenancy(t *testing.T) {
+	tests := []struct {
+		name          string
+		tenants       string
+		backend       string
+		expectedError string
+	}{
+		{
+			name:          "empty tenant list with a memory backend",
+			tenants:       "[]",
+			backend:       "memory:",
+			expectedError: "multi-tenancy is enabled with an empty tenant list",
+		},
+		{
+			name:    "empty tenant list with a non-memory backend",
+			tenants: "[]",
+			backend: "badger:",
+		},
+		{
+			name:    "tenant list with a memory backend",
+			tenants: "[acme]",
+			backend: "memory:",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			conf := loadConf(t, `
+multi_tenancy:
+  enabled: true
+  tenants: `+test.tenants+`
+backends:
+  some_storage:
+    `+test.backend+`
+`)
+			cfg := createDefaultConfig().(*Config)
+			require.NoError(t, conf.Unmarshal(cfg))
+			err := cfg.Validate()
+			if test.expectedError == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, test.expectedError)
+		})
+	}
 }
 
 func TestConfigDefaultMemory(t *testing.T) {
