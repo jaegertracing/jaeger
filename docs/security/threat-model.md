@@ -254,7 +254,32 @@ Two paths do more:
   `referrerPolicy="no-referrer"`. Audio elements do not have that attribute.
 
 The query static handler does not set a `Content-Security-Policy` header, and
-the UI has no CSP meta tag. Operator UI `linkPatterns` turn span values into
+the UI has no CSP meta tag. An operator can add the header through
+`http.response_headers`:
+
+```yaml
+extensions:
+  jaeger_query:
+    http:
+      response_headers:
+        - name: Content-Security-Policy
+          value: "base-uri 'self'"
+```
+
+`base-uri 'self'` makes the browser refuse a `<base>` element that points at
+another origin. Since jaegertracing/jaeger-ui#4679 the inline script in
+`index.html` already refuses such a base path, so the header guards against a
+regression of that script. It restricts only the `<base>` element and needs no
+exceptions. A policy that also sets `script-src` must allow the scripts the
+deployment loads. Testing the v2.23.0 UI in Chromium found two cases:
+
+- `tracking.gaID` loads `https://www.googletagmanager.com/gtag/js`, so
+  `script-src` needs `https://www.googletagmanager.com`.
+- `http.response_headers` adds the header to every response, including the
+  script of the graph layout worker. That worker compiles WebAssembly, which
+  `script-src` blocks unless the policy contains `'wasm-unsafe-eval'`.
+
+Operator UI `linkPatterns` turn span values into
 `href`s. A pattern whose template is not a normal web URL can produce a
 dangerous link. That config is trusted operator input.
 
