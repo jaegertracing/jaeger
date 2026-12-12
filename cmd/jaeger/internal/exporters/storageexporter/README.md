@@ -107,6 +107,85 @@ exporters:
       queue_size: 1000
 ```
 
+### Multi-tenancy
+
+The exporter sets the tenant of the spans that it writes when the
+`multi_tenancy` block of the [jaeger_storage](../../extension/jaegerstorage/)
+extension is enabled. The tenant is the value of the tenancy header of the
+request that brought the spans, `x-tenant` by default. When the `tenants` list
+of the block is not empty, the exporter accepts only a tenant of that list. With
+an empty list it accepts every non-empty tenant. The exporter passes the tenant
+to the storage with the batch. A batch without a tenancy header fails with
+`missing tenant header`. A batch whose tenant is not accepted fails with
+`unknown tenant`. A batch whose request had the header more than once fails
+with `extra tenant header`. The three errors are permanent, so the batch is not
+retried. When the block is not enabled, the exporter does not look for a
+tenant.
+
+With the block enabled, spans that arrive without the tenancy header are
+dropped. This includes the traces that the `jaeger` binary produces about
+itself, when it sends them to its own OTLP receiver. They have to be sent with
+the tenancy header, like the spans of any other application.
+
+The exporter receives each batch from its queue. The client metadata is the
+only part of the request context that a queue or a batcher can be configured to
+keep. The pipeline needs these settings to carry the header there:
+
+| Setting | Without it |
+| --- | --- |
+| `include_metadata: true` on each protocol of each receiver | The receiver does not copy the header into the client metadata, and every export fails with `missing tenant header`. The exception is an OTLP receiver over gRPC in a pipeline that has no `batch` or `queue_batch` processor and no batching or persistent storage in the exporter queue, where the exporter finds the header in the metadata of the gRPC call. |
+| the tenancy header in `queue.batch.partition.metadata_keys` of the exporter, when `queue.batch` is enabled | The exporter queue loses the header when it merges requests into one batch, also when the requests are of one tenant, and the export of that batch fails with `missing tenant header`. A request that is flushed alone keeps its header, so the exports start to fail when traffic grows. |
+| the tenancy header in `batch.partition.metadata_keys` of a `queue_batch` processor, when the pipeline has one | The processor uses the same queue and batcher code as the exporter queue, with batching enabled by default, and loses the header in the same case: when it merges requests. |
+| the tenancy header in `metadata_keys` of a `batch` processor, when the pipeline has one | The processor loses the header for every batch, a batch that holds a single request included, and every export fails with `missing tenant header`. |
+
+Jaeger checks none of these settings when it starts, so a pipeline that lacks
+one starts and then fails its exports.
+
+No setting makes the `tail_sampling` processor carry the header. The processor
+forwards the spans that it keeps under a new context, which has no client
+metadata, so the exporter finds no tenancy header and every export after the
+processor fails with `missing tenant header`, whatever `include_metadata` and
+`metadata_keys` are set to. A pipeline that ends in this exporter therefore
+cannot use `tail_sampling` while the `multi_tenancy` block is enabled.
+
+```yaml
+extensions:
+  jaeger_storage:
+    multi_tenancy:
+      enabled: true
+      tenants: [acme, globex]
+    backends:
+      some_storage:
+        memory:
+          max_traces: 100000
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        include_metadata: true
+      http:
+        include_metadata: true
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: some_storage
+    queue:
+      batch:
+        partition:
+          metadata_keys: [x-tenant]
+```
+
+The sender of the spans receives the error of a rejected batch only when the
+exporter has no queue, or when the queue has `wait_for_result: true`. A queue in
+its default mode acknowledges a request when it accepts the request, so the
+receiver has already answered the sender with success when the exporter rejects
+the batch. The spans are then dropped, and the sender is not told. The drop
+shows in the log of the exporter and in the
+`otelcol_exporter_send_failed_spans` metric.
+[The connector form](#connector-form-a-dead-letter-output-for-rejected-spans)
+returns the error to its caller and does not send the spans to its dead-letter pipeline.
+
 ## Connector form: a dead-letter output for rejected spans
 
 `jaeger_storage_exporter` can also be declared under `connectors:`. The collector keeps exporter and connector factories in separate maps and resolves a pipeline entry as a connector only when it is declared in that section, so the same type serves both forms: under `exporters:` it is the plain storage write, and under `connectors:` it is a traces→traces `connector.Traces` that performs the same write and re-emits the spans the storage rejected terminally onto its output pipeline. Wire that pipeline to any standard exporter to get a dead-letter queue for poison spans without a custom sink (RFC 0007 §4.8). One configuration file cannot declare the bare ID `jaeger_storage_exporter` in both sections at once, because the collector rejects the ambiguity; give one of them an instance name such as `jaeger_storage_exporter/dead_letter`.

@@ -12,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/client"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 func TestTenancyInterceptors(t *testing.T) {
@@ -145,6 +147,49 @@ func TestTenancyInterceptors(t *testing.T) {
 				require.Error(t, err)
 				assert.Equal(t, test.errMsg, err.Error())
 			}
+		})
+	}
+}
+
+func TestGetValidTenantMarksMissingHeader(t *testing.T) {
+	tm := NewManager(&Options{Enabled: true, Tenants: []string{"acme"}})
+	contextWithHeader := func(tenants ...string) context.Context {
+		return metadata.NewIncomingContext(context.Background(), map[string][]string{"x-tenant": tenants})
+	}
+	tests := []struct {
+		name            string
+		ctx             context.Context
+		expectedCode    codes.Code
+		isMissingHeader bool
+	}{
+		{
+			name:            "no metadata",
+			ctx:             context.Background(),
+			expectedCode:    codes.PermissionDenied,
+			isMissingHeader: true,
+		},
+		{
+			name:            "metadata without the header",
+			ctx:             contextWithHeader(),
+			expectedCode:    codes.Unauthenticated,
+			isMissingHeader: true,
+		},
+		{
+			name:         "unknown tenant",
+			ctx:          contextWithHeader("megacorp"),
+			expectedCode: codes.PermissionDenied,
+		},
+		{
+			name:         "extra tenant header",
+			ctx:          contextWithHeader("acme", "megacorp"),
+			expectedCode: codes.PermissionDenied,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := GetValidTenant(test.ctx, tm)
+			assert.Equal(t, test.expectedCode, status.Code(err))
+			assert.Equal(t, test.isMissingHeader, errors.Is(err, ErrMissingTenantHeader))
 		})
 	}
 }
