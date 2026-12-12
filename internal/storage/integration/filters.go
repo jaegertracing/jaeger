@@ -117,6 +117,19 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"worker"},
 		},
 		{
+			// `error` is the legacy status-derived span filter rather than an ordinary span
+			// attribute. The storage readers preserve it for queries that predate the structured
+			// status field, so its result must agree with the status predicate above.
+			caption:  "the legacy error attribute selects error spans",
+			filter:   p.Span().Attr("error").Eq("true"),
+			expected: []string{"worker"},
+		},
+		{
+			caption:  "the legacy error attribute excludes error spans",
+			filter:   p.Span().Attr("error").Eq("false"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
 			caption:  "a pattern on the operation name matches anywhere in it",
 			filter:   p.Span().Name.Matches("cart"),
 			expected: []string{"cart_get", "cart_post"},

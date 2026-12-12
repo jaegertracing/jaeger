@@ -14,6 +14,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	builder "github.com/jaegertracing/jaeger/internal/expression"
+	"github.com/jaegertracing/jaeger/internal/sqlquery"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -596,6 +597,105 @@ func TestBuildFilterCondition_Eq_AttributeRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, q.String(), "arrayExists")
 	assert.Equal(t, []any{"http.method", "GET"}, args)
+}
+
+func TestBuildFilterCondition_ErrorAttribute(t *testing.T) {
+	tests := []struct {
+		name      string
+		predicate *expression.Call
+		wantSQL   string
+		wantArgs  []any
+	}{
+		{
+			name:      "span true",
+			predicate: p.Span().Attr("error").Eq("true"),
+			wantSQL:   "s.status_code = ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "unqualified false",
+			predicate: p.Attr("error").Eq("false"),
+			wantSQL:   "s.status_code != ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "explicit boolean",
+			predicate: p.Span().Attr("error").Eq(p.Bool(true)),
+			wantSQL:   "s.status_code = ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "malformed value matches nothing",
+			predicate: p.Span().Attr("error").Eq("not-a-bool"),
+			wantSQL:   "1 = 0",
+		},
+		{
+			name:      "string constant matches nothing",
+			predicate: p.Span().Attr("error").Eq(p.String("true")),
+			wantSQL:   "1 = 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectAttributeMetadata: {Err: assert.AnError},
+				},
+			}
+			r := NewReader(driver, NestedLayout{}, testReaderConfig)
+			q := newNestedSQLBuilder()
+			args, err := lowerFilter(t, r, &q, tt.predicate)
+			require.NoError(t, err)
+			assert.Contains(t, q.String(), tt.wantSQL)
+			assert.NotContains(t, q.String(), "arrayExists")
+			assert.Equal(t, tt.wantArgs, args)
+			assert.Empty(t, driver.RecordedQueries, "the virtual attribute needs no metadata lookup")
+		})
+	}
+}
+
+func TestBuildFilterCondition_ErrorAttributeAlongsideStatus(t *testing.T) {
+	r := newTestReader()
+	q := newNestedSQLBuilder()
+	args, err := lowerFilter(t, r, &q, p.And(
+		p.Span().Status.Eq(p.String("error")),
+		p.Span().Attr("error").Eq("false"),
+	))
+	require.NoError(t, err)
+	assert.Contains(t, q.String(), "s.status_code = ?")
+	assert.Contains(t, q.String(), "s.status_code != ?")
+	assert.Equal(t, []any{"Error", "Error"}, args)
+}
+
+func TestBuildFilterCondition_ResourceErrorAttributeIsLiteral(t *testing.T) {
+	r := newTestReader()
+	q := newNestedSQLBuilder()
+	args, err := lowerFilter(t, r, &q, p.Resource().Attr("error").Eq(p.String("false")))
+	require.NoError(t, err)
+	assert.Contains(t, q.String(), "arrayExists")
+	assert.NotContains(t, q.String(), "s.status_code")
+	assert.Equal(t, []any{"error", "false"}, args)
+}
+
+func TestBuildFindTraceIDsQuery_SQLStatusAndErrorAttribute(t *testing.T) {
+	compiled, err := sqlquery.Compile(`
+		SELECT DISTINCT trace_id
+		FROM spans
+		WHERE between(start_time, now() - '1h', now())
+			AND status = 'error'
+			AND attributes['error'] = 'false'`, time.Now())
+	require.NoError(t, err)
+
+	r := newTestReader()
+	query, args, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{
+		Filter:       compiled.Filter,
+		StartTimeMin: compiled.StartTimeMin,
+		StartTimeMax: compiled.StartTimeMax,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, query, "s.status_code = ?")
+	assert.Contains(t, query, "s.status_code != ?")
+	assert.Equal(t, []any{"Error", "Error"}, args[:2])
 }
 
 func TestBuiltinFieldValue_WrongTypeForKindStatusAndDuration(t *testing.T) {
