@@ -46,7 +46,7 @@ func (s *DependencyStore) GetDependencies(ctx context.Context, endTs time.Time, 
 		return nil, err
 	}
 	if !servicehops.DependencyGraphGate.IsEnabled() {
-		deps := map[string]*model.DependencyLink{}
+		deps := map[servicePair]*model.DependencyLink{}
 		for _, tr := range traces {
 			processTrace(deps, tr)
 		}
@@ -59,8 +59,13 @@ func (s *DependencyStore) GetDependencies(ctx context.Context, endTs time.Time, 
 	return graph.DependencyLinks(), nil
 }
 
+type servicePair struct {
+	parent string
+	child  string
+}
+
 // depMapToSlice modifies the spans to DependencyLink in the same way as the memory storage plugin
-func depMapToSlice(deps map[string]*model.DependencyLink) []model.DependencyLink {
+func depMapToSlice(deps map[servicePair]*model.DependencyLink) []model.DependencyLink {
 	retMe := make([]model.DependencyLink, 0, len(deps))
 	for _, dep := range deps {
 		retMe = append(retMe, *dep)
@@ -72,14 +77,14 @@ func depMapToSlice(deps map[string]*model.DependencyLink) []model.DependencyLink
 // each span whose parent has a different service name. It runs while
 // servicehops.DependencyGraphGate is disabled, and it is deleted when the gate
 // becomes Stable.
-func processTrace(deps map[string]*model.DependencyLink, trace *model.Trace) {
+func processTrace(deps map[servicePair]*model.DependencyLink, trace *model.Trace) {
 	for _, s := range trace.Spans {
 		parentSpan := seekToSpan(trace, s.ParentSpanID())
 		if parentSpan != nil {
 			if parentSpan.Process.ServiceName == s.Process.ServiceName {
 				continue
 			}
-			depKey := parentSpan.Process.ServiceName + "&&&" + s.Process.ServiceName
+			depKey := servicePair{parent: parentSpan.Process.ServiceName, child: s.Process.ServiceName}
 			if _, ok := deps[depKey]; !ok {
 				deps[depKey] = &model.DependencyLink{
 					Parent:    parentSpan.Process.ServiceName,

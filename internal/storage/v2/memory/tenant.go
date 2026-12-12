@@ -364,7 +364,11 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 // runs while servicehops.DependencyGraphGate is disabled, and it is deleted
 // when the gate becomes Stable. The caller holds the read lock.
 func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters) []model.DependencyLink {
-	deps := map[string]*model.DependencyLink{}
+	type servicePair struct {
+		parent string
+		child  string
+	}
+	deps := map[servicePair]*model.DependencyLink{}
 	for _, index := range t.ids {
 		traceWithTime := t.traces[index]
 		if !traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
@@ -381,7 +385,7 @@ func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters)
 					if !found || parentSpanServiceName == spanServiceName {
 						continue
 					}
-					depKey := parentSpanServiceName + "&&&" + spanServiceName
+					depKey := servicePair{parent: parentSpanServiceName, child: spanServiceName}
 					if _, ok := deps[depKey]; !ok {
 						deps[depKey] = &model.DependencyLink{
 							Parent:    parentSpanServiceName,
