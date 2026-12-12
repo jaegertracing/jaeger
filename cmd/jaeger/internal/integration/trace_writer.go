@@ -11,6 +11,7 @@ import (
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
+	"go.opentelemetry.io/collector/config/configopaque"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/exporter"
@@ -43,7 +44,10 @@ type traceWriter struct {
 	exporter exporter.Traces
 }
 
-func createTraceWriter(logger *zap.Logger, port int) (*traceWriter, error) {
+// createTraceWriter returns a writer that sends the given headers with every
+// export, so that a test can send spans as a caller that the server tells
+// apart by a header.
+func createTraceWriter(logger *zap.Logger, port int, headers map[string]string) (*traceWriter, error) {
 	logger.Info("Creating the trace writer", zap.Int("port", port))
 
 	factory := otlpexporter.NewFactory()
@@ -55,6 +59,9 @@ func createTraceWriter(logger *zap.Logger, port int) (*traceWriter, error) {
 	cfg.QueueConfig = configoptional.None[exporterhelper.QueueBatchConfig]()
 	cfg.ClientConfig.TLS = configtls.ClientConfig{
 		Insecure: true,
+	}
+	for name, value := range headers {
+		cfg.ClientConfig.Headers.Set(name, configopaque.String(value))
 	}
 
 	otlpComponentType := component.MustNewType("otlp")

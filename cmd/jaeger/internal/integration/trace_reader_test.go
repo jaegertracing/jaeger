@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
@@ -243,6 +245,76 @@ func TestTraceReaderSearchCapabilitiesErrors(t *testing.T) {
 		_, err := reader.SearchCapabilities(context.Background())
 		assert.Equal(t, codes.Unavailable, status.Code(err))
 	})
+}
+
+func startGRPCServer(t *testing.T, register func(*grpc.Server)) int {
+	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	register(server)
+	go server.Serve(listener)
+	t.Cleanup(server.Stop)
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+type headerRecordingQueryServer struct {
+	api_v3.UnimplementedQueryServiceServer
+	receivedHeaders []metadata.MD
+}
+
+func (s *headerRecordingQueryServer) recordHeaders(ctx context.Context) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.receivedHeaders = append(s.receivedHeaders, md)
+}
+
+func (s *headerRecordingQueryServer) GetServices(ctx context.Context, _ *api_v3.GetServicesRequest) (*api_v3.GetServicesResponse, error) {
+	s.recordHeaders(ctx)
+	return &api_v3.GetServicesResponse{}, nil
+}
+
+func (s *headerRecordingQueryServer) FindTraces(_ *api_v3.FindTracesRequest, stream api_v3.QueryService_FindTracesServer) error {
+	s.recordHeaders(stream.Context())
+	return nil
+}
+
+func TestTraceReaderSendsHeaders(t *testing.T) {
+	tests := []struct {
+		name                 string
+		headers              map[string]string
+		expectedHeaderValues []string
+	}{
+		{
+			name: "no headers",
+		},
+		{
+			name:                 "one header",
+			headers:              map[string]string{"x-caller": "a"},
+			expectedHeaderValues: []string{"a"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := &headerRecordingQueryServer{}
+			port := startGRPCServer(t, func(s *grpc.Server) {
+				api_v3.RegisterQueryServiceServer(s, server)
+			})
+			reader, err := createTraceReader(zap.NewNop(), port, test.headers)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+			_, err = reader.GetServices(context.Background())
+			require.NoError(t, err)
+			query := tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}
+			for _, err := range reader.FindTraces(context.Background(), query) {
+				require.NoError(t, err)
+			}
+
+			require.Len(t, server.receivedHeaders, 2, "a unary and a streaming query")
+			for _, md := range server.receivedHeaders {
+				assert.Equal(t, test.expectedHeaderValues, md.Get("x-caller"))
+			}
+		})
+	}
 }
 
 func TestConsumeTracesRestoresRefusals(t *testing.T) {

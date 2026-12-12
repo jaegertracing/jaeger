@@ -16,8 +16,63 @@ import (
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
+
+type headerRecordingTraceServer struct {
+	ptraceotlp.UnimplementedGRPCServer
+	receivedHeaders []metadata.MD
+}
+
+func (s *headerRecordingTraceServer) Export(ctx context.Context, _ ptraceotlp.ExportRequest) (ptraceotlp.ExportResponse, error) {
+	md, _ := metadata.FromIncomingContext(ctx)
+	s.receivedHeaders = append(s.receivedHeaders, md)
+	return ptraceotlp.NewExportResponse(), nil
+}
+
+func TestTraceWriterSendsHeaders(t *testing.T) {
+	tests := []struct {
+		name                 string
+		headers              map[string]string
+		expectedHeaderValues []string
+	}{
+		{
+			name: "no headers",
+		},
+		{
+			name:                 "one header",
+			headers:              map[string]string{"x-caller": "a"},
+			expectedHeaderValues: []string{"a"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := &headerRecordingTraceServer{}
+			port := startGRPCServer(t, func(s *grpc.Server) {
+				ptraceotlp.RegisterGRPCServer(s, server)
+			})
+			writer, err := createTraceWriter(zap.NewNop(), port, test.headers)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, writer.Close()) })
+
+			td := ptrace.NewTraces()
+			spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+			for range MaxChunkSize + 1 {
+				spans.AppendEmpty().SetName("span")
+			}
+			require.NoError(t, writer.WriteTraces(context.Background(), td))
+
+			require.Len(t, server.receivedHeaders, 2, "one export for each chunk of spans")
+			for _, md := range server.receivedHeaders {
+				assert.Equal(t, test.expectedHeaderValues, md.Get("x-caller"))
+			}
+		})
+	}
+}
 
 type MockExporter struct {
 	mock.Mock
