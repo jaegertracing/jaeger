@@ -12,8 +12,10 @@ type FindTracesInput struct {
 
 // FindTracesOutput defines the output of the find_traces MCP tool.
 type FindTracesOutput struct {
-	Traces []TraceSummary `json:"traces,omitempty" jsonschema:"List of trace summaries matching the search criteria"`
-	Error  string         `json:"error,omitempty" jsonschema:"Error message if partial results were returned"`
+	Traces    []TraceSummary `json:"traces,omitempty" jsonschema:"List of trace summaries matching the search criteria"`
+	Limit     uint32         `json:"limit" jsonschema:"The most traces this call returns: the LIMIT of the statement, or the default when it has none, capped by the server"`
+	Truncated bool           `json:"truncated" jsonschema:"True when more traces matched than were returned. Narrow the filter or the time window, or raise LIMIT if limit is below the server cap"`
+	Error     string         `json:"error,omitempty" jsonschema:"Error message if partial results were returned"`
 }
 
 // TraceSummary contains lightweight metadata about a single trace.
