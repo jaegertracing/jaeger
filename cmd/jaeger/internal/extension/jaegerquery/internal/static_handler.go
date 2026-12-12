@@ -17,9 +17,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gogo/protobuf/jsonpb"
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/ui"
+	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -43,10 +45,42 @@ var uiConfigReloadInterval = 10 * time.Second
 // offer: the archive and metrics screens, the "All Services" search option (RFC 0013),
 // and the AI chat panel.
 type BackendCapabilities struct {
-	ArchiveStorage           bool `json:"archiveStorage"`
-	MetricsStorage           bool `json:"metricsStorage"`
-	SearchWithoutServiceName bool `json:"searchWithoutServiceName"`
-	AIAssistant              bool `json:"aiAssistant"`
+	ArchiveStorage bool                       `json:"archiveStorage"`
+	MetricsStorage bool                       `json:"metricsStorage"`
+	AIAssistant    bool                       `json:"aiAssistant"`
+	Search         *api_v3.SearchCapabilities `json:"-"`
+}
+
+// MarshalJSON preserves the legacy flat keys and uses the API v3 protobuf JSON
+// encoding for search, including its camelCase field names and omitted defaults.
+func (c BackendCapabilities) MarshalJSON() ([]byte, error) {
+	search := c.Search
+	if search == nil {
+		search = &api_v3.SearchCapabilities{}
+	}
+	return json.Marshal(struct {
+		ArchiveStorage           bool                   `json:"archiveStorage"`
+		MetricsStorage           bool                   `json:"metricsStorage"`
+		SearchWithoutServiceName bool                   `json:"searchWithoutServiceName"`
+		AIAssistant              bool                   `json:"aiAssistant"`
+		Search                   searchCapabilitiesJSON `json:"search"`
+	}{
+		ArchiveStorage:           c.ArchiveStorage,
+		MetricsStorage:           c.MetricsStorage,
+		SearchWithoutServiceName: search.GetWithoutServiceName(),
+		AIAssistant:              c.AIAssistant,
+		Search:                   searchCapabilitiesJSON{search},
+	})
+}
+
+type searchCapabilitiesJSON struct {
+	*api_v3.SearchCapabilities
+}
+
+func (s searchCapabilitiesJSON) MarshalJSON() ([]byte, error) {
+	var out bytes.Buffer
+	err := new(jsonpb.Marshaler).Marshal(&out, s.SearchCapabilities)
+	return out.Bytes(), err
 }
 
 // BackendCapabilityProvider reports what the deployment can currently do for the caller of
