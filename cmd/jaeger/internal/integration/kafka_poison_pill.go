@@ -83,7 +83,8 @@ func newDeadLetterServer(t *testing.T) *deadLetterServer {
 	require.NoError(t, ln.Close())
 
 	factory := otlpreceiver.NewFactory()
-	cfg := factory.CreateDefaultConfig().(*otlpreceiver.Config)
+	cfg, ok := factory.CreateDefaultConfig().(*otlpreceiver.Config)
+	require.True(t, ok)
 	cfg.Protocols.GRPC = configoptional.None[configgrpc.ServerConfig]()
 	// The HTTP protocol is off until materialized; enable it with its default URL
 	// paths on the reserved port.
