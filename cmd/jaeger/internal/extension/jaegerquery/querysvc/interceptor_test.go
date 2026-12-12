@@ -787,6 +787,43 @@ func (w *archiveRecorder) WriteTraces(_ context.Context, td ptrace.Traces) error
 	return nil
 }
 
+// traceWithSpans builds one trace whose spans carry the given span IDs, in one scope.
+func traceWithSpans(spanIDs ...pcommon.SpanID) ptrace.Traces {
+	td := ptrace.NewTraces()
+	spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for _, id := range spanIDs {
+		span := spans.AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{1})
+		span.SetSpanID(id)
+	}
+	return td
+}
+
+// dropSpan returns a result hook that removes every span with the given ID from each trace.
+func dropSpan(id pcommon.SpanID) func([]ptrace.Traces) ([]ptrace.Traces, error) {
+	return func(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+		for _, td := range batch {
+			spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+			spans.RemoveIf(func(span ptrace.Span) bool { return span.SpanID() == id })
+		}
+		return batch, nil
+	}
+}
+
+// dropFirstSpan is a result hook that removes the first span of each trace.
+func dropFirstSpan(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+	for _, td := range batch {
+		spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+		first := true
+		spans.RemoveIf(func(ptrace.Span) bool {
+			drop := first
+			first = false
+			return drop
+		})
+	}
+	return batch, nil
+}
+
 // archivingService builds a query service that archives through w and runs the given interceptors.
 func archivingService(next tracestore.Reader, w tracestore.Writer, interceptors ...queryinterceptor.Interceptor) *QueryService {
 	return NewQueryService(next, nil, QueryServiceOptions{
@@ -871,6 +908,46 @@ func TestArchiveTrace_ResultHooksGateButDoNotShapeTheArchive(t *testing.T) {
 		require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
 		assert.Empty(t, w.written, "a trace the caller sees only in part must not be archived")
 	})
+
+	// Each of these hooks returns as many traces as it was shown, so only the spans inside them
+	// reveal that something was withheld.
+	withholdingHooks := []struct {
+		name  string
+		spans []pcommon.SpanID
+		hook  func([]ptrace.Traces) ([]ptrace.Traces, error)
+	}{
+		{
+			name:  "a hook that empties the trace but returns it",
+			spans: []pcommon.SpanID{{1}, {2}},
+			hook: func(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+				for _, td := range batch {
+					td.ResourceSpans().RemoveIf(func(ptrace.ResourceSpans) bool { return true })
+				}
+				return batch, nil
+			},
+		},
+		{
+			name:  "a hook that drops one span of the trace",
+			spans: []pcommon.SpanID{{1}, {2}},
+			hook:  dropSpan(pcommon.SpanID{2}),
+		},
+		{
+			name:  "a hook that drops one of two spans sharing an ID",
+			spans: []pcommon.SpanID{{1}, {1}},
+			hook:  dropFirstSpan,
+		},
+	}
+	for _, tc := range withholdingHooks {
+		t.Run(tc.name+" archives nothing", func(t *testing.T) {
+			w := &archiveRecorder{}
+			next := &fakeReader{batch: []ptrace.Traces{traceWithSpans(tc.spans...)}}
+			qs := archivingService(next, w, fakeInterceptor{onResult: tc.hook})
+
+			err := qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{})
+			require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
+			assert.Empty(t, w.written, "a trace the caller sees only in part must not be archived")
+		})
+	}
 
 	t.Run("a redacting hook does not redact the archived copy", func(t *testing.T) {
 		w := &archiveRecorder{}

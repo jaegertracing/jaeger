@@ -592,7 +592,7 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		if err != nil {
 			return err
 		}
-		if len(allowed) < len(shown) {
+		if withholdsSpans(traces, allowed) {
 			// A hook withheld the trace, or part of it, from this caller. Answer as GetTraces
 			// would for a trace the caller cannot see, so the outcome does not reveal it exists.
 			return spanstore.ErrTraceNotFound
@@ -608,6 +608,39 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		}
 	}
 	return archiveErr
+}
+
+// withholdsSpans reports whether allowed is missing any span of original. A span is identified by
+// its trace and span ID, so a hook may still change what a span carries, as redaction does, but not
+// drop it, whether by returning fewer traces or by emptying or trimming the ones it returns. The
+// spans are counted rather than collected into a set, so a span ID that several spans share, as
+// Zipkin-style shared client and server spans do, cannot hide the loss of one of them. original is
+// never shown to the hooks, so their in-place changes cannot move this baseline.
+func withholdsSpans(original, allowed []ptrace.Traces) bool {
+	type spanKey struct {
+		traceID pcommon.TraceID
+		spanID  pcommon.SpanID
+	}
+	missing := make(map[spanKey]int)
+	for _, trace := range original {
+		for _, span := range jptrace.SpanIter(trace) {
+			missing[spanKey{span.TraceID(), span.SpanID()}]++
+		}
+	}
+	for _, trace := range allowed {
+		for _, span := range jptrace.SpanIter(trace) {
+			key := spanKey{span.TraceID(), span.SpanID()}
+			if missing[key] > 0 {
+				missing[key]--
+			}
+		}
+	}
+	for _, n := range missing {
+		if n > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, lookback time.Duration) ([]model.DependencyLink, error) {
