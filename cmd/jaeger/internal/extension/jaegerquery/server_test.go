@@ -124,40 +124,7 @@ func (fmf fakeMetricsFactory) CreateMetricsReader() (metricstore.Reader, error) 
 
 type fakeStorageExt struct{}
 
-func (fakeStorageExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
-
 func (fakeStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
-
-type recordingStorageExt struct {
-	fakeStorageExt
-	options      tenancy.Options
-	storageNames []string
-}
-
-func (s *recordingStorageExt) SetTenancyOptions(options tenancy.Options, storageNames ...string) error {
-	s.options = options
-	s.storageNames = storageNames
-	return errors.New("tenancy rejected")
-}
-
-func TestServerPassesTenancyToStorage(t *testing.T) {
-	options := tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}
-	cfg := createDefaultConfig().(*Config)
-	cfg.TenancyLegacy = options
-	cfg.Storage.TracesPrimary = "primary"
-	cfg.Storage.TracesArchive = "archive"
-	ext := &recordingStorageExt{}
-	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, ext)
-	s := newServer(cfg, component.TelemetrySettings{
-		Logger:         zap.NewNop(),
-		MeterProvider:  noopmetric.NewMeterProvider(),
-		TracerProvider: nooptrace.NewTracerProvider(),
-	})
-	err := s.Start(t.Context(), host)
-	require.ErrorContains(t, err, "tenancy rejected")
-	require.Equal(t, options, ext.options)
-	require.Equal(t, []string{"primary", "archive"}, ext.storageNames)
-}
 
 // tenancyStorageExt is a storage extension with a multi_tenancy block.
 type tenancyStorageExt struct {
