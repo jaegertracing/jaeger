@@ -107,6 +107,12 @@ func TestConfigValidateMultiTenancy(t *testing.T) {
 			backend: "badger:",
 		},
 		{
+			name:          "empty tenant name with a memory backend",
+			tenants:       `[acme, ""]`,
+			backend:       "memory:",
+			expectedError: "multi_tenancy.tenants holds an empty tenant name",
+		},
+		{
 			name:    "tenant list with a memory backend",
 			tenants: "[acme]",
 			backend: "memory:",
