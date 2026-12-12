@@ -475,16 +475,16 @@ func TestDistributedElectionParticipantLeaseTTLGapAdvancesTerm(t *testing.T) {
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Renewal just inside the TTL boundary also preserves term 1.
-	advanceTime(followerInterval - time.Millisecond)
+	// Renewal just inside the effective TTL boundary (60s - 1s margin = 59s) preserves term 1.
+	advanceTime(followerInterval - time.Second - time.Millisecond)
 	assert.Equal(t, leaderInterval, p.acquireLock())
 	leader, term = p.Leadership()
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Once local lease age reaches the effective TTL before the next Acquire completes,
+	// Once local lease age reaches the effective TTL (59s) before the next Acquire completes,
 	// Leadership() reports not-leader while preserving the current term and mayHoldLease.
-	advanceTime(followerInterval + time.Second)
+	advanceTime(followerInterval - time.Second)
 	leader, term = p.Leadership()
 	require.False(t, leader)
 	require.Equal(t, uint64(1), term)
@@ -498,12 +498,12 @@ func TestDistributedElectionParticipantLeaseTTLGapAdvancesTerm(t *testing.T) {
 	require.True(t, leader)
 	require.Equal(t, uint64(2), term)
 
-	// Cover a cumulative gap exceeding the TTL when a slow Acquire finishes within TTL.
+	// Cover a cumulative gap exceeding the effective TTL when a slow Acquire finishes within it.
 	advanceTime(leaderInterval)
 	mockLock.EXPECT().
 		Acquire("sampling_lock", followerInterval).
 		RunAndReturn(func(string, time.Duration) (bool, error) {
-			advanceTime(followerInterval - leaderInterval + time.Second)
+			advanceTime(followerInterval - time.Second - leaderInterval + time.Second)
 			return true, nil
 		}).
 		Once()
@@ -584,7 +584,8 @@ func TestDistributedElectionParticipantFractionalLeaseTTLGapAdvancesTerm(t *test
 		return time.Unix(0, currentUnixNano.Load())
 	}
 
-	// Preserve original fractional TTL when calling lock.Acquire.
+	// Preserve original fractional TTL (5500ms) when calling lock.Acquire;
+	// effectiveLeaseTTL is 4s (5s truncated - 1s Cassandra whole-second expiry margin).
 	mockLock.On("Acquire", "sampling_lock", followerInterval).Return(true, nil).Times(3)
 	mockLock.On("Forfeit", "sampling_lock").Return(true, nil).Once()
 
@@ -594,17 +595,17 @@ func TestDistributedElectionParticipantFractionalLeaseTTLGapAdvancesTerm(t *test
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Renewal strictly below the truncated 5s effective TTL preserves term 1.
-	advanceTime(5*time.Second - time.Millisecond)
+	// Renewal strictly below the 4s effective TTL preserves term 1.
+	advanceTime(4*time.Second - time.Millisecond)
 	assert.Equal(t, leaderInterval, p.acquireLock())
 	leader, term = p.Leadership()
 	require.True(t, leader)
 	require.Equal(t, uint64(1), term)
 
-	// Gap of 5.2s is below raw 5.5s but exceeds Cassandra's truncated 5s TTL:
-	// Leadership() reports not-leader even before the next Acquire completes,
-	// while preserving mayHoldLease so Close() still forfeits and next Acquire bumps term.
-	advanceTime(5200 * time.Millisecond)
+	// Gap of 4.2s is below raw 5.5s and truncated 5s, but exceeds the 4s effective TTL
+	// covering Cassandra whole-second rounding: Leadership() reports not-leader before the next
+	// Acquire completes, while preserving mayHoldLease so Close() still forfeits and next Acquire bumps term.
+	advanceTime(4200 * time.Millisecond)
 	leader, term = p.Leadership()
 	require.False(t, leader)
 	require.Equal(t, uint64(1), term)
@@ -616,11 +617,101 @@ func TestDistributedElectionParticipantFractionalLeaseTTLGapAdvancesTerm(t *test
 	require.Equal(t, uint64(2), term)
 
 	// Close() still forfeits after the lease expires locally before the next Acquire.
-	advanceTime(5200 * time.Millisecond)
+	advanceTime(4200 * time.Millisecond)
 	leader, term = p.Leadership()
 	require.False(t, leader)
 	require.Equal(t, uint64(2), term)
 	require.True(t, p.mayHoldLease.Load())
+
+	require.NoError(t, p.Close())
+	mockLock.AssertCalled(t, "Forfeit", "sampling_lock")
+
+	// Also verify a 1.5s interval (truncated == 1s): clamping to 1s preserves local expiry at 1s
+	// (rather than disabling it at 0), though it cannot guarantee catching sub-second Cassandra
+	// whole-second rounding (e.g. a write at .9s expiring after ~100ms still sees true at 200ms).
+	shortLock := lmocks.NewLock(t)
+	shortParticipant := NewElectionParticipant(
+		shortLock, "sampling_lock", ElectionParticipantOptions{
+			LeaderLeaseRefreshInterval:   200 * time.Millisecond,
+			FollowerLeaseRefreshInterval: 1500 * time.Millisecond,
+			Logger:                       logger,
+		},
+	)
+	shortParticipant.now = func() time.Time {
+		return time.Unix(0, currentUnixNano.Load())
+	}
+	shortLock.On("Acquire", "sampling_lock", 1500*time.Millisecond).Return(true, nil).Once()
+	shortLock.On("Forfeit", "sampling_lock").Return(true, nil).Once()
+	assert.Equal(t, 200*time.Millisecond, shortParticipant.acquireLock())
+	advanceTime(200 * time.Millisecond)
+	leader, term = shortParticipant.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(1), term)
+	advanceTime(800 * time.Millisecond)
+	leader, term = shortParticipant.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(1), term)
+	require.NoError(t, shortParticipant.Close())
+	shortLock.AssertCalled(t, "Forfeit", "sampling_lock")
+}
+
+func TestDistributedElectionParticipantCassandraWholeSecondEarlyExpiry(t *testing.T) {
+	const (
+		leaderInterval   = 5 * time.Second
+		followerInterval = 60 * time.Second
+	)
+	// Start near the end of Unix second 100 (100.900s): Cassandra stores
+	// localDeletionTime = floor(100.900s) + 60 = 160, expiring at 160.000s (59.100s elapsed),
+	// 900ms earlier than acquireStart + 60s (160.900s).
+	var currentUnixNano atomic.Int64
+	currentUnixNano.Store(time.Unix(100, int64(900*time.Millisecond)).UnixNano())
+	setTime := func(sec int64, sub time.Duration) {
+		currentUnixNano.Store(time.Unix(sec, int64(sub)).UnixNano())
+	}
+
+	mockLock := lmocks.NewLock(t)
+	logger, _ := testutils.NewLogger()
+	p := NewElectionParticipant(
+		mockLock, "sampling_lock", ElectionParticipantOptions{
+			LeaderLeaseRefreshInterval:   leaderInterval,
+			FollowerLeaseRefreshInterval: followerInterval,
+			Logger:                       logger,
+		},
+	)
+	p.now = func() time.Time {
+		return time.Unix(0, currentUnixNano.Load())
+	}
+
+	mockLock.On("Acquire", "sampling_lock", followerInterval).Return(true, nil).Twice()
+	mockLock.On("Forfeit", "sampling_lock").Return(true, nil).Once()
+
+	// Initial acquisition at 100.900s establishes term 1.
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term := p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(1), term)
+
+	// At 158.900s (58.000s elapsed, Cassandra still live with 158 < 160), leadership stays valid.
+	setTime(158, 900*time.Millisecond)
+	leader, term = p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(1), term)
+
+	// At 160.000s (59.100s elapsed < 60s raw TTL), Cassandra's whole-second clock reaches
+	// localDeletionTime (160 < 160 is false). With the 1s safety margin (59s effective TTL),
+	// Leadership() already reports not-leader while preserving term 1 and mayHoldLease.
+	setTime(160, 0)
+	leader, term = p.Leadership()
+	require.False(t, leader)
+	require.Equal(t, uint64(1), term)
+	require.True(t, p.mayHoldLease.Load())
+
+	// Subsequent acquisition at 160.100s (59.200s < 60s raw TTL) advances term 1 -> 2.
+	setTime(160, 100*time.Millisecond)
+	assert.Equal(t, leaderInterval, p.acquireLock())
+	leader, term = p.Leadership()
+	require.True(t, leader)
+	require.Equal(t, uint64(2), term)
 
 	require.NoError(t, p.Close())
 	mockLock.AssertCalled(t, "Forfeit", "sampling_lock")

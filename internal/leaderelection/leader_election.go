@@ -159,9 +159,17 @@ func (p *DistributedElectionParticipant) currentTime() time.Time {
 func (p *DistributedElectionParticipant) effectiveLeaseTTL() time.Duration {
 	leaseTTL := p.FollowerLeaseRefreshInterval
 	if leaseTTL >= time.Second {
-		// Distributed backends like Cassandra truncate lease TTLs to whole seconds via int(ttl.Seconds()),
-		// so expire local lease tracking no later than the truncated server-side TTL.
-		return leaseTTL.Truncate(time.Second)
+		// Distributed backends like Cassandra truncate lease TTLs via int(ttl.Seconds()) and compute
+		// localDeletionTime in whole seconds from when the write lands (nowInSec + ttlSec), so a
+		// lease can expire up to ~1s earlier than acquireStart + truncatedTTL. Subtract a 1s safety
+		// margin when truncated >= 2s. For [1s, 2s) (ttlSec == 1), Cassandra's earliest expiry
+		// approaches 0ms; clamping to 1s keeps local expiry tracking enabled (instead of disabling it
+		// at 0) but does NOT guarantee detection before Cassandra's actual expiry.
+		effective := leaseTTL.Truncate(time.Second)
+		if effective > time.Second {
+			return effective - time.Second
+		}
+		return effective
 	}
 	return leaseTTL
 }

@@ -1186,7 +1186,8 @@ func TestPostAggregatorLeaseExpiresMidCalculationDoesNotPublish(t *testing.T) {
 		require.True(t, leader)
 		require.Equal(t, uint64(1), term)
 
-		// Park renewal Acquire at t=5s so local lease will expire during runCalculation() at t=60.5s.
+		// Park renewal Acquire at t=5s so local lease (59s effective TTL = 60s - 1s Cassandra margin)
+		// will expire during runCalculation() between t=58.5s and t=59.5s.
 		paused, resume := lock.armNextAcquirePause()
 		t.Cleanup(func() {
 			select {
@@ -1199,15 +1200,15 @@ func TestPostAggregatorLeaseExpiresMidCalculationDoesNotPublish(t *testing.T) {
 		synctest.Wait()
 		<-paused
 
-		// Advance to t=59.5s (0.5s remaining: Leadership() is still true at runCalculation() entry).
-		time.Sleep(opts.FollowerLeaseRefreshInterval - opts.LeaderLeaseRefreshInterval - 500*time.Millisecond)
+		// Advance to t=58.5s (0.5s remaining before 59s effective TTL: Leadership() is still true at entry).
+		time.Sleep(opts.FollowerLeaseRefreshInterval - opts.LeaderLeaseRefreshInterval - 1500*time.Millisecond)
 
 		mockStorage := &smocks.Store{}
 		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return([]*model.Throughput{
 			{Service: "svcA", Operation: http.MethodGet, Count: 1, Probabilities: map[string]struct{}{"0.100000": {}}},
 		}, nil)
-		// First Start() call succeeds while lease is still valid (t=59.5s);
-		// second call during runCalculation() crosses t=60.5s so lease expires mid-tick.
+		// First Start() call succeeds while lease is still valid (t=58.5s);
+		// second call during runCalculation() crosses t=59.5s so lease expires mid-tick.
 		mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{"svcA": {http.MethodGet: 0.05}}, nil).Once()
 		mockStorage.On("GetLatestProbabilities").
 			Run(func(mock.Arguments) {
@@ -1225,6 +1226,7 @@ func TestPostAggregatorLeaseExpiresMidCalculationDoesNotPublish(t *testing.T) {
 		pa.runCalculation()
 
 		mockStorage.AssertNotCalled(t, "InsertProbabilitiesAndQPS", mock.Anything, mock.Anything, mock.Anything)
+		mockStorage.AssertExpectations(t)
 		close(resume)
 		closeEP()
 	})
