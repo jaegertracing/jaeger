@@ -24,6 +24,23 @@ import (
 
 // Helper types and functions are defined in test_helpers.go
 
+func TestGetSpanDetailsHandler_Handle_SpanKind(t *testing.T) {
+	traceID := testTraceID
+	spanConfigs := []spanConfig{
+		{spanID: "span001", operation: "db.query", kind: ptrace.SpanKindServer},
+	}
+
+	testTrace := createTestTraceWithSpans(traceID, spanConfigs)
+	handler := &getSpanDetailsHandler{queryService: newMockYieldingTraces(testTrace), maxSpanDetailsPerRequest: 50}
+
+	input := types.GetSpanDetailsInput{TraceID: traceID, SpanIDs: []string{spanIDToHex("span001")}}
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+
+	require.NoError(t, err)
+	require.Len(t, output.Spans, 1)
+	assert.Equal(t, "Server", output.Spans[0].SpanKind)
+}
+
 func TestGetSpanDetailsHandler_Handle_Success(t *testing.T) {
 	traceID := testTraceID
 	spanID1 := "span001"
