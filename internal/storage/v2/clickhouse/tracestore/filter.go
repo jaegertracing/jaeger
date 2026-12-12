@@ -385,7 +385,7 @@ func (q *sqlBuilder) buildErrorAttributeComparison(
 	return append(args, "Error"), nil
 }
 
-func errorAttributeValue(valueExpr expression.Expression) (bool, bool) {
+func errorAttributeValue(valueExpr expression.Expression) (value bool, valid bool) {
 	switch v := valueExpr.(type) {
 	case *expression.BoolValue:
 		return v.Value, true
