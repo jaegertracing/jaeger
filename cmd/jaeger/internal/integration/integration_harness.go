@@ -185,12 +185,12 @@ func (s *E2EStorageIntegration) scrapeMetrics(t *testing.T, storage string) {
 	if s.MetricsPort != 0 {
 		metricsPort = s.MetricsPort
 	}
-	metricsUrl := fmt.Sprintf("http://localhost:%d/metrics", metricsPort)
+	metricsURL := fmt.Sprintf("http://localhost:%d/metrics", metricsPort)
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, metricsUrl, http.NoBody)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, metricsURL, http.NoBody)
 	require.NoError(t, err)
 
-	client := testingHttpClient(t)
+	client := testingHTTPClient(t)
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
@@ -303,7 +303,7 @@ func purge(t *testing.T) {
 	r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, addr, http.NoBody)
 	require.NoError(t, err)
 
-	client := testingHttpClient(t)
+	client := testingHTTPClient(t)
 
 	resp, err := client.Do(r)
 	require.NoError(t, err)
@@ -314,7 +314,7 @@ func purge(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, "body: %s", string(body))
 }
 
-func testingHttpClient(t *testing.T) *http.Client {
+func testingHTTPClient(t *testing.T) *http.Client {
 	cl := http.DefaultClient
 	t.Cleanup(func() {
 		cl.CloseIdleConnections()

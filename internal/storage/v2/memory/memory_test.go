@@ -142,7 +142,7 @@ func TestStoreRejectsUnlistedTenantsWithoutAllocatingRings(t *testing.T) {
 		rs.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-x")
 		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 		span.SetTraceID(fromString(t, "00000000000000010000000000000000"))
-		span.SetSpanID(spanIdFromString(t, "0000000000000001"))
+		span.SetSpanID(spanIDFromString(t, "0000000000000001"))
 		span.SetName("op")
 		now := time.Now()
 		span.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
@@ -738,20 +738,20 @@ func TestFindTraces_StatusCode(t *testing.T) {
 	store, err := NewStore(Configuration{
 		MaxTraces: 10,
 	}, tenancy.Options{})
-	traceId1 := fromString(t, "00000000000000010000000000000000")
-	traceId2 := fromString(t, "00000000000000020000000000000000")
-	traceId3 := fromString(t, "00000000000000030000000000000000")
+	traceID1 := fromString(t, "00000000000000010000000000000000")
+	traceID2 := fromString(t, "00000000000000020000000000000000")
+	traceID3 := fromString(t, "00000000000000030000000000000000")
 	require.NoError(t, err)
 	td := ptrace.NewTraces()
 	spans := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
 	span1 := spans.AppendEmpty()
 	span2 := spans.AppendEmpty()
 	span3 := spans.AppendEmpty()
-	span1.SetTraceID(traceId1)
+	span1.SetTraceID(traceID1)
 	span1.Status().SetCode(ptrace.StatusCodeOk)
-	span2.SetTraceID(traceId2)
+	span2.SetTraceID(traceID2)
 	span2.Status().SetCode(ptrace.StatusCodeError)
-	span3.SetTraceID(traceId3)
+	span3.SetTraceID(traceID3)
 	// span3 has ptrace.StatusCodeUnset by default
 	err = store.WriteTraces(context.Background(), td)
 	require.NoError(t, err)
@@ -766,7 +766,7 @@ func TestFindTraces_StatusCode(t *testing.T) {
 		require.NoError(t, err)
 		iterLength++
 		assert.Len(t, traces, 1)
-		assert.Equal(t, traceId2, traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		assert.Equal(t, traceID2, traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
 	}
 	assert.Equal(t, 1, iterLength)
 	iterLength = 0
@@ -783,7 +783,7 @@ func TestFindTraces_StatusCode(t *testing.T) {
 		gotIDs = append(gotIDs, traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
 	}
 	assert.Equal(t, 2, iterLength)
-	assert.ElementsMatch(t, []pcommon.TraceID{traceId1, traceId3}, gotIDs)
+	assert.ElementsMatch(t, []pcommon.TraceID{traceID1, traceID3}, gotIDs)
 }
 
 func TestGetOperationsWithKind(t *testing.T) {
@@ -1001,18 +1001,18 @@ func TestWriteTraces_WriteTwoBatches(t *testing.T) {
 		MaxTraces: 10,
 	}, tenancy.Options{})
 	require.NoError(t, err)
-	traceId := fromString(t, "00000000000000010000000000000000")
+	traceID := fromString(t, "00000000000000010000000000000000")
 	td1 := ptrace.NewTraces()
-	td1.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceId)
+	td1.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceID)
 	err = store.WriteTraces(context.Background(), td1)
 	require.NoError(t, err)
 	td2 := ptrace.NewTraces()
-	td2.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceId)
+	td2.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceID)
 	err = store.WriteTraces(context.Background(), td2)
 	require.NoError(t, err)
 	tenant := store.getTenant(tenancy.GetTenant(context.Background()))
 	require.NoError(t, err)
-	traceIndex := tenant.ids[traceId]
+	traceIndex := tenant.ids[traceID]
 	assert.Equal(t, 2, tenant.traces[traceIndex].trace.ResourceSpans().Len())
 }
 
@@ -1021,20 +1021,20 @@ func TestWriteTraces_WriteTraceWithTwoResourceSpans(t *testing.T) {
 		MaxTraces: 10,
 	}, tenancy.Options{})
 	require.NoError(t, err)
-	traceId := fromString(t, "00000000000000010000000000000000")
+	traceID := fromString(t, "00000000000000010000000000000000")
 	td := ptrace.NewTraces()
 	resourceSpans := td.ResourceSpans()
 	scopeSpan1 := resourceSpans.AppendEmpty().ScopeSpans().AppendEmpty()
-	scopeSpan1.Spans().AppendEmpty().SetTraceID(traceId)
-	scopeSpan1.Spans().AppendEmpty().SetTraceID(traceId)
+	scopeSpan1.Spans().AppendEmpty().SetTraceID(traceID)
+	scopeSpan1.Spans().AppendEmpty().SetTraceID(traceID)
 	scopeSpan2 := resourceSpans.AppendEmpty().ScopeSpans().AppendEmpty()
-	scopeSpan2.Spans().AppendEmpty().SetTraceID(traceId)
-	scopeSpan2.Spans().AppendEmpty().SetTraceID(traceId)
+	scopeSpan2.Spans().AppendEmpty().SetTraceID(traceID)
+	scopeSpan2.Spans().AppendEmpty().SetTraceID(traceID)
 	err = store.WriteTraces(context.Background(), td)
 	require.NoError(t, err)
 	tenant := store.getTenant(tenancy.GetTenant(context.Background()))
 	require.NoError(t, err)
-	traceIndex := tenant.ids[traceId]
+	traceIndex := tenant.ids[traceID]
 	// All spans have same trace id, so output should be same as input (that is no reshuffling, effectively)
 	assert.Equal(t, td, tenant.traces[traceIndex].trace)
 }
@@ -1076,8 +1076,8 @@ func TestNewStore_ReverseChronologicalOrder(t *testing.T) {
 	for traces, err := range iter {
 		require.NoError(t, err)
 		assert.Len(t, traces, 1)
-		actualTraceId := traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID()
-		assert.Equal(t, fromString(t, fmt.Sprintf("000000000000000%d0000000000000000", 9-iterLength)), actualTraceId)
+		actualTraceID := traces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID()
+		assert.Equal(t, fromString(t, fmt.Sprintf("000000000000000%d0000000000000000", 9-iterLength)), actualTraceID)
 		iterLength++
 	}
 	assert.Equal(t, 5, iterLength)
@@ -1094,31 +1094,31 @@ func TestGetDependencies(t *testing.T) {
 		MaxTraces: 10,
 	}, tenancy.Options{})
 	require.NoError(t, err)
-	traceId := fromString(t, "00000000000000010000000000000000")
+	traceID := fromString(t, "00000000000000010000000000000000")
 	td := ptrace.NewTraces()
 	resourceSpans := td.ResourceSpans().AppendEmpty()
 	resourceSpans.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-x")
 	span1StartTime := time.Now()
 	span1 := resourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	span1.SetTraceID(traceId)
-	span1.SetSpanID(spanIdFromString(t, "0000000000000001"))
-	span1.SetParentSpanID(spanIdFromString(t, "0000000000000003"))
+	span1.SetTraceID(traceID)
+	span1.SetSpanID(spanIDFromString(t, "0000000000000001"))
+	span1.SetParentSpanID(spanIDFromString(t, "0000000000000003"))
 	span1.SetStartTimestamp(pcommon.NewTimestampFromTime(span1StartTime))
 	span1.SetEndTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(1 * time.Second)))
 	span2 := resourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	span2.SetTraceID(traceId)
-	span2.SetSpanID(spanIdFromString(t, "0000000000000002"))
-	span2.SetParentSpanID(spanIdFromString(t, "0000000000000003"))
+	span2.SetTraceID(traceID)
+	span2.SetSpanID(spanIDFromString(t, "0000000000000002"))
+	span2.SetParentSpanID(spanIDFromString(t, "0000000000000003"))
 	span2.SetStartTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(1 * time.Second)))
 	span2.SetEndTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(2 * time.Second)))
 	newResourceSpan := td.ResourceSpans().AppendEmpty()
 	newResourceSpan.Resource().Attributes().PutStr(string(conventions.ServiceNameKey), "service-y")
 	span3 := newResourceSpan.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	span3.SetTraceID(traceId)
-	span3.SetSpanID(spanIdFromString(t, "0000000000000003"))
+	span3.SetTraceID(traceID)
+	span3.SetSpanID(spanIDFromString(t, "0000000000000003"))
 	span3.SetStartTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(-2 * time.Second)))
 	span3.SetEndTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(3 * time.Second)))
-	span3.SetParentSpanID(spanIdFromString(t, "0000000000000004"))
+	span3.SetParentSpanID(spanIDFromString(t, "0000000000000004"))
 	err = store.WriteTraces(context.Background(), td)
 	require.NoError(t, err)
 	deps, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
@@ -1136,8 +1136,8 @@ func TestGetDependencies(t *testing.T) {
 	resourceSpan2 := td2.ResourceSpans().AppendEmpty()
 	resourceSpan2.Resource().Attributes().PutStr(string(conventions.ServiceNameKey), "service-z")
 	span4 := resourceSpan2.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	span4.SetTraceID(traceId)
-	span4.SetSpanID(spanIdFromString(t, "0000000000000004"))
+	span4.SetTraceID(traceID)
+	span4.SetSpanID(spanIDFromString(t, "0000000000000004"))
 	span4.SetStartTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(-4 * time.Second)))
 	span4.SetEndTimestamp(pcommon.NewTimestampFromTime(span1StartTime.Add(5 * time.Second)))
 	err = store.WriteTraces(context.Background(), td2)
@@ -1172,28 +1172,28 @@ func TestGetDependencies_SameService(t *testing.T) {
 		MaxTraces: 10,
 	}, tenancy.Options{})
 	require.NoError(t, err)
-	traceId := fromString(t, "00000000000000010000000000000000")
+	traceID := fromString(t, "00000000000000010000000000000000")
 	td := ptrace.NewTraces()
 	resourceSpans := td.ResourceSpans().AppendEmpty()
 	resourceSpans.Resource().Attributes().PutStr(string(conventions.ServiceNameKey), "service-x")
 	startTime := time.Now()
 	parent := resourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	parent.SetTraceID(traceId)
-	parent.SetSpanID(spanIdFromString(t, "0000000000000001"))
+	parent.SetTraceID(traceID)
+	parent.SetSpanID(spanIDFromString(t, "0000000000000001"))
 	parent.SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
 	parent.SetEndTimestamp(pcommon.NewTimestampFromTime(startTime.Add(2 * time.Second)))
 	child := resourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	child.SetTraceID(traceId)
-	child.SetSpanID(spanIdFromString(t, "0000000000000002"))
-	child.SetParentSpanID(spanIdFromString(t, "0000000000000001"))
+	child.SetTraceID(traceID)
+	child.SetSpanID(spanIDFromString(t, "0000000000000002"))
+	child.SetParentSpanID(spanIDFromString(t, "0000000000000001"))
 	child.SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
 	child.SetEndTimestamp(pcommon.NewTimestampFromTime(startTime.Add(1 * time.Second)))
 	otherResourceSpans := td.ResourceSpans().AppendEmpty()
 	otherResourceSpans.Resource().Attributes().PutStr(string(conventions.ServiceNameKey), "service-y")
 	remoteChild := otherResourceSpans.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	remoteChild.SetTraceID(traceId)
-	remoteChild.SetSpanID(spanIdFromString(t, "0000000000000003"))
-	remoteChild.SetParentSpanID(spanIdFromString(t, "0000000000000001"))
+	remoteChild.SetTraceID(traceID)
+	remoteChild.SetSpanID(spanIDFromString(t, "0000000000000003"))
+	remoteChild.SetParentSpanID(spanIDFromString(t, "0000000000000001"))
 	remoteChild.SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
 	remoteChild.SetEndTimestamp(pcommon.NewTimestampFromTime(startTime.Add(1 * time.Second)))
 	err = store.WriteTraces(context.Background(), td)
@@ -1259,7 +1259,7 @@ func TestGetDependencies_WrongSpanId(t *testing.T) {
 	startTime := time.Now()
 	span.SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
 	span.SetEndTimestamp(pcommon.NewTimestampFromTime(startTime.Add(1 * time.Second)))
-	span.SetSpanID(spanIdFromString(t, "0000000000000002"))
+	span.SetSpanID(spanIDFromString(t, "0000000000000002"))
 	err = store.WriteTraces(context.Background(), td)
 	require.NoError(t, err)
 	deps, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
@@ -1339,7 +1339,7 @@ func TestGetDependencies_TimeRangeFiltering(t *testing.T) {
 		rsA.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-a")
 		spanA := rsA.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 		spanA.SetTraceID(fromString(t, traceIDStr))
-		spanA.SetSpanID(spanIdFromString(t, "0000000000000001"))
+		spanA.SetSpanID(spanIDFromString(t, "0000000000000001"))
 		spanA.SetStartTimestamp(pcommon.NewTimestampFromTime(parentStart))
 		spanA.SetEndTimestamp(pcommon.NewTimestampFromTime(parentEnd))
 
@@ -1347,8 +1347,8 @@ func TestGetDependencies_TimeRangeFiltering(t *testing.T) {
 		rsB.Resource().Attributes().PutStr(conventions.ServiceNameKey, "service-b")
 		spanB := rsB.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 		spanB.SetTraceID(fromString(t, traceIDStr))
-		spanB.SetSpanID(spanIdFromString(t, "0000000000000002"))
-		spanB.SetParentSpanID(spanIdFromString(t, "0000000000000001"))
+		spanB.SetSpanID(spanIDFromString(t, "0000000000000002"))
+		spanB.SetParentSpanID(spanIDFromString(t, "0000000000000001"))
 		spanB.SetStartTimestamp(pcommon.NewTimestampFromTime(childStart))
 		spanB.SetEndTimestamp(pcommon.NewTimestampFromTime(childEnd))
 		return td
@@ -1475,20 +1475,20 @@ func writeTenTraces(t *testing.T, store *Store) {
 	}
 }
 
-func fromString(t *testing.T, dbTraceId string) pcommon.TraceID {
-	var traceId [16]byte
-	traceBytes, err := hex.DecodeString(dbTraceId)
+func fromString(t *testing.T, dbTraceID string) pcommon.TraceID {
+	var traceID [16]byte
+	traceBytes, err := hex.DecodeString(dbTraceID)
 	require.NoError(t, err)
-	copy(traceId[:], traceBytes)
-	return traceId
+	copy(traceID[:], traceBytes)
+	return traceID
 }
 
-func spanIdFromString(t *testing.T, dbTraceId string) pcommon.SpanID {
-	var spanId [8]byte
-	spanIdBytes, err := hex.DecodeString(dbTraceId)
+func spanIDFromString(t *testing.T, dbTraceID string) pcommon.SpanID {
+	var spanID [8]byte
+	spanIDBytes, err := hex.DecodeString(dbTraceID)
 	require.NoError(t, err)
-	copy(spanId[:], spanIdBytes)
-	return spanId
+	copy(spanID[:], spanIDBytes)
+	return spanID
 }
 
 func testTraces(t *testing.T, expectedTraces ptrace.Traces, actualTraces ptrace.Traces) {
@@ -1501,11 +1501,11 @@ func testTraces(t *testing.T, expectedTraces ptrace.Traces, actualTraces ptrace.
 }
 
 func writeActualData(t *testing.T, name string, data []byte) {
-	var prettyJson bytes.Buffer
-	err := json.Indent(&prettyJson, data, "", "  ")
+	var prettyJSON bytes.Buffer
+	err := json.Indent(&prettyJSON, data, "", "  ")
 	require.NoError(t, err)
 	path := "fixtures/actual_" + name + ".json"
-	err = os.WriteFile(path, prettyJson.Bytes(), 0o644)
+	err = os.WriteFile(path, prettyJSON.Bytes(), 0o644)
 	require.NoError(t, err)
 	t.Log("Saved the actual " + name + " to " + path)
 }
@@ -1549,7 +1549,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	ss1.Scope().SetVersion("1.0.0")
 	span1 := ss1.Spans().AppendEmpty()
 	span1.SetTraceID(traceID1)
-	span1.SetSpanID(spanIdFromString(t, "0000000000000001"))
+	span1.SetSpanID(spanIDFromString(t, "0000000000000001"))
 	span1.SetName("operation1")
 	span1.SetKind(ptrace.SpanKindServer)
 	span1.Status().SetCode(ptrace.StatusCodeError)
@@ -1566,7 +1566,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	ss2.Scope().SetVersion("2.0.0")
 	span2 := ss2.Spans().AppendEmpty()
 	span2.SetTraceID(traceID2)
-	span2.SetSpanID(spanIdFromString(t, "0000000000000002"))
+	span2.SetSpanID(spanIDFromString(t, "0000000000000002"))
 	span2.SetName("operation2")
 	span2.SetKind(ptrace.SpanKindClient)
 	span2.Status().SetCode(ptrace.StatusCodeOk)
@@ -1580,7 +1580,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	ss3 := rs3.ScopeSpans().AppendEmpty()
 	span3 := ss3.Spans().AppendEmpty()
 	span3.SetTraceID(traceID3)
-	span3.SetSpanID(spanIdFromString(t, "0000000000000003"))
+	span3.SetSpanID(spanIDFromString(t, "0000000000000003"))
 	span3.SetName("operation3")
 	span3.SetKind(ptrace.SpanKindProducer)
 	span3.Status().SetCode(ptrace.StatusCodeUnset)
@@ -1594,7 +1594,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	ss4 := rs4.ScopeSpans().AppendEmpty()
 	span4 := ss4.Spans().AppendEmpty()
 	span4.SetTraceID(traceID4)
-	span4.SetSpanID(spanIdFromString(t, "0000000000000004"))
+	span4.SetSpanID(spanIDFromString(t, "0000000000000004"))
 	span4.SetName("operation4")
 	span4.SetKind(ptrace.SpanKindConsumer)
 	span4.Status().SetCode(ptrace.StatusCodeUnset)
@@ -1608,7 +1608,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	ss5 := rs5.ScopeSpans().AppendEmpty()
 	span5 := ss5.Spans().AppendEmpty()
 	span5.SetTraceID(traceID5)
-	span5.SetSpanID(spanIdFromString(t, "0000000000000005"))
+	span5.SetSpanID(spanIDFromString(t, "0000000000000005"))
 	span5.SetName("operation5")
 	span5.SetKind(ptrace.SpanKindInternal)
 	span5.Status().SetCode(ptrace.StatusCodeUnset)

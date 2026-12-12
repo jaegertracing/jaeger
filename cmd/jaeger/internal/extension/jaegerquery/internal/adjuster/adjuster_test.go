@@ -16,9 +16,9 @@ type mockAdjuster struct{}
 
 func (mockAdjuster) Adjust(traces ptrace.Traces) {
 	span := traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
-	spanId := span.SpanID()
-	spanId[7]++
-	span.SetSpanID(spanId)
+	spanID := span.SpanID()
+	spanID[7]++
+	span.SetSpanID(spanID)
 }
 
 func TestSequences(t *testing.T) {

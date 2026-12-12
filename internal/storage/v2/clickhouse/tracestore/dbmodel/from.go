@@ -68,22 +68,22 @@ func convertScope(sr *SpanRow, spanForWarnings ptrace.Span) pcommon.Instrumentat
 func convertSpan(sr *SpanRow) (ptrace.Span, error) {
 	span := ptrace.NewSpan()
 	span.SetStartTimestamp(pcommon.NewTimestampFromTime(sr.StartTime))
-	traceId, err := jptrace.TraceIDFromString(sr.TraceID)
+	traceID, err := jptrace.TraceIDFromString(sr.TraceID)
 	if err != nil {
 		return span, fmt.Errorf("failed to decode trace ID: %w", err)
 	}
-	span.SetTraceID(traceId)
-	spanId, err := jptrace.SpanIDFromString(sr.ID)
+	span.SetTraceID(traceID)
+	spanID, err := jptrace.SpanIDFromString(sr.ID)
 	if err != nil {
 		return span, fmt.Errorf("failed to decode span ID: %w", err)
 	}
-	span.SetSpanID(spanId)
+	span.SetSpanID(spanID)
 	if sr.ParentSpanID != "" {
-		parentSpanId, err := jptrace.SpanIDFromString(sr.ParentSpanID)
+		parentSpanID, err := jptrace.SpanIDFromString(sr.ParentSpanID)
 		if err != nil {
 			return span, fmt.Errorf("failed to decode parent span ID: %w", err)
 		}
-		span.SetParentSpanID(parentSpanId)
+		span.SetParentSpanID(parentSpanID)
 	}
 	span.TraceState().FromRaw(sr.TraceState)
 	span.SetName(sr.Name)
