@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/extension/extensionauth"
+	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/internal/metrics"
@@ -36,6 +37,35 @@ type Extension interface {
 	TraceStorageFactory(name string) (tracestore.Factory, error)
 	MetricStorageFactory(name string) (storage.MetricStoreFactory, error)
 	SetTenancyOptions(tenancy.Options, ...string) error
+	// TenancyOptions returns the multi_tenancy block of the extension.
+	TenancyOptions() tenancy.Options
+}
+
+// GetTenancyOptions returns the multi_tenancy block of the jaeger_storage
+// extension in host. An edge component builds its tenancy.Manager from it.
+func GetTenancyOptions(host component.Host) (tenancy.Options, error) {
+	ext, err := findExtension(host)
+	if err != nil {
+		return tenancy.Options{}, err
+	}
+	return ext.TenancyOptions(), nil
+}
+
+// GetTenancyOptionsWithFallback is GetTenancyOptions for a component that has
+// a legacy multi_tenancy block of its own. It returns the legacy block when
+// the block of the extension is not enabled. The logger is the one of the
+// calling component, so that the deprecation warning names the component
+// whose legacy block it is about.
+func GetTenancyOptionsWithFallback(
+	host component.Host,
+	legacy tenancy.Options,
+	logger *zap.Logger,
+) (tenancy.Options, error) {
+	ext, err := findExtension(host)
+	if err != nil {
+		return tenancy.Options{}, err
+	}
+	return tenancy.ResolvedOptions(ext.TenancyOptions(), legacy, logger), nil
 }
 
 type storageExt struct {
@@ -58,7 +88,16 @@ func ConfigureTenancy(host component.Host, options tenancy.Options, storageNames
 	return ext.SetTenancyOptions(options, storageNames...)
 }
 
+func (s *storageExt) TenancyOptions() tenancy.Options {
+	return s.config.Tenancy
+}
+
 func (s *storageExt) SetTenancyOptions(options tenancy.Options, storageNames ...string) error {
+	// A backend receives the block of the extension when it is built, and a
+	// block of a server must not replace that tenant list afterwards.
+	if s.config.Tenancy.Enabled {
+		return nil
+	}
 	s.factoryMu.Lock()
 	defer s.factoryMu.Unlock()
 
@@ -72,6 +111,11 @@ func (s *storageExt) SetTenancyOptions(options tenancy.Options, storageNames ...
 	// Validate every name before storing any, so an error leaves the map unchanged.
 	toStore := make([]string, 0, len(storageNames))
 	for _, name := range storageNames {
+		// Only a memory backend takes the block of a server. A gRPC backend
+		// would send the tenant under a block that is not its own.
+		if s.config.TraceBackends[name].Memory == nil {
+			continue
+		}
 		configuredOptions := s.tenancyOptions[name]
 		if s.config.TraceBackends[name].Memory != nil && configuredOptions.Enabled {
 			if options.Enabled && !slices.Equal(configuredOptions.Tenants, options.Tenants) {
@@ -263,6 +307,11 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 		)
 	}
 
+	tenancyOptions := s.tenancyOptions[name]
+	if s.config.Tenancy.Enabled {
+		tenancyOptions = s.config.Tenancy
+	}
+
 	// Create factory on demand
 	factory, err := storageconfig.CreateTraceStorageFactory(
 		context.Background(),
@@ -272,7 +321,7 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 		func(authCfg config.Authentication, backendType, backendName string) (extensionauth.HTTPClient, error) {
 			return s.resolveAuthenticator(s.telset.Host, authCfg, backendType, backendName)
 		},
-		s.tenancyOptions[name],
+		tenancyOptions,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize storage '%s': %w", name, err)

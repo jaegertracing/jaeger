@@ -23,6 +23,8 @@ import (
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/internal/config/promcfg"
@@ -271,6 +273,185 @@ func TestStorageTenancyOptionsAreScopedToConfiguredBackends(t *testing.T) {
 		})
 		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "query"))
 		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-b"}}, "remote"))
+	})
+}
+
+func TestStorageExtensionTenancyBlock(t *testing.T) {
+	newHost := func(t *testing.T, options tenancy.Options) component.Host {
+		ext, err := NewFactory().Create(
+			t.Context(),
+			extension.Settings{
+				ID:                ID,
+				TelemetrySettings: noopTelemetrySettings(),
+				BuildInfo:         component.NewDefaultBuildInfo(),
+			},
+			&Config{
+				Config: storageconfig.Config{
+					TraceBackends: map[string]storageconfig.TraceBackend{
+						"memory": {
+							Memory: &memory.Configuration{
+								MaxTraces: 10000,
+							},
+						},
+					},
+				},
+				Tenancy: options,
+			},
+		)
+		require.NoError(t, err)
+		host := storagetest.NewStorageHost().WithExtension(ID, ext)
+		require.NoError(t, ext.Start(t.Context(), host))
+		t.Cleanup(func() {
+			require.NoError(t, ext.Shutdown(context.Background()))
+		})
+		return host
+	}
+	writeAs := func(t *testing.T, host component.Host, tenant string) error {
+		factory, err := GetTraceStoreFactory("memory", host)
+		require.NoError(t, err)
+		writer, err := factory.CreateTraceWriter()
+		require.NoError(t, err)
+		traces := ptrace.NewTraces()
+		traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		return writer.WriteTraces(tenancy.WithTenant(t.Context(), tenant), traces)
+	}
+
+	t.Run("GetTenancyOptions returns the block", func(t *testing.T) {
+		options := tenancy.Options{
+			Enabled: true,
+			Header:  "x-scope",
+			Tenants: []string{"acme", "globex"},
+		}
+		got, err := GetTenancyOptions(newHost(t, options))
+		require.NoError(t, err)
+		require.Equal(t, options, got)
+	})
+
+	t.Run("GetTenancyOptions fails without the extension", func(t *testing.T) {
+		_, err := GetTenancyOptions(componenttest.NewNopHost())
+		require.ErrorContains(t, err, "cannot find extension")
+	})
+
+	t.Run("memory backend rejects an unknown non-empty tenant", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{Enabled: true, Tenants: []string{"acme"}})
+		require.NoError(t, writeAs(t, host, "acme"))
+		require.ErrorContains(t, writeAs(t, host, "globex"), "tenant is not in the configured tenant list")
+	})
+
+	t.Run("memory backend fails to initialize with an empty tenant list", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{Enabled: true})
+		_, err := GetTraceStoreFactory("memory", host)
+		require.ErrorContains(t, err, "multi-tenancy is enabled with an empty tenant list")
+	})
+
+	t.Run("block of a server does not replace the block of the extension", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{Enabled: true, Tenants: []string{"acme"}})
+		require.NoError(t, writeAs(t, host, "acme"))
+		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"globex"}}, "memory"))
+		require.NoError(t, writeAs(t, host, "acme"))
+		require.ErrorContains(t, writeAs(t, host, "globex"), "tenant is not in the configured tenant list")
+	})
+}
+
+func TestServerBlockReachesOnlyMemoryBackend(t *testing.T) {
+	core, logs := observer.New(zapcore.WarnLevel)
+	telset := noopTelemetrySettings()
+	telset.Logger = zap.New(core)
+	ext, err := NewFactory().Create(
+		t.Context(),
+		extension.Settings{
+			ID:                ID,
+			TelemetrySettings: telset,
+			BuildInfo:         component.NewDefaultBuildInfo(),
+		},
+		&Config{
+			Config: storageconfig.Config{
+				TraceBackends: map[string]storageconfig.TraceBackend{
+					"remote": {
+						GRPC: &grpc.Config{
+							ClientConfig: configgrpc.ClientConfig{
+								Endpoint: "localhost:12345",
+							},
+							TenancyLegacy: tenancy.Options{Enabled: true},
+						},
+					},
+				},
+			},
+		},
+	)
+	require.NoError(t, err)
+	host := storagetest.NewStorageHost().WithExtension(ID, ext)
+	require.NoError(t, ext.Start(t.Context(), host))
+	t.Cleanup(func() {
+		require.NoError(t, ext.Shutdown(context.Background()))
+	})
+
+	require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Header: "x-query"}, "remote"))
+	_, err = GetTraceStoreFactory("remote", host)
+	require.NoError(t, err)
+
+	// The gRPC backend falls back to its own legacy block, which it would
+	// ignore if it had received the block of the server.
+	warnings := logs.FilterMessage("multi_tenancy is deprecated in this location").All()
+	require.Len(t, warnings, 1)
+	require.Equal(t, "remote", warnings[0].ContextMap()["storage"])
+	require.Zero(t, logs.FilterMessage("multi_tenancy is deprecated in this location and is ignored").Len())
+}
+
+func TestGetTenancyOptionsWithFallback(t *testing.T) {
+	extensionBlock := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"acme"},
+	}
+	legacy := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"globex"},
+	}
+	tests := []struct {
+		name            string
+		extensionBlock  tenancy.Options
+		expected        tenancy.Options
+		expectedWarning string
+	}{
+		{
+			name:            "block of the extension is enabled",
+			extensionBlock:  extensionBlock,
+			expected:        extensionBlock,
+			expectedWarning: "multi_tenancy is deprecated in this location and is ignored",
+		},
+		{
+			name:            "block of the extension is not enabled",
+			extensionBlock:  tenancy.Options{},
+			expected:        legacy,
+			expectedWarning: "multi_tenancy is deprecated in this location",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			extensionCore, extensionLogs := observer.New(zapcore.WarnLevel)
+			telset := noopTelemetrySettings()
+			telset.Logger = zap.New(extensionCore)
+			ext := newStorageExt(
+				&Config{
+					Tenancy: test.extensionBlock,
+				},
+				telset,
+			)
+			host := storagetest.NewStorageHost().WithExtension(ID, ext)
+
+			callerCore, callerLogs := observer.New(zapcore.WarnLevel)
+			got, err := GetTenancyOptionsWithFallback(host, legacy, zap.New(callerCore))
+			require.NoError(t, err)
+			require.Equal(t, test.expected, got)
+			require.Len(t, callerLogs.All(), 1)
+			require.Equal(t, test.expectedWarning, callerLogs.All()[0].Message)
+			require.Empty(t, extensionLogs.All())
+		})
+	}
+
+	t.Run("fails without the extension", func(t *testing.T) {
+		_, err := GetTenancyOptionsWithFallback(componenttest.NewNopHost(), legacy, zap.NewNop())
+		require.ErrorContains(t, err, "cannot find extension")
 	})
 }
 
