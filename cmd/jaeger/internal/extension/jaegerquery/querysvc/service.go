@@ -558,28 +558,54 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 	if qs.options.ArchiveTraceWriter == nil {
 		return errNoArchiveSpanStorage
 	}
-	// use primary reader only to avoid readArchive->archive cycle
-	getTracesIter := qs.traceReader.GetTraces(ctx, query)
-	var (
-		found      bool
-		archiveErr error
-	)
-	getTracesIter(func(traces []ptrace.Traces, err error) bool {
+	// Use the primary reader only, to avoid a readArchive->archive cycle.
+	//
+	// Archiving must store the trace as it is, so the result interceptors do not shape what is
+	// written: a hook that redacts would otherwise redact the archived copy. They still decide
+	// whether this caller may archive it at all, because archiving is a read of the trace on the
+	// caller's behalf. Each hook is shown a copy of every chunk, in the same chain GetTraces would
+	// run, and the trace is refused if any hook returns an error or withholds any part of it. The
+	// whole trace is read before anything is written, so that a refusal on a later chunk leaves
+	// nothing in the archive.
+	var intercept func([]ptrace.Traces) ([]ptrace.Traces, error)
+	if len(qs.options.Interceptors) > 0 {
+		intercept = qs.traceResultInterceptor(ctx)
+	}
+	var toArchive []ptrace.Traces
+	for traces, err := range qs.traceReader.GetTraces(ctx, query) {
 		if err != nil {
-			archiveErr = err
-			return false
+			return err
 		}
-		for _, trace := range traces {
-			found = true
-			err = qs.options.ArchiveTraceWriter.WriteTraces(ctx, trace)
-			if err != nil {
-				archiveErr = errors.Join(archiveErr, err)
-			}
+		if len(traces) == 0 {
+			continue
 		}
-		return true
-	})
-	if archiveErr == nil && !found {
+		toArchive = append(toArchive, traces...)
+		if intercept == nil {
+			continue
+		}
+		shown := make([]ptrace.Traces, len(traces))
+		for i, trace := range traces {
+			shown[i] = ptrace.NewTraces()
+			trace.CopyTo(shown[i])
+		}
+		allowed, err := intercept(shown)
+		if err != nil {
+			return err
+		}
+		if len(allowed) < len(shown) {
+			// A hook withheld the trace, or part of it, from this caller. Answer as GetTraces
+			// would for a trace the caller cannot see, so the outcome does not reveal it exists.
+			return spanstore.ErrTraceNotFound
+		}
+	}
+	if len(toArchive) == 0 {
 		return spanstore.ErrTraceNotFound
+	}
+	var archiveErr error
+	for _, trace := range toArchive {
+		if err := qs.options.ArchiveTraceWriter.WriteTraces(ctx, trace); err != nil {
+			archiveErr = errors.Join(archiveErr, err)
+		}
 	}
 	return archiveErr
 }

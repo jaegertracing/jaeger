@@ -18,6 +18,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -774,6 +775,118 @@ func TestGetTraces_ResultErrorAborts(t *testing.T) {
 		RawTraces: true,
 	}))
 	require.ErrorIs(t, err, sentinel)
+}
+
+// archiveRecorder is a tracestore.Writer that records every span written to the archive.
+type archiveRecorder struct {
+	written []ptrace.Traces
+}
+
+func (w *archiveRecorder) WriteTraces(_ context.Context, td ptrace.Traces) error {
+	w.written = append(w.written, td)
+	return nil
+}
+
+// archivingService builds a query service that archives through w and runs the given interceptors.
+func archivingService(next tracestore.Reader, w tracestore.Writer, interceptors ...queryinterceptor.Interceptor) *QueryService {
+	return NewQueryService(next, nil, QueryServiceOptions{
+		ArchiveTraceWriter: w,
+		Interceptors:       interceptors,
+	})
+}
+
+// TestArchiveTrace_ResultHooksGateButDoNotShapeTheArchive pins how archiving treats the result
+// interceptors. Archiving reads a trace on the caller's behalf, so a caller the hooks deny, or
+// from whom they withhold the trace, must not be able to have it copied into the archive, nor
+// learn from the outcome that it exists. The archive must still hold the trace as stored, so a
+// hook that redacts what the caller sees must not redact what is archived.
+func TestArchiveTrace_ResultHooksGateButDoNotShapeTheArchive(t *testing.T) {
+	t.Run("a denied caller archives nothing", func(t *testing.T) {
+		w := &archiveRecorder{}
+		qs := archivingService(&fakeReader{batch: tracesWith("k", "v")}, w, fakeInterceptor{
+			onResult: func([]ptrace.Traces) ([]ptrace.Traces, error) {
+				return nil, queryinterceptor.ErrAccessDenied
+			},
+		})
+
+		err := qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{})
+		require.ErrorIs(t, err, queryinterceptor.ErrAccessDenied)
+		assert.Empty(t, w.written, "a trace the caller may not read must not reach the archive")
+	})
+
+	t.Run("a denial on a later chunk archives nothing", func(t *testing.T) {
+		w := &archiveRecorder{}
+		next := &multiBatchReader{
+			fakeReader: &fakeReader{},
+			batches:    [][]ptrace.Traces{tracesWith("k", "v"), tracesWith("secret", "v")},
+		}
+		qs := archivingService(next, w, fakeInterceptor{
+			onResult: func(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+				for _, td := range batch {
+					attrs := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+					if _, ok := attrs.Get("secret"); ok {
+						return nil, queryinterceptor.ErrAccessDenied
+					}
+				}
+				return batch, nil
+			},
+		})
+
+		err := qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{})
+		require.ErrorIs(t, err, queryinterceptor.ErrAccessDenied)
+		assert.Empty(t, w.written, "no part of a denied trace may reach the archive")
+	})
+
+	t.Run("a hook that withholds the trace reports it as not found", func(t *testing.T) {
+		w := &archiveRecorder{}
+		qs := archivingService(&fakeReader{batch: tracesWith("k", "v")}, w, fakeInterceptor{
+			onResult: func([]ptrace.Traces) ([]ptrace.Traces, error) { return nil, nil },
+		})
+
+		err := qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{})
+		require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
+		assert.Empty(t, w.written)
+	})
+
+	t.Run("a hook that withholds one chunk archives nothing", func(t *testing.T) {
+		w := &archiveRecorder{}
+		next := &multiBatchReader{
+			fakeReader: &fakeReader{},
+			batches:    [][]ptrace.Traces{tracesWith("k", "v"), tracesWith("secret", "v")},
+		}
+		qs := archivingService(next, w, fakeInterceptor{
+			onResult: func(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+				var kept []ptrace.Traces
+				for _, td := range batch {
+					attrs := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+					if _, ok := attrs.Get("secret"); !ok {
+						kept = append(kept, td)
+					}
+				}
+				return kept, nil
+			},
+		})
+
+		err := qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{})
+		require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
+		assert.Empty(t, w.written, "a trace the caller sees only in part must not be archived")
+	})
+
+	t.Run("a redacting hook does not redact the archived copy", func(t *testing.T) {
+		w := &archiveRecorder{}
+		var hookRan bool
+		redact := redactResult("secret")
+		qs := archivingService(&fakeReader{batch: tracesWith("secret", "value")}, w, fakeInterceptor{
+			onResult: func(batch []ptrace.Traces) ([]ptrace.Traces, error) {
+				hookRan = true
+				return redact(batch)
+			},
+		})
+
+		require.NoError(t, qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{}))
+		require.True(t, hookRan, "the hook must still be consulted")
+		assert.Equal(t, "value", firstSpanAttr(t, w.written, "secret"), "the archive holds the trace as stored")
+	})
 }
 
 func TestGetTraces_ContinuesAfterError(t *testing.T) {
