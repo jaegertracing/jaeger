@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/confmap"
@@ -131,6 +132,14 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 	// "mcp:" names the block at fault; Config.Validate alone reports nothing here.
 	require.ErrorContains(t, err, "mcp: ai.mcp.base_url must be an absolute URL")
 	require.NoError(t, cfg.Validate())
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.JaegerStorageID)
+	conf := confmap.NewFromStringMap(map[string]any{"jaeger_storage": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.JaegerStorageID)
 }
 
 // An ai.auth block without an authenticator is caught where the collector

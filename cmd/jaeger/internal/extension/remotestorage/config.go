@@ -5,6 +5,7 @@ package remotestorage
 
 import (
 	"github.com/asaskevich/govalidator"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configgrpc"
 
 	"github.com/jaegertracing/jaeger/internal/tenancy"
@@ -16,6 +17,9 @@ type Config struct {
 	// block of the jaeger_storage extension replaces it (RFC 0024).
 	TenancyLegacy tenancy.Options `mapstructure:"multi_tenancy"`
 	Storage       string          `mapstructure:"storage" valid:"required"`
+	// JaegerStorageID is the ID of the jaeger_storage extension that declares
+	// the storage named in Storage (see jaegerstorage.GetExtension).
+	JaegerStorageID component.ID `mapstructure:"jaeger_storage"`
 }
 
 func (cfg *Config) Validate() error {

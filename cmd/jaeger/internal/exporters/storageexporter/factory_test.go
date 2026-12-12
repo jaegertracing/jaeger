@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configretry"
+	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/exporter"
 )
 
@@ -54,6 +55,14 @@ func TestConfig_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.JaegerStorageID)
+	conf := confmap.NewFromStringMap(map[string]any{"jaeger_storage": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.JaegerStorageID)
 }
 
 func createTestExporterSettings() exporter.Settings {

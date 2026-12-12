@@ -4,6 +4,50 @@ This module implements an extension that allows to configure different storage b
 
 See also https://www.jaegertracing.io/docs/latest/storage/.
 
+## Several `jaeger_storage` extensions
+
+A configuration can declare several `jaeger_storage` extensions, each under its own ID. A component that uses storage names its extension in its `jaeger_storage` setting:
+
+```yaml
+extensions:
+  jaeger_storage/a:
+    multi_tenancy:
+      enabled: true
+      tenants: [tenant-a]
+    backends:
+      some_storage:
+        memory:
+          max_traces: 100000
+  jaeger_storage/b:
+    multi_tenancy:
+      enabled: true
+      tenants: [tenant-b]
+    backends:
+      another_storage:
+        memory:
+          max_traces: 100000
+  jaeger_query:
+    jaeger_storage: jaeger_storage/a
+    storage:
+      traces: some_storage
+  remote_storage:
+    jaeger_storage: jaeger_storage/b
+    storage: another_storage
+
+exporters:
+  jaeger_storage_exporter:
+    jaeger_storage: jaeger_storage/a
+    trace_storage: some_storage
+```
+
+The setting holds the ID of the `jaeger_storage` extension. `jaeger_query`, `remote_storage` and `jaeger_storage_exporter` have it at their top level, and `remote_sampling` has it inside `adaptive`, beside `sampling_store`. The names of the storages in the same component, such as `storage.traces` or `trace_storage`, are then looked up in that `jaeger_storage` extension.
+
+A component without the setting uses the only `jaeger_storage` extension of the configuration. When the configuration declares several, a component without the setting fails to start, and the error names the setting.
+
+`jaeger_query`, `remote_storage` and `remote_sampling` are extensions themselves. `jaeger_query` and `remote_storage` always use storage, and `remote_sampling` uses it only with an `adaptive` block. Without the setting, each of them that uses storage tells the collector that it starts after the extension with the ID `jaeger_storage`. When every `jaeger_storage` extension of the configuration has a name, such as `jaeger_storage/a`, the collector does not find that ID and fails with `unable to find extension jaeger_storage on which extension jaeger_query depends`, so such a configuration has to set `jaeger_storage` on each of them. `jaeger_storage_exporter` is not an extension, and `remote_sampling` with a `file` block uses no storage, so neither of them declares this dependency, and neither needs the setting for this reason.
+
+Each `jaeger_storage` extension has its own `multi_tenancy` block (next section), and a component takes the tenant list and the name of the tenancy header from the `jaeger_storage` extension that it names. Two `jaeger_storage` extensions can therefore have different tenant lists and header names, and Jaeger does not compare them. In the example above, `jaeger_query` and `jaeger_storage_exporter` accept `tenant-a`, and `remote_storage` accepts `tenant-b`.
+
 ## Multi-tenancy
 
 The `multi_tenancy` block of this extension holds the tenant list and the name of the tenancy header for every backend of the extension:

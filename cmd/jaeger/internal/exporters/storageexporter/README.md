@@ -18,6 +18,10 @@ extensions:
         max_traces: 100000
 ```
 
+### Naming the `jaeger_storage` extension
+
+The optional `jaeger_storage` setting holds the ID of the `jaeger_storage` extension in which the exporter looks up `trace_storage`, such as `jaeger_storage/a`. The exporter also takes its `multi_tenancy` block from that extension. Without the setting the exporter uses the only `jaeger_storage` extension of the configuration, so the setting is needed only when the configuration declares several. [The README of the extension](../../extension/jaegerstorage/README.md#several-jaeger_storage-extensions) has an example.
+
 ### Batching
 
 OpenTelemetry has [deprecated the Collector `batch` processor](https://opentelemetry.io/blog/2026/collector-batching-migration/).

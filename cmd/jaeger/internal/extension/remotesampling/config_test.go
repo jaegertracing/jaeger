@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/confmap"
 
@@ -180,6 +181,21 @@ func Test_Unmarshal(t *testing.T) {
 				Adaptive: configoptional.Some(AdaptiveConfig{SamplingStore: "test-store"}),
 			},
 			expectedErr: "",
+		},
+		{
+			name: "Valid config with Adaptive and a named storage extension",
+			input: map[string]any{
+				"adaptive": map[string]any{
+					"sampling_store": "test-store",
+					"jaeger_storage": "jaeger_storage/a",
+				},
+			},
+			expectedCfg: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore:   "test-store",
+					JaegerStorageID: component.MustNewIDWithName("jaeger_storage", "a"),
+				}),
+			},
 		},
 		{
 			name:        "Empty config",

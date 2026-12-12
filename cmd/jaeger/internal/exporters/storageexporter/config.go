@@ -23,9 +23,12 @@ var (
 // enabled queue to set wait_for_result; that check lives in its factory because
 // the exporter form must keep accepting a queue that acknowledges on enqueue.
 type Config struct {
-	TraceStorage string                                                   `mapstructure:"trace_storage" valid:"required"`
-	QueueConfig  configoptional.Optional[exporterhelper.QueueBatchConfig] `mapstructure:"queue" valid:"optional"`
-	RetryConfig  configretry.BackOffConfig                                `mapstructure:"retry_on_failure"`
+	TraceStorage string `mapstructure:"trace_storage" valid:"required"`
+	// JaegerStorageID is the ID of the jaeger_storage extension that declares
+	// the storage named in TraceStorage (see jaegerstorage.GetExtension).
+	JaegerStorageID component.ID                                             `mapstructure:"jaeger_storage"`
+	QueueConfig     configoptional.Optional[exporterhelper.QueueBatchConfig] `mapstructure:"queue" valid:"optional"`
+	RetryConfig     configretry.BackOffConfig                                `mapstructure:"retry_on_failure"`
 }
 
 func (cfg *Config) Validate() error {

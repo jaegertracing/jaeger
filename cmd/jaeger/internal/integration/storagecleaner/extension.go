@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
+	"github.com/jaegertracing/jaeger/internal/storage/v1"
 )
 
 var (
@@ -43,9 +44,17 @@ func newStorageCleaner(config *Config, telset component.TelemetrySettings) *stor
 }
 
 func (c *storageCleaner) Start(_ context.Context, host component.Host) error {
-	purger, err := jaegerstorage.GetPurger(c.config.TraceStorage, host)
+	storageExt, err := jaegerstorage.GetExtension(c.config.JaegerStorageID, host)
+	if err != nil {
+		return err
+	}
+	factory, err := storageExt.TraceStorageFactory(c.config.TraceStorage)
 	if err != nil {
 		return fmt.Errorf("failed to obtain purger: %w", err)
+	}
+	purger, ok := factory.(storage.Purger)
+	if !ok {
+		return fmt.Errorf("failed to obtain purger: storage '%s' does not support purging", c.config.TraceStorage)
 	}
 
 	purgeHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +93,6 @@ func (c *storageCleaner) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-func (*storageCleaner) Dependencies() []component.ID {
-	return []component.ID{jaegerstorage.ID}
+func (c *storageCleaner) Dependencies() []component.ID {
+	return []component.ID{jaegerstorage.DependencyID(c.config.JaegerStorageID)}
 }

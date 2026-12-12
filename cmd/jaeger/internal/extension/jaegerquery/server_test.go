@@ -126,13 +126,22 @@ type fakeStorageExt struct{}
 
 func (fakeStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
 
-// tenancyStorageExt is a storage extension with a multi_tenancy block.
+// tenancyStorageExt is a storage extension with a multi_tenancy block. A
+// non-empty traceStorage is the only trace storage that the extension declares.
 type tenancyStorageExt struct {
 	fakeStorageExt
-	options tenancy.Options
+	options      tenancy.Options
+	traceStorage string
 }
 
 func (s tenancyStorageExt) TenancyOptions() tenancy.Options { return s.options }
+
+func (s tenancyStorageExt) TraceStorageFactory(name string) (tracestore.Factory, error) {
+	if s.traceStorage != "" && name != s.traceStorage {
+		return nil, errors.New("storage not declared")
+	}
+	return s.fakeStorageExt.TraceStorageFactory(name)
+}
 
 func TestServerTenancyOptions(t *testing.T) {
 	legacy := tenancy.Options{
@@ -206,7 +215,50 @@ func TestServerStartFailsWithoutStorageExtension(t *testing.T) {
 		TracerProvider: nooptrace.NewTracerProvider(),
 	})
 	err := s.Start(t.Context(), componenttest.NewNopHost())
-	require.ErrorContains(t, err, "cannot find tenancy options")
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage'")
+}
+
+// The server takes its storage and its tenancy options from the extension
+// that jaeger_storage names, in a host that has two jaeger_storage extensions.
+func TestServerUsesNamedStorageExtension(t *testing.T) {
+	t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	idB := component.MustNewIDWithName("jaeger_storage", "b")
+	host := storagetest.NewStorageHost().
+		WithExtension(idA, tenancyStorageExt{
+			options:      tenancy.Options{Enabled: true, Tenants: []string{"tenant-a"}},
+			traceStorage: "storage-a",
+		}).
+		WithExtension(idB, tenancyStorageExt{
+			options:      tenancy.Options{Enabled: true, Tenants: []string{"tenant-b"}},
+			traceStorage: "storage-b",
+		})
+	newTestServer := func(storageID component.ID) *server {
+		cfg := createDefaultConfig().(*Config)
+		cfg.Storage.TracesPrimary = "storage-b"
+		cfg.JaegerStorageID = storageID
+		cfg.HTTP.NetAddr.Endpoint = "localhost:0"
+		cfg.GRPC.NetAddr.Endpoint = "localhost:0"
+		return newServer(cfg, component.TelemetrySettings{
+			Logger:         zap.NewNop(),
+			MeterProvider:  noopmetric.NewMeterProvider(),
+			TracerProvider: nooptrace.NewTracerProvider(),
+		})
+	}
+
+	s := newTestServer(idB)
+	require.NoError(t, s.Start(t.Context(), host))
+	t.Cleanup(func() {
+		require.NoError(t, s.Shutdown(context.Background()))
+	})
+	assert.True(t, s.TenancyManager().Valid("tenant-b"))
+	assert.False(t, s.TenancyManager().Valid("tenant-a"))
+
+	err := newTestServer(idA).Start(t.Context(), host)
+	require.EqualError(t, err, "cannot find factory for trace storage storage-b: storage not declared")
+
+	err = newTestServer(component.ID{}).Start(t.Context(), host)
+	require.ErrorContains(t, err, "set jaeger_storage on each component that uses storage")
 }
 
 var _ jaegerstorage.Extension = (*fakeStorageExt)(nil)
@@ -271,6 +323,14 @@ func TestServerDependencies(t *testing.T) {
 	t.Run("storage only by default", func(t *testing.T) {
 		server := newServer(createDefaultConfig().(*Config), telemetrySettings)
 		assert.Equal(t, []component.ID{jaegerstorage.ID}, server.Dependencies())
+	})
+
+	t.Run("names the configured storage extension", func(t *testing.T) {
+		storageID := component.MustNewIDWithName("jaeger_storage", "a")
+		cfg := createDefaultConfig().(*Config)
+		cfg.JaegerStorageID = storageID
+		server := newServer(cfg, telemetrySettings)
+		assert.Equal(t, []component.ID{storageID}, server.Dependencies())
 	})
 
 	t.Run("includes configured query interceptors", func(t *testing.T) {
@@ -481,13 +541,10 @@ func TestServerStart(t *testing.T) {
 }
 
 func TestServerAddArchiveStorage(t *testing.T) {
-	host := componenttest.NewNopHost()
-
 	tests := []struct {
 		name           string
 		qSvcOpts       *querysvc.QueryServiceOptions
 		config         *Config
-		extension      component.Component
 		expectedOutput string
 		expectedErr    string
 	}{
@@ -499,15 +556,15 @@ func TestServerAddArchiveStorage(t *testing.T) {
 			expectedErr:    "",
 		},
 		{
-			name: "Archive storage set",
+			name: "Archive storage that the extension cannot build",
 			config: &Config{
 				Storage: Storage{
-					TracesArchive: "random-value",
+					TracesArchive: "need-factory-error",
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
 			expectedOutput: "",
-			expectedErr:    "cannot find traces archive storage factory: cannot find extension",
+			expectedErr:    "cannot find traces archive storage factory: test-error",
 		},
 		{
 			name: "Error in trace reader",
@@ -517,7 +574,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "Cannot init traces archive storage reader",
 			expectedErr:    "",
 		},
@@ -529,7 +585,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "Cannot init traces archive storage writer",
 			expectedErr:    "",
 		},
@@ -541,7 +596,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "",
 			expectedErr:    "",
 		},
@@ -556,10 +610,7 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 			server := newServer(tt.config, telemetrySettings)
-			if tt.extension != nil {
-				host = storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, tt.extension)
-			}
-			err := server.addArchiveStorage(tt.qSvcOpts, host)
+			err := server.addArchiveStorage(tt.qSvcOpts, fakeStorageExt{})
 			if tt.expectedErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -572,12 +623,9 @@ func TestServerAddArchiveStorage(t *testing.T) {
 }
 
 func TestServerAddMetricsStorage(t *testing.T) {
-	host := componenttest.NewNopHost()
-
 	tests := []struct {
 		name           string
 		config         *Config
-		extension      component.Component
 		expectedOutput string
 		expectedErr    string
 	}{
@@ -588,14 +636,14 @@ func TestServerAddMetricsStorage(t *testing.T) {
 			expectedErr:    "",
 		},
 		{
-			name: "Metrics storage set",
+			name: "Metrics storage that the extension cannot build",
 			config: &Config{
 				Storage: Storage{
-					Metrics: "random-value",
+					Metrics: "need-factory-error",
 				},
 			},
 			expectedOutput: "",
-			expectedErr:    "cannot find metrics storage factory: cannot find extension",
+			expectedErr:    "cannot find metrics storage factory: test-error",
 		},
 	}
 
@@ -608,10 +656,7 @@ func TestServerAddMetricsStorage(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 			server := newServer(tt.config, telemetrySettings)
-			if tt.extension != nil {
-				host = storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, tt.extension)
-			}
-			_, err := server.createMetricReader(host)
+			_, err := server.createMetricReader(fakeStorageExt{})
 			if tt.expectedErr == "" {
 				require.NoError(t, err)
 			} else {

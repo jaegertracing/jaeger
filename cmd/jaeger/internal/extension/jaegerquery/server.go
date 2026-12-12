@@ -59,7 +59,7 @@ func newServer(config *Config, otel component.TelemetrySettings) *server {
 // when the first AI request arrives.
 func (s *server) Dependencies() []component.ID {
 	deps := make([]component.ID, 0, 2+len(s.config.QueryInterceptors))
-	deps = append(deps, jaegerstorage.ID)
+	deps = append(deps, jaegerstorage.DependencyID(s.config.JaegerStorageID))
 	deps = append(deps, s.config.QueryInterceptors...)
 	if ai := s.config.AI.Get(); ai != nil {
 		if auth := ai.Auth.Get(); auth != nil {
@@ -77,12 +77,13 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	telset.Metrics = telset.Metrics.
 		Namespace(metrics.NSOptions{Name: "jaeger"}).
 		Namespace(metrics.NSOptions{Name: "query"})
-	tenancyOpts, err := jaegerstorage.GetTenancyOptionsWithFallback(host, s.config.TenancyLegacy, telset.Logger)
+	storageExt, err := jaegerstorage.GetExtension(s.config.JaegerStorageID, host)
 	if err != nil {
-		return fmt.Errorf("cannot find tenancy options: %w", err)
+		return err
 	}
+	tenancyOpts := tenancy.ResolvedOptions(storageExt.TenancyOptions(), s.config.TenancyLegacy, telset.Logger)
 	tm := tenancy.NewManager(&tenancyOpts)
-	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage.TracesPrimary, host)
+	tf, err := storageExt.TraceStorageFactory(s.config.Storage.TracesPrimary)
 	if err != nil {
 		return fmt.Errorf("cannot find factory for trace storage %s: %w", s.config.Storage.TracesPrimary, err)
 	}
@@ -110,13 +111,13 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 		MaxTraceSize:       s.config.MaxTraceSize,
 		Interceptors:       interceptors,
 	}
-	if err := s.addArchiveStorage(&opts, host); err != nil {
+	if err := s.addArchiveStorage(&opts, storageExt); err != nil {
 		return err
 	}
 	qs := querysvc.NewQueryService(traceReader, depReader, opts)
 	s.qs = qs
 
-	mqs, err := s.createMetricReader(host)
+	mqs, err := s.createMetricReader(storageExt)
 	if err != nil {
 		return err
 	}
@@ -203,14 +204,14 @@ func buildAIHealthChecker(opts *queryapp.QueryOptions, logger *zap.Logger) *aihe
 
 func (s *server) addArchiveStorage(
 	opts *querysvc.QueryServiceOptions,
-	host component.Host,
+	storageExt jaegerstorage.Extension,
 ) error {
 	if s.config.Storage.TracesArchive == "" {
 		s.telset.Logger.Info("Archive storage not configured")
 		return nil
 	}
 
-	f, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage.TracesArchive, host)
+	f, err := storageExt.TraceStorageFactory(s.config.Storage.TracesArchive)
 	if err != nil {
 		return fmt.Errorf("cannot find traces archive storage factory: %w", err)
 	}
@@ -240,13 +241,13 @@ func (s *server) initArchiveStorage(f tracestore.Factory) (tracestore.Reader, tr
 	return reader, writer
 }
 
-func (s *server) createMetricReader(host component.Host) (metricstore.Reader, error) {
+func (s *server) createMetricReader(storageExt jaegerstorage.Extension) (metricstore.Reader, error) {
 	if s.config.Storage.Metrics == "" {
 		s.telset.Logger.Info("Metric storage not configured")
 		return disabled.NewMetricsReader()
 	}
 
-	msf, err := jaegerstorage.GetMetricStorageFactory(s.config.Storage.Metrics, host)
+	msf, err := storageExt.MetricStorageFactory(s.config.Storage.Metrics)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find metrics storage factory: %w", err)
 	}

@@ -30,8 +30,8 @@ func newServer(config *Config, otel component.TelemetrySettings) *server {
 	}
 }
 
-func (*server) Dependencies() []component.ID {
-	return []component.ID{jaegerstorage.ID}
+func (s *server) Dependencies() []component.ID {
+	return []component.ID{jaegerstorage.DependencyID(s.config.JaegerStorageID)}
 }
 
 func (s *server) Start(ctx context.Context, host component.Host) error {
@@ -39,11 +39,12 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	telset.Metrics = telset.Metrics.
 		Namespace(metrics.NSOptions{Name: "jaeger"}).
 		Namespace(metrics.NSOptions{Name: "remote_storage"})
-	tenancyOpts, err := jaegerstorage.GetTenancyOptionsWithFallback(host, s.config.TenancyLegacy, telset.Logger)
+	storageExt, err := jaegerstorage.GetExtension(s.config.JaegerStorageID, host)
 	if err != nil {
-		return fmt.Errorf("cannot find tenancy options: %w", err)
+		return err
 	}
-	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage, host)
+	tenancyOpts := tenancy.ResolvedOptions(storageExt.TenancyOptions(), s.config.TenancyLegacy, telset.Logger)
+	tf, err := storageExt.TraceStorageFactory(s.config.Storage)
 	if err != nil {
 		return fmt.Errorf("cannot find factory for trace storage %s: %w", s.config.Storage, err)
 	}

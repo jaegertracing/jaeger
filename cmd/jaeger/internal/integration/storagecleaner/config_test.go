@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/confmap"
 )
 
 func TestStorageExtensionConfig(t *testing.T) {
@@ -20,4 +22,12 @@ func TestStorageExtensionConfigError(t *testing.T) {
 	config := createDefaultConfig().(*Config)
 	err := config.Validate()
 	require.ErrorContains(t, err, "non zero value required")
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.JaegerStorageID)
+	conf := confmap.NewFromStringMap(map[string]any{"jaeger_storage": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.JaegerStorageID)
 }

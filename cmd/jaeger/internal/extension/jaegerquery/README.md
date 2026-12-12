@@ -14,6 +14,8 @@ jaeger_query:
     metrics_store: prometheus_store
 ```
 
+The optional `jaeger_storage` setting holds the ID of the `jaeger_storage` extension in which the storages named under `storage` are looked up, such as `jaeger_storage/a`. The extension also provides the `multi_tenancy` block that `jaeger_query` checks requests against. Without the setting `jaeger_query` uses the extension with the ID `jaeger_storage`, which then has to be the only `jaeger_storage` extension of the configuration. The setting is needed when the configuration declares several `jaeger_storage` extensions, or one that has a name. [The README of the extension](../jaegerstorage/README.md#several-jaeger_storage-extensions) has an example.
+
 ## Authentication and data policy
 
 `jaeger-query` has no login of its own. The deployment pattern that gives it per-user

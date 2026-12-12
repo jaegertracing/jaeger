@@ -17,3 +17,5 @@ extensions:
   storage_cleaner:
     trace_storage: storage_name
 ```
+
+The optional `jaeger_storage` setting holds the ID of the `jaeger_storage` extension in which `trace_storage` is looked up, such as `jaeger_storage/a`. It is needed when the configuration declares several `jaeger_storage` extensions, or one that has a name.

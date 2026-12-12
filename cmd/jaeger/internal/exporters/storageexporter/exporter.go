@@ -45,13 +45,14 @@ func NewTraceWriter(config *Config, otel component.TelemetrySettings) *TraceWrit
 // Start resolves the trace storage named in the config from the host's
 // jaeger_storage extension and creates its writer.
 func (w *TraceWriter) Start(_ context.Context, host component.Host) error {
-	tenancyOptions, err := jaegerstorage.GetTenancyOptions(host)
+	storageExt, err := jaegerstorage.GetExtension(w.config.JaegerStorageID, host)
 	if err != nil {
-		return fmt.Errorf("cannot find tenancy options: %w", err)
+		return err
 	}
+	tenancyOptions := storageExt.TenancyOptions()
 	w.tenancyManager = tenancy.NewManager(&tenancyOptions)
 
-	f, err := jaegerstorage.GetTraceStoreFactory(w.config.TraceStorage, host)
+	f, err := storageExt.TraceStorageFactory(w.config.TraceStorage)
 	if err != nil {
 		return fmt.Errorf("cannot find storage factory: %w", err)
 	}

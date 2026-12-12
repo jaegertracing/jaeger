@@ -23,6 +23,8 @@ extensions:
     storage: memory-storage
 ```
 
+The optional `jaeger_storage` setting holds the ID of the `jaeger_storage` extension in which `storage` is looked up, such as `jaeger_storage/a`. The extension also provides the `multi_tenancy` block that this server checks calls against. Without the setting the server uses the extension with the ID `jaeger_storage`, which then has to be the only `jaeger_storage` extension of the configuration. The setting is needed when the configuration declares several `jaeger_storage` extensions, or one that has a name. [The README of the extension](../jaegerstorage/README.md#several-jaeger_storage-extensions) has an example.
+
 ## Trust boundary
 
 This port is a trusted interface. It is the same gRPC server as [`jaeger-remote-storage`](../../../../remote-storage/README.md#trust-boundary). The extension's default endpoint is `:17271`, which listens on every interface. Unless `auth` names an authenticator, a caller who can reach the port can read and write the storage backend named by `storage`.

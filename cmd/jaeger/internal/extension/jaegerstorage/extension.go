@@ -13,7 +13,6 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
 	"go.opentelemetry.io/collector/extension/extensionauth"
-	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/internal/metrics"
@@ -38,34 +37,11 @@ type Extension interface {
 	TenancyOptions() tenancy.Options
 }
 
-// GetTenancyOptions returns the multi_tenancy block of the jaeger_storage
-// extension in host. An edge component builds its tenancy.Manager from it.
-func GetTenancyOptions(host component.Host) (tenancy.Options, error) {
-	ext, err := findExtension(host)
-	if err != nil {
-		return tenancy.Options{}, err
-	}
-	return ext.TenancyOptions(), nil
-}
-
-// GetTenancyOptionsWithFallback is GetTenancyOptions for a component that has
-// a legacy multi_tenancy block of its own. It returns the legacy block when
-// the block of the extension is not enabled. The logger is the one of the
-// calling component, so that the deprecation warning names the component
-// whose legacy block it is about.
-func GetTenancyOptionsWithFallback(
-	host component.Host,
-	legacy tenancy.Options,
-	logger *zap.Logger,
-) (tenancy.Options, error) {
-	ext, err := findExtension(host)
-	if err != nil {
-		return tenancy.Options{}, err
-	}
-	return tenancy.ResolvedOptions(ext.TenancyOptions(), legacy, logger), nil
-}
-
 type storageExt struct {
+	// id is the ID under which the configuration declares this extension. A
+	// process can have several jaeger_storage extensions, so an error that
+	// names the extension prints the ID and not the type.
+	id               component.ID
 	config           *Config
 	telset           telemetry.Settings
 	factories        map[string]tracestore.Factory
@@ -77,82 +53,46 @@ func (s *storageExt) TenancyOptions() tenancy.Options {
 	return s.config.Tenancy
 }
 
-// getStorageFactory locates the extension in Host and retrieves
-// a trace storage factory from it with the given name.
-func getStorageFactory(name string, host component.Host) (tracestore.Factory, error) {
-	ext, err := findExtension(host)
-	if err != nil {
-		return nil, err
-	}
-	return ext.TraceStorageFactory(name)
-}
-
-// GetMetricStorageFactory locates the extension in Host and retrieves
-// a metric storage factory from it with the given name.
-func GetMetricStorageFactory(name string, host component.Host) (storage.MetricStoreFactory, error) {
-	ext, err := findExtension(host)
-	if err != nil {
-		return nil, err
-	}
-	return ext.MetricStorageFactory(name)
-}
-
-func GetTraceStoreFactory(name string, host component.Host) (tracestore.Factory, error) {
-	f, err := getStorageFactory(name, host)
-	if err != nil {
-		return nil, err
-	}
-
-	return f, nil
-}
-
-func GetSamplingStoreFactory(name string, host component.Host) (storage.SamplingStoreFactory, error) {
-	f, err := getStorageFactory(name, host)
-	if err != nil {
-		return nil, err
-	}
-
-	ssf, ok := f.(storage.SamplingStoreFactory)
-	if !ok {
-		return nil, fmt.Errorf("storage '%s' does not support sampling store", name)
-	}
-
-	return ssf, nil
-}
-
-func GetPurger(name string, host component.Host) (storage.Purger, error) {
-	f, err := getStorageFactory(name, host)
-	if err != nil {
-		return nil, err
-	}
-
-	purger, ok := f.(storage.Purger)
-	if !ok {
-		return nil, fmt.Errorf("storage '%s' does not support purging", name)
-	}
-
-	return purger, nil
-}
-
-func findExtension(host component.Host) (Extension, error) {
-	var id component.ID
+// GetExtension returns the jaeger_storage extension with the given ID, which a
+// component takes from its jaeger_storage setting, such as jaeger_storage/a.
+// A zero id selects the only jaeger_storage extension of the process, and is
+// an error when the process has several. A component therefore needs the
+// setting when the configuration declares several jaeger_storage extensions,
+// and a component that is an extension needs it also when the only
+// jaeger_storage extension has a name (see DependencyID).
+func GetExtension(id component.ID, host component.Host) (Extension, error) {
 	var comp component.Component
-	for i, ext := range host.GetExtensions() {
-		if i.Type() == componentType {
+	if id == (component.ID{}) {
+		for extID, ext := range host.GetExtensions() {
+			if extID.Type() != componentType {
+				continue
+			}
 			if comp != nil {
 				return nil, fmt.Errorf(
-					"multiple '%s' extensions are configured; declare all storage backends in a single '%s' extension",
-					componentType, componentType,
+					"multiple '%s' extensions are configured; set jaeger_storage on each component that uses storage, "+
+						"or declare all backends in one extension",
+					componentType,
 				)
 			}
-			id, comp = i, ext
+			id, comp = extID, ext
 		}
-	}
-	if comp == nil {
-		return nil, fmt.Errorf(
-			"cannot find extension '%s' (make sure it's defined earlier in the config)",
-			componentType,
-		)
+		if comp == nil {
+			return nil, fmt.Errorf(
+				"cannot find extension '%s' (make sure it's defined earlier in the config)",
+				componentType,
+			)
+		}
+	} else {
+		if id.Type() != componentType {
+			return nil, fmt.Errorf("extension '%s' named by jaeger_storage is not a %s extension", id, componentType)
+		}
+		var found bool
+		if comp, found = host.GetExtensions()[id]; !found {
+			return nil, fmt.Errorf(
+				"cannot find extension '%s' named by jaeger_storage (make sure it's defined in the config)",
+				id,
+			)
+		}
 	}
 	ext, ok := comp.(Extension)
 	if !ok {
@@ -161,7 +101,20 @@ func findExtension(host component.Host) (Extension, error) {
 	return ext, nil
 }
 
-func newStorageExt(cfg *Config, telset component.TelemetrySettings) *storageExt {
+// DependencyID returns the ID that an extension reports from its Dependencies
+// method for its jaeger_storage setting, so that the collector starts the
+// jaeger_storage extension first. Without the setting the ID is the bare
+// jaeger_storage, and the collector rejects a configuration that has no
+// extension with that ID, so an extension needs the setting when every
+// jaeger_storage extension has a name.
+func DependencyID(id component.ID) component.ID {
+	if id == (component.ID{}) {
+		return ID
+	}
+	return id
+}
+
+func newStorageExt(id component.ID, cfg *Config, telset component.TelemetrySettings) *storageExt {
 	// Initialize telemetry.Settings with host=nil, will be set in Start()
 	tset := telemetry.Settings{
 		Logger:         telset.Logger,
@@ -169,6 +122,7 @@ func newStorageExt(cfg *Config, telset component.TelemetrySettings) *storageExt 
 		TracerProvider: telset.TracerProvider,
 	}
 	return &storageExt{
+		id:               id,
 		config:           cfg,
 		telset:           tset,
 		factories:        make(map[string]tracestore.Factory),
@@ -230,7 +184,7 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 	if !ok {
 		return nil, fmt.Errorf(
 			"storage '%s' not declared in '%s' extension configuration",
-			name, componentType,
+			name, s.id,
 		)
 	}
 
@@ -246,7 +200,7 @@ func (s *storageExt) TraceStorageFactory(name string) (tracestore.Factory, error
 		s.config.Tenancy,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize storage '%s': %w", name, err)
+		return nil, fmt.Errorf("'%s' extension: %w", s.id, err)
 	}
 
 	s.factories[name] = factory
@@ -326,7 +280,7 @@ func (s *storageExt) createMetricStorageFactory(name string, cfg storageconfig.M
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("failed to initialize metrics storage '%s': %w", name, err)
+		return nil, fmt.Errorf("failed to initialize metrics storage '%s' in '%s' extension: %w", name, s.id, err)
 	}
 
 	return metricStoreFactory, nil
@@ -346,7 +300,7 @@ func (s *storageExt) MetricStorageFactory(name string) (storage.MetricStoreFacto
 	if !ok {
 		return nil, fmt.Errorf(
 			"metric storage '%s' not declared in '%s' extension configuration",
-			name, componentType,
+			name, s.id,
 		)
 	}
 

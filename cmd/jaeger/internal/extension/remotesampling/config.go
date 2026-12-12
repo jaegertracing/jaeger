@@ -49,6 +49,9 @@ type FileConfig struct {
 type AdaptiveConfig struct {
 	// SamplingStore is the name of the storage defined in the jaegerstorage extension.
 	SamplingStore string `valid:"required" mapstructure:"sampling_store"`
+	// JaegerStorageID is the ID of the jaeger_storage extension that declares
+	// the storage named in SamplingStore (see jaegerstorage.GetExtension).
+	JaegerStorageID component.ID `mapstructure:"jaeger_storage"`
 
 	adaptive.Options `mapstructure:",squash"`
 }

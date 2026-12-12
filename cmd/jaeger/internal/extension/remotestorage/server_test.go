@@ -166,7 +166,22 @@ func TestServerStartFailsWithoutStorageExtension(t *testing.T) {
 		TracerProvider: nooptrace.NewTracerProvider(),
 	})
 	err := s.Start(t.Context(), componenttest.NewNopHost())
-	require.ErrorContains(t, err, "cannot find tenancy options")
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage'")
+}
+
+func TestServerStartFailsWithUnknownStorageExtension(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Storage = "storage"
+	cfg.JaegerStorageID = component.MustNewIDWithName("jaeger_storage", "b")
+	s := newServer(cfg, component.TelemetrySettings{
+		Logger:         zap.NewNop(),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	host := storagetest.NewStorageHost().
+		WithExtension(component.MustNewIDWithName("jaeger_storage", "a"), fakeStorageExt{})
+	err := s.Start(t.Context(), host)
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage/b' named by jaeger_storage")
 }
 
 var _ jaegerstorage.Extension = (*fakeStorageExt)(nil)
@@ -195,15 +210,22 @@ func (fakeStorageExt) Shutdown(context.Context) error {
 }
 
 func TestServer_Dependencies(t *testing.T) {
-	expectedDependencies := []component.ID{jaegerstorage.ID}
 	telemetrySettings := component.TelemetrySettings{
 		Logger: zaptest.NewLogger(t, zaptest.WrapOptions(zap.AddCaller())),
 	}
 
-	server := newServer(createDefaultConfig().(*Config), telemetrySettings)
-	dependencies := server.Dependencies()
+	t.Run("unnamed storage extension by default", func(t *testing.T) {
+		server := newServer(createDefaultConfig().(*Config), telemetrySettings)
+		require.Equal(t, []component.ID{jaegerstorage.ID}, server.Dependencies())
+	})
 
-	require.Equal(t, expectedDependencies, dependencies)
+	t.Run("names the configured storage extension", func(t *testing.T) {
+		storageID := component.MustNewIDWithName("jaeger_storage", "a")
+		cfg := createDefaultConfig().(*Config)
+		cfg.JaegerStorageID = storageID
+		server := newServer(cfg, telemetrySettings)
+		require.Equal(t, []component.ID{storageID}, server.Dependencies())
+	})
 }
 
 func TestServer_Start(t *testing.T) {

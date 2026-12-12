@@ -124,35 +124,67 @@ func TestStorageCleanerExtension(t *testing.T) {
 }
 
 func TestGetStorageFactoryError(t *testing.T) {
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
 	tests := []struct {
-		name    string
-		factory tracestore.Factory
+		name        string
+		config      *Config
+		extensionID component.ID
+		factory     tracestore.Factory
+		expectedErr string
 	}{
 		{
-			name:    "NoFactory",
-			factory: &tracestoremocks.Factory{},
+			name:        "storage that the extension does not have",
+			config:      &Config{TraceStorage: "other"},
+			extensionID: jaegerstorage.ID,
+			factory:     &PurgerFactory{},
+			expectedErr: "failed to obtain purger: storage not found",
 		},
 		{
-			name:    "BadFactory",
-			factory: nil,
+			name:        "storage that cannot purge",
+			config:      &Config{TraceStorage: "storage"},
+			extensionID: jaegerstorage.ID,
+			factory:     &tracestoremocks.Factory{},
+			expectedErr: "failed to obtain purger: storage 'storage' does not support purging",
+		},
+		{
+			name:        "storage extension with another ID",
+			config:      &Config{TraceStorage: "storage", JaegerStorageID: jaegerstorage.ID},
+			extensionID: idA,
+			factory:     &PurgerFactory{},
+			expectedErr: "cannot find extension 'jaeger_storage' named by jaeger_storage " +
+				"(make sure it's defined in the config)",
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			config := &Config{}
-			s := newStorageCleaner(config, component.TelemetrySettings{
+			s := newStorageCleaner(test.config, component.TelemetrySettings{
 				Logger: zaptest.NewLogger(t),
 			})
 			host := storagetest.NewStorageHost()
-			host.WithExtension(jaegerstorage.ID, &mockStorageExt{
+			host.WithExtension(test.extensionID, &mockStorageExt{
 				name:    "storage",
 				factory: test.factory,
 			})
 			err := s.Start(context.Background(), host)
-			require.ErrorContains(t, err, "failed to obtain purger")
+			require.EqualError(t, err, test.expectedErr)
 		})
 	}
+}
+
+func TestDependencies(t *testing.T) {
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	telset := component.TelemetrySettings{
+		Logger: zaptest.NewLogger(t),
+	}
+	require.Equal(t,
+		[]component.ID{jaegerstorage.ID},
+		newStorageCleaner(&Config{}, telset).Dependencies(),
+	)
+	require.Equal(t,
+		[]component.ID{idA},
+		newStorageCleaner(&Config{JaegerStorageID: idA}, telset).Dependencies(),
+	)
 }
 
 func TestStorageExtensionStartError(t *testing.T) {

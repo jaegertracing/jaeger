@@ -229,7 +229,72 @@ func TestExporterStartBadSpanstoreError(t *testing.T) {
 func TestExporterStartWithoutStorageExtension(t *testing.T) {
 	w := NewTraceWriter(directConfig(), componenttest.NewNopTelemetrySettings())
 	err := w.Start(context.Background(), componenttest.NewNopHost())
-	require.ErrorContains(t, err, "cannot find tenancy options")
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage'")
+}
+
+// Two jaeger_storage extensions have different multi_tenancy blocks, and each
+// writer accepts the tenants of the extension that its jaeger_storage setting
+// names.
+func TestTraceWritersOfTwoStorageExtensions(t *testing.T) {
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	idB := component.MustNewIDWithName("jaeger_storage", "b")
+	host := storagetest.NewStorageHost()
+	startStorageExtension := func(id component.ID, tenant string) {
+		ext, err := jaegerstorage.NewFactory().Create(
+			context.Background(),
+			extension.Settings{
+				ID: id,
+				TelemetrySettings: component.TelemetrySettings{
+					Logger:         zaptest.NewLogger(t),
+					TracerProvider: nooptrace.NewTracerProvider(),
+					MeterProvider:  noopmetric.NewMeterProvider(),
+				},
+			},
+			&jaegerstorage.Config{
+				Config: storageconfig.Config{
+					TraceBackends: map[string]storageconfig.TraceBackend{
+						"memory": {Memory: &memory.Configuration{MaxTraces: 10000}},
+					},
+				},
+				Tenancy: tenancy.Options{
+					Enabled: true,
+					Tenants: []string{tenant},
+				},
+			},
+		)
+		require.NoError(t, err)
+		host.WithExtension(id, ext)
+		require.NoError(t, ext.Start(context.Background(), host))
+		t.Cleanup(func() { require.NoError(t, ext.Shutdown(context.Background())) })
+	}
+	startStorageExtension(idA, "tenant-a")
+	startStorageExtension(idB, "tenant-b")
+
+	newWriter := func(storageID component.ID) *TraceWriter {
+		cfg := &Config{
+			TraceStorage:    "memory",
+			JaegerStorageID: storageID,
+		}
+		return NewTraceWriter(cfg, componenttest.NewNopTelemetrySettings())
+	}
+	writeAs := func(w *TraceWriter, tenant string) error {
+		traces := ptrace.NewTraces()
+		traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		return w.WriteTraces(contextWithClientMetadata("x-tenant", tenant), traces)
+	}
+
+	writerA := newWriter(idA)
+	require.NoError(t, writerA.Start(context.Background(), host))
+	require.NoError(t, writeAs(writerA, "tenant-a"))
+	require.ErrorContains(t, writeAs(writerA, "tenant-b"), "unknown tenant")
+
+	writerB := newWriter(idB)
+	require.NoError(t, writerB.Start(context.Background(), host))
+	require.NoError(t, writeAs(writerB, "tenant-b"))
+	require.ErrorContains(t, writeAs(writerB, "tenant-a"), "unknown tenant")
+
+	err := newWriter(component.ID{}).Start(context.Background(), host)
+	require.ErrorContains(t, err, "set jaeger_storage on each component that uses storage")
 }
 
 type contextRecordingWriter struct {
@@ -380,7 +445,9 @@ func TestExporter(t *testing.T) {
 	err = tracesExporter.ConsumeTraces(ctx, traces)
 	require.NoError(t, err)
 
-	storageFactory, err := jaegerstorage.GetTraceStoreFactory(memstoreName, host)
+	storageExt, err := jaegerstorage.GetExtension(component.ID{}, host)
+	require.NoError(t, err)
+	storageFactory, err := storageExt.TraceStorageFactory(memstoreName)
 	require.NoError(t, err)
 	traceReader, err := storageFactory.CreateTraceReader()
 	require.NoError(t, err)
@@ -486,7 +553,9 @@ func TestExporterWithReadOnlyTraces(t *testing.T) {
 	err = tracesExporter.ConsumeTraces(ctx, traces)
 	require.NoError(t, err)
 
-	storageFactory, err := jaegerstorage.GetTraceStoreFactory(memstoreName, host)
+	storageExt, err := jaegerstorage.GetExtension(component.ID{}, host)
+	require.NoError(t, err)
+	storageFactory, err := storageExt.TraceStorageFactory(memstoreName)
 	require.NoError(t, err)
 	traceReader, err := storageFactory.CreateTraceReader()
 	require.NoError(t, err)
