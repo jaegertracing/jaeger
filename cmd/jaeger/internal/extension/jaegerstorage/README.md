@@ -27,6 +27,6 @@ The block applies to the backends that the extension builds and to the component
 - A memory backend keeps the traces of each tenant apart, and requires a non-empty `tenants` list.
 - A gRPC backend sends the tenant to the remote storage server in the tenancy header.
 
-A `multi_tenancy` block on `jaeger_query`, on `remote_storage` or inside a gRPC backend is deprecated. Such a block is still used, with a warning in the log, while the block of this extension is not enabled. When both blocks are enabled, the block of this extension is used, and the deprecated block is ignored with a warning.
+A `multi_tenancy` block on `jaeger_query`, on `remote_storage` or inside a gRPC backend is deprecated. Such a block is still used, with a warning in the log, while the block of this extension is not enabled. It configures only the component that it belongs to: a memory backend does not receive it, and returns an error for every call that names a tenant until the block moves to this extension. When both blocks are enabled, the block of this extension is used, and the deprecated block is ignored with a warning.
 
 The feature gate `jaeger.tenancy.config.rejectLegacyLocations` turns the warning into an error: with `--feature-gates=jaeger.tenancy.config.rejectLegacyLocations`, a configuration that enables a deprecated block fails validation.

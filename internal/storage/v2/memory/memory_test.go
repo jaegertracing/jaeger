@@ -226,36 +226,24 @@ func TestStoreRejectsUnlistedTenantsWithoutAllocatingRings(t *testing.T) {
 	})
 }
 
-func TestStoreApplyTenancyDropsUnlistedRings(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
-	require.NoError(t, err)
-	for _, tenant := range []string{"", "allowed", "outside"} {
-		_, err := store.GetServices(tenancy.WithTenant(context.Background(), tenant))
+func TestStoreWithoutTenancyAcceptsOnlyEmptyTenant(t *testing.T) {
+	// The Tenants list without Enabled is not a tenant list.
+	for _, options := range []tenancy.Options{{}, {Tenants: []string{"acme"}}} {
+		store, err := NewStore(Configuration{MaxTraces: 10}, options)
 		require.NoError(t, err)
+
+		_, err = store.GetServices(tenancy.WithTenant(context.Background(), "acme"))
+		require.ErrorIs(t, err, errTenancyNotEnabled)
+		require.EqualError(t, err,
+			`tenant "acme" received, but multi_tenancy is not enabled in jaeger_storage; `+
+				"move the multi_tenancy block there")
+		require.Empty(t, store.perTenant, "a tenant must not allocate a ring when multi_tenancy is not enabled")
+
+		_, err = store.GetServices(context.Background())
+		require.NoError(t, err)
+		require.Len(t, store.perTenant, 1)
+		require.Contains(t, store.perTenant, "")
 	}
-	require.Len(t, store.perTenant, 3)
-
-	store.applyTenancy(tenancy.Options{Enabled: true, Tenants: []string{"allowed"}})
-	require.Len(t, store.perTenant, 2)
-	require.Contains(t, store.perTenant, "")
-	require.Contains(t, store.perTenant, "allowed")
-
-	_, err = store.GetServices(tenancy.WithTenant(context.Background(), "outside"))
-	require.ErrorIs(t, err, errUnknownTenant)
-	require.NotContains(t, store.perTenant, "outside")
-
-	store.applyTenancy(tenancy.Options{})
-	_, err = store.GetServices(tenancy.WithTenant(context.Background(), "outside"))
-	require.NoError(t, err)
-	require.Contains(t, store.perTenant, "outside")
-}
-
-func TestStoreWithoutTenancyAcceptsAnyTenant(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
-	require.NoError(t, err)
-	_, err = store.GetServices(tenancy.WithTenant(context.Background(), "anyone"))
-	require.NoError(t, err)
-	require.Len(t, store.perTenant, 1)
 }
 
 func getQueryAttributes() pcommon.Map {
