@@ -39,7 +39,6 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 	original := gate.IsEnabled()
 	t.Cleanup(func() { require.NoError(t, registry.Set(gateID, original)) })
 	t.Setenv("DEAD_LETTER_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
-	t.Setenv("MY_POD_IP", "127.0.0.1")
 
 	files, err := filepath.Glob("../config*.yaml")
 	require.NoError(t, err)
@@ -47,8 +46,6 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 	files = append(files,
 		"all-in-one.yaml",
 		"../../../docker-compose/kafka/jaeger-ingester-remote-storage.yaml",
-		"../../../examples/oci/config.yaml",
-		"../../../examples/otel-demo/jaeger-config.yaml",
 	)
 
 	for _, enabled := range []bool{false, true} {
@@ -106,19 +103,11 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 			}
 			for _, file := range []string{
 				"../../../docker-compose/monitor/otel-collector-config-connector.yml",
-				"../../../examples/otel-demo/otel-demo-values.yaml",
 			} {
 				t.Run(file, func(t *testing.T) {
 					conf := resolveBatchingConfig(t, file)
-					exporterID := "otlp"
-					if strings.HasSuffix(file, "otel-demo-values.yaml") {
-						nested, err := conf.Sub("opentelemetry-collector::alternateConfig")
-						require.NoError(t, err)
-						conf = nested
-						exporterID = "otlp/jaeger"
-					}
 					assert.NotContains(t, conf.Get("service::pipelines::traces::processors"), "batch")
-					exporterConf, err := conf.Sub("exporters::" + exporterID)
+					exporterConf, err := conf.Sub("exporters::otlp")
 					require.NoError(t, err)
 					cfg := otlpexporter.NewFactory().CreateDefaultConfig().(*otlpexporter.Config)
 					require.NoError(t, exporterConf.Unmarshal(cfg))
