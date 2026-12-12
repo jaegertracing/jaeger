@@ -133,4 +133,34 @@ func TestEnsureSupported(t *testing.T) {
 		}})
 		require.ErrorContains(t, err, `it does not index the "event" level`)
 	})
+
+	// A level can be served by field rather than as a whole, which is how a schema that
+	// indexes a link's IDs but not its attributes answers link.traceID while still
+	// refusing link.attr(...).
+	fieldCaps := FilterCapabilities{
+		Fields:    []Field{{Level: expression.LevelLink, Name: expression.LinkFieldTraceID}},
+		Operators: []expression.Operator{expression.OpEq},
+	}
+
+	t.Run("a built-in field served at an undeclared level", func(t *testing.T) {
+		require.NoError(t, fieldCaps.EnsureSupported(p.Link().TraceID.Eq("0af7651916cd43dd8448eb211c80319c")))
+	})
+
+	t.Run("an attribute at a level declared by field only is still refused", func(t *testing.T) {
+		err := fieldCaps.EnsureSupported(p.Link().Attr("k").Eq("v"))
+		require.ErrorContains(t, err, `it does not index the "link" level`)
+	})
+
+	t.Run("a built-in field not listed is refused", func(t *testing.T) {
+		err := fieldCaps.EnsureSupported(p.Link().SpanID.Eq("b7ad6b7169203331"))
+		require.ErrorContains(t, err, `it does not index the "link" level`)
+	})
+
+	t.Run("a collection reference at a level declared by field only is refused", func(t *testing.T) {
+		err := fieldCaps.EnsureSupported(&expression.Call{Op: expression.OpEq, Args: []expression.Expression{
+			&expression.NestedRef{Level: expression.LevelLink},
+			&expression.AnyValue{Value: "x"},
+		}})
+		require.ErrorContains(t, err, `it does not index the "link" level`)
+	})
 }

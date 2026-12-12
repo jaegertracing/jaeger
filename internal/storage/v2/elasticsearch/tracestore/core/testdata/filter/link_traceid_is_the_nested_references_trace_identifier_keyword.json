@@ -1,0 +1,85 @@
+{
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "bool": {
+              "must": {
+                "term": {
+                  "references.traceID": "0af7651916cd43dd8448eb211c80319c"
+                }
+              },
+              "must_not": {
+                "term": {
+                  "references.refType": "CHILD_OF"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "term": {
+                        "references.traceID": "0af7651916cd43dd8448eb211c80319c"
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "term": {
+              "traceID": "0af7651916cd43dd8448eb211c80319c"
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "term": {
+                        "references.traceID": "0af7651916cd43dd8448eb211c80319c"
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "exists": {
+              "field": "parentSpanID"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

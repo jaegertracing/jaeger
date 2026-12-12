@@ -346,6 +346,110 @@ func filterTestCases(p builder.Predicate) []filterCase {
 	}
 }
 
+// linkIDFilterCases covers the built-in identity fields of a span's links. They sit apart from
+// filterTestCases because their expected outcome is declared by the deployment, not derived
+// from the reader's FilterCapabilities (see the loop that runs them).
+func linkIDFilterCases(p builder.Predicate) []filterCase {
+	// The cart_get trace and span, which the worker and search traces link to.
+	const linkedTraceID = "00000000000000000000000000000f01"
+	const linkedSpanID = "0000000000000f01"
+	return []filterCase{
+		{
+			caption:  "the trace ID of one of the span's links",
+			filter:   p.Link().TraceID.Eq(linkedTraceID),
+			expected: []string{"search", "worker"},
+		},
+		{
+			caption:  "the span ID of one of the span's links",
+			filter:   p.Link().SpanID.Eq(linkedSpanID),
+			expected: []string{"search", "worker"},
+		},
+		{
+			// An inequality asks for a link present and none matching (RFC 0005 §5.3), so
+			// `search`, whose second link differs, is left out beside `worker`, and so are
+			// the traces that carry no link at all. Only `checkout`, whose one link names
+			// another trace, is among them.
+			caption:  "a linked trace ID inequality leaves out a span with a matching link",
+			filter:   p.Link().TraceID.Ne(linkedTraceID),
+			expected: []string{"checkout", "family"},
+		},
+		{
+			caption:  "a linked trace ID outside a list leaves out a span with a listed link",
+			filter:   p.Link().TraceID.NotIn(linkedTraceID, "00000000000000000000000000000f99"),
+			expected: []string{"checkout", "family"},
+		},
+		{
+			caption:  "a linked span ID in a list",
+			filter:   p.Link().SpanID.In("0000000000000f98", "0000000000000f99"),
+			expected: []string{"checkout", "family", "search"},
+		},
+		{
+			caption:  "a linked trace ID exists",
+			filter:   p.Link().TraceID.Exists(),
+			expected: []string{"checkout", "family", "search", "worker"},
+		},
+		{
+			// `family` is a parent and its child, and one of the child's links is a
+			// child_of link to another trace. Neither the parent's span ID nor the
+			// trace the child belongs to is a link of the child's, however a backend
+			// stores the parent relationship, while the child_of link itself is.
+			caption:  "the span ID of a child_of link",
+			filter:   p.Link().SpanID.Eq("0000000000000f97"),
+			expected: []string{"family"},
+		},
+		{
+			caption:  "a parent is not a link of its child",
+			filter:   p.Link().SpanID.Eq("0000000000000f08"),
+			expected: nil,
+		},
+		{
+			caption:  "a span's own trace is not a link of the span",
+			filter:   p.Link().TraceID.Eq("00000000000000000000000000000f08"),
+			expected: nil,
+		},
+	}
+}
+
+// compareLinkIDTraces compares a link ID case's result with the fixtures it selected,
+// ignoring the attributes a backend may not round-trip at the levels these cases select
+// through: `worker` carries a scope attribute and a link attribute for the attribute
+// cases, and a backend that stores a scope's name and version and a link's IDs and
+// reference type only — Elasticsearch, whose references type has nowhere to put the rest —
+// returns it without them. What a link ID case asserts is which traces the filter
+// selected, so both sides are stripped of scope attributes and of link attributes other
+// than the reference type before the comparison, on copies, so the corpus the attribute
+// cases search keeps its attributes. The attribute cases themselves still compare the
+// complete fixture on the backends that serve them.
+func compareLinkIDTraces(t *testing.T, expected, actual []ptrace.Traces) {
+	t.Helper()
+	strip := func(traces []ptrace.Traces) []ptrace.Traces {
+		stripped := make([]ptrace.Traces, len(traces))
+		for i, trace := range traces {
+			clone := ptrace.NewTraces()
+			trace.CopyTo(clone)
+			for _, resourceSpan := range clone.ResourceSpans().All() {
+				for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+					scopeSpan.Scope().Attributes().Clear()
+					for _, span := range scopeSpan.Spans().All() {
+						for _, link := range span.Links().All() {
+							attrs := link.Attributes()
+							refType, hasRefType := attrs.Get(otelsemconv.AttributeOpentracingRefType)
+							refTypeValue := refType.Str()
+							attrs.Clear()
+							if hasRefType {
+								attrs.PutStr(otelsemconv.AttributeOpentracingRefType, refTypeValue)
+							}
+						}
+					}
+				}
+			}
+			stripped[i] = clone
+		}
+		return stripped
+	}
+	CompareTraceSlices(t, strip(expected), strip(actual))
+}
+
 // testFindTracesWithFilter searches the corpus with a filter instead of the legacy predicate
 // fields. A filter stands alone — a query carrying one beside a service name or a tag map is
 // refused — so the service, the operation name and the duration bounds are predicates of the
@@ -396,6 +500,34 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			expected := filterCorpusTraces(t, corpus, testCase.expected)
 			actual := s.findTracesByQuery(t, query, expected)
 			CompareTraceSlices(t, expected, actual)
+		})
+	}
+
+	// The link ID cases assert the outcome the deployment declares through
+	// Capabilities.LinkIDsRefused rather than the one the reader's declaration predicts: a
+	// reader that serves link.traceID and link.spanID without the link level declares them
+	// through FilterCapabilities.Fields, which the capability wire message does not carry, so
+	// the declaration this suite reads back in e2e mode names neither the level nor the fields
+	// of a backend that evaluates them. The corpus holds the link shapes the semantics turn
+	// on: `worker` carries one link, to the cart_get trace; `search` carries two, one of them
+	// to cart_get; `checkout` carries one, to neither; `family` is a parent and its child,
+	// whose links are a child_of link and a follows_from link to other traces, so a backend
+	// that stores the parent relationship where it stores links is held to telling the two
+	// apart; the remaining
+	// traces carry none.
+	for _, testCase := range linkIDFilterCases(p) {
+		t.Run(testCase.caption, func(t *testing.T) {
+			s.skipIfNeeded(t)
+			query := filterQuery(t, p.And(scope, testCase.filter), start, end)
+			if s.Capabilities.LinkIDsRefused() {
+				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+					s.TraceReader.FindTraces(context.Background(), *query),
+				))
+				requireRefusal(t, err)
+				return
+			}
+			expected := filterCorpusTraces(t, corpus, testCase.expected)
+			compareLinkIDTraces(t, expected, s.findTracesByQuery(t, query, expected))
 		})
 	}
 

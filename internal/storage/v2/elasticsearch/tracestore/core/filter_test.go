@@ -64,7 +64,15 @@ func TestFilterCapabilities(t *testing.T) {
 	assert.False(t, caps.SupportsOperator(expression.OpSome),
 		"correlated matching over a span's events is not implemented")
 	assert.False(t, caps.SupportsLevel(expression.LevelScope))
-	assert.False(t, caps.SupportsLevel(expression.LevelLink))
+	assert.False(t, caps.SupportsLevel(expression.LevelLink),
+		"the link level is declared by its ID fields, not as a whole")
+	assert.Equal(t, []tracestore.Field{
+		{Level: expression.LevelLink, Name: expression.LinkFieldTraceID},
+		{Level: expression.LevelLink, Name: expression.LinkFieldSpanID},
+	}, caps.Fields)
+	assert.True(t, caps.SupportsField(expression.LevelLink, expression.LinkFieldTraceID))
+	assert.True(t, caps.SupportsField(expression.LevelLink, expression.LinkFieldSpanID))
+	assert.False(t, caps.SupportsField(expression.LevelLink, expression.LinkFieldTraceState))
 }
 
 // filterSnapshots is where the lowered form of each accepted case is committed, one file per case
@@ -193,6 +201,58 @@ func TestBuildFilterQuery(t *testing.T) {
 		{
 			name:   "exists on the span identifier",
 			filter: p.Span().SpanID.Exists(),
+		},
+		{
+			name:   "link.traceID is the nested references trace identifier keyword",
+			filter: p.Link().TraceID.Eq("0af7651916cd43dd8448eb211c80319c"),
+		},
+		{
+			name:   "link.spanID is the nested references span identifier keyword",
+			filter: p.Link().SpanID.Eq("b7ad6b7169203331"),
+		},
+		{
+			name:   "an uppercase linked trace identifier is lowered to the hex the write path stores",
+			filter: p.Link().TraceID.Eq("0AF7651916CD43DD8448EB211C80319C"),
+		},
+		{
+			name:   "a regex on the linked span identifier matches the nested keyword",
+			filter: p.Link().SpanID.Matches("b7ad.*"),
+		},
+		{
+			name:   "in on the linked trace identifier is a disjunction of nested term queries",
+			filter: p.Link().TraceID.In("0af7651916cd43dd8448eb211c80319c", "00f067aa0ba902b7b7ad6b7169203331"),
+		},
+		{
+			name:   "an uppercase linked span identifier is lowered in every member of in",
+			filter: p.Link().SpanID.In("B7AD6B7169203331", "00F067AA0BA902B7"),
+		},
+		{
+			name:   "not_in on the linked span identifier requires a link to be present",
+			filter: p.Link().SpanID.NotIn("b7ad6b7169203331"),
+		},
+		{
+			name:   "ne on the linked trace identifier requires a link to be present",
+			filter: p.Link().TraceID.Ne("0af7651916cd43dd8448eb211c80319c"),
+		},
+		{
+			name:   "exists on the linked trace identifier",
+			filter: p.Link().TraceID.Exists(),
+		},
+		{
+			name:   "exists on the linked span identifier",
+			filter: p.Link().SpanID.Exists(),
+		},
+		{
+			name:   "a regex on the linked trace identifier matches the nested keyword",
+			filter: p.Link().TraceID.Matches("0af7.*"),
+		},
+		{
+			name:   "ne on the linked span identifier requires a link to be present",
+			filter: p.Link().SpanID.Ne("b7ad6b7169203331"),
+		},
+		{
+			name:   "not_in on the linked trace identifier requires a link to be present",
+			filter: p.Link().TraceID.NotIn("0af7651916cd43dd8448eb211c80319c"),
 		},
 		{
 			name:   "span.duration compares microseconds against a value carrying its unit",
@@ -537,13 +597,13 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			name:    "the scope level is folded into the span's own tags",
 			filter:  p.Scope().Attr("otel.scope.name").Eq("lib"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "scope" level`,
+			wantMsg: `does not index the attributes of the "scope" level`,
 		},
 		{
 			name:    "link attributes are not indexed at all",
 			filter:  p.Link().Attr("k").Eq("v"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "link" level`,
+			wantMsg: `does not index the attributes of the "link" level`,
 		},
 		{
 			name:    "a built-in field this schema has no field for",
@@ -565,9 +625,21 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 		},
 		{
 			name:    "exists on a built-in field this schema has no field for",
-			filter:  p.Link().TraceID.Exists(),
+			filter:  p.Link().TraceState.Exists(),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `built-in field "traceID" of the "link" level`,
+			wantMsg: `built-in field "traceState" of the "link" level`,
+		},
+		{
+			name:    "the linked trace identifier is a keyword, so it carries no order",
+			filter:  p.Link().TraceID.Gt("0af7651916cd43dd8448eb211c80319c"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `indexes "traceID" as a keyword rather than a number`,
+		},
+		{
+			name:    "a comparison on the link trace state this schema does not store",
+			filter:  p.Link().TraceState.Eq("rojo=00f067aa0ba902b7"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `built-in field "traceState" of the "link" level`,
 		},
 		{
 			name:    "ordering an attribute without the typed index",
@@ -921,7 +993,7 @@ func TestBuildFilterQueryRefusalFromWithin(t *testing.T) {
 			query, err := r.reader.buildFilterQuery(filter)
 			assert.Nil(t, query)
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-			assert.Contains(t, err.Error(), `does not index the "link" level`)
+			assert.Contains(t, err.Error(), `does not index the attributes of the "link" level`)
 		})
 	}
 }
