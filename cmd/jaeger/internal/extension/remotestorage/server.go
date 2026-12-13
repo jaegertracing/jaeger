@@ -39,8 +39,9 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	telset.Metrics = telset.Metrics.
 		Namespace(metrics.NSOptions{Name: "jaeger"}).
 		Namespace(metrics.NSOptions{Name: "remote_storage"})
-	if err := jaegerstorage.ConfigureTenancy(host, s.config.Tenancy, s.config.Storage); err != nil {
-		return fmt.Errorf("cannot configure storage tenancy: %w", err)
+	tenancyOpts, err := jaegerstorage.GetTenancyOptionsWithFallback(host, s.config.TenancyLegacy, "remote_storage", telset.Logger)
+	if err != nil {
+		return fmt.Errorf("cannot find tenancy options: %w", err)
 	}
 	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage, host)
 	if err != nil {
@@ -52,7 +53,7 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 		return fmt.Errorf("cannot find factory for dependency storage %s", s.config.Storage)
 	}
 
-	tm := tenancy.NewManager(&s.config.Tenancy)
+	tm := tenancy.NewManager(&tenancyOpts)
 	s.server, err = app.NewServer(ctx, s.config.ServerConfig, tf, df, tm, telset)
 	if err != nil {
 		return fmt.Errorf("could not create remote storage server: %w", err)
