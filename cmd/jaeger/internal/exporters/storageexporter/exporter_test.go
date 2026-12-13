@@ -43,7 +43,7 @@ type mockStorageExt struct {
 	metricsFactory *factorymocks.MetricStoreFactory
 }
 
-func (*mockStorageExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
+func (*mockStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
 
 var _ jaegerstorage.Extension = (*mockStorageExt)(nil)
 
@@ -94,7 +94,7 @@ type fakeFactoryExt struct {
 	factory tracestore.Factory
 }
 
-func (*fakeFactoryExt) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
+func (*fakeFactoryExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
 
 var _ jaegerstorage.Extension = (*fakeFactoryExt)(nil)
 

@@ -27,6 +27,11 @@ const errorAttribute = "error"
 var (
 	errInvalidSearchDepth = errors.New("search depth must be greater than 0")
 	errUnknownTenant      = errors.New("tenant is not in the configured tenant list")
+	// Only a configuration of the jaeger binary can reach this error, so the
+	// message names its jaeger_storage extension (RFC 0024 §4.2).
+	errTenancyNotEnabled = errors.New(
+		"multi_tenancy is not enabled in jaeger_storage; move the multi_tenancy block there",
+	)
 )
 
 // Store is an in-memory store of traces
@@ -45,7 +50,7 @@ type Store struct {
 	// memory stays bounded even when no tenancy interceptor runs in front of
 	// the store. The empty tenant is always accepted: writes that reach the
 	// store without a tenant, such as those from the collector pipeline, share
-	// one ring.
+	// one ring. The list is set when the store is built and never changes.
 	allowedTenants map[string]struct{}
 }
 
@@ -83,34 +88,23 @@ func allowList(opts tenancy.Options) map[string]struct{} {
 	return allowed
 }
 
-// applyTenancy replaces the tenant list of a store that is already built and
-// drops the rings of tenants outside the new list. opts must already have
-// passed ValidateTenancy.
-func (st *Store) applyTenancy(opts tenancy.Options) {
-	allowed := allowList(opts)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.allowedTenants = allowed
-	for tenantID := range st.perTenant {
-		if !st.isAllowedLocked(tenantID) {
-			delete(st.perTenant, tenantID)
-		}
+func (st *Store) validateTenant(tenantID string) error {
+	if tenantID == "" {
+		return nil
 	}
-}
-
-// isAllowedLocked reports whether tenantID may have a ring. st.mu must be held.
-func (st *Store) isAllowedLocked(tenantID string) bool {
-	if st.allowedTenants == nil || tenantID == "" {
-		return true
+	if st.allowedTenants == nil {
+		return fmt.Errorf("tenant %q received, but %w", tenantID, errTenancyNotEnabled)
 	}
-	_, ok := st.allowedTenants[tenantID]
-	return ok
+	if _, ok := st.allowedTenants[tenantID]; !ok {
+		return fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
+	}
+	return nil
 }
 
 // tenantFor returns the storage of the tenant in ctx, refusing a tenant that
-// is not in the configured tenant list before any ring is allocated for it.
-// perTenant only ever holds allowed tenants (rings are created under the check
-// and applyTenancy prunes the rest), so an existing ring needs no check.
+// the store does not accept before any ring is allocated for it.
+// perTenant only ever holds accepted tenants, because rings are created under
+// the check, so an existing ring needs no check.
 func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
 	tenantID := tenancy.GetTenant(ctx)
 	st.mu.RLock()
@@ -121,8 +115,8 @@ func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if !st.isAllowedLocked(tenantID) {
-		return nil, fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
+	if err := st.validateTenant(tenantID); err != nil {
+		return nil, err
 	}
 	return st.getOrCreateLocked(tenantID), nil
 }

@@ -29,7 +29,22 @@ This port is a trusted interface. It is the same gRPC server as [`jaeger-remote-
 
 The tenant header is not authentication. `multi_tenancy` identifies the tenant for the call (header default `x-tenant`). It does not authenticate the caller. A client that can reach the port and present a tenant name the server accepts is served.
 
-When `storage` names a memory backend, enabling `multi_tenancy` requires a non-empty tenant allow-list. The memory backend allocates one trace ring for each tenant and therefore cannot safely accept an unbounded tenant set.
+When `storage` names a memory backend, `multi_tenancy` is configured on the `jaeger_storage` extension, with a non-empty tenant allow-list. The memory backend allocates one trace ring for each tenant and therefore cannot safely accept an unbounded tenant list. It receives only the `multi_tenancy` block of `jaeger_storage`: when that block is not enabled and this extension enables a `multi_tenancy` block of its own, the memory backend returns an error for every call that names a tenant.
+
+```yaml
+extensions:
+  jaeger_storage:
+    multi_tenancy:
+      enabled: true
+      tenants: [tenant1, tenant2]
+    backends:
+      memory-storage:
+        memory:
+          max_traces: 100000
+  remote_storage:
+    endpoint: localhost:17271
+    storage: memory-storage
+```
 
 Deployments must protect the port with mTLS and network policy, so only the Jaeger processes that use the backend can open it. Set `tls` on this extension. `client_ca_file` makes the server require and verify a client certificate.
 

@@ -75,7 +75,7 @@ func TestQueryServerSpanIsNamedAfterRoute(t *testing.T) {
 		{
 			name: "tenancy",
 			configure: func(opts *QueryOptions) {
-				opts.Tenancy = tenancy.Options{Enabled: true}
+				opts.TenancyLegacy = tenancy.Options{Enabled: true}
 			},
 			headers:  map[string]string{"x-tenant": "acme"},
 			spanName: "/api/v3/services",
@@ -88,7 +88,7 @@ func TestQueryServerSpanIsNamedAfterRoute(t *testing.T) {
 				opts.HeaderForwarding = []headerforwarding.ForwardedHeader{
 					{HTTPName: "x-grafana-user", Role: headerforwarding.RoleUsername},
 				}
-				opts.Tenancy = tenancy.Options{Enabled: true}
+				opts.TenancyLegacy = tenancy.Options{Enabled: true}
 			},
 			headers: map[string]string{
 				"Authorization":  "Bearer token",
@@ -104,7 +104,7 @@ func TestQueryServerSpanIsNamedAfterRoute(t *testing.T) {
 			name: "base path",
 			configure: func(opts *QueryOptions) {
 				opts.BasePath = "/jaeger"
-				opts.Tenancy = tenancy.Options{Enabled: true}
+				opts.TenancyLegacy = tenancy.Options{Enabled: true}
 			},
 			headers:  map[string]string{"x-tenant": "acme"},
 			spanName: "/api/v3/services",
@@ -165,7 +165,7 @@ func serveAndCollect(
 
 	querySvc := makeQuerySvc()
 	server, err := NewServer(context.Background(), querySvc.qs, nil, opts,
-		noBackendCaps, tenancy.NewManager(&opts.Tenancy), telset)
+		noBackendCaps, tenancy.NewManager(&opts.TenancyLegacy), telset)
 	require.NoError(t, err)
 	require.NoError(t, server.Start(context.Background()))
 	t.Cleanup(func() { require.NoError(t, server.Close()) })

@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -23,6 +22,8 @@ import (
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/internal/config/promcfg"
@@ -56,10 +57,6 @@ func (errorFactory) CreateMetricsReader() (metricstore.Reader, error) { panic("n
 
 func (e errorFactory) Close() error {
 	return e.closeErr
-}
-
-type wrappedFactory struct {
-	tracestore.Factory
 }
 
 func setupMockServer(t *testing.T, response []byte, statusCode int) *httptest.Server {
@@ -112,165 +109,142 @@ func TestStorageExtensionType(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestStorageTenancyOptions(t *testing.T) {
-	t.Run("matching lists are order independent", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a", "b"}}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
+func TestStorageExtensionTenancyBlock(t *testing.T) {
+	newHost := func(t *testing.T, options tenancy.Options) component.Host {
+		ext, err := NewFactory().Create(
+			t.Context(),
+			extension.Settings{
+				ID:                ID,
+				TelemetrySettings: noopTelemetrySettings(),
+				BuildInfo:         component.NewDefaultBuildInfo(),
+			},
+			&Config{
+				Config: storageconfig.Config{
+					TraceBackends: map[string]storageconfig.TraceBackend{
+						"memory": {
+							Memory: &memory.Configuration{
+								MaxTraces: 10000,
+							},
+						},
+					},
+				},
+				Tenancy: options,
+			},
+		)
 		require.NoError(t, err)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"b", "a"}}, "memory"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "memory"))
-	})
-
-	t.Run("different lists fail after initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
 		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a"}}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
-		require.NoError(t, err)
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"b"}}, "memory"), "conflicting multi_tenancy tenant lists")
-	})
-
-	t.Run("enabled list conflicts with unrestricted tenancy on shared memory", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a"}}, "memory"))
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"), "conflicting multi_tenancy tenant lists for storage \"memory\"")
-	})
-
-	t.Run("empty list fails before initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
-		require.ErrorContains(t, err, "multi-tenancy is enabled with an empty tenant list")
-	})
-
-	t.Run("empty list fails after initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		_, err := GetTraceStoreFactory("memory", host)
-		require.NoError(t, err)
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"), "multi-tenancy is enabled with an empty tenant list")
-	})
-
-	t.Run("list set after initialization is enforced", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
+		require.NoError(t, ext.Start(t.Context(), host))
+		t.Cleanup(func() {
+			require.NoError(t, ext.Shutdown(context.Background()))
+		})
+		return host
+	}
+	writeAs := func(t *testing.T, host component.Host, tenant string) error {
 		factory, err := GetTraceStoreFactory("memory", host)
 		require.NoError(t, err)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}}, "memory"))
-
 		writer, err := factory.CreateTraceWriter()
 		require.NoError(t, err)
 		traces := ptrace.NewTraces()
 		traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-		require.ErrorContains(t,
-			writer.WriteTraces(tenancy.WithTenant(t.Context(), "outside"), traces),
-			"tenant is not in the configured tenant list")
-		require.NoError(t, writer.WriteTraces(tenancy.WithTenant(t.Context(), "allowed"), traces))
-	})
+		return writer.WriteTraces(tenancy.WithTenant(t.Context(), tenant), traces)
+	}
 
-	t.Run("list is refused when the memory factory cannot take it", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		_, err := GetTraceStoreFactory("memory", host)
+	t.Run("GetTenancyOptions returns the block", func(t *testing.T) {
+		options := tenancy.Options{
+			Enabled: true,
+			Header:  "x-scope",
+			Tenants: []string{"acme", "globex"},
+		}
+		got, err := GetTenancyOptions(newHost(t, options))
 		require.NoError(t, err)
-		// Stands in for a decorator that wraps the memory factory.
-		ext.factories["memory"] = wrappedFactory{ext.factories["memory"]}
-
-		err = ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}}, "memory")
-		require.ErrorContains(t, err, `cannot apply multi_tenancy tenant list to storage "memory"`)
-		require.NotContains(t, ext.tenancyOptions, "memory")
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "memory"))
+		require.Equal(t, options, got)
 	})
 
-	t.Run("unknown storage extension", func(t *testing.T) {
-		require.ErrorContains(t, ConfigureTenancy(componenttest.NewNopHost(), tenancy.Options{}), "cannot find extension")
+	t.Run("GetTenancyOptions fails without the extension", func(t *testing.T) {
+		_, err := GetTenancyOptions(componenttest.NewNopHost())
+		require.ErrorContains(t, err, "cannot find extension")
+	})
+
+	t.Run("memory backend rejects an unknown non-empty tenant", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{Enabled: true, Tenants: []string{"acme"}})
+		require.NoError(t, writeAs(t, host, "acme"))
+		require.ErrorContains(t, writeAs(t, host, "globex"), "tenant is not in the configured tenant list")
+	})
+
+	t.Run("memory backend fails to initialize with an empty tenant list", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{Enabled: true})
+		_, err := GetTraceStoreFactory("memory", host)
+		require.ErrorContains(t, err, "multi-tenancy is enabled with an empty tenant list")
+	})
+
+	t.Run("memory backend rejects the tenant of a legacy block", func(t *testing.T) {
+		host := newHost(t, tenancy.Options{})
+		legacyOptions := tenancy.Options{Enabled: true, Tenants: []string{"acme"}}
+		resolvedOptions, err := GetTenancyOptionsWithFallback(host, legacyOptions, "jaeger_query", zap.NewNop())
+		require.NoError(t, err)
+		require.True(t, tenancy.NewManager(&resolvedOptions).Valid("acme"))
+
+		require.EqualError(t, writeAs(t, host, "acme"),
+			`tenant "acme" received, but multi_tenancy is not enabled in jaeger_storage; `+
+				"move the multi_tenancy block there")
+		require.NoError(t, writeAs(t, host, ""))
 	})
 }
 
-func TestStorageTenancyOptionsAreScopedToConfiguredBackends(t *testing.T) {
-	newHost := func(t *testing.T, backends map[string]storageconfig.TraceBackend) component.Host {
-		ext := makeStorageExtension(t, storageconfig.Config{TraceBackends: backends})
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ext.Start(t.Context(), host))
-		t.Cleanup(func() {
-			require.NoError(t, ext.Shutdown(t.Context()))
+func TestGetTenancyOptionsWithFallback(t *testing.T) {
+	extensionBlock := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"acme"},
+	}
+	legacy := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"globex"},
+	}
+	tests := []struct {
+		name            string
+		extensionBlock  tenancy.Options
+		expected        tenancy.Options
+		expectedWarning string
+	}{
+		{
+			name:            "block of the extension is enabled",
+			extensionBlock:  extensionBlock,
+			expected:        extensionBlock,
+			expectedWarning: "multi_tenancy under jaeger_query is deprecated and is ignored",
+		},
+		{
+			name:            "block of the extension is not enabled",
+			extensionBlock:  tenancy.Options{},
+			expected:        legacy,
+			expectedWarning: "multi_tenancy under jaeger_query is deprecated",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			extensionCore, extensionLogs := observer.New(zapcore.WarnLevel)
+			telset := noopTelemetrySettings()
+			telset.Logger = zap.New(extensionCore)
+			ext := newStorageExt(
+				&Config{
+					Tenancy: test.extensionBlock,
+				},
+				telset,
+			)
+			host := storagetest.NewStorageHost().WithExtension(ID, ext)
+
+			callerCore, callerLogs := observer.New(zapcore.WarnLevel)
+			got, err := GetTenancyOptionsWithFallback(host, legacy, "jaeger_query", zap.New(callerCore))
+			require.NoError(t, err)
+			require.Equal(t, test.expected, got)
+			require.Len(t, callerLogs.All(), 1)
+			require.Equal(t, test.expectedWarning, callerLogs.All()[0].Message)
+			require.Empty(t, extensionLogs.All())
 		})
-		return host
 	}
 
-	elasticsearch := storageconfig.TraceBackend{
-		Elasticsearch: &escfg.Configuration{Servers: []string{"http://localhost:9200"}},
-	}
-	memoryBackend := storageconfig.TraceBackend{
-		Memory: &memory.Configuration{MaxTraces: 10000},
-	}
-
-	t.Run("separate Elasticsearch and memory backends", func(t *testing.T) {
-		for _, remoteFirst := range []bool{false, true} {
-			t.Run(fmt.Sprintf("remote starts first=%t", remoteFirst), func(t *testing.T) {
-				host := newHost(t, map[string]storageconfig.TraceBackend{
-					"query":  elasticsearch,
-					"remote": memoryBackend,
-				})
-				configureQuery := func() {
-					require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "query"))
-				}
-				configureRemote := func() {
-					require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "remote"))
-					_, err := GetTraceStoreFactory("remote", host)
-					require.NoError(t, err)
-				}
-
-				if remoteFirst {
-					configureRemote()
-					configureQuery()
-				} else {
-					configureQuery()
-					configureRemote()
-				}
-			})
-		}
-	})
-
-	t.Run("different lists on Elasticsearch backends", func(t *testing.T) {
-		host := newHost(t, map[string]storageconfig.TraceBackend{
-			"query":  elasticsearch,
-			"remote": elasticsearch,
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "query"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "remote"))
-	})
-
-	t.Run("failure on a later name leaves earlier names unchanged", func(t *testing.T) {
-		ext := makeStorageExtension(t, storageconfig.Config{TraceBackends: map[string]storageconfig.TraceBackend{
-			"first":  memoryBackend,
-			"second": memoryBackend,
-		}})
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ext.Start(t.Context(), host))
-		t.Cleanup(func() {
-			require.NoError(t, ext.Shutdown(t.Context()))
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "second"))
-
-		err := ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-b"}}, "first", "second")
-		require.ErrorContains(t, err, "conflicting multi_tenancy tenant lists for storage \"second\"")
-		storage := ext.(*storageExt)
-		require.NotContains(t, storage.tenancyOptions, "first")
-		require.Equal(t, []string{"team-a"}, storage.tenancyOptions["second"].Tenants)
-	})
-
-	t.Run("different lists on distinct memory backends", func(t *testing.T) {
-		host := newHost(t, map[string]storageconfig.TraceBackend{
-			"query":  memoryBackend,
-			"remote": memoryBackend,
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "query"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-b"}}, "remote"))
+	t.Run("fails without the extension", func(t *testing.T) {
+		_, err := GetTenancyOptionsWithFallback(componenttest.NewNopHost(), legacy, "jaeger_query", zap.NewNop())
+		require.ErrorContains(t, err, "cannot find extension")
 	})
 }
 
