@@ -192,6 +192,7 @@ func TestNewHoistedColumns_SpansTableColumns(t *testing.T) {
 		"scope_int_attributes",
 		"scope_str_attributes",
 		"scope_complex_attributes",
+		"span_hash",
 	}
 	for _, column := range spansColumns {
 		_, err := newHoistedColumns([]HoistedAttribute{

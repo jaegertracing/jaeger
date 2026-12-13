@@ -79,6 +79,57 @@ rows are stored once per replica rather than once per shard.
 replicas, so the data has no second copy, and a node that is down affects every shard, not
 only its own.
 
+### Idempotent writes
+
+The `tracestore.Writer` contract says that `WriteTraces` is idempotent, and a collector can
+receive the same batch twice: an exporter retries after an ambiguous error, and a batch that
+failed halfway is retried whole.
+
+The `spans` table is a `ReplacingMergeTree` (or `ReplicatedReplacingMergeTree`, or a
+`Distributed` table over one), sorted by `(service_name, name, toDateTime(start_time),
+trace_id, id, span_hash)`. `span_hash` is a 128-bit hash of the whole span row, computed by
+the writer. A retried span has the same hash and the same sort key, so the engine collapses
+it on merge; two spans that share a span ID but differ in content (a client and a server span
+of one request) have different hashes and stay apart. Reads carry `FINAL` to see the
+collapsed rows before a merge runs.
+
+Insert-block deduplication is not a substitute. ClickHouse matches an insert block by its
+hash or `insert_deduplication_token` against a finite window: the same spans in another batch
+boundary, a partial-batch retry, or a retry after the window are not matched, and a token
+reused for different content silently drops the second block.
+
+### Upgrading an existing schema
+
+`create_schema` only creates missing tables (`CREATE TABLE IF NOT EXISTS`); it never
+converts an existing one. A table created by an earlier version stays a plain `MergeTree`
+without `span_hash`.
+
+* **Reading** keeps working. At startup the backend reads the engine of the `spans` table
+  (of `spans_local` under the Distributed layout) and leaves `FINAL` out when the engine
+  does not support it. The backend logs a warning, and retried writes are stored more than
+  once until the table is migrated.
+* **Writing** needs the `span_hash` column. A writer against an old table fails on insert
+  with an unknown-column error, so migrate before upgrading the collectors.
+
+To migrate a single-node or replicated deployment, with the collectors stopped:
+
+1. Create the tables with the current schema in a scratch database (`create_schema: true`
+   against an empty database), or take the DDL from a fresh installation.
+2. Copy the rows. `span_hash` is not selected, so the per-row default gives every old row
+   its own hash and no two old spans collapse:
+   `INSERT INTO spans_new SELECT *, reinterpretAsFixedString(generateUUIDv4()) FROM spans`.
+3. Drop the materialized views, swap the tables, and start Jaeger with `create_schema: true`
+   so it recreates the views over the new table:
+   `RENAME TABLE spans TO spans_old, spans_new TO spans`.
+
+Under the Distributed layout, repeat the swap for `spans_local` on every shard and recreate
+the public `Distributed` tables, because a `Distributed` table mirrors the storage table's
+columns at creation time. Existing duplicates are not removed by the copy; only writes after
+the migration are deduplicated.
+
+Rollback is the reverse rename. An older Jaeger reads the new table (it ignores the extra
+column), but it does not deduplicate, and rows written after the migration keep their hashes.
+
 ### Attribute layout
 
 The `spans` table stores the attributes of each level in typed groups, such as `str_attributes` and `resource_int_attributes`. The `attribute_layout` setting selects the ClickHouse type of every group:

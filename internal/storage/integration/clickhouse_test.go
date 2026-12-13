@@ -6,13 +6,19 @@ package integration
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -95,7 +101,7 @@ func requireReplicatedTables(t *testing.T, cfg ch.Configuration) {
 		"dependencies":        "ReplicatedMergeTree",
 		"operations":          "ReplicatedAggregatingMergeTree",
 		"services":            "ReplicatedAggregatingMergeTree",
-		"spans":               "ReplicatedMergeTree",
+		"spans":               "ReplicatedReplacingMergeTree",
 		"trace_id_timestamps": "ReplicatedAggregatingMergeTree",
 	}, engines)
 }
@@ -146,4 +152,82 @@ func TestClickHouseStorage_HoistedAttributes(t *testing.T) {
 // hoisted columns, which in this layout are computed from a map.
 func TestClickHouseStorage_MapLayout(t *testing.T) {
 	runClickHouseStorageSuiteWithLayout(t, "jaeger_map", "map")
+}
+
+// TestClickHouseWriteIdempotency checks the Writer contract: writing the same
+// trace twice stores each span once, and two spans that share a span ID but
+// differ in content stay distinct.
+func TestClickHouseWriteIdempotency(t *testing.T) {
+	SkipUnlessEnv(t, StorageClickHouse)
+	t.Cleanup(func() {
+		testutils.VerifyGoLeaksOnce(t)
+	})
+	s := &ClickHouseStorageIntegration{
+		StorageIntegration: StorageIntegration{
+			Capabilities: capabilities.ClickHouse(),
+		},
+	}
+	s.initialize(t, "jaeger", "nested", nil)
+	t.Cleanup(func() { s.cleanUp(t) })
+
+	trace := idempotencyTrace()
+	require.NoError(t, s.TraceWriter.WriteTraces(context.Background(), trace))
+	require.NoError(t, s.TraceWriter.WriteTraces(context.Background(), trace))
+
+	iterTraces := s.TraceReader.GetTraces(context.Background(), tracestore.GetTraceParams{
+		TraceID: jptrace.GetTraceID(trace),
+	})
+	traces, err := jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+	require.NoError(t, err)
+	require.Len(t, traces, 1)
+	actual := traces[0]
+	require.Equal(t, 3, actual.SpanCount(), "each span must be stored once")
+
+	type spanKey struct {
+		id   pcommon.SpanID
+		name string
+		kind ptrace.SpanKind
+	}
+	seen := map[spanKey]int{}
+	for _, span := range jptrace.SpanIter(actual) {
+		seen[spanKey{id: span.SpanID(), name: span.Name(), kind: span.Kind()}]++
+	}
+	require.Equal(t, map[spanKey]int{
+		{id: spanID(1), name: "shared", kind: ptrace.SpanKindServer}:   1,
+		{id: spanID(1), name: "shared", kind: ptrace.SpanKindClient}:   1,
+		{id: spanID(2), name: "unique", kind: ptrace.SpanKindInternal}: 1,
+	}, seen)
+}
+
+func spanID(v byte) pcommon.SpanID {
+	var id pcommon.SpanID
+	id[7] = v
+	return id
+}
+
+// idempotencyTrace builds one trace of three spans: two that share a span ID,
+// as a client and a server span of one request do, and one with its own ID.
+func idempotencyTrace() ptrace.Traces {
+	trace := ptrace.NewTraces()
+	rs := trace.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "idempotency-service")
+	ss := rs.ScopeSpans().AppendEmpty()
+	ss.Scope().SetName("idempotency-scope")
+
+	var traceID pcommon.TraceID
+	traceID[15] = 0x42
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	add := func(id byte, name string, kind ptrace.SpanKind, offset time.Duration) {
+		span := ss.Spans().AppendEmpty()
+		span.SetTraceID(traceID)
+		span.SetSpanID(spanID(id))
+		span.SetName(name)
+		span.SetKind(kind)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start.Add(offset)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(offset + time.Second)))
+	}
+	add(1, "shared", ptrace.SpanKindServer, 0)
+	add(1, "shared", ptrace.SpanKindClient, 0)
+	add(2, "unique", ptrace.SpanKindInternal, time.Second)
+	return trace
 }

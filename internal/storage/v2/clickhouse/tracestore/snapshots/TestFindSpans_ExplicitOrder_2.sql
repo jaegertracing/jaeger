@@ -68,7 +68,7 @@ SELECT
     scope_complex_attributes.key,
     scope_complex_attributes.value
 FROM
-    spans s
+    spans s FINAL
 WHERE 1=1
 	AND s.start_time >= fromUnixTimestamp64Nano(?)
 	AND s.start_time <= fromUnixTimestamp64Nano(?)

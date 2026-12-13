@@ -1,5 +1,5 @@
 SELECT DISTINCT
     s.trace_id
-FROM spans s
+FROM spans s FINAL
 WHERE 1=1
 LIMIT ?

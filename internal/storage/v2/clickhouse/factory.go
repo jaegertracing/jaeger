@@ -46,6 +46,9 @@ type schemaTemplateParams struct {
 	TTLSeconds int64
 	// MergeTree is the ENGINE clause body of the tables that hold raw rows.
 	MergeTree string
+	// ReplacingMergeTree is the ENGINE clause body of the spans table, whose rows
+	// collapse on their sort key.
+	ReplacingMergeTree string
 	// AggregatingMergeTree is the ENGINE clause body of the derived tables, whose rows
 	// collapse on their sort key.
 	AggregatingMergeTree string
@@ -114,6 +117,10 @@ func newSchemaBuilder(
 	if err != nil {
 		return nil, err
 	}
+	replacingMergeTree, err := cfg.TableEngine.engineClause(replacingMergeTreeFamily)
+	if err != nil {
+		return nil, err
+	}
 	aggregatingMergeTree, err := cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
 	if err != nil {
 		return nil, err
@@ -130,6 +137,7 @@ func newSchemaBuilder(
 		layout:               layout,
 		TTLSeconds:           int64(cfg.TTL / time.Second),
 		MergeTree:            mergeTree,
+		ReplacingMergeTree:   replacingMergeTree,
 		AggregatingMergeTree: aggregatingMergeTree,
 		LocalTableSuffix:     suffix,
 	}
@@ -207,6 +215,9 @@ type Factory struct {
 	// attributeLayout is the configured layout of the typed attribute groups, set with
 	// hoistedColumns.
 	attributeLayout chtracestore.AttributeLayout
+	// deduplicateSpans is set when the spans table engine supports FINAL, which is what
+	// collapses the rows of a retried write.
+	deduplicateSpans bool
 }
 
 func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Settings) (*Factory, error) {
@@ -289,11 +300,57 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
+	// CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so the engine of the
+	// spans table decides whether FINAL, and with it the collapse of retried writes, is
+	// available.
+	deduplicateSpans, spansExists, err := spansSupportFinal(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if spansExists && !deduplicateSpans {
+		telset.Logger.Warn("the spans table does not use a ReplacingMergeTree engine: " +
+			"retried writes are stored more than once. Recreate the table with the current schema " +
+			"to make writes idempotent")
+	}
+
 	success = true
 	f.conn = conn
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
+	f.deduplicateSpans = deduplicateSpans
 	return f, nil
+}
+
+// spansSupportFinal reports whether the spans table exists and whether its engine
+// supports FINAL. ReplacingMergeTree is the only engine family in the schema that
+// does, and it is what lets FINAL collapse the rows of a retried write. When spans is
+// a Distributed table, the engine of its storage table is what counts.
+func spansSupportFinal(ctx context.Context, conn driver.Conn) (supported, exists bool, err error) {
+	storageTable := spansTable + localTableSuffix
+	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, storageTable)
+	if err != nil {
+		return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+	}
+	defer rows.Close()
+	engines := map[string]string{}
+	for rows.Next() {
+		var name, engine string
+		if err := rows.Scan(&name, &engine); err != nil {
+			return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+		}
+		engines[name] = engine
+	}
+	if err := rows.Err(); err != nil {
+		return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+	}
+	engine, exists := engines[spansTable]
+	if !exists {
+		return false, false, nil
+	}
+	if engine == "Distributed" {
+		engine = engines[storageTable]
+	}
+	return strings.HasSuffix(engine, "ReplacingMergeTree"), true, nil
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
@@ -303,6 +360,7 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
+		SkipDeduplication:             !f.deduplicateSpans,
 	}), nil
 }
 
@@ -320,7 +378,7 @@ func (f *Factory) CreateDependencyWriter() (depstore.Writer, error) {
 
 func (f *Factory) CreateMetricsReader() (metricstore.Reader, error) {
 	return metricstoremetrics.NewReaderDecorator(
-		chmetricstore.NewReader(f.conn),
+		chmetricstore.NewReader(f.conn, !f.deduplicateSpans),
 		f.telset.Metrics,
 	), nil
 }

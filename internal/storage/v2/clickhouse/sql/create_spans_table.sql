@@ -47,14 +47,20 @@ CREATE TABLE
         scope_int_attributes {{ .ColumnTypeFn "int" }},
         scope_str_attributes {{ .ColumnTypeFn "str" }},
         scope_complex_attributes {{ .ColumnTypeFn "complex" }},
+        -- span_hash hashes the content of the span. It is part of the sort key so that
+        -- ReplacingMergeTree collapses the rows of a retried write that carry the same
+        -- span, while two spans that share a span ID but differ in content are kept apart.
+        -- The default is unique per row, so a writer of an earlier version, which does not
+        -- send the column, never makes two of its spans collapse into one.
+        span_hash FixedString(16) DEFAULT reinterpretAsFixedString(generateUUIDv4()),
 {{- range .HoistedColumns }}
         {{ . }},
 {{- end }}
         INDEX idx_trace_id trace_id TYPE bloom_filter GRANULARITY 1,
         INDEX idx_duration duration TYPE minmax GRANULARITY 1
-    ) ENGINE = {{ .MergeTree }}
+    ) ENGINE = {{ .ReplacingMergeTree }}
 PARTITION BY toDate(start_time)
-ORDER BY (service_name, name, toDateTime(start_time))
+ORDER BY (service_name, name, toDateTime(start_time), trace_id, id, span_hash)
 {{- if gt .TTLSeconds 0 }}
 TTL start_time + INTERVAL {{ .TTLSeconds }} SECOND DELETE
 {{- end }}

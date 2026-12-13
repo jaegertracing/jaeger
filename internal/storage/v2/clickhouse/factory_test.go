@@ -838,8 +838,10 @@ func TestCreateTraceIDTimestampsTableTemplate(t *testing.T) {
 // clause the configured TableEngine renders, and that the materialized views carry none.
 func TestSchemaBuilder_Engines(t *testing.T) {
 	mergeTreeTables := map[string]bool{
-		"spans table":        true,
 		"dependencies table": true,
+	}
+	replacingTables := map[string]bool{
+		"spans table": true,
 	}
 	aggregatingTables := map[string]bool{
 		"services table":            true,
@@ -851,12 +853,14 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 		name            string
 		engine          TableEngine
 		wantMergeTree   string
+		wantReplacing   string
 		wantAggregating string
 	}{
 		{
 			name:            "merge_tree",
 			engine:          localTableEngine,
 			wantMergeTree:   "ENGINE = MergeTree",
+			wantReplacing:   "ENGINE = ReplacingMergeTree",
 			wantAggregating: "ENGINE = AggregatingMergeTree",
 		},
 		{
@@ -865,6 +869,7 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 				Replicated: configoptional.Some(ReplicatedEngine{}),
 			},
 			wantMergeTree:   "ENGINE = ReplicatedMergeTree",
+			wantReplacing:   "ENGINE = ReplicatedReplacingMergeTree",
 			wantAggregating: "ENGINE = ReplicatedAggregatingMergeTree",
 		},
 		{
@@ -876,6 +881,7 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 				}),
 			},
 			wantMergeTree:   "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')",
+			wantReplacing:   "ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')",
 			wantAggregating: "ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')",
 		},
 	}
@@ -892,6 +898,9 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 				case mergeTreeTables[stmt.name]:
 					assert.Regexp(t, regexp.QuoteMeta(tt.wantMergeTree)+`\s`, stmt.query, stmt.name)
 					seen++
+				case replacingTables[stmt.name]:
+					assert.Regexp(t, regexp.QuoteMeta(tt.wantReplacing)+`\s`, stmt.query, stmt.name)
+					seen++
 				case aggregatingTables[stmt.name]:
 					assert.Regexp(t, regexp.QuoteMeta(tt.wantAggregating)+`\s`, stmt.query, stmt.name)
 					seen++
@@ -899,7 +908,7 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 					assert.NotContains(t, stmt.query, "ENGINE", stmt.name)
 				}
 			}
-			assert.Equal(t, len(mergeTreeTables)+len(aggregatingTables), seen)
+			assert.Equal(t, len(mergeTreeTables)+len(replacingTables)+len(aggregatingTables), seen)
 		})
 	}
 

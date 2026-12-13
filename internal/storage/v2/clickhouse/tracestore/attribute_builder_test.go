@@ -59,7 +59,7 @@ func newHoistedColumnReader() *Reader {
 // nestedSelectSpans and nestedSelectSpansByTraceID are the statements that read spans from
 // a table in the nested layout, which the test driver matches its responses by.
 var (
-	nestedSelectSpans          = sql.SelectSpansNestedLayout
+	nestedSelectSpans          = sql.SelectSpansNestedLayout + sql.FinalClause(true)
 	nestedSelectSpansByTraceID = nestedSelectSpans + "\nWHERE s.trace_id = ?"
 )
 

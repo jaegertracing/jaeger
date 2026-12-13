@@ -57,10 +57,12 @@ INSERT INTO
         scope_str_attributes.key,
         scope_str_attributes.value,
         scope_complex_attributes.key,
-        scope_complex_attributes.value
+        scope_complex_attributes.value,
+        span_hash
     )
 VALUES
     (
+        ?,
         ?,
         ?,
         ?,
