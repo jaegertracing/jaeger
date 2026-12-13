@@ -7,6 +7,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 
@@ -36,6 +38,7 @@ func init() {
 		expression.OpLt:     (*sqlBuilder).buildComparisonCondition,
 		expression.OpGte:    (*sqlBuilder).buildComparisonCondition,
 		expression.OpLte:    (*sqlBuilder).buildComparisonCondition,
+		expression.OpRegex:  (*sqlBuilder).buildRegexCondition,
 		expression.OpExists: (*sqlBuilder).buildExistsCondition,
 		expression.OpIn:     (*sqlBuilder).buildMembershipCondition,
 		expression.OpNotIn:  (*sqlBuilder).buildMembershipCondition,
@@ -62,13 +65,15 @@ func FilterCapabilities() tracestore.FilterCapabilities {
 
 // sqlComparisonOperators maps each comparison operator this lowering evaluates to its SQL
 // spelling. Only a built-in field takes the four ordered ones. The ne operator has no entry,
-// because its condition negates an equality.
+// because its condition negates an equality. REGEXP is the operator form of the match
+// function, which searches the value for a pattern in RE2 syntax.
 var sqlComparisonOperators = map[expression.Operator]string{
-	expression.OpEq:  "=",
-	expression.OpGt:  ">",
-	expression.OpLt:  "<",
-	expression.OpGte: ">=",
-	expression.OpLte: "<=",
+	expression.OpEq:    "=",
+	expression.OpGt:    ">",
+	expression.OpLt:    "<",
+	expression.OpGte:   ">=",
+	expression.OpLte:   "<=",
+	expression.OpRegex: "REGEXP",
 }
 
 // lookupFilterAttributeMetadata looks up in attribute_metadata, in a single query, every
@@ -252,13 +257,13 @@ func attributeEqCandidates(
 ) ([]attributeCandidate, error) {
 	switch v := valueExpr.(type) {
 	case *expression.StringValue:
-		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeStr, v.Value), nil
+		return typedAttributeCandidates(key, levels, pcommon.ValueTypeStr, v.Value), nil
 	case *expression.IntValue:
-		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeInt, v.Value), nil
+		return typedAttributeCandidates(key, levels, pcommon.ValueTypeInt, v.Value), nil
 	case *expression.DoubleValue:
-		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeDouble, v.Value), nil
+		return typedAttributeCandidates(key, levels, pcommon.ValueTypeDouble, v.Value), nil
 	case *expression.BoolValue:
-		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeBool, v.Value), nil
+		return typedAttributeCandidates(key, levels, pcommon.ValueTypeBool, v.Value), nil
 	case *expression.AnyValue:
 		return untypedAttributeCandidates(metadata, key, levels, v.Value), nil
 	default:
@@ -280,15 +285,16 @@ func attributeLevelsToSearch(level expression.Level) ([]expression.Level, error)
 	}
 }
 
-// attributeCandidate is one (level, typed value) pair an attribute equality is lowered to: one
+// attributeCandidate is one (level, typed value) pair an attribute comparison is lowered to: one
 // condition on that level's column of that type.
 type attributeCandidate struct {
 	level expression.Level
 	tav   typedAttributeValue
 }
 
-// typedAttributeEqCandidates returns an equality of one declared type at every level in levels.
-func typedAttributeEqCandidates(
+// typedAttributeCandidates returns one candidate per level in levels, each holding the value
+// under one declared type.
+func typedAttributeCandidates(
 	key string,
 	levels []expression.Level,
 	valueType pcommon.ValueType,
@@ -309,8 +315,14 @@ func typedAttributeEqCandidates(
 }
 
 // appendAttributeCandidates ORs one condition per candidate, wrapped in parentheses so the
-// disjunction survives nesting.
-func (q *sqlBuilder) appendAttributeCandidates(indent int, args []any, candidates []attributeCandidate) []any {
+// disjunction survives nesting. Each condition compares the attribute with the value of its
+// candidate by op.
+func (q *sqlBuilder) appendAttributeCandidates(
+	indent int,
+	args []any,
+	op expression.Operator,
+	candidates []attributeCandidate,
+) []any {
 	q.appendNewlineAndIndent(indent)
 	q.WriteString("(")
 	for i, c := range candidates {
@@ -318,7 +330,7 @@ func (q *sqlBuilder) appendAttributeCandidates(indent int, args []any, candidate
 			q.appendNewlineAndIndent(indent + 1)
 			q.WriteString("OR")
 		}
-		args = q.attrBuilder.appendComparison(q, indent+1, args, c.level, expression.OpEq, c.tav)
+		args = q.attrBuilder.appendComparison(q, indent+1, args, c.level, op, c.tav)
 	}
 	q.appendNewlineAndIndent(indent)
 	q.WriteString(")")
@@ -391,7 +403,7 @@ func untypedAttributeCandidates(
 		}
 	}
 	if len(candidates) == 0 {
-		return typedAttributeEqCandidates(key, levels, pcommon.ValueTypeStr, raw)
+		return typedAttributeCandidates(key, levels, pcommon.ValueTypeStr, raw)
 	}
 	return candidates
 }
@@ -468,7 +480,7 @@ func (q *sqlBuilder) appendNegatedAttributeCandidates(
 	args = q.appendAttributeExists(indent+1, args, metadata, key, levels)
 	q.appendNewlineAndIndent(indent + 1)
 	q.WriteString("AND NOT")
-	args = q.appendAttributeCandidates(indent+1, args, candidates)
+	args = q.appendAttributeCandidates(indent+1, args, expression.OpEq, candidates)
 	q.appendNewlineAndIndent(indent)
 	q.WriteString(")")
 	return args
@@ -505,6 +517,99 @@ func (q *sqlBuilder) buildExistsCondition(
 	default:
 		return nil, fmt.Errorf("%w: %q tests a field or attribute", tracestore.ErrFilterInvalid, predicate.Op)
 	}
+}
+
+// buildRegexCondition lowers regex, which searches a text value for a pattern. An attribute
+// matches through its string values only, because a pattern matches text.
+func (q *sqlBuilder) buildRegexCondition(indent int, args []any, _ attributeMetadata, predicate *expression.Call) ([]any, error) {
+	if len(predicate.Args) != 2 {
+		return nil, errArity(predicate)
+	}
+	var pattern string
+	switch patternValue := predicate.Args[1].(type) {
+	case *expression.StringValue:
+		pattern = patternValue.Value
+	case *expression.AnyValue:
+		pattern = patternValue.Value
+	default:
+		return nil, fmt.Errorf("%w: %q takes a constant string as its pattern", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	// ClickHouse reports a pattern that does not parse as a server error, so the pattern is
+	// refused here as an invalid filter.
+	patternTree, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %q takes a pattern in RE2 syntax: %w", tracestore.ErrFilterInvalid, predicate.Op, err)
+	}
+	// ClickHouse lets a dot match a newline, which RE2 and RFC 0005 §5.3 do not, so a pattern
+	// whose dot must not match a newline is sent with the prefix (?-s), which clears the s
+	// flag, the RE2 flag that lets a dot match a newline. Any other pattern is sent as written,
+	// because ClickHouse reads a pattern that starts with ^ and literal text as a range of the
+	// primary key, and the flag in front of it loses the range on the span name. A pattern
+	// that starts with ^ and holds a dot, such as ^checkout-.*, pays that cost.
+	sentPattern := pattern
+	if hasDotExcludingNewline(patternTree) {
+		sentPattern = "(?-s)" + pattern
+	}
+	switch ref := predicate.Args[0].(type) {
+	case *expression.FieldRef:
+		mapping, err := lookupBuiltinField(*ref)
+		if err != nil {
+			return nil, err
+		}
+		switch mapping.fieldType {
+		case expression.FieldTypeString:
+			mapping.appendCondition(q, indent, " "+sqlComparisonOperators[expression.OpRegex]+" ?")
+			return append(args, sentPattern), nil
+		case expression.FieldTypeSpanKind:
+			return q.buildWordFieldRegex(indent, args, *ref, expression.SpanKinds(), pattern)
+		case expression.FieldTypeSpanStatus:
+			return q.buildWordFieldRegex(indent, args, *ref, expression.SpanStatuses(), pattern)
+		default:
+			return nil, fmt.Errorf("%w: %q matches text, and the built-in field %q of the %q level holds a %s",
+				tracestore.ErrFilterInvalid, predicate.Op, ref.Name, ref.Level, mapping.fieldType)
+		}
+	case *expression.AttributeRef:
+		levels, err := attributeLevelsToSearch(ref.Level)
+		if err != nil {
+			return nil, err
+		}
+		candidates := typedAttributeCandidates(ref.Key, levels, pcommon.ValueTypeStr, sentPattern)
+		return q.appendAttributeCandidates(indent, args, expression.OpRegex, candidates), nil
+	default:
+		return nil, fmt.Errorf("%w: %q matches a field or an attribute against a pattern",
+			tracestore.ErrFilterInvalid, predicate.Op)
+	}
+}
+
+// buildWordFieldRegex lowers regex on the span kind or the span status. Such a field holds one
+// of the lowercase words of RFC 0005 §5.4, such as error, which the column stores as Error,
+// so the pattern is matched here against each word and the condition is the in operator over
+// the words that it matches.
+func (q *sqlBuilder) buildWordFieldRegex(
+	indent int,
+	args []any,
+	ref expression.FieldRef,
+	words []string,
+	pattern string,
+) ([]any, error) {
+	// The caller parsed the pattern, so it compiles.
+	matchesWord := regexp.MustCompile(pattern).MatchString
+	words = slices.DeleteFunc(words, func(word string) bool { return !matchesWord(word) })
+	if len(words) == 0 {
+		q.appendNewlineAndIndent(indent)
+		q.WriteString("false")
+		return args, nil
+	}
+	return q.buildFieldMembership(indent, args, expression.OpIn, ref, &expression.List{Values: words})
+}
+
+// hasDotExcludingNewline reports whether the pattern holds a dot that RE2 does not let match
+// a newline.
+func hasDotExcludingNewline(patternTree *syntax.Regexp) bool {
+	if patternTree.Op == syntax.OpAnyCharNotNL {
+		return true
+	}
+	return slices.ContainsFunc(patternTree.Sub, hasDotExcludingNewline)
 }
 
 // buildMembershipCondition lowers the in and not_in operators. On an attribute, the in
@@ -567,7 +672,7 @@ func (q *sqlBuilder) buildAttributeMembership(
 	if isNegated {
 		return q.appendNegatedAttributeCandidates(indent, args, metadata, ref.Key, levels, candidates), nil
 	}
-	return q.appendAttributeCandidates(indent, args, candidates), nil
+	return q.appendAttributeCandidates(indent, args, expression.OpEq, candidates), nil
 }
 
 // buildFieldMembership lowers in and not_in on a built-in field onto its column, with each
