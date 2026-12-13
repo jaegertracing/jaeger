@@ -52,7 +52,8 @@ func newAttributeBuilder(layout AttributeLayout, columns []HoistedColumn) attrib
 // attribute, and the same key at another level or type, is searched in the typed groups by
 // the condition of the layout. The condition is a whole one for every level, because an
 // event or a link attribute has one value per event or link and can be compared only
-// inside a lambda.
+// inside a lambda. For the level that a some operator quantifies over, the condition reads
+// the event or the link of the enclosing lambda.
 func (b attributeBuilder) appendComparison(
 	q *sqlBuilder,
 	indent int,
@@ -104,7 +105,7 @@ func (b attributeBuilder) appendExists(
 		args = b.layout.appendHasKey(&elementCondition, args, attributeGroup(level, valueType), dbmodel.ComplexKeyPrefix(valueType)+key)
 	}
 	elementConditionSQL := elementCondition.String()
-	if (AttributeGroup{Level: level}).arrayColumn() == "" {
+	if q.arrayColumnToSearch(level) == "" {
 		elementConditionSQL = "(" + elementConditionSQL + ")"
 	}
 	q.WriteString(q.levelConditionSQL(level, elementConditionSQL))

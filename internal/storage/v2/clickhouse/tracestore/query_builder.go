@@ -52,14 +52,31 @@ type typedAttributeValue struct {
 type sqlBuilder struct {
 	strings.Builder
 	attrBuilder attributeBuilder
+	// quantifiedLevel is the level that a some operator quantifies over, the events or the
+	// links, while the predicate of that operator is being written. A lambda then binds one
+	// event or link to x, and a reference at that level reads x and does not search the array
+	// again (RFC 0005 §5.5).
+	quantifiedLevel expression.Level
+}
+
+// arrayColumnToSearch returns the array column, events or links, that a condition on the
+// level has to search for an event or a link. It returns an empty string for a level with
+// one value per span, and for the level that a some operator quantifies over.
+func (q *sqlBuilder) arrayColumnToSearch(level expression.Level) string {
+	if level == q.quantifiedLevel {
+		return ""
+	}
+	return AttributeGroup{Level: level}.arrayColumn()
 }
 
 // levelConditionSQL returns elementConditionSQL, a condition on one element of the level, as
 // a condition on the span. An element is one event or one link (RFC 0005 §5.5), and the span
 // passes when one of them passes. A span has one resource and one scope, so a condition on
-// the span, the resource or the scope is returned unchanged.
-func (*sqlBuilder) levelConditionSQL(level expression.Level, elementConditionSQL string) string {
-	arrayColumn := AttributeGroup{Level: level}.arrayColumn()
+// the span, the resource or the scope is returned unchanged. For the level that a some
+// operator quantifies over, the condition is returned unchanged as well, because it is
+// written inside the lambda of that operator.
+func (q *sqlBuilder) levelConditionSQL(level expression.Level, elementConditionSQL string) string {
+	arrayColumn := q.arrayColumnToSearch(level)
 	if arrayColumn == "" {
 		return elementConditionSQL
 	}
