@@ -6,6 +6,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
@@ -91,6 +92,34 @@ func TestTenancyWithMemory(t *testing.T) {
 		SkipStorageCleaner: true,
 	}
 	s.e2eInitialize(t, "memory_tenancy")
+
+	assertTenancyEnforced(t)
+}
+
+// TestTenancyWithRemoteStorage runs two processes with the tenants a and b: a
+// jaeger binary whose storage is a gRPC backend, and a second jaeger binary
+// that serves that storage through `remote_storage` from a memory store. A span
+// is stored and returned only when the gRPC storage client of the first process
+// sends the tenancy header and the second process accepts it.
+func TestTenancyWithRemoteStorage(t *testing.T) {
+	integration.SkipUnlessEnv(t, integration.StorageGRPC)
+	if os.Getenv("SKIP_STARTING_BACKEND") == "true" {
+		t.Skip("SKIP_STARTING_BACKEND is enabled, and this test starts a remote storage backend of its own with the tenants a and b")
+	}
+
+	remoteBackend := &E2EStorageIntegration{
+		ConfigFile:         "testdata/config-tenancy-remote-storage-backend.yaml",
+		SkipStorageCleaner: true,
+		HealthCheckPort:    12133,
+		MetricsPort:        8887,
+	}
+	remoteBackend.e2eInitialize(t, "grpc_tenancy_backend")
+
+	collector := &E2EStorageIntegration{
+		ConfigFile:         "testdata/config-tenancy-remote-storage.yaml",
+		SkipStorageCleaner: true,
+	}
+	collector.e2eInitialize(t, "grpc_tenancy")
 
 	assertTenancyEnforced(t)
 }
