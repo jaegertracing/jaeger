@@ -306,13 +306,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 		{
 			caption:        "load trace error",
 			loadQueryError: errors.New("load query error"),
-			expectedCount:  0,
-			expectedLogs: []string{
-				"Failure to read trace",
-				"error reading traces from storage: load query error",
-				`"trace_id":"0000000000000001"`,
-				`"trace_id":"0000000000000002"`,
-			},
+			expectedError:  "failed to read trace 0000000000000001: error reading traces from storage: load query error",
 		},
 		{
 			caption:       "break iter",
