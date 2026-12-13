@@ -7,6 +7,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
 // attributeBuilder writes the conditions that search attributes, so that the way the spans
@@ -45,9 +46,9 @@ func newAttributeBuilder(layout AttributeLayout, columns []HoistedColumn) attrib
 
 // appendComparison writes to q the condition that an attribute of the given level has the
 // key of tav and a value that compares to the value of tav as op says, and returns args
-// extended with the values that the condition binds. It is the only place that writes the
-// placeholders of an attribute condition, so they and their bind values cannot drift apart
-// between callers. A hoisted attribute is compared in its dedicated column; every other
+// extended with the values that the condition binds. It writes the placeholders of the
+// condition together with their bind values, so the two cannot drift apart between callers.
+// A hoisted attribute is compared in its dedicated column; every other
 // attribute, and the same key at another level or type, is searched in the typed groups by
 // the condition of the layout. The condition is a whole one for every level, because an
 // event or a link attribute has one value per event or link and can be compared only
@@ -76,5 +77,36 @@ func (b attributeBuilder) appendComparison(
 		q.WriteString("(" + column + " IS NOT NULL AND " + column + " " + sqlComparisonOperators[op] + " ?)")
 		return append(args, tav.value)
 	}
-	return b.layout.appendComparison(q, args, level, op, tav)
+	var elementCondition sqlBuilder
+	args = b.layout.appendComparison(&elementCondition, args, level, op, tav)
+	q.WriteString(q.levelConditionSQL(level, elementCondition.String()))
+	return args
+}
+
+// appendExists writes to q the condition that the given level stores the key with a value of
+// one of valueTypes, which must not be empty, and returns args extended with the values that
+// the condition binds. It searches the typed groups even for a hoisted attribute, because a
+// hoisted column copies one type only.
+func (b attributeBuilder) appendExists(
+	q *sqlBuilder,
+	indent int,
+	args []any,
+	level expression.Level,
+	key string,
+	valueTypes []pcommon.ValueType,
+) []any {
+	q.appendNewlineAndIndent(indent)
+	var elementCondition sqlBuilder
+	for i, valueType := range valueTypes {
+		if i > 0 {
+			elementCondition.WriteString(" OR ")
+		}
+		args = b.layout.appendHasKey(&elementCondition, args, attributeGroup(level, valueType), dbmodel.ComplexKeyPrefix(valueType)+key)
+	}
+	elementConditionSQL := elementCondition.String()
+	if (AttributeGroup{Level: level}).arrayColumn() == "" {
+		elementConditionSQL = "(" + elementConditionSQL + ")"
+	}
+	q.WriteString(q.levelConditionSQL(level, elementConditionSQL))
+	return args
 }

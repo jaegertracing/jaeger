@@ -17,6 +17,7 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
 // marshalValueForQuery is a simpler wrapper around xpdata.JSONMarshaler.
@@ -51,6 +52,36 @@ type typedAttributeValue struct {
 type sqlBuilder struct {
 	strings.Builder
 	attrBuilder attributeBuilder
+}
+
+// levelConditionSQL returns elementConditionSQL, a condition on one element of the level, as
+// a condition on the span. An element is one event or one link (RFC 0005 §5.5), and the span
+// passes when one of them passes. A span has one resource and one scope, so a condition on
+// the span, the resource or the scope is returned unchanged.
+func (*sqlBuilder) levelConditionSQL(level expression.Level, elementConditionSQL string) string {
+	arrayColumn := AttributeGroup{Level: level}.arrayColumn()
+	if arrayColumn == "" {
+		return elementConditionSQL
+	}
+	return elementLambdaOpenSQL() + elementConditionSQL + elementLambdaCloseSQL(arrayColumn)
+}
+
+// elementLambdaOpenSQL returns the start of the condition that one element of an array
+// column passes the condition that follows, in which the lambda binds that element to x.
+func elementLambdaOpenSQL() string {
+	return "arrayExists(x -> "
+}
+
+// elementLambdaCloseSQL returns the end of the condition that elementLambdaOpenSQL() starts,
+// which names the array column, events or links, that the lambda searches.
+func elementLambdaCloseSQL(arrayColumn string) string {
+	return ", s." + arrayColumn + ")"
+}
+
+// elementFieldSQL returns the field of the element that the lambda of elementLambdaOpenSQL()
+// binds.
+func elementFieldSQL(field string) string {
+	return "x." + field
 }
 
 func (q *sqlBuilder) appendNewlineAndIndent(indent int) {
@@ -206,10 +237,10 @@ func (r *Reader) buildFindTraceIDsQuery(
 }
 
 // appendFilter lowers a structured filter as one more AND clause of a WHERE that already has a
-// predicate. The untyped attribute metadata for the whole tree is looked up once here, and the
+// predicate. The attribute metadata for the whole tree is looked up once here, and the
 // lowering reads it from that map.
 func (r *Reader) appendFilter(ctx context.Context, q *sqlBuilder, args []any, filter *expression.Call) ([]any, error) {
-	metadata, err := r.lookupUntypedMetadata(ctx, filter)
+	metadata, err := r.lookupFilterAttributeMetadata(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
@@ -264,7 +295,7 @@ func (q *sqlBuilder) buildAttributeConditions(args []any, attributes pcommon.Map
 // Attributes map searches an attribute whose stored type the query states or cannot look up.
 func (q *sqlBuilder) buildSimpleAttributeCondition(args []any, key string, valueType pcommon.ValueType, value any) []any {
 	tav := typedAttributeValue{
-		key:       key,
+		key:       dbmodel.ComplexKeyPrefix(valueType) + key,
 		value:     value,
 		valueType: valueType,
 	}
@@ -279,7 +310,7 @@ func (q *sqlBuilder) buildSimpleAttributeCondition(args []any, key string, value
 }
 
 func (q *sqlBuilder) buildBytesAttributeCondition(args []any, key string, attr pcommon.Value) []any {
-	return q.buildSimpleAttributeCondition(args, "@bytes@"+key, pcommon.ValueTypeBytes, base64.StdEncoding.EncodeToString(attr.Bytes().AsRaw()))
+	return q.buildSimpleAttributeCondition(args, key, pcommon.ValueTypeBytes, base64.StdEncoding.EncodeToString(attr.Bytes().AsRaw()))
 }
 
 func (q *sqlBuilder) buildSliceAttributeCondition(args []any, key string, attr pcommon.Value) ([]any, error) {
@@ -287,7 +318,7 @@ func (q *sqlBuilder) buildSliceAttributeCondition(args []any, key string, attr p
 	if err != nil {
 		return args, fmt.Errorf("failed to marshal slice attribute %q: %w", key, err)
 	}
-	return q.buildSimpleAttributeCondition(args, "@slice@"+key, pcommon.ValueTypeSlice, b), nil
+	return q.buildSimpleAttributeCondition(args, key, pcommon.ValueTypeSlice, b), nil
 }
 
 func (q *sqlBuilder) buildMapAttributeCondition(args []any, key string, attr pcommon.Value) ([]any, error) {
@@ -295,7 +326,7 @@ func (q *sqlBuilder) buildMapAttributeCondition(args []any, key string, attr pco
 	if err != nil {
 		return args, fmt.Errorf("failed to marshal map attribute %q: %w", key, err)
 	}
-	return q.buildSimpleAttributeCondition(args, "@map@"+key, pcommon.ValueTypeMap, b), nil
+	return q.buildSimpleAttributeCondition(args, key, pcommon.ValueTypeMap, b), nil
 }
 
 func parseStringToTypedValue(key string, attr pcommon.Value, t pcommon.ValueType) (typedAttributeValue, error) {
@@ -320,12 +351,8 @@ func parseStringToTypedValue(key string, attr pcommon.Value, t pcommon.ValueType
 		return typedAttributeValue{key: key, value: i, valueType: t}, nil
 	case pcommon.ValueTypeStr:
 		return typedAttributeValue{key: key, value: attr.Str(), valueType: t}, nil
-	case pcommon.ValueTypeBytes:
-		return typedAttributeValue{key: "@bytes@" + key, value: attr.Str(), valueType: t}, nil
-	case pcommon.ValueTypeMap:
-		return typedAttributeValue{key: "@map@" + key, value: attr.Str(), valueType: t}, nil
-	case pcommon.ValueTypeSlice:
-		return typedAttributeValue{key: "@slice@" + key, value: attr.Str(), valueType: t}, nil
+	case pcommon.ValueTypeBytes, pcommon.ValueTypeMap, pcommon.ValueTypeSlice:
+		return typedAttributeValue{key: dbmodel.ComplexKeyPrefix(t) + key, value: attr.Str(), valueType: t}, nil
 	default:
 		return typedAttributeValue{}, fmt.Errorf("unsupported attribute type %v for key %q", t, key)
 	}
