@@ -170,6 +170,16 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_post"},
 		},
 		{
+			caption:  "the trace identifier of one of the span's links",
+			filter:   p.Link().TraceID.Eq("00000000000000000000000000000f01"),
+			expected: []string{"worker"},
+		},
+		{
+			caption:  "the span identifier of one of the span's links",
+			filter:   p.Link().SpanID.Eq("0000000000000f01"),
+			expected: []string{"worker"},
+		},
+		{
 			// `some` quantifies a predicate over the events of one span (RFC 0005 §5.5), so a
 			// backend that flattens events into the span's own fields cannot evaluate it.
 			caption:  "a predicate quantified over the span's events",

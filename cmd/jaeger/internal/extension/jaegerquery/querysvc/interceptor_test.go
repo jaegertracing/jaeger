@@ -465,7 +465,7 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 			},
 		}
 		qs := interceptedService(next, fakeInterceptor{
-			onQuery: narrowTo(p.And(spanPredicate, serviceFilter("gated"))),
+			onQuery: narrowTo(p.And(spanPredicate, p.Resource().Attr("tenant").Eq("gated"))),
 		})
 
 		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
@@ -1109,7 +1109,7 @@ func TestFindSpans_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 		},
 	}
 	qs := interceptedService(next, fakeInterceptor{
-		onSpanQuery: narrowSpansTo(p.And(spanPredicate, serviceFilter("gated"))),
+		onSpanQuery: narrowSpansTo(p.And(spanPredicate, p.Resource().Attr("tenant").Eq("gated"))),
 	})
 
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
