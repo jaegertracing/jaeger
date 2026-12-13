@@ -4,12 +4,12 @@
 package handlers
 
 import (
-	"container/heap"
 	"context"
 	"encoding/json"
 	"errors"
 	"iter"
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -559,6 +559,15 @@ func TestSpanDepth(t *testing.T) {
 			parentOf: map[string]string{
 				"child": "missing",
 			},
+			want: 0,
+		},
+		{
+			name:   "child of span with missing parent",
+			spanID: "grandchild",
+			parentOf: map[string]string{
+				"grandchild": "child",
+				"child":      "missing",
+			},
 			want: 1,
 		},
 		{
@@ -569,14 +578,7 @@ func TestSpanDepth(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			depth, err := spanDepth(
-				context.Background(),
-				tt.spanID,
-				tt.parentOf,
-				make(map[string]int),
-			)
-			require.NoError(t, err)
-			assert.Equal(t, tt.want, depth)
+			assert.Equal(t, tt.want, spanDepth(tt.spanID, tt.parentOf, make(map[string]int)))
 		})
 	}
 }
@@ -623,77 +625,25 @@ func TestGetTraceErrorsHandler_Handle_CycleOrderIndependent(t *testing.T) {
 	}
 }
 
-func TestSpanDepth_Canceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	_, err := spanDepth(ctx, "child", map[string]string{"child": "parent"}, make(map[string]int))
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
-func TestGetTraceErrorsHandler_Handle_Canceled(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	handler := &getTraceErrorsHandler{}
-	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID})
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
-type cancelAfterChecksContext struct {
-	context.Context
-	cancel          context.CancelFunc
-	remainingChecks int
-}
-
-func newCancelAfterChecksContext(checks int) *cancelAfterChecksContext {
-	ctx, cancel := context.WithCancel(context.Background())
-	return &cancelAfterChecksContext{
-		Context:         ctx,
-		cancel:          cancel,
-		remainingChecks: checks,
-	}
-}
-
-func (c *cancelAfterChecksContext) Err() error {
-	if c.remainingChecks == 0 {
-		c.cancel()
-	} else {
-		c.remainingChecks--
-	}
-	return c.Context.Err()
-}
-
-func TestGetTraceErrorsHandler_Handle_CanceledDuringRanking(t *testing.T) {
-	rootError := []spanConfig{{
-		spanID:       "rooterr0",
-		operation:    "/root",
+// TestGetTraceErrorsHandler_Handle_LoneCycleError verifies that an error span in a malformed
+// parent cycle with no other errors is not treated as its own errored descendant.
+func TestGetTraceErrorsHandler_Handle_LoneCycleError(t *testing.T) {
+	cycleErr := spanConfig{
+		spanID:       "aaaa0000",
+		parentSpanID: "bbbb0000",
+		operation:    "/a",
 		hasError:     true,
-		errorMessage: "failed",
-	}}
-	childError := []spanConfig{
-		{spanID: "root0000", operation: "/root"},
-		{
-			spanID:       "childerr",
-			parentSpanID: "root0000",
-			operation:    "/child",
-			hasError:     true,
-			errorMessage: "failed",
-		},
+		errorMessage: "a failed",
 	}
+	cycleOK := spanConfig{spanID: "bbbb0000", parentSpanID: "aaaa0000", operation: "/b"}
+	independent := spanConfig{spanID: "cccc0000", operation: "/c", hasError: true, errorMessage: "c failed"}
 
 	for _, tc := range []struct {
-		name            string
-		remainingChecks int
-		configs         []spanConfig
+		name    string
+		configs []spanConfig
 	}{
-		{name: "collect candidates", remainingChecks: 1, configs: rootError},
-		{name: "build parent index", remainingChecks: 2, configs: rootError},
-		{name: "index candidates", remainingChecks: 3, configs: rootError},
-		{name: "walk ancestors", remainingChecks: 6, configs: childError},
-		{name: "calculate depth", remainingChecks: 4, configs: rootError},
-		{name: "prioritize candidates", remainingChecks: 5, configs: rootError},
-		{name: "build details", remainingChecks: 7, configs: rootError},
+		{name: "cycle first", configs: []spanConfig{cycleErr, cycleOK, independent}},
+		{name: "independent first", configs: []spanConfig{independent, cycleOK, cycleErr}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := &getTraceErrorsHandler{
@@ -701,40 +651,92 @@ func TestGetTraceErrorsHandler_Handle_CanceledDuringRanking(t *testing.T) {
 				maxSpanDetailsPerRequest: 1,
 			}
 
-			_, _, err := handler.handle(
-				newCancelAfterChecksContext(tc.remainingChecks),
+			_, output, err := handler.handle(
+				context.Background(),
 				&mcp.CallToolRequest{},
 				types.GetTraceErrorsInput{TraceID: testTraceID},
 			)
-			assert.ErrorIs(t, err, context.Canceled)
+
+			require.NoError(t, err)
+			assert.Equal(t, 2, output.TotalErrorCount)
+			require.Len(t, output.Spans, 1)
+			// Both are error leaves at depth 0, so the smaller span ID wins.
+			assert.Equal(t, spanIDToHex(cycleErr.spanID), output.Spans[0].SpanID)
 		})
 	}
 }
 
-func TestMarkErroredDescendants_CanceledDuringAncestorWalk(t *testing.T) {
-	candidates := []errorCandidate{{spanID: "child"}}
-	err := markErroredDescendants(
-		newCancelAfterChecksContext(1),
-		candidates,
-		map[string]string{"child": "parent", "parent": ""},
-	)
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
-func TestPrioritizeErrorCandidates_Canceled(t *testing.T) {
-	for _, limit := range []int{0, 1} {
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-
-		_, err := prioritizeErrorCandidates(ctx, []errorCandidate{{spanID: "a"}, {spanID: "b"}}, limit)
-		assert.ErrorIs(t, err, context.Canceled)
+func TestMarkErroredDescendants(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		parentOf map[string]string
+		errored  []string
+		want     map[string]bool
+	}{
+		{
+			name:     "chain",
+			parentOf: map[string]string{"a": "", "b": "a", "c": "b"},
+			errored:  []string{"a", "c"},
+			want:     map[string]bool{"a": true, "c": false},
+		},
+		{
+			name:     "lone error in cycle",
+			parentOf: map[string]string{"a": "b", "b": "a"},
+			errored:  []string{"a"},
+			want:     map[string]bool{"a": false},
+		},
+		{
+			name:     "two errors in cycle",
+			parentOf: map[string]string{"a": "b", "b": "c", "c": "a"},
+			errored:  []string{"a", "b"},
+			want:     map[string]bool{"a": true, "b": true},
+		},
+		{
+			name:     "error below cycle",
+			parentOf: map[string]string{"a": "b", "b": "a", "child": "a"},
+			errored:  []string{"a", "child"},
+			want:     map[string]bool{"a": true, "child": false},
+		},
+		{
+			name:     "error joins cycle through visited path",
+			parentOf: map[string]string{"a": "b", "b": "a", "x": "y", "y": "b"},
+			errored:  []string{"a", "x"},
+			want:     map[string]bool{"a": true, "x": false},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Every storage order must produce the same result.
+			for _, order := range [][]string{tc.errored, reversed(tc.errored)} {
+				candidates := make([]errorCandidate, 0, len(order))
+				for _, id := range order {
+					candidates = append(candidates, errorCandidate{spanID: id})
+				}
+				markErroredDescendants(candidates, tc.parentOf)
+				for _, c := range candidates {
+					assert.Equal(t, tc.want[c.spanID], c.hasErroredDescendant, "span %s, order %v", c.spanID, order)
+				}
+			}
+		})
 	}
 }
 
-func TestErrorCandidateHeap_Pop(t *testing.T) {
-	h := errorCandidateHeap{{spanID: "a"}}
-	heap.Init(&h)
-	assert.Equal(t, "a", heap.Pop(&h).(errorCandidate).spanID)
+func reversed(ids []string) []string {
+	out := slices.Clone(ids)
+	slices.Reverse(out)
+	return out
+}
+
+func TestGetTraceErrorsHandler_Handle_Canceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	handler := &getTraceErrorsHandler{
+		queryService: newMockYieldingTraces(createTestTraceWithSpans(testTraceID, []spanConfig{
+			{spanID: "span001", operation: "/api", hasError: true, errorMessage: "failed"},
+		})),
+	}
+	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID})
+	assert.ErrorIs(t, err, context.Canceled)
 }
 
 // TestGetTraceErrorsHandler_Handle_DeterministicTieBreaking verifies that when two error
