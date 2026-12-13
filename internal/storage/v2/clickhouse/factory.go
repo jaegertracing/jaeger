@@ -114,17 +114,13 @@ func newSchemaBuilder(
 	layout chtracestore.AttributeLayout,
 	hoistedColumns []chtracestore.HoistedColumn,
 ) (*schemaBuilder, error) {
-	mergeTree, err := cfg.TableEngine.engineClause(mergeTreeFamily)
-	if err != nil {
-		return nil, err
-	}
-	replacingMergeTree, err := cfg.TableEngine.engineClause(replacingMergeTreeFamily)
-	if err != nil {
-		return nil, err
-	}
-	aggregatingMergeTree, err := cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
-	if err != nil {
-		return nil, err
+	engineClauses := make(map[engineFamily]string, 3)
+	for _, family := range []engineFamily{mergeTreeFamily, replacingMergeTreeFamily, aggregatingMergeTreeFamily} {
+		clause, err := cfg.TableEngine.engineClause(family)
+		if err != nil {
+			return nil, err
+		}
+		engineClauses[family] = clause
 	}
 	cluster, err := cfg.TableEngine.clusterConfig()
 	if err != nil {
@@ -137,9 +133,9 @@ func newSchemaBuilder(
 	params := schemaTemplateParams{
 		layout:               layout,
 		TTLSeconds:           int64(cfg.TTL / time.Second),
-		MergeTree:            mergeTree,
-		ReplacingMergeTree:   replacingMergeTree,
-		AggregatingMergeTree: aggregatingMergeTree,
+		MergeTree:            engineClauses[mergeTreeFamily],
+		ReplacingMergeTree:   engineClauses[replacingMergeTreeFamily],
+		AggregatingMergeTree: engineClauses[aggregatingMergeTreeFamily],
 		LocalTableSuffix:     suffix,
 	}
 	for _, column := range hoistedColumns {
