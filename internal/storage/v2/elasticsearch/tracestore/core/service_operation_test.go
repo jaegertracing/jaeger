@@ -361,7 +361,7 @@ func TestSpanReader_GetOperationsWithSpanKind(t *testing.T) {
 		})
 	})
 
-	t.Run("filtered by span kind queries spanKind field", func(t *testing.T) {
+	t.Run("filtered by span kind queries the span kind keyword subfield", func(t *testing.T) {
 		withSpanReader(t, func(r *spanReaderTest) {
 			resp := oneBucketResponse(operationsAggregation)
 			r.searcher.On("Search", mock.Anything, mock.Anything, mock.MatchedBy(func(req esclient.SearchRequest) bool {
@@ -374,7 +374,7 @@ func TestSpanReader_GetOperationsWithSpanKind(t *testing.T) {
 					return false
 				}
 				return strings.Contains(string(raw), `"serviceName":"svc"`) &&
-					strings.Contains(string(raw), `"spanKind":"server"`)
+					strings.Contains(string(raw), `"spanKind.keyword":"server"`)
 			})).Return(resp, nil)
 
 			ops, err := r.reader.GetOperations(

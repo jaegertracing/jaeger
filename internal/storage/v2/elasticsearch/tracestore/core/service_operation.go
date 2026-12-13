@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	serviceName   = "serviceName"
-	spanKindField = "spanKind"
+	serviceName = "serviceName"
+
+	// Existing service indices dynamically map spanKind strings with a keyword subfield.
+	spanKindField = "spanKind.keyword"
 
 	// serviceCacheTTLDefault is how long a written service:operation pair is
 	// remembered when the configuration does not say.
