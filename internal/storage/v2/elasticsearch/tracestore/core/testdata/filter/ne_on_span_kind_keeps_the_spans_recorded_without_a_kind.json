@@ -1,0 +1,39 @@
+{
+  "bool": {
+    "must": {
+      "bool": {}
+    },
+    "must_not": {
+      "bool": {
+        "should": [
+          {
+            "term": {
+              "tag.span@kind": "client"
+            }
+          },
+          {
+            "nested": {
+              "path": "tags",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "term": {
+                        "tags.key": "span.kind"
+                      }
+                    },
+                    {
+                      "term": {
+                        "tags.value": "client"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -112,6 +112,35 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"worker"},
 		},
 		{
+			// The write path records no kind for SPAN_KIND_UNSPECIFIED, which is the kind every
+			// fixture but `worker` carries, so naming it must find the spans stored without it.
+			caption:  "the span kind the writer records for a span without one",
+			filter:   p.Span().Kind.Eq("unspecified"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			// The omitted tag spells the zero kind, not an absence, so every span has a kind and
+			// the presence test must not leave out the five the writer gave no tag.
+			caption:  "the span kind exists on every span",
+			filter:   p.Span().Kind.Exists(),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search", "worker"},
+		},
+		{
+			// An inequality keeps the spans whose kind is another one, the zero kind being a value
+			// of its own, so a backend that read the missing tag as an absent field would answer
+			// with `worker` alone instead of all but it.
+			caption:  "a span kind inequality keeps the spans recorded without a kind",
+			filter:   p.Span().Kind.Ne("consumer"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			// Negating the zero kind asks for a recorded one, so the same missing tag that the
+			// cases above include is the one this one excludes.
+			caption:  "a span kind not_in naming the zero kind keeps only the recorded kinds",
+			filter:   p.Span().Kind.NotIn("unspecified"),
+			expected: []string{"worker"},
+		},
+		{
 			caption:  "the span status",
 			filter:   p.Span().Status.Eq("error"),
 			expected: []string{"worker"},
