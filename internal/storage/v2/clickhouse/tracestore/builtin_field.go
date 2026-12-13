@@ -133,12 +133,6 @@ func lookupBuiltinField(ref expression.FieldRef) (builtinFieldColumn, error) {
 	return mapping, nil
 }
 
-// hasOneValuePerSpan reports whether the field belongs to the span, the resource or the
-// scope, and not to an event or a link, which a span has any number of.
-func (c builtinFieldColumn) hasOneValuePerSpan() bool {
-	return AttributeGroup{Level: c.level}.arrayColumn() == ""
-}
-
 // needsPresenceTest reports whether a condition on the field has to test that the value is
 // not an empty string. equalityConstants holds the constants of eq and in, and has no
 // elements for every other operator. The test is left out of eq and in when none of the
@@ -157,7 +151,8 @@ func (c builtinFieldColumn) valueConditionSQL(comparisonSQL string, equalityCons
 	return c.column + comparisonSQL
 }
 
-// presenceSQL returns the condition that the span has a value of the field.
+// presenceSQL returns the condition that the span, or the quantified event or link inside
+// a some operator, has a value of the field.
 func (c builtinFieldColumn) presenceSQL(q *sqlBuilder) string {
 	if c.emptyMeansAbsent {
 		return q.levelConditionSQL(c.level, c.column+" != ''")
@@ -174,7 +169,7 @@ func (c builtinFieldColumn) placeholderSQL() string {
 
 func (c builtinFieldColumn) appendCondition(q *sqlBuilder, indent int, comparisonSQL string, equalityConstants ...any) {
 	valueSQL := c.valueConditionSQL(comparisonSQL, equalityConstants...)
-	if c.needsPresenceTest(equalityConstants) && c.hasOneValuePerSpan() {
+	if c.needsPresenceTest(equalityConstants) && q.arrayColumnToSearch(c.level) == "" {
 		valueSQL = "(" + valueSQL + ")"
 	}
 	q.appendNewlineAndIndent(indent)
@@ -186,7 +181,7 @@ func (c builtinFieldColumn) appendCondition(q *sqlBuilder, indent int, compariso
 // which is the comparison of the operator that is negated.
 func (c builtinFieldColumn) appendNegatedCondition(q *sqlBuilder, indent int, comparisonSQL string) {
 	q.appendNewlineAndIndent(indent)
-	if !c.hasOneValuePerSpan() {
+	if q.arrayColumnToSearch(c.level) != "" {
 		q.WriteString("(" + c.presenceSQL(q) + " AND NOT " + q.levelConditionSQL(c.level, c.valueConditionSQL(comparisonSQL)) + ")")
 		return
 	}
