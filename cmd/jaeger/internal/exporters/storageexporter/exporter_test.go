@@ -11,8 +11,11 @@ import (
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/storage/storagetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/client"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/consumer/consumererror"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/exporter/exporterhelper"
 	"go.opentelemetry.io/collector/extension"
@@ -24,6 +27,9 @@ import (
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
 	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
@@ -41,9 +47,10 @@ type mockStorageExt struct {
 	name           string
 	factory        *tracestoremocks.Factory
 	metricsFactory *factorymocks.MetricStoreFactory
+	tenancyOptions tenancy.Options
 }
 
-func (*mockStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
+func (m *mockStorageExt) TenancyOptions() tenancy.Options { return m.tenancyOptions }
 
 var _ jaegerstorage.Extension = (*mockStorageExt)(nil)
 
@@ -217,6 +224,113 @@ func TestExporterStartBadSpanstoreError(t *testing.T) {
 	}
 	err := w.Start(context.Background(), host)
 	require.ErrorIs(t, err, assert.AnError)
+}
+
+func TestExporterStartWithoutStorageExtension(t *testing.T) {
+	w := NewTraceWriter(directConfig(), componenttest.NewNopTelemetrySettings())
+	err := w.Start(context.Background(), componenttest.NewNopHost())
+	require.ErrorContains(t, err, "cannot find tenancy options")
+}
+
+type contextRecordingWriter struct {
+	contexts []context.Context
+}
+
+func (w *contextRecordingWriter) WriteTraces(ctx context.Context, _ ptrace.Traces) error {
+	w.contexts = append(w.contexts, ctx)
+	return nil
+}
+
+func startTraceWriter(t *testing.T, storageWriter tracestore.Writer, tenancyOptions tenancy.Options) *TraceWriter {
+	cfg := directConfig()
+	w := NewTraceWriter(cfg, componenttest.NewNopTelemetrySettings())
+	host := hostWith(cfg.TraceStorage, writerFactory(storageWriter), tenancyOptions)
+	require.NoError(t, w.Start(context.Background(), host))
+	return w
+}
+
+func contextWithClientMetadata(header, value string) context.Context {
+	return client.NewContext(context.Background(), client.Info{
+		Metadata: client.NewMetadata(map[string][]string{header: {value}}),
+	})
+}
+
+func TestWriteTracesSetsTenant(t *testing.T) {
+	tenancyOptions := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"a", "b"},
+	}
+	tests := []struct {
+		name           string
+		ctx            context.Context
+		expectedTenant string
+		expectedError  string
+	}{
+		{
+			name:           "tenant in the client metadata",
+			ctx:            contextWithClientMetadata("x-tenant", "a"),
+			expectedTenant: "a",
+		},
+		{
+			name:           "tenant in the metadata of an incoming gRPC call",
+			ctx:            metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-tenant", "b")),
+			expectedTenant: "b",
+		},
+		{
+			name:           "tenant already in the context",
+			ctx:            tenancy.WithTenant(context.Background(), "a"),
+			expectedTenant: "a",
+		},
+		{
+			name: "no tenancy header",
+			ctx:  context.Background(),
+			expectedError: "Permanent error: rpc error: code = PermissionDenied desc = missing tenant header: " +
+				`no "x-tenant" header in the request context; if the sender set it, ` +
+				"set include_metadata on each receiver and add the header to metadata_keys of each batching stage",
+		},
+		{
+			name:          "tenant outside the tenant list",
+			ctx:           contextWithClientMetadata("x-tenant", "c"),
+			expectedError: "Permanent error: rpc error: code = PermissionDenied desc = unknown tenant",
+		},
+		{
+			name: "duplicated tenancy header",
+			ctx: client.NewContext(context.Background(), client.Info{
+				Metadata: client.NewMetadata(map[string][]string{"x-tenant": {"a", "b"}}),
+			}),
+			expectedError: "Permanent error: rpc error: code = PermissionDenied desc = extra tenant header",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := &contextRecordingWriter{}
+			w := startTraceWriter(t, recorder, tenancyOptions)
+
+			err := w.WriteTraces(test.ctx, ptrace.NewTraces())
+
+			if test.expectedError != "" {
+				require.EqualError(t, err, test.expectedError)
+				assert.True(t, consumererror.IsPermanent(err))
+				assert.Equal(t, codes.PermissionDenied, status.Code(err), "the tenancy error stays the cause")
+				assert.Empty(t, recorder.contexts, "a rejected batch is not written")
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, recorder.contexts, 1)
+			assert.Equal(t, test.expectedTenant, tenancy.GetTenant(recorder.contexts[0]))
+		})
+	}
+}
+
+func TestWriteTracesWithoutTenancyKeepsContext(t *testing.T) {
+	recorder := &contextRecordingWriter{}
+	w := startTraceWriter(t, recorder, tenancy.Options{})
+	ctx := contextWithClientMetadata("x-tenant", "a")
+
+	require.NoError(t, w.WriteTraces(ctx, ptrace.NewTraces()))
+
+	require.Len(t, recorder.contexts, 1)
+	assert.Equal(t, ctx, recorder.contexts[0])
 }
 
 func TestExporter(t *testing.T) {
