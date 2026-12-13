@@ -195,7 +195,12 @@ class Query:
         return urlencode(self.to_url_params())
 
     def __repr__(self) -> str:
-        set_fields = [(s.lstrip("_"), getattr(self, s)) for s in self.__slots__ if getattr(self, s)]
+        def is_set(slot: str) -> bool:
+            value = getattr(self, slot)
+            # `_filter` holds a Call, which has no truth value: it is set when it is not None.
+            return value is not None if slot == "_filter" else bool(value)
+
+        set_fields = [(s.lstrip("_"), getattr(self, s)) for s in self.__slots__ if is_set(s)]
         return f"Query({', '.join(f'{name}={value!r}' for name, value in set_fields)})"
 
     # -- internals -----------------------------------------------------------

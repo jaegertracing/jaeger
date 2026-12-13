@@ -202,3 +202,11 @@ def test_the_package_reports_an_unknown_attribute():
 
     with pytest.raises(AttributeError, match="has no attribute 'Nonesuch'"):
         getattr(jaeger_query, "Nonesuch")  # noqa: B009 - the point is the failure
+
+
+def test_a_filtered_query_can_be_printed():
+    """A Call has no truth value, so `__repr__` must not ask the filter for one."""
+    text = repr(a_query().where(span.duration > "2s"))
+
+    assert "filter=Call(op='gt'" in text
+    assert "start_time_min=" in text
