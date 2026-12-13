@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/confmap"
 
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -42,6 +44,14 @@ func TestValidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.StorageExtensionID)
+	conf := confmap.NewFromStringMap(map[string]any{"storage_extension": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.StorageExtensionID)
 }
 
 func TestValidateLegacyTenancy(t *testing.T) {

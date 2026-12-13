@@ -23,6 +23,9 @@ type Config struct {
 	queryapp.QueryOptions `mapstructure:",squash"`
 	// Storage holds configuration related to the various data stores that are to be queried.
 	Storage Storage `mapstructure:"storage"`
+	// StorageExtensionID is the ID of the jaeger_storage extension that declares
+	// the storages named in Storage (see jaegerstorage.GetExtension).
+	StorageExtensionID component.ID `mapstructure:"storage_extension"`
 	// QueryInterceptors lists extension IDs that implement
 	// queryinterceptor.Interceptor. jaeger-query resolves them from the
 	// collector host and applies them, in order, around every trace query:
