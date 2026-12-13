@@ -61,7 +61,7 @@ func FilterCapabilities() tracestore.FilterCapabilities {
 }
 
 // sqlComparisonOperators maps each comparison operator this lowering evaluates to its SQL
-// spelling. Only span.duration takes the four ordered ones. The ne operator has no entry,
+// spelling. Only a built-in field takes the four ordered ones. The ne operator has no entry,
 // because its condition negates an equality.
 var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpEq:  "=",
@@ -69,80 +69,6 @@ var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpLt:  "<",
 	expression.OpGte: ">=",
 	expression.OpLte: "<=",
-}
-
-// builtinFieldColumn is one built-in field's SQL column and the type its constant is read as.
-type builtinFieldColumn struct {
-	column    string
-	fieldType expression.FieldType
-	// emptyMeansAbsent is set for a field that a span can lack, which the column stores as an
-	// empty string. The exists, ne, in and not_in operators do not match such a span
-	// (RFC 0005 §5.3).
-	emptyMeansAbsent bool
-}
-
-// presenceSQL returns the condition that the span has the field.
-func (c builtinFieldColumn) presenceSQL() string {
-	if c.emptyMeansAbsent {
-		return c.column + " != ''"
-	}
-	return "true"
-}
-
-// appendCondition writes on its own line the condition that the span has the field and that
-// the field passes comparisonSQL, the SQL that follows the column, such as " IN (?)".
-func (c builtinFieldColumn) appendCondition(q *sqlBuilder, indent int, comparisonSQL string) {
-	conditionSQL := c.column + comparisonSQL
-	if c.emptyMeansAbsent {
-		conditionSQL = "(" + c.presenceSQL() + " AND " + conditionSQL + ")"
-	}
-	q.appendNewlineAndIndent(indent)
-	q.WriteString(conditionSQL)
-}
-
-// appendNegatedCondition writes on its own line the condition of the ne and not_in operators:
-// the span has the field and the field does not pass comparisonSQL, which is the comparison
-// of the operator that is negated.
-func (c builtinFieldColumn) appendNegatedCondition(q *sqlBuilder, indent int, comparisonSQL string) {
-	noMatchSQL := "NOT (" + c.column + comparisonSQL + ")"
-	if c.emptyMeansAbsent {
-		noMatchSQL = "(" + c.presenceSQL() + " AND " + noMatchSQL + ")"
-	}
-	q.appendNewlineAndIndent(indent)
-	q.WriteString(noMatchSQL)
-}
-
-// builtinFieldColumns is the built-in fields this lowering compares, keyed by level and name.
-// The spans table stores most of the others (trace_state, parent_span_id, status_message,
-// scope_name, scope_version, events.name, links.trace_id and so on), but this first increment
-// maps only these five; a field not listed here is refused (errUnsupportedField) rather than
-// approximated. resource.schemaURL and scope.schemaURL have no column at all.
-var builtinFieldColumns = map[expression.Level]map[string]builtinFieldColumn{
-	expression.LevelSpan: {
-		expression.SpanFieldName: {
-			column:    "s.name",
-			fieldType: expression.FieldTypeString,
-		},
-		expression.SpanFieldKind: {
-			column:    "s.kind",
-			fieldType: expression.FieldTypeSpanKind,
-		},
-		expression.SpanFieldStatus: {
-			column:    "s.status_code",
-			fieldType: expression.FieldTypeSpanStatus,
-		},
-		expression.SpanFieldDuration: {
-			column:    "s.duration",
-			fieldType: expression.FieldTypeDuration,
-		},
-	},
-	expression.LevelResource: {
-		expression.ResourceFieldService: {
-			column:           "s.service_name",
-			fieldType:        expression.FieldTypeString,
-			emptyMeansAbsent: true,
-		},
-	},
 }
 
 // lookupFilterAttributeMetadata looks up in attribute_metadata, in a single query, every
@@ -277,9 +203,9 @@ func (q *sqlBuilder) buildComparisonCondition(
 }
 
 // buildFieldComparison lowers a comparison of a built-in field onto its column. Equality and
-// inequality reach every mapped field; the ordered comparisons reach span.duration only, since the other
-// mapped fields hold words (span.kind, span.status, which RFC 0005 §5.4 says have no order) or
-// names, whose lexicographic ordering this increment does not lower.
+// inequality reach every mapped field. The ordered comparisons reach every field but span.kind
+// and span.status, which hold words that have no order (RFC 0005 §5.4); a text field is ordered
+// lexicographically.
 func (q *sqlBuilder) buildFieldComparison(
 	indent int,
 	args []any,
@@ -287,13 +213,13 @@ func (q *sqlBuilder) buildFieldComparison(
 	ref expression.FieldRef,
 	valueExpr expression.Expression,
 ) ([]any, error) {
-	// Every level is indexed, so a built-in field with no entry is unsupported as a field,
-	// whichever level it belongs to.
-	mapping, ok := builtinFieldColumns[ref.Level][ref.Name]
-	if !ok {
-		return nil, errUnsupportedField(ref)
+	mapping, err := lookupBuiltinField(ref)
+	if err != nil {
+		return nil, err
 	}
-	if op != expression.OpEq && op != expression.OpNe && mapping.fieldType != expression.FieldTypeDuration {
+	isOrderedComparison := op != expression.OpEq && op != expression.OpNe
+	holdsWord := mapping.fieldType == expression.FieldTypeSpanKind || mapping.fieldType == expression.FieldTypeSpanStatus
+	if isOrderedComparison && holdsWord {
 		return nil, fmt.Errorf("%w: it does not order the built-in field %q of the %q level, so it cannot evaluate %q on it",
 			tracestore.ErrFilterUnsupported, ref.Name, ref.Level, op)
 	}
@@ -301,79 +227,15 @@ func (q *sqlBuilder) buildFieldComparison(
 	if err != nil {
 		return nil, err
 	}
-	if op == expression.OpNe {
-		mapping.appendNegatedCondition(q, indent, " = ?")
-	} else {
-		q.appendNewlineAndIndent(indent)
-		q.WriteString(mapping.column + " " + sqlComparisonOperators[op] + " ?")
+	switch op {
+	case expression.OpNe:
+		mapping.appendNegatedCondition(q, indent, " = "+mapping.placeholderSQL())
+	case expression.OpEq:
+		mapping.appendCondition(q, indent, " = "+mapping.placeholderSQL(), value)
+	default:
+		mapping.appendCondition(q, indent, " "+sqlComparisonOperators[op]+" "+mapping.placeholderSQL())
 	}
 	return append(args, value), nil
-}
-
-// builtinFieldValue reads valueExpr as the bind value a built-in field's column compares
-// against. The query boundary already resolved an untyped constant against the field's type
-// (RFC 0005 §5.4) before this reader ever sees it, so a mismatch here means a remote-storage
-// client skipped that step, not that the caller wrote something unusual.
-func builtinFieldValue(fieldType expression.FieldType, valueExpr expression.Expression) (any, error) {
-	switch fieldType {
-	case expression.FieldTypeString:
-		v, ok := valueExpr.(*expression.StringValue)
-		if !ok {
-			return nil, errTypedConstant(valueExpr)
-		}
-		return v.Value, nil
-	case expression.FieldTypeSpanKind:
-		v, ok := valueExpr.(*expression.StringValue)
-		if !ok {
-			return nil, errTypedConstant(valueExpr)
-		}
-		return spanKindColumnValue(v.Value), nil
-	case expression.FieldTypeSpanStatus:
-		v, ok := valueExpr.(*expression.StringValue)
-		if !ok {
-			return nil, errTypedConstant(valueExpr)
-		}
-		return spanStatusColumnValue(v.Value)
-	case expression.FieldTypeDuration:
-		v, ok := valueExpr.(*expression.DurationValue)
-		if !ok {
-			return nil, errTypedConstant(valueExpr)
-		}
-		return v.Value.Nanoseconds(), nil
-	default:
-		return nil, fmt.Errorf("%w: it does not support the built-in field type %q",
-			tracestore.ErrFilterUnsupported, fieldType)
-	}
-}
-
-// spanKindColumnValue maps an RFC 0005 span.kind word to the value the kind column stores.
-// SpanKindToString (dbmodel's own writer) already lowercases every kind but the unspecified
-// one, which it stores as "" rather than the word "unspecified" (jptrace.SpanKindToString);
-// every other word already matches the column verbatim.
-func spanKindColumnValue(word string) string {
-	if word == "unspecified" {
-		return ""
-	}
-	return word
-}
-
-// spanStatusColumnValue maps an RFC 0005 span.status word to the value the status_code column
-// stores: ptrace.StatusCode's own Stringer, capitalized, which is what the writer records
-// (dbmodel.spanToRow's StatusCode field). span.status holds one of a closed set of words
-// (RFC 0005 §5.4), and the query boundary already refuses anything outside it; a word this
-// reader does not recognize means a remote-storage client skipped that check, so it is refused
-// here too rather than silently read as "unset".
-func spanStatusColumnValue(word string) (string, error) {
-	switch word {
-	case "ok":
-		return "Ok", nil
-	case "error":
-		return "Error", nil
-	case "unset":
-		return "Unset", nil
-	default:
-		return "", fmt.Errorf("%w: %q is not a span.status word", tracestore.ErrFilterInvalid, word)
-	}
 }
 
 // attributeEqCandidates returns the conditions that an equality of the attribute with
@@ -613,8 +475,9 @@ func (q *sqlBuilder) appendNegatedAttributeCandidates(
 }
 
 // buildExistsCondition lowers exists. An attribute exists when a typed group of its level
-// holds the key. A mapped built-in field is a column that each span row fills, so exists on
-// one is true unless the span can lack the field.
+// holds the key. A built-in field exists when the span has a value of it. That is always so
+// for a field of the span, the resource or the scope that cannot be absent; a field of an
+// event or a link needs the span to have one.
 func (q *sqlBuilder) buildExistsCondition(
 	indent int,
 	args []any,
@@ -626,12 +489,12 @@ func (q *sqlBuilder) buildExistsCondition(
 	}
 	switch ref := predicate.Args[0].(type) {
 	case *expression.FieldRef:
-		mapping, ok := builtinFieldColumns[ref.Level][ref.Name]
-		if !ok {
-			return nil, errUnsupportedField(*ref)
+		mapping, err := lookupBuiltinField(*ref)
+		if err != nil {
+			return nil, err
 		}
 		q.appendNewlineAndIndent(indent)
-		q.WriteString(mapping.presenceSQL())
+		q.WriteString(mapping.presenceSQL(q))
 		return args, nil
 	case *expression.AttributeRef:
 		levels, err := attributeLevelsToSearch(ref.Level)
@@ -716,9 +579,9 @@ func (q *sqlBuilder) buildFieldMembership(
 	ref expression.FieldRef,
 	list *expression.List,
 ) ([]any, error) {
-	mapping, ok := builtinFieldColumns[ref.Level][ref.Name]
-	if !ok {
-		return nil, errUnsupportedField(ref)
+	mapping, err := lookupBuiltinField(ref)
+	if err != nil {
+		return nil, err
 	}
 	for _, element := range list.Values {
 		constant, err := tracestore.ReadFilterElement(list, mapping.fieldType, element)
@@ -731,11 +594,12 @@ func (q *sqlBuilder) buildFieldMembership(
 		}
 		args = append(args, value)
 	}
-	membershipSQL := " IN (?" + strings.Repeat(", ?", len(list.Values)-1) + ")"
+	placeholderSQL := mapping.placeholderSQL()
+	elementsSQL := "(" + placeholderSQL + strings.Repeat(", "+placeholderSQL, len(list.Values)-1) + ")"
 	if op == expression.OpNotIn {
-		mapping.appendNegatedCondition(q, indent, membershipSQL)
+		mapping.appendNegatedCondition(q, indent, " IN "+elementsSQL)
 	} else {
-		mapping.appendCondition(q, indent, membershipSQL)
+		mapping.appendCondition(q, indent, " IN "+elementsSQL, args[len(args)-len(list.Values):]...)
 	}
 	return args, nil
 }
