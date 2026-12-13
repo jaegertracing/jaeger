@@ -1,0 +1,27 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The jaeger binary merges this file over one of the configurations in
+# cmd/jaeger. The merged configuration runs with multi-tenancy for the tenants
+# "a" and "b".
+
+extensions:
+  jaeger_storage:
+    multi_tenancy:
+      enabled: true
+      tenants: [a, b]
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        # `include_metadata` copies the tenancy header of a request into the
+        # client metadata, where jaeger_storage_exporter reads it.
+        include_metadata: true
+
+exporters:
+  jaeger_storage_exporter:
+    queue:
+      # The exporter has no queue, so that the sender of a span receives the
+      # error when the exporter rejects the tenant of the span.
+      enabled: false
