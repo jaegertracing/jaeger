@@ -67,6 +67,12 @@ func (r *traceReader) SearchCapabilities(ctx context.Context) (tracestore.Search
 	}, nil
 }
 
+// fromAPIFilterCapabilities converts the wire declaration, which stays at level granularity
+// (RFC 0005 §7): a reader that serves built-in fields without their level declares them
+// through FilterCapabilities.Fields in-process, and that list does not cross the wire, so the
+// converted declaration names neither the level nor the fields of such a backend. The shared
+// corpus therefore takes the outcome for those fields from the deployment's declared
+// capabilities (Capabilities.LinkIDsRefused) rather than from this declaration.
 func fromAPIFilterCapabilities(caps *api_v3.FilterCapabilities) *tracestore.FilterCapabilities {
 	if caps == nil {
 		return nil

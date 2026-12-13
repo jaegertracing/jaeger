@@ -1,0 +1,55 @@
+{
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "references",
+          "query": {
+            "bool": {
+              "must": {
+                "exists": {
+                  "field": "references.traceID"
+                }
+              },
+              "must_not": {
+                "term": {
+                  "references.refType": "CHILD_OF"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "bool": {
+          "must": {
+            "nested": {
+              "path": "references",
+              "query": {
+                "bool": {
+                  "must": [
+                    {
+                      "exists": {
+                        "field": "references.traceID"
+                      }
+                    },
+                    {
+                      "term": {
+                        "references.refType": "CHILD_OF"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "must_not": {
+            "exists": {
+              "field": "parentSpanID"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

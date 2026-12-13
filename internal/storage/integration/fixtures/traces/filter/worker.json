@@ -43,6 +43,12 @@
                       "value": {
                         "stringValue": "eu-west"
                       }
+                    },
+                    {
+                      "key": "opentracing.ref_type",
+                      "value": {
+                        "stringValue": "follows_from"
+                      }
                     }
                   ]
                 }
