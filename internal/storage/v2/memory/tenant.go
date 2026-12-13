@@ -153,30 +153,11 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 	// The query service bounds SearchDepth without knowing this store's capacity,
 	// so a depth above MaxTraces asks for every trace the store can hold.
 	searchDepth := min(query.SearchDepth, t.config.MaxTraces)
-	filter, err := prepareFilter(query.Filter)
+	matches, err := t.rankedTraceMatches(query)
 	if err != nil {
 		return nil, err
 	}
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	traceAndIds := make([]traceAndId, 0, searchDepth)
-	n := len(t.traces)
-	for i := range t.traces {
-		if uint64(len(traceAndIds)) == uint64(searchDepth) {
-			break
-		}
-		index := (t.mostRecent - i + n) % n
-		traceById := t.traces[index]
-		if traceById.id.IsEmpty() {
-			// Finding an empty ID means we reached a gap in the ring buffer
-			// that has not yet been filled with traces.
-			break
-		}
-		if validTrace(traceById.trace, query, filter) {
-			traceAndIds = append(traceAndIds, traceById)
-		}
-	}
-	return traceAndIds, nil
+	return traceEntries(matches[:min(len(matches), int(searchDepth))]), nil
 }
 
 // findSpans returns one page of the spans, across all traces, that start
@@ -269,9 +250,18 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 	if query.Pagination.PageSize <= 0 {
 		return nil, nil, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
 	}
-	filter, err := prepareFilter(query.Filter)
+	matches, err := t.rankedTraceMatches(query)
 	if err != nil {
 		return nil, nil, err
+	}
+	matches, last := page(matches, func(m matchedTrace) traceKey { return m.key }, compareTraceKeys, after, query.Pagination.PageSize)
+	return traceEntries(matches), last, nil
+}
+
+func (t *Tenant) rankedTraceMatches(query tracestore.TraceQueryParams) ([]matchedTrace, error) {
+	filter, err := prepareFilter(query.Filter)
+	if err != nil {
+		return nil, err
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -288,12 +278,15 @@ func (t *Tenant) findTraceAndIdsPage(query tracestore.TraceQueryParams, after *c
 		matches = append(matches, matchedTrace{key: traceKey{startTime: startTime, traceID: entry.id}, entry: entry})
 	}
 	slices.SortStableFunc(matches, func(a, b matchedTrace) int { return compareTraceKeys(a.key, b.key) })
-	matches, last := page(matches, func(m matchedTrace) traceKey { return m.key }, compareTraceKeys, after, query.Pagination.PageSize)
+	return matches, nil
+}
+
+func traceEntries(matches []matchedTrace) []traceAndId {
 	traceAndIds := make([]traceAndId, len(matches))
 	for i, m := range matches {
 		traceAndIds[i] = m.entry
 	}
-	return traceAndIds, last, nil
+	return traceAndIds
 }
 
 func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bool {
@@ -413,16 +406,6 @@ func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (stri
 		}
 	}
 	return "", false
-}
-
-// validTrace reports whether any span of the trace matches the query.
-func validTrace(td ptrace.Traces, query tracestore.TraceQueryParams, filter preparedFilter) bool {
-	matched := false
-	forEachMatchingSpan(td, query, filter, func(ptrace.Span) bool {
-		matched = true
-		return false
-	})
-	return matched
 }
 
 // latestMatchingSpanStart returns the latest start time among the trace's
