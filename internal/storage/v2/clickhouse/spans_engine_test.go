@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -149,4 +150,44 @@ func TestSpansSupportFinal_LookupErrors(t *testing.T) {
 			require.ErrorIs(t, err, assert.AnError)
 		})
 	}
+}
+
+// blockingProbeConn blocks in Exec until the context is done, to check that
+// the probe is bounded.
+type blockingProbeConn struct {
+	spansEngineConn
+	execCtxErr error
+}
+
+func (c *blockingProbeConn) Exec(ctx context.Context, _ string, _ ...any) error {
+	<-ctx.Done()
+	c.execCtxErr = ctx.Err()
+	return ctx.Err()
+}
+
+func TestSpansSupportFinal_ProbeIsBounded(t *testing.T) {
+	newConn := func() *blockingProbeConn {
+		return &blockingProbeConn{spansEngineConn: spansEngineConn{
+			tables: []tableEngine{{name: "spans", engine: "ReplacingMergeTree"}},
+		}}
+	}
+
+	t.Run("deadline", func(t *testing.T) {
+		conn := newConn()
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		defer cancel()
+		_, _, err := spansSupportFinal(ctx, conn)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.ErrorContains(t, err, "failed to determine whether the spans table supports FINAL")
+		require.ErrorIs(t, conn.execCtxErr, context.DeadlineExceeded)
+	})
+
+	t.Run("cancel", func(t *testing.T) {
+		conn := newConn()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		_, _, err := spansSupportFinal(ctx, conn)
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorIs(t, conn.execCtxErr, context.Canceled)
+	})
 }

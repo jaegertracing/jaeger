@@ -327,6 +327,10 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 // tables of a Distributed table on remote shards.
 const spansFinalProbe = "SELECT 1 FROM " + spansTable + " FINAL LIMIT 0"
 
+// spansFinalCheckTimeout bounds the lookup and the probe, so a shard that accepts the
+// connection but never answers cannot block startup forever.
+const spansFinalCheckTimeout = 30 * time.Second
+
 // spansSupportFinal reports whether the spans table exists and whether FINAL can be
 // used on it. FINAL is what collapses the rows of a retried write in a
 // ReplacingMergeTree, and no other engine of the schema supports it.
@@ -338,6 +342,8 @@ const spansFinalProbe = "SELECT 1 FROM " + spansTable + " FINAL LIMIT 0"
 // as ILLEGAL_FINAL if any table it reaches does not support FINAL. An engine that
 // cannot be determined is an error, not silently "unsupported".
 var spansSupportFinal = func(ctx context.Context, conn driver.Conn) (supported, exists bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, spansFinalCheckTimeout)
+	defer cancel()
 	exists, err = spansTableExists(ctx, conn)
 	if err != nil || !exists {
 		return false, exists, err
@@ -351,8 +357,8 @@ var spansSupportFinal = func(ctx context.Context, conn driver.Conn) (supported, 
 		return false, true, nil
 	}
 	return false, true, fmt.Errorf(
-		"failed to determine whether the spans table supports FINAL, "+
-			"check that it is reachable and readable: %w", probeErr)
+		"failed to determine whether the spans table supports FINAL within %s, "+
+			"check that it is reachable and readable: %w", spansFinalCheckTimeout, probeErr)
 }
 
 // spansTableExists reports whether the public spans table exists in the current
