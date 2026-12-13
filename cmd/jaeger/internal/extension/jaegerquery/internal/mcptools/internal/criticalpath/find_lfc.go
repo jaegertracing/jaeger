@@ -15,10 +15,14 @@ type orderedChild struct {
 	position int
 }
 
-type childSpanIterator []orderedChild
+// childSpanIterator walks a parent's children from the latest finishing to the earliest.
+type childSpanIterator struct {
+	children []orderedChild
+	index    int
+}
 
 func newChildSpanIterator(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) childSpanIterator {
-	children := make(childSpanIterator, 0, len(parent.ChildSpanIDs))
+	children := make([]orderedChild, 0, len(parent.ChildSpanIDs))
 	for position, id := range parent.ChildSpanIDs {
 		if child, ok := spanMap[id]; ok {
 			children = append(children, orderedChild{span: child, position: position})
@@ -31,16 +35,16 @@ func newChildSpanIterator(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) chil
 		// The original scan chooses the first child when finish times are equal.
 		return cmp.Compare(a.position, b.position)
 	})
-	return children
+	return childSpanIterator{children: children}
 }
 
 // next returns the last finishing child before the returning child's start.
 // The boundary only moves backward during the walk, so skipped children cannot
 // become eligible later. Each child is inspected at most once after sorting.
-func (children *childSpanIterator) next(returningChildStartTime *uint64) *CPSpan {
-	for len(*children) > 0 {
-		child := &(*children)[0].span
-		*children = (*children)[1:]
+func (it *childSpanIterator) next(returningChildStartTime *uint64) *CPSpan {
+	for it.index < len(it.children) {
+		child := &it.children[it.index].span
+		it.index++
 		if childFinishesBefore(*child, returningChildStartTime) {
 			return child
 		}
