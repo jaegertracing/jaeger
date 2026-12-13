@@ -59,8 +59,9 @@ type QueryOptions struct {
 	BearerTokenPropagation bool `mapstructure:"bearer_token_propagation"`
 	// HeaderForwarding lists additional request headers to extract and forward to the storage backend.
 	HeaderForwarding []headerforwarding.ForwardedHeader `mapstructure:"header_forwarding"`
-	// Tenancy holds the multi-tenancy configuration.
-	Tenancy tenancy.Options `mapstructure:"multi_tenancy"`
+	// TenancyLegacy is the legacy multi_tenancy block of this component. The
+	// block of the jaeger_storage extension replaces it (RFC 0024).
+	TenancyLegacy tenancy.Options `mapstructure:"multi_tenancy"`
 	// MaxClockSkewAdjust is the maximum duration by which jaeger-query will adjust a span.
 	MaxClockSkewAdjust time.Duration `mapstructure:"max_clock_skew_adjust"  valid:"optional"`
 	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.

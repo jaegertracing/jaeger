@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/confmap"
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 var _ confmap.Validator = (*Config)(nil)
@@ -60,6 +61,9 @@ func (cfg *Config) Validate() error {
 			return fmt.Errorf("invalid base_path %q: must not contain dot segments, path traversal, or duplicate slashes (normalized: %q)", bp, clean)
 		}
 		cfg.BasePath = clean
+	}
+	if err := tenancy.ValidateLegacyOptions(cfg.TenancyLegacy); err != nil {
+		return err
 	}
 	_, err := govalidator.ValidateStruct(cfg)
 	return err

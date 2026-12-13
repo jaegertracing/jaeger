@@ -14,6 +14,8 @@ import (
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func Test_Validate(t *testing.T) {
@@ -93,6 +95,21 @@ func Test_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestValidateLegacyTenancy(t *testing.T) {
+	cfg := &Config{
+		Storage: Storage{TracesPrimary: "some-storage"},
+		QueryOptions: queryapp.QueryOptions{
+			TenancyLegacy: tenancy.Options{Enabled: true},
+		},
+	}
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, false)
+	require.NoError(t, cfg.Validate())
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, true)
+	require.ErrorContains(t, cfg.Validate(), "move the block to jaeger_storage.multi_tenancy")
 }
 
 // The collector validates a component's config with confmap.Validate, which
