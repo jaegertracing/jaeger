@@ -9,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestHTTPServerMiddleware(t *testing.T) {
@@ -68,4 +70,60 @@ func TestHTTPServerMiddleware(t *testing.T) {
 			assert.Equal(t, tt.wantVals, gotVals)
 		})
 	}
+}
+
+func TestHTTPServerMiddleware_RejectsDuplicateHeader(t *testing.T) {
+	headers := []headerforwarding.ForwardedHeader{
+		{HTTPName: "x-user", Role: headerforwarding.RoleUsername},
+	}
+	called := false
+	inner := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true })
+	h := headerforwarding.HTTPServerMiddleware(headers, inner)
+
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.Header.Add("x-user", "alice") // sent by the client
+	req.Header.Add("x-user", "bob")   // appended by an authenticating proxy
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "duplicate x-user header")
+	assert.False(t, called, "handler must not run for a request with a duplicated header")
+}
+
+func TestHTTPServerMiddleware_IgnoresEmptyHeader(t *testing.T) {
+	headers := []headerforwarding.ForwardedHeader{{HTTPName: "x-user"}}
+	var captured []headerforwarding.CapturedHeader
+	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		captured = headerforwarding.CapturedFromContext(r.Context())
+	})
+	h := headerforwarding.HTTPServerMiddleware(headers, inner)
+
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.Header.Set("x-user", "")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Empty(t, captured)
+}
+
+func TestHTTPServerMiddleware_GateDisabledUsesFirstValue(t *testing.T) {
+	testutils.SetFeatureGate(t, headerforwarding.RejectDuplicatesGate, false)
+	headers := []headerforwarding.ForwardedHeader{{HTTPName: "x-user"}}
+	var captured []headerforwarding.CapturedHeader
+	inner := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		captured = headerforwarding.CapturedFromContext(r.Context())
+	})
+	h := headerforwarding.HTTPServerMiddleware(headers, inner)
+
+	req := httptest.NewRequest(http.MethodGet, "/", http.NoBody)
+	req.Header.Add("x-user", "alice")
+	req.Header.Add("x-user", "bob")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusOK, rec.Code)
+	require.Len(t, captured, 1)
+	assert.Equal(t, "alice", captured[0].Value)
 }

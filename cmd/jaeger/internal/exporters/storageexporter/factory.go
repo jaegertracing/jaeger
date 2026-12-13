@@ -5,6 +5,7 @@ package storageexporter
 
 import (
 	"context"
+	"fmt"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configoptional"
@@ -50,7 +51,10 @@ func createDefaultConfig() component.Config {
 }
 
 func createTracesExporter(ctx context.Context, set exporter.Settings, config component.Config) (exporter.Traces, error) {
-	cfg := config.(*Config)
+	cfg, ok := config.(*Config)
+	if !ok {
+		return nil, fmt.Errorf("unexpected config type: %T", config)
+	}
 	ex := NewTraceWriter(cfg, set.TelemetrySettings)
 	return exporterhelper.NewTraces(ctx, set, cfg, ex.WriteTraces, cfg.pipelineOptions(ex)...)
 }
@@ -82,7 +86,10 @@ func NewConnectorFactory() connector.Factory {
 }
 
 func createTracesToTraces(ctx context.Context, set connector.Settings, config component.Config, next consumer.Traces) (connector.Traces, error) {
-	cfg := config.(*Config)
+	cfg, ok := config.(*Config)
+	if !ok {
+		return nil, fmt.Errorf("unexpected config type: %T", config)
+	}
 	if cfg.QueueConfig.HasValue() && !cfg.QueueConfig.Get().WaitForResult {
 		return nil, errQueueWithoutResult
 	}

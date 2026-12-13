@@ -32,7 +32,7 @@ var errServiceUnavailable = errors.New("sampling strategies URL is temporarily u
 type samplingProvider struct {
 	logger *zap.Logger
 
-	storedStrategies atomic.Value // holds *storedStrategies
+	storedStrategies atomic.Pointer[storedStrategies]
 
 	cancelFunc context.CancelFunc
 
@@ -79,7 +79,7 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 
 // GetSamplingStrategy implements StrategyStore#GetSamplingStrategy.
 func (h *samplingProvider) GetSamplingStrategy(_ context.Context, serviceName string) (*api_v2.SamplingStrategyResponse, error) {
-	storedStrategies := h.storedStrategies.Load().(*storedStrategies)
+	storedStrategies := h.storedStrategies.Load()
 	serviceStrategies := storedStrategies.serviceStrategies
 	if strategy, ok := serviceStrategies[serviceName]; ok {
 		return strategy, nil
@@ -180,11 +180,14 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 }
 
 func (h *samplingProvider) updateSamplingStrategy(dataBytes []byte) error {
-	var strategies strategies
+	var strategies *strategies
 	if err := json.Unmarshal(dataBytes, &strategies); err != nil {
 		return fmt.Errorf("failed to unmarshal sampling strategies: %w", err)
 	}
-	h.parseStrategies(&strategies)
+	if strategies == nil {
+		return errors.New("sampling strategies are null")
+	}
+	h.parseStrategies(strategies)
 	h.logger.Info("Updated sampling strategies:" + string(dataBytes))
 	return nil
 }

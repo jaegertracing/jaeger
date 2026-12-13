@@ -1,34 +1,28 @@
-[
-  {
-    "method": "HEAD",
-    "path": "/jaeger-sampling-read"
+{
+  "method": "POST",
+  "path": "/jaeger-sampling-read/_search",
+  "query": {
+    "ignore_unavailable": [
+      "true"
+    ],
+    "rest_total_hits_as_int": [
+      "true"
+    ]
   },
-  {
-    "method": "POST",
-    "path": "/jaeger-sampling-read/_search",
+  "body": {
     "query": {
-      "ignore_unavailable": [
-        "true"
-      ],
-      "rest_total_hits_as_int": [
-        "true"
-      ]
+      "exists": {
+        "field": "probabilitiesandqps.Hostname"
+      }
     },
-    "body": {
-      "query": {
-        "exists": {
-          "field": "probabilitiesandqps.Hostname"
+    "size": 10,
+    "sort": [
+      {
+        "timestamp": {
+          "order": "desc",
+          "unmapped_type": "date"
         }
-      },
-      "size": 10,
-      "sort": [
-        {
-          "timestamp": {
-            "order": "desc",
-            "unmapped_type": "date"
-          }
-        }
-      ]
-    }
+      }
+    ]
   }
-]
+}

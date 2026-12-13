@@ -55,6 +55,10 @@ func TokenProvider(path string, interval time.Duration, logger *zap.Logger) (fun
 
 // TokenProviderWithTime creates a token provider with injectable time (for testing)
 func TokenProviderWithTime(path string, interval time.Duration, logger *zap.Logger, timeFn func() time.Time) (func() string, error) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
 	loader := cachedFileTokenLoader(path, interval, timeFn)
 
 	// current token load

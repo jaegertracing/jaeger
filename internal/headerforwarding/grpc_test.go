@@ -10,9 +10,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 // testHeaders has all four fields populated to exercise the full propagation path.
@@ -73,7 +76,24 @@ func TestUnaryServerInterceptor_ExtractsFromMetadata(t *testing.T) {
 	}, gotMap)
 }
 
-func TestUnaryServerInterceptor_MultiValueUsesFirst(t *testing.T) {
+func TestUnaryServerInterceptor_RejectsDuplicateHeader(t *testing.T) {
+	md := metadata.Pairs("x-grpc-user", "alice", "x-grpc-user", "bob")
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	interceptor := headerforwarding.NewUnaryServerInterceptor(testHeaders)
+	called := false
+	_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(context.Context, any) (any, error) {
+		called = true
+		return nil, nil
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), "x-grpc-user")
+	assert.False(t, called, "handler must not run for a request with a duplicated header")
+}
+
+func TestUnaryServerInterceptor_GateDisabledUsesFirstValue(t *testing.T) {
+	testutils.SetFeatureGate(t, headerforwarding.RejectDuplicatesGate, false)
 	md := metadata.Pairs("x-grpc-user", "alice", "x-grpc-user", "bob")
 	ctx := metadata.NewIncomingContext(context.Background(), md)
 
@@ -112,6 +132,21 @@ func TestStreamServerInterceptor_ExtractsFromMetadata(t *testing.T) {
 	err := interceptor(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{}, handler)
 	require.NoError(t, err)
 	assert.Equal(t, map[string]string{"x-user": "alice"}, gotMap)
+}
+
+func TestStreamServerInterceptor_RejectsDuplicateHeader(t *testing.T) {
+	md := metadata.Pairs("x-grpc-user", "alice", "x-grpc-user", "bob")
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	interceptor := headerforwarding.NewStreamServerInterceptor(testHeaders)
+	called := false
+	err := interceptor(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{}, func(any, grpc.ServerStream) error {
+		called = true
+		return nil
+	})
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.False(t, called, "handler must not run for a request with a duplicated header")
 }
 
 // --- Client interceptor tests ---

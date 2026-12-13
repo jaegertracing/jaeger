@@ -401,6 +401,19 @@ func TestTraceBackendExclusive(t *testing.T) {
 	}
 }
 
+func TestTraceBackendElasticsearchDefaultsValidate(t *testing.T) {
+	// The defaults the loader starts from must always pass the backend's own
+	// validation, so a stock elasticsearch configuration can never fail to
+	// start on the read-limit checks in Configuration.Validate.
+	conf := confmap.NewFromStringMap(map[string]any{
+		"elasticsearch": map[string]any{},
+	})
+	var tb TraceBackend
+	require.NoError(t, tb.Unmarshal(conf))
+	require.NotNil(t, tb.Elasticsearch)
+	require.NoError(t, tb.Elasticsearch.Validate())
+}
+
 func TestTraceBackendValidateMemoryMaxTraces(t *testing.T) {
 	// confmap.Validate recurses into the backend structs, so it cannot detect
 	// whether TraceBackend.Validate itself enforces the memory constraints.
