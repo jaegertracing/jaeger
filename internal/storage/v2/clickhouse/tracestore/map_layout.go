@@ -56,7 +56,7 @@ func (MapLayout) valueSQL(group AttributeGroup, key string) string {
 func (MapLayout) appendComparison(q *sqlBuilder, args []any, level expression.Level, op expression.Operator, tav typedAttributeValue) []any {
 	group := attributeGroup(level, tav.valueType)
 	column := group.operandSQL()
-	conditionSQL := "mapContains(" + column + ", ?) AND " + column + "[?] " + sqlComparisonOperators[op] + " ?"
+	conditionSQL := "mapContains(" + column + ", ?) AND " + attributeComparisonSQL(op, column+"[?]")
 	if group.arrayColumn() == "" {
 		// No lambda encloses the condition on a span, a resource or a scope, so the
 		// parentheses keep its two tests together.
