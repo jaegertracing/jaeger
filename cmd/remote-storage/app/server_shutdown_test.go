@@ -1,0 +1,110 @@
+// Copyright (c) 2026 The Jaeger Authors.
+// SPDX-License-Identifier: Apache-2.0
+
+package app
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configgrpc"
+	"go.opentelemetry.io/collector/config/confignet"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
+)
+
+// blockingWriter holds every write until release is closed or the request is
+// canceled.
+type blockingWriter struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w blockingWriter) WriteTraces(ctx context.Context, _ ptrace.Traces) error {
+	close(w.started)
+	select {
+	case <-w.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type blockingFactory struct {
+	*memory.Factory
+	writer blockingWriter
+}
+
+func (f blockingFactory) CreateTraceWriter() (tracestore.Writer, error) {
+	return f.writer, nil
+}
+
+// startServerWithPendingWrite starts a server and returns it once a write is in
+// progress, together with the channel that receives the result of that write.
+func startServerWithPendingWrite(t *testing.T) (*Server, blockingWriter, <-chan error) {
+	telset := telemetry.NoopSettings()
+	memoryFactory, err := memory.NewFactory(memory.Configuration{MaxTraces: 10}, telset, tenancy.Options{})
+	require.NoError(t, err)
+	factory := blockingFactory{
+		Factory: memoryFactory,
+		writer:  blockingWriter{started: make(chan struct{}), release: make(chan struct{})},
+	}
+
+	server, err := NewServer(t.Context(), configgrpc.ServerConfig{
+		NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
+	}, factory, factory, tenancy.NewManager(&tenancy.Options{}), telset)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(t.Context()))
+
+	conn, err := grpc.NewClient(server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, conn.Close()) })
+
+	result := make(chan error, 1)
+	go func() {
+		_, err := ptraceotlp.NewGRPCClient(conn).Export(
+			context.WithoutCancel(t.Context()),
+			ptraceotlp.NewExportRequestFromTraces(ptrace.NewTraces()),
+		)
+		result <- err
+	}()
+	<-factory.writer.started
+	return server, factory.writer, result
+}
+
+func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
+	server, writer, result := startServerWithPendingWrite(t)
+
+	closed := make(chan error, 1)
+	go func() { closed <- server.Close() }()
+
+	select {
+	case err := <-result:
+		t.Fatalf("the write ended before it was released: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(writer.release)
+
+	require.NoError(t, <-result)
+	require.NoError(t, <-closed)
+}
+
+func TestServerCloseStopsAfterTimeout(t *testing.T) {
+	server, _, result := startServerWithPendingWrite(t)
+	server.shutdownTimeout = 10 * time.Millisecond
+
+	require.NoError(t, server.Close())
+	assert.Equal(t, codes.Unavailable, status.Code(<-result))
+}
