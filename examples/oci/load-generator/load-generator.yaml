@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
       - name: trace-generator
-        image: python:3.15.1@sha256:dc005c4de6908d750269a5ee683da95b4cfb5bf419f69b8e95d98d9e44bb2841
+        image: python:3.15.2@sha256:011aa1ec1331c5ebb4a68eb52c64fe5c8d086f3cd7c2b3ea059cf73e17a7a054
         command:
           - /bin/sh
           - -c
