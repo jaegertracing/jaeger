@@ -32,6 +32,10 @@ var (
 	errTenancyNotEnabled = errors.New(
 		"multi_tenancy is not enabled in jaeger_storage; move the multi_tenancy block there",
 	)
+	errTenantRequired = errors.New(
+		"no tenant in the call, but multi_tenancy is enabled; " +
+			"the store accepts only the tenants of multi_tenancy.tenants",
+	)
 )
 
 // Store is an in-memory store of traces
@@ -48,9 +52,8 @@ type Store struct {
 	// allowedTenants holds the configured tenant list when multi-tenancy is
 	// enabled, and is nil otherwise. A tenant outside it never gets a ring, so
 	// memory stays bounded even when no tenancy interceptor runs in front of
-	// the store. The empty tenant is always accepted: writes that reach the
-	// store without a tenant, such as those from the collector pipeline, share
-	// one ring. The list is set when the store is built and never changes.
+	// the store. The empty tenant gets a ring only when the list is nil. The
+	// list is set when the store is built and never changes.
 	allowedTenants map[string]struct{}
 }
 
@@ -69,10 +72,17 @@ func NewStore(cfg Configuration, tenancyOpts tenancy.Options) (*Store, error) {
 	}, nil
 }
 
-// ValidateTenancy rejects an unrestricted tenant list for the memory store.
+// ValidateTenancy rejects a tenant list that the memory store cannot hold: an
+// unrestricted list, and a list with an empty tenant name.
 func ValidateTenancy(opts tenancy.Options) error {
-	if opts.Enabled && len(opts.Tenants) == 0 {
+	if !opts.Enabled {
+		return nil
+	}
+	if len(opts.Tenants) == 0 {
 		return errors.New("multi-tenancy is enabled with an empty tenant list; the memory store allocates a trace ring per tenant and would grow without a bound; set multi_tenancy.tenants")
+	}
+	if slices.Contains(opts.Tenants, "") {
+		return errors.New("multi_tenancy.tenants holds an empty tenant name; the memory store accepts no call without a tenant when multi-tenancy is enabled; remove the empty entry")
 	}
 	return nil
 }
@@ -89,11 +99,14 @@ func allowList(opts tenancy.Options) map[string]struct{} {
 }
 
 func (st *Store) validateTenant(tenantID string) error {
-	if tenantID == "" {
-		return nil
-	}
 	if st.allowedTenants == nil {
+		if tenantID == "" {
+			return nil
+		}
 		return fmt.Errorf("tenant %q received, but %w", tenantID, errTenancyNotEnabled)
+	}
+	if tenantID == "" {
+		return errTenantRequired
 	}
 	if _, ok := st.allowedTenants[tenantID]; !ok {
 		return fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
