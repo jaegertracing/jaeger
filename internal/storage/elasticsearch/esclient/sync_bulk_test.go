@@ -448,6 +448,7 @@ func TestTruncateBytes(t *testing.T) {
 	// backs up to the rune start (byte 1) rather than emit invalid UTF-8.
 	assert.Equal(t, "x…", truncateBytes([]byte("x€y"), 2), "back up to a rune boundary")
 	assert.True(t, utf8.ValidString(truncateBytes([]byte("€€€"), 2)), "never emits invalid UTF-8")
+	assert.Equal(t, "x…", truncateBytes("x€y", 2), "a string is cut the same way")
 }
 
 func TestSyncBulkWriter_UnparsableResponse(t *testing.T) {
