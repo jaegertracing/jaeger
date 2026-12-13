@@ -104,31 +104,62 @@ reused for different content silently drops the second block.
 converts an existing one. A table created by an earlier version stays a plain `MergeTree`
 without `span_hash`.
 
-* **Reading** keeps working. At startup the backend reads the engine of the `spans` table
-  (of `spans_local` under the Distributed layout) and leaves `FINAL` out when the engine
-  does not support it. The backend logs a warning, and retried writes are stored more than
-  once until the table is migrated.
+* **Reading** keeps working. At startup the backend probes whether the `spans` table
+  accepts `FINAL` (see below) and leaves it out when the engine does not support it. The
+  backend logs a warning, and retried writes are stored more than once until the table is
+  migrated.
 * **Writing** needs the `span_hash` column. A writer against an old table fails on insert
   with an unknown-column error, so migrate before upgrading the collectors.
 
-To migrate a single-node or replicated deployment, with the collectors stopped:
+The probe is `SELECT 1 FROM spans FINAL LIMIT 0`: it reads no rows, but ClickHouse validates
+`FINAL` against every table the query reaches, so it also covers a `Distributed` table whose
+storage table exists only on remote shards. A result that is neither success nor
+`ILLEGAL_FINAL` stops startup, because the backend will not guess whether deduplication is
+available.
 
-1. Create the tables with the current schema in a scratch database (`create_schema: true`
-   against an empty database), or take the DDL from a fresh installation.
+The migration needs a maintenance window at least for the final swap. The copy can run
+while the deployment is up, but the collectors must be stopped before the swap so no span is
+written to the table that is being renamed. The window is as long as the copy and the
+verification, not the whole retention period.
+
+1. Create the new tables with the current schema, in the same database and under the same
+   names plus a suffix, or in a scratch database and then move them. The DDL is what
+   `create_schema: true` renders against an empty database.
 2. Copy the rows. `span_hash` is not selected, so the per-row default gives every old row
    its own hash and no two old spans collapse:
    `INSERT INTO spans_new SELECT *, reinterpretAsFixedString(generateUUIDv4()) FROM spans`.
-3. Drop the materialized views, swap the tables, and start Jaeger with `create_schema: true`
-   so it recreates the views over the new table:
+3. Verify the copy before the swap: the row count of `spans_new` must equal the row count of
+   `spans`, and `SELECT count() FROM spans_new FINAL` must be at least the number of distinct
+   spans you expect. Read one known trace ID from each table and compare it.
+4. Stop the collectors. Drop the materialized views, swap the tables, and start Jaeger with
+   `create_schema: true` so it recreates the views over the new table:
    `RENAME TABLE spans TO spans_old, spans_new TO spans`.
+5. Restart every Jaeger query process. A query process probes the `spans` table only at
+   startup, so a process that started before the swap keeps omitting `FINAL` and can return
+   duplicate rows for retried spans. The metric backend is a query process too.
+6. Validate after the swap: write one trace, read it back, and confirm that
+   `SELECT count() FROM spans FINAL` does not grow when the same trace is written again.
 
 Under the Distributed layout, repeat the swap for `spans_local` on every shard and recreate
 the public `Distributed` tables, because a `Distributed` table mirrors the storage table's
 columns at creation time. Existing duplicates are not removed by the copy; only writes after
 the migration are deduplicated.
 
-Rollback is the reverse rename. An older Jaeger reads the new table (it ignores the extra
-column), but it does not deduplicate, and rows written after the migration keep their hashes.
+**Rollback.** There are two different rollbacks:
+
+* *Binary rollback* keeps the migrated schema and runs the previous Jaeger release against
+  it. This is safe: the old binary ignores `span_hash` and reads the table, and its writes
+  get the per-row default. It does not deduplicate, and its rows are never collapsed, so
+  duplicate spans can reappear until the binary is upgraded again. A query process of the
+  old release also does not use `FINAL`.
+* *Schema rollback* restores `spans_old`, and it must not be a plain reverse rename once
+  new spans have been written: those rows live in the table now called `spans_old` after
+  the rename and would become invisible. Stop all writers, copy the rows written since the
+  migration from the current `spans` back into the pre-migration table (matching its
+  columns explicitly), verify the counts, and only then rename the tables back and recreate
+  the views. Keep the replacement table until that recovery is verified.
+
+A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled new table and retry. `RENAME TABLE a TO b, c TO d` is atomic, so a failed swap changes neither table.
 
 ### Attribute layout
 

@@ -135,6 +135,16 @@ func TestSpanHash_SharedSpanID(t *testing.T) {
 	assert.NotEqual(t, client.Hash(), server.Hash())
 }
 
+// TestSpanHash_NilAndEmpty checks that a nil slice and an empty one hash the
+// same, because ClickHouse stores both as an empty array.
+func TestSpanHash_NilAndEmpty(t *testing.T) {
+	nilSlice := hashFixture()
+	nilSlice.Attributes.StrKeys = nil
+	emptySlice := hashFixture()
+	emptySlice.Attributes.StrKeys = []string{}
+	assert.Equal(t, nilSlice.Hash(), emptySlice.Hash())
+}
+
 // TestSpanHash_AttributeOrder checks that the hash identifies the stored
 // content, so attributes in another order are another row. ClickHouse stores
 // the arrays in insert order, and a retry resends the same order.

@@ -20,6 +20,7 @@ import (
 
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	chproto "github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
 	"github.com/stretchr/testify/assert"
@@ -780,6 +781,68 @@ func TestNewFactory_MergeTreeClusterWarns(t *testing.T) {
 
 	require.Equal(t, 1, observed.Len())
 	assert.Contains(t, observed.All()[0].Message, "the data has no second copy")
+}
+
+// TestNewFactory_SpansFinal checks how NewFactory treats the three outcomes of the probe
+// of FINAL support: it starts quietly when supported, warns when the table engine does not
+// support it, and fails when the probe itself fails.
+func TestNewFactory_SpansFinal(t *testing.T) {
+	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	defer srv.Close()
+
+	original := spansSupportFinal
+	t.Cleanup(func() { spansSupportFinal = original })
+
+	tests := []struct {
+		name      string
+		supported bool
+		exists    bool
+		probeErr  error
+		wantErrIs error
+		wantWarn  string
+	}{
+		{name: "supported", supported: true, exists: true},
+		{
+			name:     "unsupported engine warns",
+			exists:   true,
+			wantWarn: "does not use a ReplacingMergeTree engine",
+		},
+		{
+			name:      "probe error fails",
+			exists:    true,
+			probeErr:  assert.AnError,
+			wantErrIs: assert.AnError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spansSupportFinal = func(context.Context, driver.Conn) (bool, bool, error) {
+				return tt.supported, tt.exists, tt.probeErr
+			}
+			core, observed := observer.New(zap.WarnLevel)
+			cfg := DefaultConfiguration()
+			cfg.Protocol = "http"
+			cfg.Addresses = []string{srv.Listener.Addr().String()}
+			cfg.CreateSchema = true
+			cfg.TableEngine = localTableEngine
+			f, err := NewFactory(context.Background(), cfg, telemetry.Settings{
+				Logger:  zap.New(core),
+				Metrics: metrics.NullFactory,
+			})
+			if tt.wantErrIs != nil {
+				require.ErrorIs(t, err, tt.wantErrIs)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+			if tt.wantWarn == "" {
+				assert.Empty(t, observed.All())
+				return
+			}
+			require.NotEmpty(t, observed.All())
+			assert.Contains(t, observed.All()[0].Message, tt.wantWarn)
+		})
+	}
 }
 
 // TestNewFactory_AttributeLayoutMismatch checks that the factory runs the layout check

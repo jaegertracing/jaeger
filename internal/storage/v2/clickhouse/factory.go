@@ -6,6 +6,7 @@ package clickhouse
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -321,36 +322,62 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 	return f, nil
 }
 
-// spansSupportFinal reports whether the spans table exists and whether its engine
-// supports FINAL. ReplacingMergeTree is the only engine family in the schema that
-// does, and it is what lets FINAL collapse the rows of a retried write. When spans is
-// a Distributed table, the engine of its storage table is what counts.
-func spansSupportFinal(ctx context.Context, conn driver.Conn) (supported, exists bool, err error) {
-	storageTable := spansTable + localTableSuffix
-	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, storageTable)
+// spansFinalProbe asks the server whether the spans table accepts FINAL. It reads no
+// rows, but the query is planned against every table it reaches, including the storage
+// tables of a Distributed table on remote shards.
+const spansFinalProbe = "SELECT 1 FROM " + spansTable + " FINAL LIMIT 0"
+
+// spansSupportFinal reports whether the spans table exists and whether FINAL can be
+// used on it. FINAL is what collapses the rows of a retried write in a
+// ReplacingMergeTree, and no other engine of the schema supports it.
+//
+// The capability is probed rather than inferred from the engine of the spans table,
+// because under the Distributed layout the rows live in spans_local on the shards:
+// the coordinator need not hold that table, and a shard may run another engine. The
+// probe reaches whatever the Distributed table forwards to, and ClickHouse rejects it
+// as ILLEGAL_FINAL if any table it reaches does not support FINAL. An engine that
+// cannot be determined is an error, not silently "unsupported".
+var spansSupportFinal = func(ctx context.Context, conn driver.Conn) (supported, exists bool, err error) {
+	exists, err = spansTableExists(ctx, conn)
+	if err != nil || !exists {
+		return false, exists, err
+	}
+	probeErr := conn.Exec(ctx, spansFinalProbe)
+	if probeErr == nil {
+		return true, true, nil
+	}
+	var exception *clickhouse.Exception
+	if errors.As(probeErr, &exception) && exception.Code == 181 { // ILLEGAL_FINAL
+		return false, true, nil
+	}
+	return false, true, fmt.Errorf(
+		"failed to determine whether the spans table supports FINAL, "+
+			"check that it is reachable and readable: %w", probeErr)
+}
+
+// spansTableExists reports whether the public spans table exists in the current
+// database. It reads only the coordinator, which is enough to tell a missing table from
+// a probe that failed.
+func spansTableExists(ctx context.Context, conn driver.Conn) (bool, error) {
+	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, spansTable+localTableSuffix)
 	if err != nil {
-		return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+		return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
 	}
 	defer rows.Close()
-	engines := map[string]string{}
+	found := false
 	for rows.Next() {
 		var name, engine string
 		if err := rows.Scan(&name, &engine); err != nil {
-			return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+			return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
 		}
-		engines[name] = engine
+		if name == spansTable {
+			found = true
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return false, false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+		return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
 	}
-	engine, exists := engines[spansTable]
-	if !exists {
-		return false, false, nil
-	}
-	if engine == "Distributed" {
-		engine = engines[storageTable]
-	}
-	return strings.HasSuffix(engine, "ReplacingMergeTree"), true, nil
+	return found, nil
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
@@ -27,6 +28,7 @@ import (
 type ClickHouseStorageIntegration struct {
 	StorageIntegration
 	factory *ch.Factory
+	config  ch.Configuration
 }
 
 func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string, attributeLayout string, hoistedAttributes []ch.HoistedAttribute) {
@@ -57,6 +59,7 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	s.factory = f
+	s.config = cfg
 	requireReplicatedTables(t, cfg)
 
 	s.TraceReader, err = f.CreateTraceReader()
@@ -154,9 +157,9 @@ func TestClickHouseStorage_MapLayout(t *testing.T) {
 	runClickHouseStorageSuiteWithLayout(t, "jaeger_map", "map")
 }
 
-// TestClickHouseWriteIdempotency checks the Writer contract: writing the same
-// trace twice stores each span once, and two spans that share a span ID but
-// differ in content stay distinct.
+// TestClickHouseWriteIdempotency checks the Writer contract: a retried write
+// stores each span once, whatever the batch boundaries, and two spans that share
+// a span ID but differ in content stay distinct.
 func TestClickHouseWriteIdempotency(t *testing.T) {
 	SkipUnlessEnv(t, StorageClickHouse)
 	t.Cleanup(func() {
@@ -169,12 +172,22 @@ func TestClickHouseWriteIdempotency(t *testing.T) {
 	}
 	s.initialize(t, "jaeger", "nested", nil)
 	t.Cleanup(func() { s.cleanUp(t) })
+	ctx := context.Background()
 
 	trace := idempotencyTrace()
-	require.NoError(t, s.TraceWriter.WriteTraces(context.Background(), trace))
-	require.NoError(t, s.TraceWriter.WriteTraces(context.Background(), trace))
+	// The first delivery carries the whole trace. The retries then split,
+	// reorder and recombine it, so apart from the final exact repeat no retry
+	// repeats an insert block: ClickHouse's insert-block deduplication cannot be
+	// what collapses them, only the content hash of the rows can.
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, trace))                 // [0 1 2]
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 1)))    // [1]
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 2, 0))) // [2 0]
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 0)))    // [0]
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 2)))    // [2]
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, trace))                 // [0 1 2], the exact first batch
+	require.NoError(t, s.TraceWriter.WriteTraces(ctx, ptrace.NewTraces()))
 
-	iterTraces := s.TraceReader.GetTraces(context.Background(), tracestore.GetTraceParams{
+	iterTraces := s.TraceReader.GetTraces(ctx, tracestore.GetTraceParams{
 		TraceID: jptrace.GetTraceID(trace),
 	})
 	traces, err := jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
@@ -197,6 +210,50 @@ func TestClickHouseWriteIdempotency(t *testing.T) {
 		{id: spanID(1), name: "shared", kind: ptrace.SpanKindClient}:   1,
 		{id: spanID(2), name: "unique", kind: ptrace.SpanKindInternal}: 1,
 	}, seen)
+
+	// The rows were really inserted more than once; FINAL is what collapses
+	// them. A background merge may already have collapsed some parts, so the
+	// physical count is a lower bound while the FINAL count is exact.
+	conn := s.newConn(t)
+	var physical, collapsed uint64
+	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans").Scan(&physical))
+	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans FINAL").Scan(&collapsed))
+	t.Logf("physical rows=%d, rows after FINAL=%d", physical, collapsed)
+	require.GreaterOrEqual(t, physical, uint64(3))
+	require.Equal(t, uint64(3), collapsed)
+}
+
+// newConn opens a second connection to the test database, for assertions on the
+// rows the writer stored rather than on what the reader returns.
+func (s *ClickHouseStorageIntegration) newConn(t *testing.T) driver.Conn {
+	t.Helper()
+	basic := s.config.Auth.Basic.Get()
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr: s.config.Addresses,
+		Auth: clickhouse.Auth{
+			Database: s.config.Database,
+			Username: basic.Username,
+			Password: string(basic.Password),
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	return conn
+}
+
+// subTrace returns the spans of trace at indexes, with their resource and scope.
+func subTrace(trace ptrace.Traces, indexes ...int) ptrace.Traces {
+	out := ptrace.NewTraces()
+	srcRS := trace.ResourceSpans().At(0)
+	dstRS := out.ResourceSpans().AppendEmpty()
+	srcRS.Resource().CopyTo(dstRS.Resource())
+	srcSS := srcRS.ScopeSpans().At(0)
+	dstSS := dstRS.ScopeSpans().AppendEmpty()
+	srcSS.Scope().CopyTo(dstSS.Scope())
+	for _, i := range indexes {
+		srcSS.Spans().At(i).CopyTo(dstSS.Spans().AppendEmpty())
+	}
+	return out
 }
 
 func spanID(v byte) pcommon.SpanID {

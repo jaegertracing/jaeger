@@ -236,6 +236,12 @@ type hoistedColumnConn struct {
 	tableLookupArgs []any
 	// columnLookupArgs holds the arguments of every column lookup, in call order.
 	columnLookupArgs [][]any
+	// execErr is returned by Exec, which the factory uses to probe FINAL support.
+	execErr error
+}
+
+func (c *hoistedColumnConn) Exec(_ context.Context, _ string, _ ...any) error {
+	return c.execErr
 }
 
 func (c *hoistedColumnConn) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {
