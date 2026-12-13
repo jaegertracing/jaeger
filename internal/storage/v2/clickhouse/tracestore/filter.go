@@ -30,20 +30,22 @@ type filterLowering func(q *sqlBuilder, indent int, args []any, metadata attribu
 
 func init() {
 	filterLowerings = map[expression.Operator]filterLowering{
-		expression.OpAnd:    (*sqlBuilder).buildBooleanCondition,
-		expression.OpOr:     (*sqlBuilder).buildBooleanCondition,
-		expression.OpNot:    (*sqlBuilder).buildNotCondition,
-		expression.OpEq:     (*sqlBuilder).buildComparisonCondition,
-		expression.OpNe:     (*sqlBuilder).buildComparisonCondition,
-		expression.OpGt:     (*sqlBuilder).buildComparisonCondition,
-		expression.OpLt:     (*sqlBuilder).buildComparisonCondition,
-		expression.OpGte:    (*sqlBuilder).buildComparisonCondition,
-		expression.OpLte:    (*sqlBuilder).buildComparisonCondition,
-		expression.OpRegex:  (*sqlBuilder).buildRegexCondition,
-		expression.OpExists: (*sqlBuilder).buildExistsCondition,
-		expression.OpIn:     (*sqlBuilder).buildMembershipCondition,
-		expression.OpNotIn:  (*sqlBuilder).buildMembershipCondition,
-		expression.OpSome:   (*sqlBuilder).buildSomeCondition,
+		expression.OpAnd:      (*sqlBuilder).buildBooleanCondition,
+		expression.OpOr:       (*sqlBuilder).buildBooleanCondition,
+		expression.OpNot:      (*sqlBuilder).buildNotCondition,
+		expression.OpEq:       (*sqlBuilder).buildComparisonCondition,
+		expression.OpNe:       (*sqlBuilder).buildComparisonCondition,
+		expression.OpGt:       (*sqlBuilder).buildComparisonCondition,
+		expression.OpLt:       (*sqlBuilder).buildComparisonCondition,
+		expression.OpGte:      (*sqlBuilder).buildComparisonCondition,
+		expression.OpLte:      (*sqlBuilder).buildComparisonCondition,
+		expression.OpRegex:    (*sqlBuilder).buildRegexCondition,
+		expression.OpExists:   (*sqlBuilder).buildExistsCondition,
+		expression.OpIn:       (*sqlBuilder).buildMembershipCondition,
+		expression.OpNotIn:    (*sqlBuilder).buildMembershipCondition,
+		expression.OpSome:     (*sqlBuilder).buildSomeCondition,
+		expression.OpPhrase:   (*sqlBuilder).buildTextSearchCondition,
+		expression.OpFulltext: (*sqlBuilder).buildTextSearchCondition,
 	}
 }
 
@@ -76,6 +78,24 @@ var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpGte:   ">=",
 	expression.OpLte:   "<=",
 	expression.OpRegex: "REGEXP",
+}
+
+// attributeComparisonSQL returns the SQL that compares valueSQL, the expression of one
+// attribute value, with one bound value. The phrase operator compares the array of the stored
+// words because hasPhrase does not exist on ClickHouse 26.3, and both text-search operators
+// fold the case of ASCII letters only, because ClickHouse and Go lowercase some other letters
+// differently and a word would then not match its own stored text.
+func attributeComparisonSQL(op expression.Operator, valueSQL string) string {
+	switch op {
+	case expression.OpFulltext:
+		return "hasAllTokens(lower(" + valueSQL + "), ?)"
+	case expression.OpPhrase:
+		// ClickHouse 26.3 refuses to split a nullable value, which a hoisted column is, into an
+		// array of words, even behind an IS NOT NULL test.
+		return "hasSubstr(tokens(lower(assumeNotNull(" + valueSQL + "))), ?)"
+	default:
+		return valueSQL + " " + sqlComparisonOperators[op] + " ?"
+	}
 }
 
 // lookupFilterAttributeMetadata looks up in attribute_metadata, in a single query, every
@@ -706,6 +726,48 @@ func (q *sqlBuilder) buildWordFieldRegex(
 		return args, nil
 	}
 	return q.buildFieldMembership(indent, args, expression.OpIn, ref, &expression.List{Values: words})
+}
+
+// buildTextSearchCondition lowers phrase and fulltext, which search the words of a string
+// attribute for the listed words (RFC 0005 §5.3). The listed words are bound as one array,
+// which ClickHouse compares with the stored words without splitting them, so a listed word
+// cannot carry search syntax.
+func (q *sqlBuilder) buildTextSearchCondition(indent int, args []any, _ attributeMetadata, predicate *expression.Call) ([]any, error) {
+	if len(predicate.Args) != 2 {
+		return nil, errArity(predicate)
+	}
+	ref, ok := predicate.Args[0].(*expression.AttributeRef)
+	if !ok {
+		return nil, fmt.Errorf("%w: %q searches the words of an attribute", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	list, ok := predicate.Args[1].(*expression.List)
+	if !ok || list == nil || len(list.Values) == 0 {
+		return nil, fmt.Errorf("%w: %q takes a list with at least one word", tracestore.ErrFilterInvalid, predicate.Op)
+	}
+	if list.Type != "" && list.Type != expression.ValueTypeString {
+		return nil, fmt.Errorf("%w: %q takes a list of strings, not of %q", tracestore.ErrFilterInvalid, predicate.Op, list.Type)
+	}
+	levels, err := attributeLevelsToSearch(ref.Level)
+	if err != nil {
+		return nil, err
+	}
+	lowercaseWords := make([]string, 0, len(list.Values))
+	for _, word := range list.Values {
+		lowercaseWords = append(lowercaseWords, lowerASCII(word))
+	}
+	candidates := typedAttributeCandidates(ref.Key, levels, pcommon.ValueTypeStr, lowercaseWords)
+	return q.appendAttributeCandidates(indent, args, predicate.Op, candidates), nil
+}
+
+// lowerASCII lowercases the ASCII letters of word and leaves every other character as it is,
+// which is what the lower function of ClickHouse does to the stored value.
+func lowerASCII(word string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, word)
 }
 
 // hasDotExcludingNewline reports whether the pattern holds a dot that RE2 does not let match
