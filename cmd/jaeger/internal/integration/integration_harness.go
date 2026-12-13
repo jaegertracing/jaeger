@@ -49,6 +49,11 @@ type E2EStorageIntegration struct {
 	BinaryName         string
 	BinaryPath         string // overrides default "./cmd/jaeger/jaeger-e2e"; resolved relative to the repo root
 
+	// ConfigOverlays lists configuration files that the jaeger binary merges
+	// over ConfigFile, in this order. A test passes them to run a shared
+	// configuration with a few settings of its own.
+	ConfigOverlays []string
+
 	MetricsPort     int // overridable, default to 8888
 	HealthCheckPort int // overridable for tests (e.g. Kafka, query) which run two binaries and need different ports
 
@@ -66,8 +71,11 @@ type E2EStorageIntegration struct {
 	binary *Binary // set by e2eInitialize; allows mid-test shutdown via binary.Stop(t)
 }
 
-func (s *E2EStorageIntegration) args(configFile string) []string {
-	args := []string{"jaeger", "--config", configFile}
+func (s *E2EStorageIntegration) args(configFiles []string) []string {
+	args := []string{"jaeger"}
+	for _, configFile := range configFiles {
+		args = append(args, "--config", configFile)
+	}
 	if len(s.FeatureGates) > 0 {
 		args = append(args, "--feature-gates="+strings.Join(s.FeatureGates, ","))
 	}
@@ -143,6 +151,15 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	require.NoError(t, err)
 	t.Logf("Config file content:\n%s", string(cfgBytes))
 
+	configFiles := []string{configFile}
+	for _, overlay := range s.ConfigOverlays {
+		// The binary runs in another working directory, so it needs the absolute path.
+		overlay, err := filepath.Abs(overlay)
+		require.NoError(t, err, "Failed to get absolute path of the config overlay")
+		require.FileExists(t, overlay, "Config overlay does not exist at the resolved path")
+		configFiles = append(configFiles, overlay)
+	}
+
 	envVars := s.binaryEnv(os.LookupEnv)
 
 	binaryPath := s.BinaryPath
@@ -154,7 +171,7 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 		HealthCheckPort: s.HealthCheckPort,
 		Cmd: exec.Cmd{
 			Path: binaryPath,
-			Args: s.args(configFile),
+			Args: s.args(configFiles),
 			// Change the working directory to the root of this project
 			// since the binary config file jaeger_query's ui.config_file points to
 			// "./cmd/jaeger/config-ui.json"
