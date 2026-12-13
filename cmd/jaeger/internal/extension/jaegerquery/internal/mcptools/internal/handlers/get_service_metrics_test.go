@@ -26,6 +26,7 @@ const testMaxDataPoints = 1000
 func makeTestMetricFamily() *metrics.MetricFamily {
 	return &metrics.MetricFamily{
 		Name: "service_latencies",
+		Unit: "ms",
 		Metrics: []*metrics.Metric{
 			{
 				Labels: []*metrics.Label{
@@ -87,18 +88,60 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 	assert.Nil(t, series.DataPoints[2].Value, "Inf from the backend must become null; json.Marshal cannot encode it")
 }
 
+func TestGetServiceMetrics_LatencyUnit(t *testing.T) {
+	tests := []struct {
+		name        string
+		unit        string
+		want        float64
+		expectedErr string
+	}{
+		{name: "milliseconds are unchanged", unit: "ms", want: 0.25},
+		{name: "seconds are converted", unit: "s", want: 250},
+		{name: "empty unit", unit: "", expectedErr: `unsupported latency unit ""`},
+		{name: "unknown unit", unit: "us", expectedErr: `unsupported latency unit "us"`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			family := makeTestMetricFamily()
+			family.Unit = test.unit
+			family.Metrics[0].MetricPoints[0].Value = &metrics.MetricPoint_GaugeValue{GaugeValue: &metrics.GaugeValue{Value: &metrics.GaugeValue_DoubleValue{DoubleValue: 0.25}}}
+			reader := metricstoremocks.NewReader(t)
+			reader.On("GetLatencies", mock.Anything, mock.Anything).Return(family, nil).Once()
+
+			handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
+			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
+				Services:   []string{"frontend"},
+				MetricType: types.MetricTypeLatency,
+			})
+			if test.expectedErr != "" {
+				require.ErrorContains(t, err, test.expectedErr)
+				assert.Empty(t, output.Metrics)
+				return
+			}
+			require.NoError(t, err)
+			points := output.Metrics[0].DataPoints
+			require.NotNil(t, points[0].Value)
+			assert.Equal(t, types.MetricUnitMilliseconds, output.Unit)
+			assert.InDelta(t, test.want, *points[0].Value, 1e-9)
+		})
+	}
+}
+
 func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 	tests := []struct {
 		metricType types.MetricType
 		mockMethod string
+		wantUnit   types.MetricUnit
 	}{
-		{metricType: types.MetricTypeCallRate, mockMethod: "GetCallRates"},
-		{metricType: types.MetricTypeErrorRate, mockMethod: "GetErrorRates"},
+		{metricType: types.MetricTypeCallRate, mockMethod: "GetCallRates", wantUnit: types.MetricUnitCallsPerSec},
+		{metricType: types.MetricTypeErrorRate, mockMethod: "GetErrorRates", wantUnit: types.MetricUnitFraction},
 	}
 	for _, test := range tests {
 		t.Run(string(test.metricType), func(t *testing.T) {
 			reader := metricstoremocks.NewReader(t)
-			reader.On(test.mockMethod, mock.Anything, mock.Anything).Return(makeTestMetricFamily(), nil).Once()
+			family := makeTestMetricFamily()
+			family.Unit = "" // call and error rates declare no unit, and none is needed
+			reader.On(test.mockMethod, mock.Anything, mock.Anything).Return(family, nil).Once()
 
 			handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 			_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{
@@ -109,6 +152,7 @@ func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.Zero(t, output.Quantile, "quantile applies to latency only")
+			assert.Equal(t, test.wantUnit, output.Unit)
 			require.Len(t, output.Metrics, 1)
 		})
 	}
@@ -169,7 +213,7 @@ func TestGetServiceMetrics_CustomParameters(t *testing.T) {
 			*p.Lookback == 30*time.Minute && *p.Step == 5*time.Second &&
 			p.GroupByOperation &&
 			len(p.SpanKinds) == 2 && p.SpanKinds[0] == "SPAN_KIND_CLIENT" && p.SpanKinds[1] == "SPAN_KIND_PRODUCER"
-	})).Return(&metrics.MetricFamily{}, nil).Once()
+	})).Return(&metrics.MetricFamily{Unit: "ms"}, nil).Once()
 
 	handler := NewGetServiceMetricsHandler(reader, testMaxDataPoints)
 	_, output, err := handler(context.Background(), nil, types.GetServiceMetricsInput{

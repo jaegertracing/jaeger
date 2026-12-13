@@ -115,6 +115,7 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	reader := metricstoremocks.NewReader(t)
 	reader.On("GetLatencies", mock.Anything, mock.Anything).Return(&metrics.MetricFamily{
 		Name: "service_latencies",
+		Unit: "ms",
 		Metrics: []*metrics.Metric{{
 			Labels: []*metrics.Label{
 				{Name: "service_name", Value: "frontend"},
@@ -151,6 +152,7 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	require.True(t, ok)
 	var output types.GetServiceMetricsOutput
 	require.NoError(t, json.Unmarshal([]byte(text.Text), &output))
+	assert.Equal(t, types.MetricUnitMilliseconds, output.Unit)
 	require.Len(t, output.Metrics, 1)
 	assert.Equal(t, []string{"frontend"}, output.Metrics[0].Services)
 	require.Len(t, output.Metrics[0].DataPoints, 2)

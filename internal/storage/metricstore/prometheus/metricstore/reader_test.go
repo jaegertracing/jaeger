@@ -227,6 +227,7 @@ func TestGetLatencies(t *testing.T) {
 			m, err := reader.GetLatencies(context.Background(), &params)
 			require.NoError(t, err)
 			assertMetrics(t, m, tc.wantLabels, tc.wantName, tc.wantDescription)
+			assert.Equal(t, cfg.LatencyUnit, m.Unit, "latency family declares the configured unit")
 			assert.Len(t, exp.GetSpans(), 1, "HTTP request was traced and span reported")
 		})
 	}

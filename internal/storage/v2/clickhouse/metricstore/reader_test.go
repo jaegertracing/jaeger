@@ -50,6 +50,7 @@ type testCase struct {
 	opQuery   string // SQL query for GroupByOperation case
 	baseName  string // expected MetricFamily.Name for base case
 	opName    string // expected MetricFamily.Name for GroupByOperation case
+	wantUnit  string // expected MetricFamily.Unit
 	queryFn   func(*testing.T, *Reader, metricstore.BaseQueryParameters) (*metrics.MetricFamily, error)
 }
 
@@ -60,6 +61,7 @@ var testCases = []testCase{
 		opQuery:   sql.SelectLatenciesByOperation,
 		baseName:  "service_latencies",
 		opName:    "service_operation_latencies",
+		wantUnit:  "ms",
 		queryFn: func(t *testing.T, r *Reader, base metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
 			return r.GetLatencies(t.Context(), &metricstore.LatenciesQueryParameters{
 				BaseQueryParameters: base,
@@ -110,6 +112,7 @@ func TestMetricStore_SingleService(t *testing.T) {
 			result, err := mt.queryFn(t, NewReader(driver), testQueryParams)
 			require.NoError(t, err)
 			require.Equal(t, mt.baseName, result.Name)
+			assert.Equal(t, mt.wantUnit, result.Unit)
 			require.Len(t, result.Metrics, 1)
 			require.Len(t, result.Metrics[0].Labels, 1)
 			assert.Equal(t, "service_name", result.Metrics[0].Labels[0].Name)

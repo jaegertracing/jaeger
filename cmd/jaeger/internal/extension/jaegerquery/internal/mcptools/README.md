@@ -39,7 +39,8 @@ extensions:
 | `max_read_file_size` | bytes served | `read_skill` |
 
 `get_service_metrics` returns at most 1000 data points per call, summed over all
-series. That cap is fixed and has no setting.
+series. That cap is fixed and has no setting. It returns latency in milliseconds
+on every metrics backend.
 
 `server_name` (default `jaeger`) sets the name the server advertises to clients.
 

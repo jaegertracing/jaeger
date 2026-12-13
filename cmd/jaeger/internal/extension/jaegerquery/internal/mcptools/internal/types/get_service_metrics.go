@@ -13,13 +13,23 @@ const (
 	MetricTypeErrorRate MetricType = "error_rate"
 )
 
+// MetricUnit is the unit of the values get_service_metrics returns.
+type MetricUnit string
+
+// The unit of each metric type.
+const (
+	MetricUnitMilliseconds MetricUnit = "ms"
+	MetricUnitCallsPerSec  MetricUnit = "calls/sec"
+	MetricUnitFraction     MetricUnit = "fraction"
+)
+
 // GetServiceMetricsInput defines the input parameters for the get_service_metrics tool.
 type GetServiceMetricsInput struct {
 	// Services to fetch metrics for.
 	Services []string `json:"services" jsonschema:"One or more service names to fetch metrics for"`
 
 	// MetricType selects which RED metric to fetch.
-	MetricType MetricType `json:"metric_type" jsonschema:"RED metric to fetch: latency (milliseconds, unless Prometheus storage holds span metrics recorded in another unit), call_rate (calls per second) or error_rate (fraction of calls that failed, 0 to 1)"`
+	MetricType MetricType `json:"metric_type" jsonschema:"RED metric to fetch: latency (milliseconds), call_rate (calls per second) or error_rate (fraction of calls that failed, 0 to 1)"`
 
 	// Quantile applies to latency only.
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile between 0 and 1, e.g. 0.99 for P99. Only used when metric_type is latency. Default (unset or 0): 0.95"`
@@ -45,6 +55,9 @@ type GetServiceMetricsOutput struct {
 	// Quantile echoes the applied latency quantile, when relevant.
 	Quantile float64 `json:"quantile,omitempty" jsonschema:"Latency quantile applied (latency only)"`
 
+	// Unit is the unit of every data point value.
+	Unit MetricUnit `json:"unit" jsonschema:"Unit of every value: ms for latency, calls/sec for call_rate, fraction (0 to 1) for error_rate"`
+
 	// Metrics holds one time series per service (or service+operation).
 	Metrics []ServiceMetricSeries `json:"metrics" jsonschema:"Time series for the requested services; split per operation when group_by_operation is true"`
 }
@@ -60,5 +73,5 @@ type ServiceMetricSeries struct {
 // has no data for that timestamp, as opposed to a measured zero.
 type MetricDataPoint struct {
 	TimestampMs int64    `json:"timestamp_ms" jsonschema:"Unix timestamp in milliseconds"`
-	Value       *float64 `json:"value" jsonschema:"Metric value. A null value, or a timestamp missing from the series, means no data, which is different from a measured 0. Rates are averaged over a trailing window of at least 10m, except on ClickHouse storage, where the window is one step"`
+	Value       *float64 `json:"value" jsonschema:"Metric value, in the unit the unit field gives. A null value, or a timestamp missing from the series, means no data, which is different from a measured 0. Rates are averaged over a trailing window of at least 10m, except on ClickHouse storage, where the window is one step"`
 }

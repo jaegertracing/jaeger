@@ -67,6 +67,7 @@ func (h *getServiceMetricsHandler) handle(
 			)
 		}
 		output.Quantile = quantile
+		output.Unit = types.MetricUnitMilliseconds
 		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
 			return h.metricsReader.GetLatencies(ctx, &metricstore.LatenciesQueryParameters{
 				BaseQueryParameters: params,
@@ -74,12 +75,14 @@ func (h *getServiceMetricsHandler) handle(
 			})
 		}
 	case types.MetricTypeCallRate:
+		output.Unit = types.MetricUnitCallsPerSec
 		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
 			return h.metricsReader.GetCallRates(ctx, &metricstore.CallRateQueryParameters{
 				BaseQueryParameters: params,
 			})
 		}
 	case types.MetricTypeErrorRate:
+		output.Unit = types.MetricUnitFraction
 		query = func(params metricstore.BaseQueryParameters) (*metrics.MetricFamily, error) {
 			return h.metricsReader.GetErrorRates(ctx, &metricstore.ErrorRateQueryParameters{
 				BaseQueryParameters: params,
@@ -101,6 +104,19 @@ func (h *getServiceMetricsHandler) handle(
 		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("failed to get %s metrics: %w", input.MetricType, err)
 	}
 
+	// Latency is reported in milliseconds. A family with any other unit, or
+	// none, is rejected, because its values could be off by 1000x.
+	scale := 1.0
+	if input.MetricType == types.MetricTypeLatency {
+		switch unit := family.GetUnit(); unit {
+		case "ms":
+		case "s":
+			scale = 1000
+		default:
+			return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("unsupported latency unit %q", unit)
+		}
+	}
+
 	total := 0
 	for _, metric := range family.GetMetrics() {
 		total += len(metric.GetMetricPoints())
@@ -111,7 +127,7 @@ func (h *getServiceMetricsHandler) handle(
 			total, len(family.GetMetrics()), h.maxDataPoints,
 		)
 	}
-	output.Metrics = buildSeries(family)
+	output.Metrics = buildSeries(family, scale)
 	return nil, output, nil
 }
 
@@ -206,7 +222,7 @@ func normalizeSpanKinds(kinds []string) ([]string, error) {
 // gauge values become null: NaN is what the metricstore reports when the
 // backend has no data for a timestamp, and +/-Inf can come out of quantile
 // calculations; neither is JSON-encodable, and a fake number would be worse.
-func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
+func buildSeries(family *metrics.MetricFamily, scale float64) []types.ServiceMetricSeries {
 	series := []types.ServiceMetricSeries{}
 	for _, metric := range family.GetMetrics() {
 		s := types.ServiceMetricSeries{
@@ -227,6 +243,7 @@ func buildSeries(family *metrics.MetricFamily) []types.ServiceMetricSeries {
 			}
 			if gauge := point.GetGaugeValue(); gauge != nil {
 				if v := gauge.GetDoubleValue(); !math.IsNaN(v) && !math.IsInf(v, 0) {
+					v *= scale
 					dp.Value = &v
 				}
 			}

@@ -98,7 +98,9 @@ func (r MetricsReader) GetLatencies(ctx context.Context, params *metricstore.Lat
 	}
 
 	// Process the raw aggregation value to calculate latencies (ms)
-	return ScaleAndRoundLatencies(rawMetricFamily), nil
+	family := ScaleAndRoundLatencies(rawMetricFamily)
+	family.Unit = "ms"
+	return family, nil
 }
 
 // GetCallRates retrieves call rate metrics
