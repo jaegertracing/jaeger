@@ -25,15 +25,19 @@ import (
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
-// blockingWriter holds every write until release is closed or the request is
-// canceled.
+// blockingWriter holds every write until release is closed or, unless
+// ignoreCancel is set, the request is canceled.
 type blockingWriter struct {
-	started chan struct{}
-	release chan struct{}
+	started      chan struct{}
+	release      chan struct{}
+	ignoreCancel bool
 }
 
 func (w blockingWriter) WriteTraces(ctx context.Context, _ ptrace.Traces) error {
 	close(w.started)
+	if w.ignoreCancel {
+		ctx = context.WithoutCancel(ctx)
+	}
 	select {
 	case <-w.release:
 		return nil
@@ -53,13 +57,17 @@ func (f blockingFactory) CreateTraceWriter() (tracestore.Writer, error) {
 
 // startServerWithPendingWrite starts a server and returns it once a write is in
 // progress, together with the channel that receives the result of that write.
-func startServerWithPendingWrite(t *testing.T) (*Server, blockingWriter, <-chan error) {
+func startServerWithPendingWrite(t *testing.T, ignoreCancel bool) (*Server, blockingWriter, <-chan error) {
 	telset := telemetry.NoopSettings()
 	memoryFactory, err := memory.NewFactory(memory.Configuration{MaxTraces: 10}, telset, tenancy.Options{})
 	require.NoError(t, err)
 	factory := blockingFactory{
 		Factory: memoryFactory,
-		writer:  blockingWriter{started: make(chan struct{}), release: make(chan struct{})},
+		writer: blockingWriter{
+			started:      make(chan struct{}),
+			release:      make(chan struct{}),
+			ignoreCancel: ignoreCancel,
+		},
 	}
 
 	server, err := NewServer(t.Context(), configgrpc.ServerConfig{
@@ -85,7 +93,7 @@ func startServerWithPendingWrite(t *testing.T) (*Server, blockingWriter, <-chan 
 }
 
 func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
-	server, writer, result := startServerWithPendingWrite(t)
+	server, writer, result := startServerWithPendingWrite(t, false)
 
 	closed := make(chan error, 1)
 	go func() { closed <- server.Close() }()
@@ -102,9 +110,26 @@ func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
 }
 
 func TestServerCloseStopsAfterTimeout(t *testing.T) {
-	server, _, result := startServerWithPendingWrite(t)
+	server, _, result := startServerWithPendingWrite(t, false)
 	server.shutdownTimeout = 10 * time.Millisecond
 
 	require.NoError(t, server.Close())
+	assert.Equal(t, codes.Unavailable, status.Code(<-result))
+}
+
+func TestServerCloseReturnsWhenWriteIgnoresCancellation(t *testing.T) {
+	server, writer, result := startServerWithPendingWrite(t, true)
+	t.Cleanup(func() { close(writer.release) })
+	server.shutdownTimeout = 10 * time.Millisecond
+
+	closed := make(chan error, 1)
+	go func() { closed <- server.Close() }()
+
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close is still waiting for the write")
+	}
 	assert.Equal(t, codes.Unavailable, status.Code(<-result))
 }

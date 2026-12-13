@@ -165,9 +165,9 @@ func (s *Server) stopGRPCServer() {
 	case <-time.After(s.shutdownTimeout):
 		s.telset.Logger.Warn("timed out waiting for in-flight requests, stopping the gRPC server",
 			zap.Duration("timeout", s.shutdownTimeout))
-		// Stop also makes the pending GracefulStop return.
+		// Do not wait for GracefulStop after this: it returns only when every
+		// handler has, and a handler may ignore cancellation.
 		s.grpcServer.Stop()
-		<-stopped
 	}
 }
 
