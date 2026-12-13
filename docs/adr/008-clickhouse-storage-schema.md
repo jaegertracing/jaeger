@@ -268,19 +268,16 @@ SELECT service_name, name, kind AS span_kind FROM spans;
 
 In the `Distributed` layout, query `operations_local` and `spans_local` instead of the public tables. In a replicated or `Distributed` deployment, run the export once per shard on an up-to-date replica and keep the exports separate by shard. Verify the backup before proceeding.
 
-For single-node deployments using `AggregatingMergeTree` without a `Distributed` table, run the snippet below after taking the backup, then restore the saved tuples into `operations (service_name, name, span_kind)`. For replicated or `Distributed` deployments, use the steps below the snippet instead:
+For single-node deployments using `AggregatingMergeTree` without a `Distributed` table, edit the saved `CREATE TABLE` statement before dropping anything. Change only `ORDER BY` to `(service_name, span_kind, name)` and keep all other clauses, including any custom `storage_policy`. After verifying the backup, drop the view and table:
 
 ```sql
 DROP VIEW IF EXISTS operations_mv;
 DROP TABLE IF EXISTS operations;
+```
 
-CREATE TABLE IF NOT EXISTS operations (
-    service_name String,
-    name String,
-    span_kind String
-) ENGINE = AggregatingMergeTree
-ORDER BY (service_name, span_kind, name);
+Run the edited `CREATE TABLE` statement to recreate `operations`, then recreate the materialized view:
 
+```sql
 CREATE MATERIALIZED VIEW IF NOT EXISTS operations_mv TO operations AS
 SELECT
     name,
@@ -292,6 +289,8 @@ GROUP BY
     name,
     kind;
 ```
+
+Restore the saved tuples into `operations (service_name, name, span_kind)`.
 
 For replicated or `Distributed` deployments, use `operations_local` and `spans_local` in the `Distributed` layout, or `operations` and `spans` otherwise. The view is always named `operations_mv`. Complete each DDL step on all nodes before starting the next. With an `Atomic` database, run the statements on each node, except when using the cluster-wide `CREATE TABLE` described above. With a `Replicated` database, submit each DDL statement once to the database and verify it has taken effect on all nodes before proceeding. Jaeger does not emit `ON CLUSTER` DDL.
 
