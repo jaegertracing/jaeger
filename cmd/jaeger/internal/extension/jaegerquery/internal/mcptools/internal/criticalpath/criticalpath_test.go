@@ -339,6 +339,105 @@ func TestComputeCriticalPath_DeepChain(t *testing.T) {
 	assert.Equal(t, uint64(2*depth), total)
 }
 
+func appendKindSpan(ss ptrace.ScopeSpans, spanID, parentSpanID pcommon.SpanID, kind ptrace.SpanKind, startUs, endUs uint64) {
+	span := ss.Spans().AppendEmpty()
+	span.SetTraceID([16]byte{15: 1})
+	span.SetSpanID(spanID)
+	span.SetParentSpanID(parentSpanID)
+	span.SetKind(kind)
+	span.SetStartTimestamp(pcommon.Timestamp(startUs * 1000))
+	span.SetEndTimestamp(pcommon.Timestamp(endUs * 1000))
+}
+
+func TestComputeCriticalPath_SkipsConsumerChildOfProducer(t *testing.T) {
+	api, publish, worker, workerDB, callB := newSpanID(1), newSpanID(2), newSpanID(3), newSpanID(4), newSpanID(5)
+	var noParent pcommon.SpanID
+
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	appendKindSpan(ss, api, noParent, ptrace.SpanKindServer, 0, 100)
+	appendKindSpan(ss, publish, api, ptrace.SpanKindProducer, 10, 40)
+	appendKindSpan(ss, worker, publish, ptrace.SpanKindConsumer, 20, 35)
+	appendKindSpan(ss, workerDB, worker, ptrace.SpanKindClient, 22, 34)
+	appendKindSpan(ss, callB, api, ptrace.SpanKindClient, 50, 90)
+
+	criticalPath, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+	assert.Equal(t, []Section{
+		{SpanID: api.String(), SectionStart: 90, SectionEnd: 100},
+		{SpanID: callB.String(), SectionStart: 50, SectionEnd: 90},
+		{SpanID: api.String(), SectionStart: 40, SectionEnd: 50},
+		{SpanID: publish.String(), SectionStart: 10, SectionEnd: 40},
+		{SpanID: api.String(), SectionStart: 0, SectionEnd: 10},
+	}, criticalPath)
+
+	for _, section := range criticalPath {
+		assert.NotEqual(t, worker.String(), section.SpanID)
+		assert.NotEqual(t, workerDB.String(), section.SpanID)
+	}
+}
+
+func TestComputeCriticalPath_KeepsConsumerWhenParentIsNotProducer(t *testing.T) {
+	root, consumer := newSpanID(1), newSpanID(2)
+	var noParent pcommon.SpanID
+
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	appendKindSpan(ss, root, noParent, ptrace.SpanKindServer, 0, 100)
+	appendKindSpan(ss, consumer, root, ptrace.SpanKindConsumer, 20, 60)
+
+	criticalPath, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+	assert.Equal(t, []Section{
+		{SpanID: root.String(), SectionStart: 60, SectionEnd: 100},
+		{SpanID: consumer.String(), SectionStart: 20, SectionEnd: 60},
+		{SpanID: root.String(), SectionStart: 0, SectionEnd: 20},
+	}, criticalPath)
+}
+
+func TestComputeCriticalPath_KeepsProducerChildOfConsumer(t *testing.T) {
+	root, consumer, producer := newSpanID(1), newSpanID(2), newSpanID(3)
+	var noParent pcommon.SpanID
+
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	appendKindSpan(ss, root, noParent, ptrace.SpanKindServer, 0, 100)
+	appendKindSpan(ss, consumer, root, ptrace.SpanKindConsumer, 10, 80)
+	appendKindSpan(ss, producer, consumer, ptrace.SpanKindProducer, 20, 50)
+
+	criticalPath, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+	assert.Equal(t, []Section{
+		{SpanID: root.String(), SectionStart: 80, SectionEnd: 100},
+		{SpanID: consumer.String(), SectionStart: 50, SectionEnd: 80},
+		{SpanID: producer.String(), SectionStart: 20, SectionEnd: 50},
+		{SpanID: consumer.String(), SectionStart: 10, SectionEnd: 20},
+		{SpanID: root.String(), SectionStart: 0, SectionEnd: 10},
+	}, criticalPath)
+}
+
+func TestComputeCriticalPath_ConsumerDoesNotHideEarlierBlockingSibling(t *testing.T) {
+	root, producer, call, consumer := newSpanID(1), newSpanID(2), newSpanID(3), newSpanID(4)
+	var noParent pcommon.SpanID
+
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	appendKindSpan(ss, root, noParent, ptrace.SpanKindServer, 0, 100)
+	appendKindSpan(ss, producer, root, ptrace.SpanKindProducer, 10, 80)
+	appendKindSpan(ss, call, producer, ptrace.SpanKindClient, 20, 40)
+	appendKindSpan(ss, consumer, producer, ptrace.SpanKindConsumer, 30, 70)
+
+	criticalPath, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+	assert.Equal(t, []Section{
+		{SpanID: root.String(), SectionStart: 80, SectionEnd: 100},
+		{SpanID: producer.String(), SectionStart: 40, SectionEnd: 80},
+		{SpanID: call.String(), SectionStart: 20, SectionEnd: 40},
+		{SpanID: producer.String(), SectionStart: 10, SectionEnd: 20},
+		{SpanID: root.String(), SectionStart: 0, SectionEnd: 10},
+	}, criticalPath)
+}
+
 func TestFindLastFinishingChildSpan_MissingChild(t *testing.T) {
 	// Test findLastFinishingChildSpan with child ID in list but missing from map (find_lfc.go line 23)
 	parentSpan := CPSpan{
