@@ -32,6 +32,10 @@ const (
 	getServiceMetricsToolName = "get_service_metrics"
 )
 
+// maxMetricsDataPoints bounds the data points one get_service_metrics call may
+// return, summed over all series. It is fixed: there is no setting for it.
+const maxMetricsDataPoints = 1000
+
 //go:embed INSTRUCTIONS.md
 var serverInstructions string
 
@@ -198,10 +202,10 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 				"as time series from Service Performance Monitoring. " +
 				"Each series is per-bucket data points over the query window. " +
 				fmt.Sprintf("A call may return at most %d data points across all series; "+
-					"use a larger step for a longer window.", s.params.MaxDataPoints),
+					"use a larger step for a longer window.", maxMetricsDataPoints),
 			InputSchema: metricsInputSchema,
 			Annotations: toolAnnotations,
-		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, s.params.MaxDataPoints))
+		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, maxMetricsDataPoints))
 	}
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
