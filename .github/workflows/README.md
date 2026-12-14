@@ -144,16 +144,25 @@ August e2e, and gRPC e2e. Each job still runs the regular Go setup, builds
 its own coverage-enabled executable, and runs its own tests. An extra cache
 miss or failure does not skip the build or change coverage or metrics uploads.
 
-After a successful push to `main`, only the gRPC e2e job saves its Go build
-cache if there is no exact weekly entry. Older entries can be restored within
-the same Go, runner image, and build-input fingerprint. PRs do not write the
-extra cache, and no test job waits for a writer in its own run. The first
-successful enabled `main` run seeds the cache for subsequent runs.
+Only the gRPC e2e job on a push to `main` saves the cache, after its test
+and upload steps. It uses one key per UTC ISO week for each Go environment
+and runner image. Older entries for that environment and image are eligible
+for restore. Source and dependency edits do not change the Actions key. The
+normal `go build` checks package inputs and rebuilds stale entries. PRs do not
+save the pilot cache, and no job waits for a writer.
 
-The extra archive takes runner time to transfer and may evict other Actions
-caches. Check cache size, restore times, and test-job elapsed times during
-the pilot. Unset the variable or set it to `false` to stop both restores and
-writes. Released binaries and stored application data are unaffected.
+Before enabling, check that there is room for the previous and new snapshots
+to coexist without evicting coverage or metrics baselines. The build-only
+Trial snapshot was about 593 MiB; measure the full gRPC job's archive rather
+than assuming it is the same size. Check a `main` seed, a subsequent PR hit,
+and a miss. Compare summed runner time (including the restore and save) and
+PR elapsed time separately, and verify that the existing baselines still restore.
+
+If CI slows down or the extra cache displaces other caches, unset the
+variable or set it to `false` to stop restores and saves. If needed, remove
+only the `jaeger-e2e-go-cover-v1-` entries in the repository's Actions cache
+list. Evicted baselines may need a fresh successful `main` run; released
+binaries and stored application data are unaffected.
 
 ## Independent Workflows
 

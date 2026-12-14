@@ -21,8 +21,6 @@ runs:
   - name: Compute storage e2e Go coverage cache keys
     id: config
     shell: bash
-    env:
-      BUILD_INPUTS: ${{ hashFiles('go.mod', 'go.sum', 'scripts/makefiles/IntegrationTests.mk') }}
     run: python3 scripts/e2e/go_coverage_cache.py
 
   - name: Restore storage e2e Go coverage build cache
