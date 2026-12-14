@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"go.opentelemetry.io/collector/extension/extensionauth"
+	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/internal/metrics"
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
@@ -48,6 +49,7 @@ func CreateTraceStorageFactory(
 			"role": "tracestore",
 		},
 	})
+	telset.Logger = telset.Logger.With(zap.String("storage", name))
 
 	var factory tracestore.Factory
 	var err error
@@ -58,7 +60,7 @@ func CreateTraceStorageFactory(
 	case backend.Badger != nil:
 		factory, err = badger.NewFactory(*backend.Badger, telset)
 	case backend.GRPC != nil:
-		factory, err = grpc.NewFactory(ctx, *backend.GRPC, telset)
+		factory, err = grpc.NewFactory(ctx, *backend.GRPC, telset, tenancyOpts)
 	case backend.Cassandra != nil:
 		factory, err = cassandra.NewFactory(*backend.Cassandra, telset)
 	case backend.Elasticsearch != nil:

@@ -140,10 +140,9 @@ the call site instead of relying on `write-all`:
 
 The following workflows operate independently and are **not** part of the orchestrator:
 
-### Release & Deployment
+### Release
 - **ci-release-draft.yml** - Creates the draft GitHub release when a "Prepare release vX.Y.Z" PR merges to main
 - **ci-release.yml** - Triggered on release events to build and publish artifacts
-- **ci-deploy-demo.yml** - Scheduled/manual deployment to demo environment
 
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)
