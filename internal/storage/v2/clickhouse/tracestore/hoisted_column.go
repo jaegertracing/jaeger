@@ -38,6 +38,20 @@ type HoistedColumn struct {
 	Codec string
 	// Layout is the layout of the typed group that the column copies from.
 	Layout AttributeLayout
+	// HasTextIndex says that the table has a text index that answers fulltext on the column.
+	HasTextIndex bool
+}
+
+// TextIndexExpression returns the expression that the text index is defined on. ClickHouse
+// uses the index only for a condition on the same expression, so it is the expression that
+// the fulltext condition reads (fulltextValueSQL).
+func (c HoistedColumn) TextIndexExpression() string {
+	return fulltextValueSQL("`" + c.Name + "`")
+}
+
+// TextIndexDefinition returns the index as CREATE TABLE and ALTER TABLE ADD declare it.
+func (c HoistedColumn) TextIndexDefinition() string {
+	return "INDEX idx_" + c.Name + "_text " + c.TextIndexExpression() + " TYPE text(tokenizer = '" + FulltextTokenizer + "')"
 }
 
 // Definition returns the column as CREATE TABLE declares it. The name is quoted because a

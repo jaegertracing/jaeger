@@ -592,6 +592,44 @@ func TestSchemaBuilder_AttributeLayout(t *testing.T) {
 	}
 }
 
+// TestSchemaBuilder_TextIndex snapshots the spans table of a configuration in which two of
+// three hoisted attributes have a text index. Each index follows its column, and the column
+// without the section gets none.
+func TestSchemaBuilder_TextIndex(t *testing.T) {
+	builder, err := buildSchema(Configuration{
+		CreateSchema: true,
+		TableEngine:  localTableEngine,
+		HoistedAttributes: []HoistedAttribute{
+			{
+				Key:       "gen_ai.prompt",
+				Level:     "span",
+				Type:      "string",
+				Column:    "gen_ai_prompt",
+				TextIndex: configoptional.Some(TextIndex{}),
+			},
+			{
+				Key:    "gen_ai.request.model",
+				Level:  "span",
+				Type:   "string",
+				Column: "gen_ai_request_model",
+			},
+			{
+				Key:       "note",
+				Level:     "resource",
+				Type:      "string",
+				Column:    "index",
+				TextIndex: configoptional.Some(TextIndex{}),
+			},
+		},
+	})
+	require.NoError(t, err)
+	spansTableIndex := slices.IndexFunc(builder.statements, func(statement schemaStatement) bool {
+		return statement.name == "spans table"
+	})
+	require.NotEqual(t, -1, spansTableIndex)
+	clickhousetest.VerifyQuerySnapshot(t, builder.statements[spansTableIndex].query)
+}
+
 // TestNewFactory_SpansTableMissing checks that the factory runs the check: the test server
 // answers every query with no rows, so neither the configured column nor the table is found.
 func TestNewFactory_SpansTableMissing(t *testing.T) {
@@ -615,9 +653,10 @@ func TestNewFactory_SpansTableMissing(t *testing.T) {
 }
 
 // hoistedColumnServer is a test server that has a spans table and no spans_local table. Its
-// spans table declares every hoisted column as state, and the server records the queries it
-// receives.
-func hoistedColumnServer(t *testing.T, state hoistedColumnState) (srv *httptest.Server, queries *[]string) {
+// spans table declares every hoisted column as state, and has a text index with
+// textIndexTokenizer on every searched expression, or no text index when that is empty. The
+// server records the queries it receives.
+func hoistedColumnServer(t *testing.T, state hoistedColumnState, textIndexTokenizer string) (srv *httptest.Server, queries *[]string) {
 	fakeServer := clickhousetest.NewServer(clickhousetest.FailureConfig{})
 	t.Cleanup(fakeServer.Close)
 	queries = new([]string)
@@ -633,6 +672,9 @@ func hoistedColumnServer(t *testing.T, state hoistedColumnState) (srv *httptest.
 			block.AddColumn("compression_codec", "String")
 			block.AddColumn("same_expression", "UInt8")
 			block.Append(state.Type, state.Kind, state.Expression, state.Codec, state.SameExpression)
+		case strings.Contains(string(body), "FROM system.data_skipping_indices") && textIndexTokenizer != "":
+			block.AddColumn("tokenizer", "String")
+			block.Append(textIndexTokenizer)
 		case strings.Contains(string(body), "FROM system.tables"):
 			block.AddColumn("name", "String")
 			block.AddColumn("engine", "String")
@@ -659,7 +701,7 @@ func TestNewFactory_HoistedColumns(t *testing.T) {
 		Kind:           "MATERIALIZED",
 		Codec:          "CODEC(ZSTD(1))",
 		SameExpression: 1,
-	})
+	}, "")
 	cfg := DefaultConfiguration()
 	cfg.Protocol = "http"
 	cfg.Addresses = []string{srv.Listener.Addr().String()}
@@ -692,6 +734,72 @@ func TestNewFactory_HoistedColumns(t *testing.T) {
 	assert.Contains(t, (*queries)[checkQueryIndex], `concat('SELECT ', 'if(has(int_attributes.key, \'gen_ai.usage.input_tokens\')`)
 }
 
+// hoistedTextIndexConfiguration returns a configuration that creates the schema on the server
+// at address, with one hoisted attribute that has a text index.
+func hoistedTextIndexConfiguration(address string) Configuration {
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{address}
+	cfg.CreateSchema = true
+	cfg.TableEngine = localTableEngine
+	cfg.HoistedAttributes = []HoistedAttribute{
+		{
+			Key:       "gen_ai.prompt",
+			Level:     "span",
+			Type:      "string",
+			Column:    "gen_ai_prompt",
+			TextIndex: configoptional.Some(TextIndex{}),
+		},
+	}
+	return cfg
+}
+
+// TestNewFactory_HoistedTextIndex checks that the factory declares the text index in the
+// table it creates, looks the index up afterwards by its table and its expression, and
+// starts when the table has it.
+func TestNewFactory_HoistedTextIndex(t *testing.T) {
+	srv, queries := hoistedColumnServer(t, hoistedColumnState{
+		Type:           "Nullable(String)",
+		Kind:           "MATERIALIZED",
+		Codec:          "CODEC(ZSTD(1))",
+		SameExpression: 1,
+	}, "splitByNonAlpha")
+
+	factory, err := NewFactory(context.Background(), hoistedTextIndexConfiguration(srv.Listener.Addr().String()), telemetry.NoopSettings())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, factory.Close()) })
+
+	createQueryIndex := slices.IndexFunc(*queries, func(q string) bool {
+		return strings.Contains(q, "IF NOT EXISTS spans (")
+	})
+	checkQueryIndex := slices.IndexFunc(*queries, func(q string) bool {
+		return strings.Contains(q, "FROM system.data_skipping_indices")
+	})
+	require.NotEqual(t, -1, createQueryIndex)
+	require.Greater(t, checkQueryIndex, createQueryIndex)
+	// TestSchemaBuilder_TextIndex snapshots the definition. The name shows here that the
+	// configured section reached the statement that the factory ran.
+	assert.Contains(t, (*queries)[createQueryIndex], "INDEX idx_gen_ai_prompt_text ")
+	// The driver writes the bind values into the query, so the text shows which value went to
+	// which placeholder.
+	assert.Contains(t, (*queries)[checkQueryIndex], "table = 'spans'")
+	assert.Contains(t, (*queries)[checkQueryIndex], "concat('SELECT ', 'lower(`gen_ai_prompt`)')")
+}
+
+// TestNewFactory_HoistedTextIndexMissing checks that the factory refuses to start when the
+// spans table has the column and no text index on it.
+func TestNewFactory_HoistedTextIndexMissing(t *testing.T) {
+	srv, _ := hoistedColumnServer(t, hoistedColumnState{
+		Type:           "Nullable(String)",
+		Kind:           "MATERIALIZED",
+		Codec:          "CODEC(ZSTD(1))",
+		SameExpression: 1,
+	}, "")
+
+	_, err := NewFactory(context.Background(), hoistedTextIndexConfiguration(srv.Listener.Addr().String()), telemetry.NoopSettings())
+	require.ErrorContains(t, err, "text index of the hoisted attribute column")
+}
+
 func TestNewFactory_InvalidHoistedAttribute(t *testing.T) {
 	_, err := NewFactory(context.Background(), Configuration{
 		HoistedAttributes: []HoistedAttribute{{Key: "k"}},
@@ -707,7 +815,7 @@ func TestCreateTraceReader_HoistedColumns(t *testing.T) {
 		Kind:           "MATERIALIZED",
 		Codec:          "CODEC(ZSTD(1))",
 		SameExpression: 1,
-	})
+	}, "")
 	cfg := DefaultConfiguration()
 	cfg.Protocol = "http"
 	cfg.Addresses = []string{srv.Listener.Addr().String()}

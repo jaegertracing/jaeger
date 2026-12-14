@@ -19,6 +19,11 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
+// FulltextTokenizer is the ClickHouse tokenizer that the fulltext condition splits a stored
+// value with. A text index with another tokenizer makes the condition return other rows than
+// the scan, so the index of a hoisted column is defined with it and checked against it.
+const FulltextTokenizer = "splitByNonAlpha"
+
 // filterLowerings maps each operator that this reader evaluates to the function that lowers a
 // predicate of that operator. It is filled in init and not in its declaration, because the
 // lowerings of and, or and not call buildFilterCondition, which reads the map.
@@ -80,6 +85,13 @@ var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpRegex: "REGEXP",
 }
 
+// fulltextValueSQL returns the expression of the text that fulltext searches in valueSQL.
+// The text index of a hoisted column is defined on the same expression, because ClickHouse
+// answers a condition from a text index only when both name one expression.
+func fulltextValueSQL(valueSQL string) string {
+	return "lower(" + valueSQL + ")"
+}
+
 // attributeComparisonSQL returns the SQL that compares valueSQL, the expression of one
 // attribute value, with one bound value. The phrase operator compares the array of the stored
 // words because hasPhrase does not exist on ClickHouse 26.3, and both text-search operators
@@ -88,7 +100,7 @@ var sqlComparisonOperators = map[expression.Operator]string{
 func attributeComparisonSQL(op expression.Operator, valueSQL string) string {
 	switch op {
 	case expression.OpFulltext:
-		return "hasAllTokens(lower(" + valueSQL + "), ?)"
+		return "hasAllTokens(" + fulltextValueSQL(valueSQL) + ", ?)"
 	case expression.OpPhrase:
 		// ClickHouse 26.3 refuses to split a nullable value, which a hoisted column is, into an
 		// array of words, even behind an IS NOT NULL test.

@@ -9,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/confmap"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jaegertracing/jaeger/internal/storage/integration"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
+	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 )
 
 // runClickHouseStorageSuite runs the span store suite against a Jaeger binary that reads
@@ -71,18 +73,13 @@ func writeClickHouseHoistedConfig(t *testing.T, database string, attributeLayout
 	require.NoError(t, yaml.Unmarshal(data, &config))
 	jaegerStorage := config["extensions"].(map[string]any)["jaeger_storage"].(map[string]any)
 
-	hoistedEntries := make([]map[string]string, 0, len(integration.ClickHouseHoistedAttributes))
+	// confmap encodes an entry from the mapstructure tags that the backend decodes it with, so
+	// a field that ch.HoistedAttribute gains reaches the configuration with no change here.
+	hoistedEntries := make([]map[string]any, 0, len(integration.ClickHouseHoistedAttributes))
 	for _, attribute := range integration.ClickHouseHoistedAttributes {
-		entry := map[string]string{
-			"key":    attribute.Key,
-			"level":  attribute.Level,
-			"type":   attribute.Type,
-			"column": attribute.Column,
-		}
-		if attribute.Codec != "" {
-			entry["codec"] = attribute.Codec
-		}
-		hoistedEntries = append(hoistedEntries, entry)
+		entry := confmap.New()
+		require.NoError(t, entry.Marshal(attribute))
+		hoistedEntries = append(hoistedEntries, entry.ToStringMap())
 	}
 	traceBackend := jaegerStorage["backends"].(map[string]any)["some-storage"].(map[string]any)["clickhouse"].(map[string]any)
 	traceBackend["database"] = database
@@ -98,6 +95,23 @@ func writeClickHouseHoistedConfig(t *testing.T, database string, attributeLayout
 	path := filepath.Join(t.TempDir(), "config-clickhouse-hoisted.yaml")
 	require.NoError(t, os.WriteFile(path, hoistedYAML, 0o600))
 	return path
+}
+
+// TestWriteClickHouseHoistedConfig checks that the written configuration decodes into the
+// hoisted attributes that the direct suite uses. It needs no ClickHouse server.
+func TestWriteClickHouseHoistedConfig(t *testing.T) {
+	data, err := os.ReadFile(writeClickHouseHoistedConfig(t, "jaeger_hoisted", "nested"))
+	require.NoError(t, err)
+	retrieved, err := confmap.NewRetrievedFromYAML(data)
+	require.NoError(t, err)
+	conf, err := retrieved.AsConf()
+	require.NoError(t, err)
+	traceBackend, err := conf.Sub("extensions::jaeger_storage::backends::some-storage::clickhouse")
+	require.NoError(t, err)
+	cfg := ch.DefaultConfiguration()
+	require.NoError(t, traceBackend.Unmarshal(&cfg))
+
+	require.Equal(t, integration.ClickHouseHoistedAttributes, cfg.HoistedAttributes)
 }
 
 func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
