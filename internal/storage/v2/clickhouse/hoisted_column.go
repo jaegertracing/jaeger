@@ -113,13 +113,18 @@ func newHoistedColumns(attributes []HoistedAttribute, layout chtracestore.Attrib
 				return entryError("codec %q must be ZSTD(level) with a level from 1 through 22", attribute.Codec)
 			}
 		}
+		hasTextIndex := attribute.TextIndex.HasValue()
+		if hasTextIndex && valueType != pcommon.ValueTypeStr {
+			return entryError("text_index needs type string, not %q", attribute.Type)
+		}
 		columns = append(columns, chtracestore.HoistedColumn{
-			Name:   attribute.Column,
-			Level:  level,
-			Key:    attribute.Key,
-			Type:   valueType,
-			Codec:  codec,
-			Layout: layout,
+			Name:         attribute.Column,
+			Level:        level,
+			Key:          attribute.Key,
+			Type:         valueType,
+			Codec:        codec,
+			Layout:       layout,
+			HasTextIndex: hasTextIndex,
 		})
 	}
 	return columns, nil
@@ -155,7 +160,7 @@ func checkHoistedColumns(ctx context.Context, conn driver.Conn, columns []chtrac
 	if len(columns) == 0 {
 		return nil
 	}
-	tables, err := hoistedColumnTables(ctx, conn)
+	tables, storageTable, err := hoistedColumnTables(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("failed to look up the spans table: %w", err)
 	}
@@ -187,11 +192,53 @@ func checkHoistedColumns(ctx context.Context, conn driver.Conn, columns []chtrac
 		if len(addColumnStatements) > 0 {
 			missingErr = fmt.Errorf("hoisted attribute column %q is missing; add it with: %s", column.Name, strings.Join(addColumnStatements, "; "))
 		}
-		if err := errors.Join(missingErr, mismatchErr); err != nil {
+		var textIndexErr error
+		// A Distributed table has no index, so the index is checked only on the table that
+		// stores the rows, and not at all when this server does not have that table.
+		if column.HasTextIndex && storageTable != "" {
+			textIndexErr = checkHoistedTextIndex(ctx, conn, storageTable, column)
+		}
+		if err := errors.Join(missingErr, mismatchErr, textIndexErr); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// checkHoistedTextIndex finds the text index of column by its expression and not by its
+// name, because an operator may have added it under a name of their own.
+func checkHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, column chtracestore.HoistedColumn) error {
+	tokenizer, found, err := readHoistedTextIndex(ctx, conn, table, column)
+	if err != nil {
+		return fmt.Errorf("failed to read the text index of the hoisted attribute column %q of the %s table: %w", column.Name, table, err)
+	}
+	if !found {
+		return fmt.Errorf("text index of the hoisted attribute column %q is missing; add it with: ALTER TABLE %s ADD %s",
+			column.Name, table, column.TextIndexDefinition())
+	}
+	if tokenizer != chtracestore.FulltextTokenizer {
+		return fmt.Errorf("text index of the hoisted attribute column %q does not match its configuration: the %s table declares it with the tokenizer [%s], "+
+			"and the configuration needs [%s]; a changed text index needs a schema migration",
+			column.Name, table, tokenizer, chtracestore.FulltextTokenizer)
+	}
+	return nil
+}
+
+// readHoistedTextIndex returns the tokenizer of the text index that table has on the text
+// index expression of column. It reads the rows to the end, as readHoistedColumn does.
+func readHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, column chtracestore.HoistedColumn) (tokenizer string, found bool, err error) {
+	rows, err := conn.Query(ctx, sql.SelectHoistedTextIndex, table, column.TextIndexExpression())
+	if err != nil {
+		return "", false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := rows.Scan(&tokenizer); err != nil {
+			return "", false, err
+		}
+		found = true
+	}
+	return tokenizer, found, rows.Err()
 }
 
 // readHoistedColumn reads the rows to the end, because the driver reports an error of the
@@ -213,31 +260,36 @@ func readHoistedColumn(ctx context.Context, conn driver.Conn, table string, colu
 
 // hoistedColumnTables returns the tables that must declare a hoisted column: spans, preceded by its
 // storage table when spans is a Distributed table. A search fails on a shard when the
-// Distributed table has the column and its storage table does not.
-func hoistedColumnTables(ctx context.Context, conn driver.Conn) ([]string, error) {
-	storageTable := spansTable + localTableSuffix
-	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, storageTable)
+// Distributed table has the column and its storage table does not. storageTable is the one of
+// them that stores the rows. It is empty when spans is a Distributed table and this server has
+// no spans_local table, because the rows are then in a table that the lookup cannot see.
+func hoistedColumnTables(ctx context.Context, conn driver.Conn) (tables []string, storageTable string, err error) {
+	localTable := spansTable + localTableSuffix
+	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, localTable)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer rows.Close()
 	engines := map[string]string{}
 	for rows.Next() {
 		var name, engine string
 		if err := rows.Scan(&name, &engine); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		engines[name] = engine
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	engine, hasSpans := engines[spansTable]
 	if !hasSpans {
-		return nil, nil
+		return nil, "", nil
 	}
-	if _, hasStorage := engines[storageTable]; hasStorage && engine == "Distributed" {
-		return []string{storageTable, spansTable}, nil
+	if engine != "Distributed" {
+		return []string{spansTable}, spansTable, nil
 	}
-	return []string{spansTable}, nil
+	if _, hasLocal := engines[localTable]; hasLocal {
+		return []string{localTable, spansTable}, localTable, nil
+	}
+	return []string{spansTable}, "", nil
 }
