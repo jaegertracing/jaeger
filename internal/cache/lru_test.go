@@ -117,6 +117,29 @@ func TestLRUWithTTL(t *testing.T) {
 	assert.Equal(t, 0, cache.Size())
 }
 
+func TestPutExpired(t *testing.T) {
+	clk := &simulatedClock{}
+	evictions := 0
+	cache := NewLRUWithOptions(5, &Options{
+		TTL:     time.Millisecond * 100,
+		TimeNow: clk.Now,
+		OnEvict: func(key string, value any) {
+			evictions++
+			assert.Equal(t, "A", key)
+			assert.Equal(t, "Foo", value)
+		},
+	})
+	cache.Put("A", "Foo")
+	clk.Elapse(time.Millisecond * 200)
+
+	assert.Nil(t, cache.Put("A", "Bar"))
+	assert.Equal(t, 1, evictions)
+	assert.Equal(t, "Bar", cache.Get("A"))
+
+	assert.Equal(t, "Bar", cache.Put("A", "Baz"))
+	assert.Equal(t, 1, evictions)
+}
+
 func TestCompareAndSwapExpired(t *testing.T) {
 	clk := &simulatedClock{}
 	var evicted []struct {
