@@ -1,0 +1,74 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Where a node starts (RFC 0023, section 3.2). Each group of spans shows one case.
+#
+# The start times also show the order of the nodes. Node o1 is listed first and
+# starts after r, so it comes after r. Node i4 starts after o1 and still comes
+# before it, because i4 is below r and every node below r comes before the next
+# node without a parent. Nodes tc2 and tc3 start at the same time, so their
+# span IDs decide.
+trace:
+  # A span whose parent is not in the trace: a node that no hop leads to.
+  - {id: o1, parent: missing, service: A, start: 50}
+  - {id: o2, parent: o1, service: A}
+
+  - {id: r, service: A, kind: server, name: GET /, start: 0}
+
+  # An INTERNAL span below a CLIENT span of the same service: no new node. No
+  # callee reported for the call, so the CLIENT span adds a synthetic node.
+  - {id: kn1, parent: r, service: A, kind: client, attributes: {peer.service: E}}
+  - {id: kn2, parent: kn1, service: A, kind: internal}
+
+  # The resource changes and the callee has no SERVER span: a new node.
+  - {id: rc1, parent: r, service: A, kind: client}
+  - {id: rc2, parent: rc1, service: B, kind: internal}
+
+  # The resource changes and the caller has no CLIENT span: a new node.
+  - {id: rs1, parent: r, service: B, kind: server}
+
+  # The kinds form a call inside one service that reports no instance ID: a new node.
+  - {id: kc1, parent: r, service: A, kind: client}
+  - {id: kc2, parent: kc1, service: A, kind: server}
+
+  # A PRODUCER and a CONSUMER span form a call as well: a new node.
+  - {id: kp1, parent: r, service: A, kind: producer}
+  - {id: kp2, parent: kp1, service: A, kind: consumer}
+
+  # Nested SERVER spans in one service are not a call: no new node.
+  - {id: ns1, parent: r, service: A, kind: server}
+
+  # One caller span with two callees: two nodes with the same caller span.
+  - {id: tc1, parent: r, service: A, kind: client}
+  - {id: tc3, parent: tc1, service: C, kind: server, start: 20}
+  - {id: tc2, parent: tc1, service: C, kind: server, start: 20}
+
+  # An instance ID on only one of the two spans: no new node.
+  - {id: i1, parent: r, service: A, instance: "1"}
+  # Two instance IDs that differ: a new node.
+  - {id: i2, parent: i1, service: A, instance: "2"}
+  # A service instance that calls itself, shown by the kinds: a new node.
+  - {id: i3, parent: i2, service: A, instance: "2", kind: client}
+  - {id: i4, parent: i3, service: A, instance: "2", kind: server, start: 60}
+  # A span is compared with its parent and not with the entry span: i5 has no
+  # instance ID, so neither i5 nor i6 starts a node.
+  - {id: i5, parent: i4, service: A}
+  - {id: i6, parent: i5, service: A, instance: "3"}
+expect:
+  nodes:
+    - {entry: r, spans: [r, kn1, kn2, rc1, kc1, kp1, ns1, tc1, i1]}
+    - {synthetic: true, service: E, parent: r, caller: kn1}
+    - {entry: rc2, spans: [rc2], parent: r, caller: rc1}
+    - {entry: rs1, spans: [rs1], parent: r, caller: r}
+    - {entry: kc2, spans: [kc2], parent: r, caller: kc1}
+    - {entry: kp2, spans: [kp2], parent: r, caller: kp1}
+    - {entry: tc2, spans: [tc2], parent: r, caller: tc1}
+    - {entry: tc3, spans: [tc3], parent: r, caller: tc1}
+    - {entry: i2, spans: [i2, i3], parent: r, caller: i1}
+    - {entry: i4, spans: [i4, i5, i6], parent: i2, caller: i3}
+    - {entry: o1, spans: [o1, o2]}
+  links:
+    - {caller: [A], callee: [C], hops: 2}
+    - {caller: [A], callee: [E], hops: 1}
+    - {caller: [A], callee: [B], hops: 2}
+    - {caller: [A], callee: [A], hops: 4}

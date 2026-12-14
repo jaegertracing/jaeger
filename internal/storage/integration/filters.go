@@ -102,6 +102,11 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"checkout", "search"},
 		},
 		{
+			caption:  "the service name outside a list of names",
+			filter:   p.Resource().Service.NotIn("filter-cart", "filter-worker", "filter-text-search"),
+			expected: []string{"checkout", "search"},
+		},
+		{
 			caption:  "the operation name",
 			filter:   p.Span().Name.Eq("GET /cart"),
 			expected: []string{"cart_get"},
@@ -122,6 +127,47 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_get", "cart_post"},
 		},
 		{
+			// Without the anchor the pattern also matches search, whose name is "GET /search".
+			caption:  "a pattern anchored at the start of the operation name",
+			filter:   p.Span().Name.Matches("^search"),
+			expected: []string{"text-search"},
+		},
+		{
+			// Without the anchor the pattern also matches cart_post, whose name is "POST /cart/items".
+			caption:  "a pattern anchored at the end of the operation name",
+			filter:   p.Span().Name.Matches("/cart$"),
+			expected: []string{"cart_get"},
+		},
+		{
+			caption:  "a pattern with a negated class",
+			filter:   p.Span().Name.Matches("GET /[^/]+$"),
+			expected: []string{"cart_get", "checkout", "search"},
+		},
+		{
+			caption:  "a pattern with a quantified group",
+			filter:   p.Span().Name.Matches("/cart(/items)?$"),
+			expected: []string{"cart_get", "cart_post"},
+		},
+		{
+			caption:  "a pattern folding case",
+			filter:   p.Span().Name.Matches("(?i)^post /cart"),
+			expected: []string{"cart_post"},
+		},
+		{
+			// The range spells the lowercase of the G the name starts with and the literal the
+			// uppercase of the rest, so the case passes only when both fold.
+			caption:  "a pattern folding the case of a range",
+			filter:   p.Span().Name.Matches("(?i)^[g-h]et /CART$"),
+			expected: []string{"cart_get"},
+		},
+		{
+			// The long s (U+017F) folds to s and S under the simple case folding RE2 applies, so a
+			// pattern written with it matches a name spelled in ASCII.
+			caption:  "a pattern folding a letter beyond ASCII",
+			filter:   p.Span().Name.Matches("(?i)^po\u017ft /cart"),
+			expected: []string{"cart_post"},
+		},
+		{
 			// The write path stores an event's name as an attribute of the event, so this asserts
 			// that a filter naming the field finds what the write path recorded.
 			caption:  "the name of one of the span's events",
@@ -129,10 +175,46 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_post"},
 		},
 		{
+			caption:  "the name of the instrumentation scope",
+			filter:   p.Scope().Name.Eq("worker-scope"),
+			expected: []string{"worker"},
+		},
+		{
+			caption:  "the trace ID of one of the span's links",
+			filter:   p.Link().TraceID.Eq("00000000000000000000000000000f01"),
+			expected: []string{"worker"},
+		},
+		{
+			// cart_post records its event one second into the span and search records its
+			// event three milliseconds in, so the bound tells the two apart.
+			caption:  "the time of an event since the start of its span",
+			filter:   p.Event().TimeSinceStart.Gt(500 * time.Millisecond),
+			expected: []string{"cart_post"},
+		},
+		{
 			// `some` quantifies a predicate over the events of one span (RFC 0005 §5.5), so a
 			// backend that flattens events into the span's own fields cannot evaluate it.
 			caption:  "a predicate quantified over the span's events",
 			filter:   p.Some(p.Event(), p.Event().Name.Eq("exception")),
+			expected: []string{"cart_post"},
+		},
+		{
+			// cart_post records a retry two milliseconds into the span and an exception one
+			// second in. Each condition holds for one of the two events, so a backend that
+			// tested the conditions on different events would answer with cart_post.
+			caption: "two conditions quantified over the span's events that no single event meets",
+			filter: p.Some(p.Event(), p.And(
+				p.Event().Name.Eq("exception"),
+				p.Event().TimeSinceStart.Lt(500*time.Millisecond),
+			)),
+			expected: nil,
+		},
+		{
+			caption: "two conditions quantified over the span's events that one event meets",
+			filter: p.Some(p.Event(), p.And(
+				p.Event().Name.Eq("retry"),
+				p.Event().TimeSinceStart.Lt(500*time.Millisecond),
+			)),
 			expected: []string{"cart_post"},
 		},
 		{
@@ -167,6 +249,35 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_post"},
 		},
 		{
+			caption:  "an attribute against a list of values",
+			filter:   p.Span().Attr("http.status_code").In("500", "404"),
+			expected: []string{"cart_post"},
+		},
+		{
+			// Like an inequality, not_in asks for the spans that hold the attribute, so the
+			// traces that carry no http.status_code are not among them.
+			caption:  "an attribute outside a list leaves out a span that lacks the attribute",
+			filter:   p.Span().Attr("http.status_code").NotIn("200", "404"),
+			expected: []string{"cart_post"},
+		},
+		{
+			caption:  "an attribute exists on one of the span's events",
+			filter:   p.Event().Attr("zone").Exists(),
+			expected: []string{"search"},
+		},
+		{
+			caption:  "an inequality on an attribute of the span's links",
+			filter:   p.Link().Attr("zone").Ne("us-east"),
+			expected: []string{"worker"},
+		},
+		{
+			// The only link attribute in the corpus holds this value, so a backend that
+			// answered the inequality with the attribute's presence would find worker.
+			caption:  "an inequality on a link attribute leaves out the span that holds the value",
+			filter:   p.Link().Attr("zone").Ne("eu-west"),
+			expected: nil,
+		},
+		{
 			caption:  "an untyped constant matches an attribute stored as a number",
 			filter:   p.Span().Attr("retry.count").Eq(11),
 			expected: []string{"cart_post"},
@@ -183,6 +294,29 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"search"},
 		},
 		{
+			// Only `checkout` carries `queue.depth`, and its value is zero. A backend that reads
+			// a missing attribute as the zero of its type would return every trace here.
+			caption:  "an attribute equal to zero leaves out a span that lacks the attribute",
+			filter:   p.Span().Attr("queue.depth").Eq(0),
+			expected: []string{"checkout"},
+		},
+		{
+			// The complement of the case above: a span that lacks the attribute does not equal
+			// zero, so the negation keeps it. The first operand limits the result to the three
+			// traces that carry `http.status_code`, of which `checkout` is the one the negation
+			// removes. It is written with equalities because a backend that refuses one operator
+			// of a filter skips the whole case.
+			caption: "a negated attribute equality keeps a span that lacks the attribute",
+			filter: p.And(
+				p.Or(
+					p.Span().Attr("http.status_code").Eq("200"),
+					p.Span().Attr("http.status_code").Eq("500"),
+				),
+				p.Not(p.Span().Attr("queue.depth").Eq(0)),
+			),
+			expected: []string{"cart_get", "cart_post"},
+		},
+		{
 			caption:  "an attribute exists",
 			filter:   p.Span().Attr("http.status_code").Exists(),
 			expected: []string{"cart_get", "cart_post", "checkout"},
@@ -190,6 +324,18 @@ func filterTestCases(p builder.Predicate) []filterCase {
 		{
 			caption:  "a pattern on an attribute value",
 			filter:   p.Span().Attr("http.status_code").Matches("5.."),
+			expected: []string{"cart_post"},
+		},
+		{
+			// The class spells the characters Lucene reads as syntax inside a class, and the value
+			// holds a hyphen.
+			caption:  "a pattern with a class holding a hyphen and a bracket",
+			filter:   p.Attr("zone").Matches(`^[a-z\]\-^]+$`),
+			expected: []string{"cart_get", "checkout"},
+		},
+		{
+			caption:  "a pattern using a Perl shorthand on an attribute value",
+			filter:   p.Span().Attr("http.status_code").Matches(`^5\d\d$`),
 			expected: []string{"cart_post"},
 		},
 		{
@@ -226,6 +372,61 @@ func filterTestCases(p builder.Predicate) []filterCase {
 				),
 			),
 			expected: []string{"cart_get", "cart_post"},
+		},
+		{
+			caption:  "a phrase matches adjacent ordered words",
+			filter:   p.Span().Attr("note").Phrase("refund", "policy"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "a phrase is case insensitive",
+			filter:   p.Span().Attr("note").Phrase("REFUND", "POLICY"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "a phrase does not match when words are not adjacent",
+			filter:   p.Span().Attr("note").Phrase("refund", "updated"),
+			expected: nil,
+		},
+		{
+			caption:  "a phrase does not match when words are in the wrong order",
+			filter:   p.Span().Attr("note").Phrase("policy", "refund"),
+			expected: nil,
+		},
+		{
+			caption:  "a phrase in a second attribute of the span",
+			filter:   p.Span().Attr("summary").Phrase("DISPUTE", "opened"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "fulltext in a second attribute of the span",
+			filter:   p.Span().Attr("summary").Fulltext("STANDARD", "invoice"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "fulltext does not match words that are in another attribute",
+			filter:   p.Span().Attr("summary").Fulltext("refund"),
+			expected: nil,
+		},
+		{
+			caption:  "fulltext matches all words in any order",
+			filter:   p.Span().Attr("note").Fulltext("premium", "refund"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "fulltext matches the words a phrase rejects for their order",
+			filter:   p.Span().Attr("note").Fulltext("policy", "refund"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "fulltext is case insensitive",
+			filter:   p.Span().Attr("note").Fulltext("PREMIUM", "REFUND"),
+			expected: []string{"text-search"},
+		},
+		{
+			caption:  "fulltext does not match when a word is missing",
+			filter:   p.Span().Attr("note").Fulltext("refund", "discount"),
+			expected: nil,
 		},
 	}
 }
@@ -288,19 +489,28 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 	// instead, and this case asserts the declared outcome. `worker` carries a trace state with
 	// another value, so a backend that matched the field's presence rather than its value would
 	// answer with both traces and fail.
+	//
+	// The bound of the ordered comparison lies between the two values. The other spans carry no
+	// trace state, which a comparison does not match (RFC 0005 §5.3), although a backend that
+	// stores an absent value as an empty string sorts it below the bound.
 	t.Run("the trace state", func(t *testing.T) {
 		s.skipIfNeeded(t)
-		query := filterQuery(t, p.And(scope, p.Span().TraceState.Eq("congo=t61rcWkgMzE")), start, end)
-		if s.Capabilities.TraceStateRefused() {
-			_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-				s.TraceReader.FindTraces(context.Background(), *query),
-			))
-			requireRefusal(t, err)
-			require.ErrorContains(t, err, "traceState")
-			return
+		for _, filter := range []*expression.Call{
+			p.Span().TraceState.Eq("congo=t61rcWkgMzE"),
+			p.Span().TraceState.Lt("congo=u"),
+		} {
+			query := filterQuery(t, p.And(scope, filter), start, end)
+			if s.Capabilities.TraceStateRefused() {
+				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+					s.TraceReader.FindTraces(context.Background(), *query),
+				))
+				requireRefusal(t, err)
+				require.ErrorContains(t, err, "traceState")
+				continue
+			}
+			expected := filterCorpusTraces(t, corpus, []string{"search"})
+			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
 		}
-		expected := filterCorpusTraces(t, corpus, []string{"search"})
-		CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
 	})
 
 	// An ordered comparison on an attribute needs the value stored as a number, which depends on

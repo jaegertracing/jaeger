@@ -360,17 +360,17 @@ func TestRunCalculationLoop(t *testing.T) {
 	agg.Start()
 	defer agg.Close()
 
+	postAgg := agg.(*aggregator).postAggregator
 	for range 1000 {
-		agg.(*aggregator).Lock()
-		probabilities := agg.(*aggregator).postAggregator.probabilities
-		agg.(*aggregator).Unlock()
+		postAgg.mu.RLock()
+		probabilities := postAgg.probabilities
+		postAgg.mu.RUnlock()
 		if len(probabilities) != 0 {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
 
-	postAgg := agg.(*aggregator).postAggregator
 	postAgg.mu.Lock()
 	probabilities := postAgg.probabilities
 	postAgg.mu.Unlock()

@@ -132,6 +132,11 @@ echo-all-pkgs:
 echo-all-srcs:
 	@echo $(ALL_SRC) | tr ' ' '\n' | sort
 
+# Prints the registration of every feature gate: its ID, stage, FromVersion and ToVersion.
+.PHONY: feature-gates
+feature-gates:
+	@git grep -n -A5 'GlobalRegistry().MustRegister' -- '*.go' ':!*.pb.go' ':!*_test.go'
+
 .PHONY: clean
 clean:
 	rm -rf $(COVERDIR)/ $(FMT_LOG) $(IMPORT_LOG) \
@@ -248,10 +253,6 @@ lint-jaeger-idl-versions:
 .PHONY: run-all-in-one
 run-all-in-one: build-ui
 	go run ./cmd/all-in-one --log-level debug
-
-.PHONY: run-ai-gemini
-run-ai-gemini:
-	./scripts/ai-sidecar/gemini/run.sh
 
 .PHONY: changelog
 changelog:

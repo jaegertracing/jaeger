@@ -24,7 +24,19 @@ import (
 
 const errorAttribute = "error"
 
-var errInvalidSearchDepth = errors.New("search depth must be greater than 0 and less than max traces")
+var (
+	errInvalidSearchDepth = errors.New("search depth must be greater than 0")
+	errUnknownTenant      = errors.New("tenant is not in the configured tenant list")
+	// Only a configuration of the jaeger binary can reach this error, so the
+	// message names its jaeger_storage extension (RFC 0024 §4.2).
+	errTenancyNotEnabled = errors.New(
+		"multi_tenancy is not enabled in jaeger_storage; move the multi_tenancy block there",
+	)
+	errTenantRequired = errors.New(
+		"no tenant in the call, but multi_tenancy is enabled; " +
+			"the store accepts only the tenants of multi_tenancy.tenants",
+	)
+)
 
 // Store is an in-memory store of traces
 type Store struct {
@@ -37,32 +49,96 @@ type Store struct {
 	// In the future this can be extended to contain per-tenant configuration.
 	cfg       Configuration
 	perTenant map[string]*Tenant
+	// allowedTenants holds the configured tenant list when multi-tenancy is
+	// enabled, and is nil otherwise. A tenant outside it never gets a ring, so
+	// memory stays bounded even when no tenancy interceptor runs in front of
+	// the store. The empty tenant gets a ring only when the list is nil. The
+	// list is set when the store is built and never changes.
+	allowedTenants map[string]struct{}
 }
 
 // NewStore creates an in-memory store
-func NewStore(cfg Configuration) (*Store, error) {
+func NewStore(cfg Configuration, tenancyOpts tenancy.Options) (*Store, error) {
 	if cfg.MaxTraces == 0 {
 		return nil, errInvalidMaxTraces
 	}
+	if err := ValidateTenancy(tenancyOpts); err != nil {
+		return nil, err
+	}
 	return &Store{
-		cfg:       cfg,
-		perTenant: make(map[string]*Tenant),
+		cfg:            cfg,
+		perTenant:      make(map[string]*Tenant),
+		allowedTenants: allowList(tenancyOpts),
 	}, nil
 }
 
-// getTenant returns the per-tenant storage.  Note that tenantID has already been checked for by the collector or query
-func (st *Store) getTenant(tenantID string) *Tenant {
+// ValidateTenancy rejects a tenant list that the memory store cannot hold: an
+// unrestricted list, and a list with an empty tenant name.
+func ValidateTenancy(opts tenancy.Options) error {
+	if !opts.Enabled {
+		return nil
+	}
+	if len(opts.Tenants) == 0 {
+		return errors.New("multi-tenancy is enabled with an empty tenant list; the memory store allocates a trace ring per tenant and would grow without a bound; set multi_tenancy.tenants")
+	}
+	if slices.Contains(opts.Tenants, "") {
+		return errors.New("multi_tenancy.tenants holds an empty tenant name; the memory store accepts no call without a tenant when multi-tenancy is enabled; remove the empty entry")
+	}
+	return nil
+}
+
+func allowList(opts tenancy.Options) map[string]struct{} {
+	if !opts.Enabled {
+		return nil
+	}
+	allowed := make(map[string]struct{}, len(opts.Tenants))
+	for _, tenant := range opts.Tenants {
+		allowed[tenant] = struct{}{}
+	}
+	return allowed
+}
+
+func (st *Store) validateTenant(tenantID string) error {
+	if st.allowedTenants == nil {
+		if tenantID == "" {
+			return nil
+		}
+		return fmt.Errorf("tenant %q received, but %w", tenantID, errTenancyNotEnabled)
+	}
+	if tenantID == "" {
+		return errTenantRequired
+	}
+	if _, ok := st.allowedTenants[tenantID]; !ok {
+		return fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
+	}
+	return nil
+}
+
+// tenantFor returns the storage of the tenant in ctx, refusing a tenant that
+// the store does not accept before any ring is allocated for it.
+// perTenant only ever holds accepted tenants, because rings are created under
+// the check, so an existing ring needs no check.
+func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
+	tenantID := tenancy.GetTenant(ctx)
 	st.mu.RLock()
 	tenant, ok := st.perTenant[tenantID]
 	st.mu.RUnlock()
+	if ok {
+		return tenant, nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if err := st.validateTenant(tenantID); err != nil {
+		return nil, err
+	}
+	return st.getOrCreateLocked(tenantID), nil
+}
+
+func (st *Store) getOrCreateLocked(tenantID string) *Tenant {
+	tenant, ok := st.perTenant[tenantID]
 	if !ok {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		tenant, ok = st.perTenant[tenantID]
-		if !ok {
-			tenant = newTenant(&st.cfg)
-			st.perTenant[tenantID] = tenant
-		}
+		tenant = newTenant(&st.cfg)
+		st.perTenant[tenantID] = tenant
 	}
 	return tenant
 }
@@ -71,14 +147,20 @@ func (st *Store) getTenant(tenantID string) *Tenant {
 // The traces will not be saved as they are coming, rather they would be reshuffled.
 func (st *Store) WriteTraces(ctx context.Context, td ptrace.Traces) error {
 	resourceSpansByTraceId := reshuffleResourceSpans(td.ResourceSpans())
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, err := st.tenantFor(ctx)
+	if err != nil {
+		return err
+	}
 	m.storeTraces(resourceSpansByTraceId)
 	return nil
 }
 
 // GetOperations returns operations based on the service name and span kind
 func (st *Store) GetOperations(ctx context.Context, query tracestore.OperationQueryParams) ([]tracestore.Operation, error) {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, err := st.tenantFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var retMe []tracestore.Operation
@@ -94,7 +176,10 @@ func (st *Store) GetOperations(ctx context.Context, query tracestore.OperationQu
 
 // GetServices returns a list of all known services
 func (st *Store) GetServices(ctx context.Context) ([]string, error) {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, err := st.tenantFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	var retMe []string
@@ -139,8 +224,12 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 // query.Pagination.PageSize when that is positive. The chunk carries the next
 // page's token if more spans match (RFC 0014).
 func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, tenantErr := st.tenantFor(ctx)
 	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
+		if tenantErr != nil {
+			yield(tracestore.PageChunk[ptrace.Traces]{}, tenantErr)
+			return
+		}
 		// The query service settles the order before calling a reader, but a reader reached
 		// directly must still refuse terms it cannot execute, and the settled order is the one
 		// the fingerprint and the sort must agree on.
@@ -179,15 +268,20 @@ func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams
 }
 
 func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, tenantErr := st.tenantFor(ctx)
 	return func(yield func([]ptrace.Traces, error) bool) {
+		if tenantErr != nil {
+			yield(nil, tenantErr)
+			return
+		}
 		traceAndIds, err := m.findTraceAndIds(query)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
+
 		for i := range traceAndIds {
-			trace, err := cloneTrace(traceAndIds[i].trace)
+			trace, err := m.cloneTrace(traceAndIds[i].trace)
 			if err != nil {
 				yield(nil, err)
 				return
@@ -205,8 +299,12 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 // token, at most PageSize traces, and carries the next page's token if more
 // traces match.
 func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, tenantErr := st.tenantFor(ctx)
 	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		if tenantErr != nil {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, tenantErr)
+			return
+		}
 		var chunk tracestore.PageChunk[[]tracestore.FoundTraceID]
 		fail := func(err error) {
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
@@ -250,11 +348,15 @@ func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryPa
 }
 
 func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, tenantErr := st.tenantFor(ctx)
 	return func(yield func([]ptrace.Traces, error) bool) {
+		if tenantErr != nil {
+			yield(nil, tenantErr)
+			return
+		}
 		traces := m.getTraces(traceIDs...)
 		for i := range traces {
-			trace, err := cloneTrace(traces[i])
+			trace, err := m.cloneTrace(traces[i])
 			if err != nil {
 				yield(nil, err)
 				return
@@ -266,7 +368,8 @@ func (st *Store) GetTraces(ctx context.Context, traceIDs ...tracestore.GetTraceP
 	}
 }
 
-// cloneTrace deep-copies a stored trace before it is handed to a reader.
+// cloneTrace deep-copies a trace before it is handed to a reader. Callers must
+// hold the tenant read lock when src references stored trace data.
 //
 // The Tenant accessors return the ptrace.Traces the store holds, and pdata
 // handles are references into shared backing storage, so without this copy a
@@ -290,6 +393,10 @@ func cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
 	}
+	return unmarshalTrace(buf)
+}
+
+func unmarshalTrace(buf []byte) (ptrace.Traces, error) {
 	dst, err := unmarshalTraces(buf)
 	if err != nil {
 		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
@@ -305,7 +412,10 @@ var (
 )
 
 func (st *Store) GetDependencies(ctx context.Context, query depstore.QueryParameters) ([]model.DependencyLink, error) {
-	m := st.getTenant(tenancy.GetTenant(ctx))
+	m, err := st.tenantFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	return m.getDependencies(query)
 }
 
@@ -394,7 +504,7 @@ func getServiceNameFromResource(resource pcommon.Resource) string {
 // unsupportedOperators lists the operators that the vocabulary defines and that filter.go does
 // not evaluate yet. A new operator reaches this store through a jaeger-idl release before the
 // store learns it, and the store must not declare one it would refuse (RFC 0005 §9, M8).
-var unsupportedOperators = []expression.Operator{expression.OpPhrase, expression.OpFulltext}
+var unsupportedOperators = []expression.Operator{}
 
 // supportedOperators returns the vocabulary minus the unsupportedOperators list.
 func supportedOperators() []expression.Operator {

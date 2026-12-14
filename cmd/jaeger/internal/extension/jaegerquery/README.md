@@ -13,3 +13,36 @@ jaeger_query:
     dependencies: memstore
     metrics_store: prometheus_store
 ```
+
+The optional `storage_extension` setting holds the ID of the `jaeger_storage` extension in which the storages named under `storage` are looked up, such as `jaeger_storage/a`. The extension also provides the `multi_tenancy` block that `jaeger_query` checks requests against. Without the setting `jaeger_query` uses the extension with the ID `jaeger_storage`, which then has to be the only `jaeger_storage` extension of the configuration. The setting is needed when the configuration declares several `jaeger_storage` extensions, or one that has a name. [The README of the extension](../jaegerstorage/README.md#several-jaeger_storage-extensions) has an example.
+
+## Authentication and data policy
+
+`jaeger-query` has no login of its own. The deployment pattern that gives it per-user
+behavior, an identity-aware proxy in front of the query port and an authenticator extension
+that turns its headers into a caller, is described on the website's
+[security page](https://www.jaegertracing.io/docs/latest/deployment/security/). This section
+records what the code guarantees to such an extension.
+
+An authenticator extension implements the collector's `extensionauth.Server` interface. The
+extension in `jaeger_query` that resolves `query_interceptors` from the collector host also
+resolves the authenticator, so an installation builds both into its own Jaeger binary.
+`http.auth` applies the authenticator to every route on the port; `ai.auth` applies it to the
+AI surfaces alone. The authenticator sees headers and the query parameters listed in
+`request_params`, never the URL path.
+
+A `query_interceptors` extension runs around every trace query the query service executes,
+whether the request came from the UI, the REST API or an MCP tool, and reads the caller from
+the request context. The tool calls that a chat turn makes are the exception: the agent dials
+the turn-scoped MCP endpoint with no credentials, and the caller admitted on the chat request
+is not carried onto those calls, so an interceptor sees an anonymous caller there.
+
+The `bearer_token_propagation` and `header_forwarding` settings are a different mechanism:
+they pass selected headers through to the storage backend, for a backend that does its own
+per-user authorization, and do not authenticate anything in Jaeger. A request that carries
+a `header_forwarding` header more than once is rejected (HTTP 400, gRPC `InvalidArgument`)
+rather than forwarded with one of the values, so that a proxy which appends its identity
+header to one the client sent cannot be made to forward the client's value. A deployment
+that needs time to make its proxy overwrite the header can restore the old behavior, where
+the first value is forwarded, with
+`--feature-gates=-jaeger.query.headerForwarding.rejectDuplicates`.

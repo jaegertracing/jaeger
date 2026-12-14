@@ -1,0 +1,183 @@
+{
+  "spanIds": {
+    "i1": "08b70307b55bf1af",
+    "i2": "08b70407b55bf362",
+    "i3": "08b70507b55bf515",
+    "i4": "08b6fe07b55be930",
+    "i5": "08b6ff07b55beae3",
+    "i6": "08b70007b55bec96",
+    "kc1": "3db48e193649286e",
+    "kc2": "3db48d19364926bb",
+    "kn1": "3da39219363abc07",
+    "kn2": "3da39319363abdba",
+    "kp1": "3dee9619367aae4d",
+    "kp2": "3dee9319367aa934",
+    "ns1": "20fc0b19253e64d5",
+    "o1": "08b01707b555f4fd",
+    "o2": "08b01407b555efe4",
+    "r": "af63ef4c86020cd5",
+    "rc1": "89fdef196105be69",
+    "rc2": "89fdec196105b950",
+    "rs1": "89c76f1960d75579",
+    "tc1": "56d0f51944430403",
+    "tc2": "56d0f619444305b6",
+    "tc3": "56d0f71944430769"
+  },
+  "nodes": [
+    {
+      "entry": "af63ef4c86020cd5",
+      "spans": [
+        "af63ef4c86020cd5",
+        "3da39219363abc07",
+        "3da39319363abdba",
+        "89fdef196105be69",
+        "3db48e193649286e",
+        "3dee9619367aae4d",
+        "20fc0b19253e64d5",
+        "56d0f51944430403",
+        "08b70307b55bf1af"
+      ],
+      "service": "A",
+      "endpoint": "GET /"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "3da39219363abc07",
+      "synthetic": true,
+      "service": "E",
+      "endpoint": "kn1"
+    },
+    {
+      "entry": "89fdec196105b950",
+      "spans": [
+        "89fdec196105b950"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "89fdef196105be69",
+      "service": "B",
+      "endpoint": "rc2"
+    },
+    {
+      "entry": "89c76f1960d75579",
+      "spans": [
+        "89c76f1960d75579"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "af63ef4c86020cd5",
+      "service": "B",
+      "endpoint": "rs1"
+    },
+    {
+      "entry": "3db48d19364926bb",
+      "spans": [
+        "3db48d19364926bb"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "3db48e193649286e",
+      "service": "A",
+      "endpoint": "kc2"
+    },
+    {
+      "entry": "3dee9319367aa934",
+      "spans": [
+        "3dee9319367aa934"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "3dee9619367aae4d",
+      "service": "A",
+      "endpoint": "kp2"
+    },
+    {
+      "entry": "56d0f619444305b6",
+      "spans": [
+        "56d0f619444305b6"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "56d0f51944430403",
+      "service": "C",
+      "endpoint": "tc2"
+    },
+    {
+      "entry": "56d0f71944430769",
+      "spans": [
+        "56d0f71944430769"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "56d0f51944430403",
+      "service": "C",
+      "endpoint": "tc3"
+    },
+    {
+      "entry": "08b70407b55bf362",
+      "spans": [
+        "08b70407b55bf362",
+        "08b70507b55bf515"
+      ],
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b70307b55bf1af",
+      "service": "A",
+      "instance": "2",
+      "endpoint": "i2"
+    },
+    {
+      "entry": "08b6fe07b55be930",
+      "spans": [
+        "08b6fe07b55be930",
+        "08b6ff07b55beae3",
+        "08b70007b55bec96"
+      ],
+      "parent": "08b70407b55bf362",
+      "caller": "08b70507b55bf515",
+      "service": "A",
+      "instance": "2",
+      "endpoint": "i4"
+    },
+    {
+      "entry": "08b01707b555f4fd",
+      "spans": [
+        "08b01707b555f4fd",
+        "08b01407b555efe4"
+      ],
+      "service": "A",
+      "endpoint": "o1"
+    }
+  ],
+  "links": [
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "A"
+      ],
+      "hops": 4
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "B"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "C"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "E"
+      ],
+      "hops": 1
+    }
+  ]
+}

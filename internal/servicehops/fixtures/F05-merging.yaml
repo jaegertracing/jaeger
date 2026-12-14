@@ -1,0 +1,130 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# How the derivations merge nodes (RFC 0023, sections 4 and 5.2). Each group of
+# spans shows one case. No span has a CLIENT parent, so every node with an entry
+# span below the root starts because the resource changes.
+trace:
+  - {id: a, service: A, instance: a-1, kind: server, name: GET /}
+
+  # A repeated call: four calls to GET /x of B, on three instances. Two of the
+  # calls go on to GET /e of D, so the D nodes have different parent nodes that
+  # are in one merged node under the two graph keys without the instance.
+  - {id: x1, parent: a, service: B, instance: b-1, kind: server, name: GET /x}
+  - {id: x1e, parent: x1, service: D, kind: server, name: GET /e}
+  - {id: x2, parent: a, service: B, instance: b-2, kind: server, name: GET /x}
+  - {id: x2e, parent: x2, service: D, kind: server, name: GET /e}
+  - {id: x3, parent: a, service: B, instance: b-3, kind: server, name: GET /x}
+  - {id: x4, parent: a, service: B, instance: b-1, kind: server, name: GET /x}
+
+  # B also handles GET /y.
+  - {id: y, parent: a, service: B, instance: b-1, kind: server, name: GET /y}
+
+  # Two paths to one service: GET /d of D is reached through B and through C.
+  - {id: yd, parent: y, service: D, kind: server, name: GET /d}
+  - {id: c, parent: a, service: C, kind: server, name: GET /c}
+  - {id: cd, parent: c, service: D, kind: server, name: GET /d}
+
+  # A call inside one service: A calls another instance of A.
+  - {id: a2, parent: a, service: A, instance: a-2, kind: server, name: GET /internal}
+
+  # Two calls to a database that reports no spans give one merged node whose
+  # members are all synthetic.
+  - {id: q1, parent: a, service: A, instance: a-1, kind: client, name: SELECT, attributes: {db.namespace: orders-db}}
+  - {id: q2, parent: a, service: A, instance: a-1, kind: client, name: SELECT, attributes: {db.namespace: orders-db}}
+
+  # A merged node with synthetic and other members: E reports spans for the
+  # second of three calls. The merged node is not synthetic, whichever member
+  # comes first or last.
+  - {id: e1, parent: a, service: A, instance: a-1, kind: client, name: GET /e, attributes: {peer.service: E}}
+  - {id: e2, parent: a, service: E, kind: server, name: GET /e}
+  - {id: e3, parent: a, service: A, instance: a-1, kind: client, name: GET /e, attributes: {peer.service: E}}
+expect:
+  nodes:
+    - {entry: a, spans: [a, q1, q2, e1, e3]}
+    - {entry: x1, spans: [x1], parent: a, caller: a}
+    - {entry: x1e, spans: [x1e], parent: x1, caller: x1}
+    - {entry: x2, spans: [x2], parent: a, caller: a}
+    - {entry: x2e, spans: [x2e], parent: x2, caller: x2}
+    - {entry: x3, spans: [x3], parent: a, caller: a}
+    - {entry: x4, spans: [x4], parent: a, caller: a}
+    - {entry: y, spans: [y], parent: a, caller: a}
+    - {entry: yd, spans: [yd], parent: y, caller: y}
+    - {entry: c, spans: [c], parent: a, caller: a}
+    - {entry: cd, spans: [cd], parent: c, caller: c}
+    - {entry: a2, spans: [a2], parent: a, caller: a}
+    - {synthetic: true, service: orders-db, parent: a, caller: q1}
+    - {synthetic: true, service: orders-db, parent: a, caller: q2}
+    - {synthetic: true, service: E, parent: a, caller: e1}
+    - {entry: e2, spans: [e2], parent: a, caller: a}
+    - {synthetic: true, service: E, parent: a, caller: e3}
+  graphs:
+    # All three D nodes below B are one merged node, because their parents are
+    # in one merged node. The D node below C stays apart. The call from A to A
+    # is a child of A.
+    graph-by-service:
+      - {key: [A], count: 1}
+      - {key: [B], parent: 0, count: 5}
+      - {key: [D], parent: 1, count: 3}
+      - {key: [C], parent: 0, count: 1}
+      - {key: [D], parent: 3, count: 1}
+      - {key: [A], parent: 0, count: 1}
+      - {key: [orders-db], parent: 0, count: 2, synthetic: true}
+      - {key: [E], parent: 0, count: 3}
+    graph-by-endpoint:
+      - {key: [A, GET /], count: 1}
+      - {key: [B, GET /x], parent: 0, count: 4}
+      - {key: [D, GET /e], parent: 1, count: 2}
+      - {key: [B, GET /y], parent: 0, count: 1}
+      - {key: [D, GET /d], parent: 3, count: 1}
+      - {key: [C, GET /c], parent: 0, count: 1}
+      - {key: [D, GET /d], parent: 5, count: 1}
+      - {key: [A, GET /internal], parent: 0, count: 1}
+      - {key: [orders-db, SELECT], parent: 0, count: 2, synthetic: true}
+      - {key: [E, GET /e], parent: 0, count: 3}
+    # A node without an instance ID has an empty instance in its key. The D
+    # nodes below the instances b-1 and b-2 stay apart.
+    graph-by-service-and-instance:
+      - {key: [A, a-1], count: 1}
+      - {key: [B, b-1], parent: 0, count: 3}
+      - {key: [D, ""], parent: 1, count: 2}
+      - {key: [B, b-2], parent: 0, count: 1}
+      - {key: [D, ""], parent: 3, count: 1}
+      - {key: [B, b-3], parent: 0, count: 1}
+      - {key: [C, ""], parent: 0, count: 1}
+      - {key: [D, ""], parent: 6, count: 1}
+      - {key: [A, a-2], parent: 0, count: 1}
+      - {key: [orders-db, ""], parent: 0, count: 2, synthetic: true}
+      - {key: [E, ""], parent: 0, count: 3}
+    graph-by-endpoint-and-instance:
+      - {key: [A, a-1, GET /], count: 1}
+      - {key: [B, b-1, GET /x], parent: 0, count: 2}
+      - {key: [D, "", GET /e], parent: 1, count: 1}
+      - {key: [B, b-2, GET /x], parent: 0, count: 1}
+      - {key: [D, "", GET /e], parent: 3, count: 1}
+      - {key: [B, b-3, GET /x], parent: 0, count: 1}
+      - {key: [B, b-1, GET /y], parent: 0, count: 1}
+      - {key: [D, "", GET /d], parent: 6, count: 1}
+      - {key: [C, "", GET /c], parent: 0, count: 1}
+      - {key: [D, "", GET /d], parent: 8, count: 1}
+      - {key: [A, a-2, GET /internal], parent: 0, count: 1}
+      - {key: [orders-db, "", SELECT], parent: 0, count: 2, synthetic: true}
+      - {key: [E, "", GET /e], parent: 0, count: 3}
+  # Equal paths are listed once. The path to GET /x of B ends at x3, the first
+  # of those nodes that has no child node.
+  paths:
+    - [[A, GET /], [B, GET /x], [D, GET /e]]
+    - [[A, GET /], [B, GET /x]]
+    - [[A, GET /], [B, GET /y], [D, GET /d]]
+    - [[A, GET /], [C, GET /c], [D, GET /d]]
+    - [[A, GET /], [A, GET /internal]]
+    - [[A, GET /], [orders-db, SELECT]]
+    - [[A, GET /], [E, GET /e]]
+  links:
+    - {caller: [A], callee: [A], hops: 1}
+    - {caller: [A], callee: [B], hops: 5}
+    - {caller: [A], callee: [C], hops: 1}
+    - {caller: [A], callee: [E], hops: 3}
+    - {caller: [A], callee: [orders-db], hops: 2}
+    - {caller: [B], callee: [D], hops: 3}
+    - {caller: [C], callee: [D], hops: 1}
