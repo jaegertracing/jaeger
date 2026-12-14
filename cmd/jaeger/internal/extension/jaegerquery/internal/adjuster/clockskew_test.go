@@ -90,6 +90,15 @@ func TestClockSkewAdjuster(t *testing.T) {
 			err: "duplicate span IDs; skipping clock skew adjustment",
 		},
 		{
+			description: "spans in a parent cycle and their children",
+			trace: []testSpan{
+				{id: [8]byte{1}, parent: [8]byte{2}, startTime: 10, duration: 100, host: "a", adjusted: 10},
+				{id: [8]byte{2}, parent: [8]byte{1}, startTime: 10, duration: 100, host: "a", adjusted: 10},
+				{id: [8]byte{3}, parent: [8]byte{1}, startTime: 0, duration: 50, host: "b", adjusted: 0},
+			},
+			err: "parent span chain has a cycle; skipping clock skew adjustment",
+		},
+		{
 			description: "parent-child on the same host",
 			trace: []testSpan{
 				{id: [8]byte{1}, parent: [8]byte{0}, startTime: 0, duration: 100, host: "a", adjusted: 0},
