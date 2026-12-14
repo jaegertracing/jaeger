@@ -208,7 +208,7 @@ func checkHoistedColumns(ctx context.Context, conn driver.Conn, columns []chtrac
 // checkHoistedTextIndex finds the text index of column by its expression and not by its
 // name, because an operator may have added it under a name of their own.
 func checkHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, column chtracestore.HoistedColumn) error {
-	tokenizer, found, err := readHoistedTextIndex(ctx, conn, table, column)
+	state, found, err := readHoistedTextIndex(ctx, conn, table, column)
 	if err != nil {
 		return fmt.Errorf("failed to read the text index of the hoisted attribute column %q of the %s table: %w", column.Name, table, err)
 	}
@@ -216,29 +216,43 @@ func checkHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, 
 		return fmt.Errorf("text index of the hoisted attribute column %q is missing; add it with: ALTER TABLE %s ADD %s",
 			column.Name, table, column.TextIndexDefinition())
 	}
-	if tokenizer != chtracestore.FulltextTokenizer {
+	if state.tokenizer != chtracestore.FulltextTokenizer {
 		return fmt.Errorf("text index of the hoisted attribute column %q does not match its configuration: the %s table declares it with the tokenizer [%s], "+
 			"and the configuration needs [%s]; a changed text index needs a schema migration",
-			column.Name, table, tokenizer, chtracestore.FulltextTokenizer)
+			column.Name, table, state.tokenizer, chtracestore.FulltextTokenizer)
+	}
+	if len(state.processorArguments) > 0 {
+		return fmt.Errorf("text index of the hoisted attribute column %q does not match its configuration: the %s table declares it with the arguments [%s], "+
+			"and the configuration needs an index with neither a preprocessor nor a postprocessor; a changed text index needs a schema migration",
+			column.Name, table, strings.Join(state.processorArguments, ", "))
 	}
 	return nil
 }
 
-// readHoistedTextIndex returns the tokenizer of the text index that table has on the text
-// index expression of column. It reads the rows to the end, as readHoistedColumn does.
-func readHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, column chtracestore.HoistedColumn) (tokenizer string, found bool, err error) {
+// hoistedTextIndexState is how a table declares the text index of a hoisted column.
+type hoistedTextIndexState struct {
+	tokenizer string
+	// processorArguments lists which of the preprocessor and postprocessor arguments the index
+	// has. Either can change the words that the index holds, and the fulltext condition then
+	// finds other rows through the index than it finds without one.
+	processorArguments []string
+}
+
+// readHoistedTextIndex returns the state of the text index that table has on the text index
+// expression of column. It reads the rows to the end, as readHoistedColumn does.
+func readHoistedTextIndex(ctx context.Context, conn driver.Conn, table string, column chtracestore.HoistedColumn) (state hoistedTextIndexState, found bool, err error) {
 	rows, err := conn.Query(ctx, sql.SelectHoistedTextIndex, table, column.TextIndexExpression())
 	if err != nil {
-		return "", false, err
+		return state, false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		if err := rows.Scan(&tokenizer); err != nil {
-			return "", false, err
+		if err := rows.Scan(&state.tokenizer, &state.processorArguments); err != nil {
+			return state, false, err
 		}
 		found = true
 	}
-	return tokenizer, found, rows.Err()
+	return state, found, rows.Err()
 }
 
 // readHoistedColumn reads the rows to the end, because the driver reports an error of the
