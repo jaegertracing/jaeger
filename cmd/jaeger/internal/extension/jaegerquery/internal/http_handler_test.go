@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest"
@@ -798,4 +799,20 @@ func TestNewAPIHandler_Defaults(t *testing.T) {
 	aH := NewAPIHandler(&querysvc.QueryService{})
 	assert.NotNil(t, aH.logger)
 	assert.NotNil(t, aH.tracer)
+}
+
+func TestParseTraceID(t *testing.T) {
+	for _, input := range []string{
+		"1", "0000000000000001", "00000000000000000000000000000001",
+		"AAAAAAAAAAE=", "AAAAAAAAAAAAAAAAAAAAAQ==",
+	} {
+		t.Run(input, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/api/traces/"+input, http.NoBody)
+			r.SetPathValue(traceIDParam, input)
+			w := httptest.NewRecorder()
+			id, ok := (&APIHandler{}).parseTraceID(w, r)
+			require.True(t, ok)
+			assert.Equal(t, pcommon.TraceID{15: 1}, id)
+		})
+	}
 }
