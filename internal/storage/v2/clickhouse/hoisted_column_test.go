@@ -283,12 +283,12 @@ type hoistedColumnConn struct {
 	columnLookupErr    error
 	columnScanErr      error
 	columnRowsErr      error
-	// textIndexTokenizerByTable holds the tokenizer of the text index that each table has on
-	// the searched expression; a table without an entry has no such index.
-	textIndexTokenizerByTable map[string]string
-	textIndexLookupErr        error
-	textIndexScanErr          error
-	textIndexRowsErr          error
+	// textIndexStateByTable holds how each table declares the text index on the searched
+	// expression; a table without an entry has no such index.
+	textIndexStateByTable map[string]hoistedTextIndexState
+	textIndexLookupErr    error
+	textIndexScanErr      error
+	textIndexRowsErr      error
 
 	// tableLookupArgs holds the arguments of the lookup of the table engines.
 	tableLookupArgs []any
@@ -315,16 +315,18 @@ func (c *hoistedColumnConn) Query(_ context.Context, query string, args ...any) 
 	}
 	if strings.Contains(query, "FROM system.data_skipping_indices") {
 		c.textIndexLookupArgs = append(c.textIndexLookupArgs, args)
-		rows := &clickhousetest.Rows[string]{
+		rows := &clickhousetest.Rows[hoistedTextIndexState]{
 			ScanErr: c.textIndexScanErr,
 			RowsErr: c.textIndexRowsErr,
-			ScanFn: func(dest any, src string) error {
-				*dest.([]any)[0].(*string) = src
+			ScanFn: func(dest any, src hoistedTextIndexState) error {
+				fields := dest.([]any)
+				*fields[0].(*string) = src.tokenizer
+				*fields[1].(*[]string) = src.processorArguments
 				return nil
 			},
 		}
-		if tokenizer, ok := c.textIndexTokenizerByTable[args[0].(string)]; ok {
-			rows.Data = []string{tokenizer}
+		if state, ok := c.textIndexStateByTable[args[0].(string)]; ok {
+			rows.Data = []hoistedTextIndexState{state}
 		}
 		return rows, c.textIndexLookupErr
 	}
@@ -633,9 +635,9 @@ func TestCheckHoistedColumns_TextIndex(t *testing.T) {
 		{
 			name: "non-Distributed table, index with the tokenizer of the condition",
 			conn: &hoistedColumnConn{
-				tables:                    nonDistributedTables,
-				columnStateByTable:        map[string]hoistedColumnState{"spans": matchingState},
-				textIndexTokenizerByTable: map[string]string{"spans": "splitByNonAlpha"},
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByNonAlpha"}},
 			},
 			wantIndexTable: "spans",
 		},
@@ -650,9 +652,45 @@ func TestCheckHoistedColumns_TextIndex(t *testing.T) {
 		{
 			name: "non-Distributed table, index with another tokenizer",
 			conn: &hoistedColumnConn{
-				tables:                    nonDistributedTables,
-				columnStateByTable:        map[string]hoistedColumnState{"spans": matchingState},
-				textIndexTokenizerByTable: map[string]string{"spans": "splitByString"},
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByString"}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a preprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"preprocessor"},
+				}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a postprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"postprocessor"},
+				}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a preprocessor and a postprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"preprocessor", "postprocessor"},
+				}},
 			},
 			wantIndexTable: "spans",
 		},
@@ -664,18 +702,18 @@ func TestCheckHoistedColumns_TextIndex(t *testing.T) {
 		{
 			name: "non-Distributed table, another codec and index with another tokenizer",
 			conn: &hoistedColumnConn{
-				tables:                    nonDistributedTables,
-				columnStateByTable:        map[string]hoistedColumnState{"spans": stateWithAnotherCodec},
-				textIndexTokenizerByTable: map[string]string{"spans": "ngrams"},
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": stateWithAnotherCodec},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "ngrams"}},
 			},
 			wantIndexTable: "spans",
 		},
 		{
 			name: "Distributed table, the storage table has the index",
 			conn: &hoistedColumnConn{
-				tables:                    distributedTables,
-				columnStateByTable:        columnInBothTables,
-				textIndexTokenizerByTable: map[string]string{"spans_local": "splitByNonAlpha"},
+				tables:                distributedTables,
+				columnStateByTable:    columnInBothTables,
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans_local": {tokenizer: "splitByNonAlpha"}},
 			},
 			wantIndexTable: "spans_local",
 		},
@@ -690,9 +728,9 @@ func TestCheckHoistedColumns_TextIndex(t *testing.T) {
 		{
 			name: "Distributed table, the storage table has an index with another tokenizer",
 			conn: &hoistedColumnConn{
-				tables:                    distributedTables,
-				columnStateByTable:        columnInBothTables,
-				textIndexTokenizerByTable: map[string]string{"spans_local": "splitByString"},
+				tables:                distributedTables,
+				columnStateByTable:    columnInBothTables,
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans_local": {tokenizer: "splitByString"}},
 			},
 			wantIndexTable: "spans_local",
 		},
@@ -722,10 +760,10 @@ func TestCheckHoistedColumns_TextIndex(t *testing.T) {
 		{
 			name: "index lookup scan fails",
 			conn: &hoistedColumnConn{
-				tables:                    nonDistributedTables,
-				columnStateByTable:        map[string]hoistedColumnState{"spans": matchingState},
-				textIndexTokenizerByTable: map[string]string{"spans": "splitByNonAlpha"},
-				textIndexScanErr:          assert.AnError,
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByNonAlpha"}},
+				textIndexScanErr:      assert.AnError,
 			},
 			wantIndexTable: "spans",
 		},

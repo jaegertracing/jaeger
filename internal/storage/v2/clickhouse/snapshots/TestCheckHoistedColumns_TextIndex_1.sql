@@ -7,6 +7,15 @@ text index of the hoisted attribute column "gen_ai_prompt" is missing; add it wi
 -- non-Distributed table, index with another tokenizer
 text index of the hoisted attribute column "gen_ai_prompt" does not match its configuration: the spans table declares it with the tokenizer [splitByString], and the configuration needs [splitByNonAlpha]; a changed text index needs a schema migration
 
+-- non-Distributed table, index with a preprocessor
+text index of the hoisted attribute column "gen_ai_prompt" does not match its configuration: the spans table declares it with the arguments [preprocessor], and the configuration needs an index with neither a preprocessor nor a postprocessor; a changed text index needs a schema migration
+
+-- non-Distributed table, index with a postprocessor
+text index of the hoisted attribute column "gen_ai_prompt" does not match its configuration: the spans table declares it with the arguments [postprocessor], and the configuration needs an index with neither a preprocessor nor a postprocessor; a changed text index needs a schema migration
+
+-- non-Distributed table, index with a preprocessor and a postprocessor
+text index of the hoisted attribute column "gen_ai_prompt" does not match its configuration: the spans table declares it with the arguments [preprocessor, postprocessor], and the configuration needs an index with neither a preprocessor nor a postprocessor; a changed text index needs a schema migration
+
 -- non-Distributed table, column and index are missing
 hoisted attribute column "gen_ai_prompt" is missing; add it with: ALTER TABLE spans ADD COLUMN `gen_ai_prompt` Nullable(String) MATERIALIZED if(has(str_attributes.key, 'gen_ai.prompt'), str_attributes.value[indexOf(str_attributes.key, 'gen_ai.prompt')], NULL) CODEC(ZSTD(1))
 text index of the hoisted attribute column "gen_ai_prompt" is missing; add it with: ALTER TABLE spans ADD INDEX idx_gen_ai_prompt_text lower(`gen_ai_prompt`) TYPE text(tokenizer = 'splitByNonAlpha')
