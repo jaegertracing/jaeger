@@ -31,5 +31,5 @@ func createDefaultConfig() component.Config {
 
 // createExtension creates the extension based on this config.
 func createExtension(_ context.Context, set extension.Settings, cfg component.Config) (extension.Extension, error) {
-	return newStorageExt(cfg.(*Config), set.TelemetrySettings), nil
+	return newStorageExt(set.ID, cfg.(*Config), set.TelemetrySettings), nil
 }

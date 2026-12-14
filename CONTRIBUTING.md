@@ -108,7 +108,6 @@ github.com/jaegertracing/jaeger
   examples/
     grafana-integration/    - Demo application combining Jaeger, Grafana, Loki, Prometheus
     hotrod/                 - Demo application demonstrating tracing instrumentation
-    otel-demo/              - Demo application using OpenTelemetry Collector and Jaeger
   docker-compose/           - Docker-compose recipes to simulate different Jaeger deployments
     monitor/                - Service Performance Monitoring (SPM) Development/Demo Environment
   idl/                      - (submodule) https://github.com/jaegertracing/jaeger-idl

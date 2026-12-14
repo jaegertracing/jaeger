@@ -96,6 +96,27 @@ Three properties of the setting matter to an operator:
 - Every backend entry that opens the database states the layout. A ClickHouse entry under `metric_backends` reads the same `spans` table and runs the same check, so it needs the same `attribute_layout` as the entry under `backends`.
 - If a span carries the same key twice in one typed group, which OTLP forbids, a search in the `map` layout compares the first value only, and a search in the `nested` layout matches either value. Both layouts store and return both values.
 
+### Attribute metadata
+
+The backend keeps a list of the attribute keys that spans were inserted with. For each key the list holds the type of the values, such as string or int, and the level where the key appears: resource, scope, span, event or link. The list is the `attribute_metadata` table. ClickHouse adds rows to it on every insert through three materialized views: `attribute_metadata_mv`, `event_attribute_metadata_mv` and `link_attribute_metadata_mv`. The views see only the spans that are inserted after the views are created. A key, type and level found only in spans inserted before the views were created is therefore absent from the list.
+
+The `spans` table stores the values of each type in a separate typed group, so a search for a key must know which typed groups to search. When a comparison states the type of its value, such as `eq` with an int, a structured filter takes the typed group from that type and does not use the list. `exists`, `ne` and `not_in` always use the list, and every other comparison uses it when its value is given without a type.
+
+For a comparison that uses the list, the filter looks the key up in it. It then searches the typed groups of the types that the list holds for the key, at the levels that the filter names. `exists`, `ne` and `not_in` test the presence of the attribute in those groups. If the list holds no type for the key at those levels, they have no typed group to test, and the condition matches no span. A filter that negates the condition with `not` then matches every span.
+
+A value given without a type is compared in the group of each listed type, read as that type. The value is read as an int only when it is written as a decimal integer, so the value `200.0` equals a double `200.0` and does not equal an int `200`. Bytes, a map and a slice equal no such value, and an attribute that holds one still counts as present for `exists`, `ne` and `not_in`. When no listed type at the levels that the filter names reads the value, which includes a key that the list does not hold, `eq` and `in` compare the value with the string group at each of those levels.
+
+A key, or one type or level of a key, is missing from the list in two situations:
+
+- The deployment sets `create_schema: false`, and the schema that it manages has the table but not the three views. The list then stays empty. A schema without the table itself fails differently: every search that looks a key up in the list returns an error.
+- Only spans older than the views store the key with that type at that level.
+
+A span that stores a key that the list does not hold is therefore found by `eq` and `in` with a value given without a type when the span stores the attribute as a string. It is not found when it stores the attribute as another type, and `exists`, `ne` and `not_in` do not find it at all.
+
+The reader caches the list entry of a key for the time set by `attribute_metadata_cache_ttl`, which is one hour by default. A type at a level that first appears for a key after its entry was cached is not among the groups that the filter takes from the list until the entry expires. During that time `exists`, `ne` and `not_in` do not find a span that holds the key only in the new group, because their presence test reads only the listed groups. A span that also holds the key in a listed group, at another level or in another event or link, passes the presence test. `ne` and `not_in` then return that span even when it holds the excluded value in the new group, because the filter does not compare that group.
+
+The tag search also looks the key up in the list. For a key that the list does not hold, or whose listed types cannot parse the value, the tag search compares the value with the string group at every level. For a key that the list holds, the tag search searches the listed types at every listed level, and the structured filter searches them only at the levels that it names.
+
 ### Hoisted attributes
 
 A deployment can copy attributes that it searches often into dedicated columns of the `spans` table. The backend calls such an attribute "hoisted". Each entry of `hoisted_attributes` names one attribute by its key, level and stored type, and the column that receives the copy:
