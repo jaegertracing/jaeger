@@ -146,6 +146,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 // Close stops http, GRPC servers and closes the port listener. In-flight
 // requests get up to the shutdown timeout to finish before they are canceled.
+// The timeout is fixed, and well within the 30 seconds that Kubernetes allows
+// for shutdown by default.
 func (s *Server) Close() error {
 	s.stopGRPCServer()
 	s.stopped.Wait()

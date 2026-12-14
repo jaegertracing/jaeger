@@ -5,6 +5,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"testing"
 	"time"
 
@@ -98,6 +99,16 @@ func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
 	closed := make(chan error, 1)
 	go func() { closed <- server.Close() }()
 
+	// The listener closes once the server has started to stop.
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial("tcp", server.GRPCAddr())
+		if err != nil {
+			return true
+		}
+		assert.NoError(t, conn.Close())
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+
 	select {
 	case err := <-result:
 		t.Fatalf("the write ended before it was released: %v", err)
@@ -132,4 +143,19 @@ func TestServerCloseReturnsWhenWriteIgnoresCancellation(t *testing.T) {
 		t.Fatal("Close is still waiting for the write")
 	}
 	assert.Equal(t, codes.Unavailable, status.Code(<-result))
+}
+
+func TestServerCloseWithoutRequestsDoesNotWait(t *testing.T) {
+	telset := telemetry.NoopSettings()
+	factory, err := memory.NewFactory(memory.Configuration{MaxTraces: 10}, telset, tenancy.Options{})
+	require.NoError(t, err)
+	server, err := NewServer(t.Context(), configgrpc.ServerConfig{
+		NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
+	}, factory, factory, tenancy.NewManager(&tenancy.Options{}), telset)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(t.Context()))
+
+	start := time.Now()
+	require.NoError(t, server.Close())
+	assert.Less(t, time.Since(start), server.shutdownTimeout)
 }
