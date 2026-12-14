@@ -674,7 +674,8 @@ func hoistedColumnServer(t *testing.T, state hoistedColumnState, textIndexTokeni
 			block.Append(state.Type, state.Kind, state.Expression, state.Codec, state.SameExpression)
 		case strings.Contains(string(body), "FROM system.data_skipping_indices") && textIndexTokenizer != "":
 			block.AddColumn("tokenizer", "String")
-			block.Append(textIndexTokenizer)
+			block.AddColumn("processor_arguments", "Array(String)")
+			block.Append(textIndexTokenizer, []string{})
 		case strings.Contains(string(body), "FROM system.tables"):
 			block.AddColumn("name", "String")
 			block.AddColumn("engine", "String")
