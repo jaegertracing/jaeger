@@ -89,3 +89,33 @@ func TestHoistedColumn_Definition(t *testing.T) {
 	}
 	clickhousetest.VerifyQuerySnapshot(t, strings.Join(definitions, ",\n"))
 }
+
+// TestHoistedColumn_TextIndexDefinition snapshots the index definitions that CREATE TABLE and
+// ALTER TABLE ADD get, for a column and for a column whose name is a keyword.
+func TestHoistedColumn_TextIndexDefinition(t *testing.T) {
+	columns := []HoistedColumn{
+		{
+			Name:         "gen_ai_prompt",
+			Level:        expression.LevelSpan,
+			Key:          "gen_ai.prompt",
+			Type:         pcommon.ValueTypeStr,
+			Codec:        "ZSTD(1)",
+			Layout:       NestedLayout{},
+			HasTextIndex: true,
+		},
+		{
+			Name:         "index",
+			Level:        expression.LevelSpan,
+			Key:          "index",
+			Type:         pcommon.ValueTypeStr,
+			Codec:        "ZSTD(1)",
+			Layout:       NestedLayout{},
+			HasTextIndex: true,
+		},
+	}
+	definitions := make([]string, 0, len(columns))
+	for _, column := range columns {
+		definitions = append(definitions, column.TextIndexDefinition())
+	}
+	clickhousetest.VerifyQuerySnapshot(t, strings.Join(definitions, ",\n"))
+}
