@@ -9,6 +9,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configoptional"
 
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 )
@@ -20,11 +21,13 @@ import (
 var ClickHouseHoistedAttributes = []ch.HoistedAttribute{
 	{
 		// The text-search cases of the filter suite search this attribute in its column, and
-		// the attribute "summary" of the same span in the typed groups.
-		Key:    "note",
-		Level:  "span",
-		Type:   "string",
-		Column: "span_note",
+		// the attribute "summary" of the same span in the typed groups. The column has a text
+		// index, so the fulltext cases must return from the index what they return from a scan.
+		Key:       "note",
+		Level:     "span",
+		Type:      "string",
+		Column:    "span_note",
+		TextIndex: configoptional.Some(ch.TextIndex{}),
 	},
 	{
 		Key:    "sameplacetag1",

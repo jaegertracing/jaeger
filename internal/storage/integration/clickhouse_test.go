@@ -5,17 +5,35 @@ package integration
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	builder "github.com/jaegertracing/jaeger/internal/expression"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
+	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 	"github.com/jaegertracing/jaeger/internal/testutils"
+)
+
+const (
+	// textIndexSpanCount is the number of spans that TestClickHouseStorage_TextIndex writes in
+	// one insert. ClickHouse puts 8192 rows into a granule by default, so the spans fill more
+	// than three granules of one part, and a query plan can show that the index leaves most of
+	// them unread.
+	textIndexSpanCount   = 25000
+	textIndexServiceName = "text-index-service"
 )
 
 type ClickHouseStorageIntegration struct {
@@ -146,4 +164,142 @@ func TestClickHouseStorage_HoistedAttributes(t *testing.T) {
 // hoisted columns, which in this layout are computed from a map.
 func TestClickHouseStorage_MapLayout(t *testing.T) {
 	runClickHouseStorageSuiteWithLayout(t, "jaeger_map", "map")
+}
+
+// textIndexTraces returns textIndexSpanCount traces of one span each. Every span has the
+// attribute "note" with words of its own, and only the span at needleIndex has the word
+// "needle" in it.
+func textIndexTraces(start time.Time, needleIndex int) ptrace.Traces {
+	traces := ptrace.NewTraces()
+	resourceSpans := traces.ResourceSpans().AppendEmpty()
+	resourceSpans.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, textIndexServiceName)
+	spans := resourceSpans.ScopeSpans().AppendEmpty().Spans()
+	spans.EnsureCapacity(textIndexSpanCount)
+	for i := range textIndexSpanCount {
+		span := spans.AppendEmpty()
+		span.SetTraceID(textIndexTraceID(i))
+		var spanID pcommon.SpanID
+		binary.BigEndian.PutUint64(spanID[:], uint64(i+1))
+		span.SetSpanID(spanID)
+		span.SetName("text-index-operation")
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+		note := fmt.Sprintf("ordinary text of span %d", i)
+		if i == needleIndex {
+			note = "the Needle-Word is in this span"
+		}
+		span.Attributes().PutStr("note", note)
+	}
+	return traces
+}
+
+// textIndexTraceID returns the ID of the trace that holds the span at index.
+func textIndexTraceID(index int) pcommon.TraceID {
+	var traceID pcommon.TraceID
+	binary.BigEndian.PutUint64(traceID[8:], uint64(index+1))
+	return traceID
+}
+
+// queryPlanNode is one step of a query plan, as EXPLAIN json = 1, indexes = 1 prints it.
+type queryPlanNode struct {
+	// Indexes holds what each index of a table did to the granules, in the order in which
+	// ClickHouse applies them. Only a step that reads a MergeTree table has it.
+	Indexes []queryPlanIndex `json:"Indexes"`
+	Plans   []queryPlanNode  `json:"Plans"`
+}
+
+// queryPlanIndex is the number of granules that one index received and passed on.
+type queryPlanIndex struct {
+	Type             string `json:"Type"`
+	InitialGranules  int    `json:"Initial Granules"`
+	SelectedGranules int    `json:"Selected Granules"`
+}
+
+// skipIndexes returns the entries of the skip indexes that the steps of the plan under node
+// used. A text index is a skip index.
+func (node queryPlanNode) skipIndexes() []queryPlanIndex {
+	var skipIndexes []queryPlanIndex
+	for _, index := range node.Indexes {
+		if index.Type == "Skip" {
+			skipIndexes = append(skipIndexes, index)
+		}
+	}
+	for _, child := range node.Plans {
+		skipIndexes = append(skipIndexes, child.skipIndexes()...)
+	}
+	return skipIndexes
+}
+
+// TestClickHouseStorage_TextIndex runs on a real server, because ClickHouse uses a text index
+// only for a condition on exactly the indexed expression and ignores it without an error
+// otherwise. The test judges the use of the index by the granules that the query plan
+// selects, because a plan also names an index that excluded nothing.
+func TestClickHouseStorage_TextIndex(t *testing.T) {
+	SkipUnlessEnv(t, StorageClickHouse)
+	t.Cleanup(func() {
+		testutils.VerifyGoLeaksOnce(t)
+	})
+	const database = "jaeger_text_index"
+	RecreateClickHouseDatabase(t, database)
+	storage := &ClickHouseStorageIntegration{}
+	storage.initialize(t, database, "nested", []ch.HoistedAttribute{
+		{
+			Key:       "note",
+			Level:     "span",
+			Type:      "string",
+			Column:    "span_note",
+			TextIndex: configoptional.Some(ch.TextIndex{}),
+		},
+	})
+	ctx := context.Background()
+	start := time.Now().Add(-time.Minute)
+	const needleIndex = textIndexSpanCount / 2
+	require.NoError(t, storage.TraceWriter.WriteTraces(ctx, textIndexTraces(start, needleIndex)))
+
+	// The filter names the level of the attribute and joins the condition with AND, which is
+	// the form that the index narrows.
+	var predicate builder.Predicate
+	query := filterQuery(t, predicate.And(
+		predicate.Resource().Service.Eq(textIndexServiceName),
+		predicate.Span().Attr("note").Fulltext("needle"),
+	), start.Add(-time.Minute), start.Add(time.Minute))
+	foundTraceIDs, _, err := storage.findPaginatedTraceIDs(ctx, *query)
+	require.NoError(t, err)
+	require.Equal(t, []pcommon.TraceID{textIndexTraceID(needleIndex)}, foundTraceIDs)
+
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr: []string{"127.0.0.1:9000"},
+		Auth: clickhouse.Auth{
+			Database: database,
+			Username: "default",
+			Password: "password",
+		},
+	})
+	require.NoError(t, err)
+	defer conn.Close()
+	// The query log holds the statement that the reader sent, with its bound values written
+	// into it, so the plan below is the plan of that statement.
+	require.NoError(t, conn.Exec(ctx, "SYSTEM FLUSH LOGS"))
+	var emittedQuery string
+	require.NoError(t, conn.QueryRow(ctx, `
+SELECT query
+FROM system.query_log
+WHERE type = 'QueryFinish' AND current_database = ? AND position(query, 'hasAllTokens(lower(') > 0 AND position(query, 'system.query_log') = 0
+ORDER BY event_time_microseconds DESC
+LIMIT 1`, database).Scan(&emittedQuery))
+
+	var planJSON string
+	require.NoError(t, conn.QueryRow(ctx, "EXPLAIN json = 1, indexes = 1 "+emittedQuery).Scan(&planJSON))
+	t.Logf("plan of the emitted query:\n%s", planJSON)
+	var plans []struct {
+		Plan queryPlanNode `json:"Plan"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(planJSON), &plans))
+	require.Len(t, plans, 1)
+	skipIndexes := plans[0].Plan.skipIndexes()
+	// The condition names one indexed expression, and the other indexes of the table are on
+	// columns that the filter does not read.
+	require.Len(t, skipIndexes, 1)
+	assert.Greater(t, skipIndexes[0].InitialGranules, 1, "the spans must fill several granules, or the plan cannot show that the index excluded any")
+	assert.Equal(t, 1, skipIndexes[0].SelectedGranules, "the index must select only the granule of the one matching span")
 }

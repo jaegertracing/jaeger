@@ -141,6 +141,7 @@ hoisted_attributes:
 | `type` | `string`, `int`, `double`, `bool` | The stored type of the attribute. It selects the typed group to copy from and converts nothing: a value stored under the same key with another type is not copied. The same key may be listed once per type. |
 | `column` | `[a-z][a-z0-9_]*` | The name of the dedicated column. It must not be a column the table already has. |
 | `codec` | `ZSTD(1)` to `ZSTD(22)` | Optional compression codec of the column. The default is `ZSTD(1)`. |
+| `text_index` | `{}` | Optional section that puts a text index on the column, for the `fulltext` operator. It is valid for the type `string` only. See [Text index on a hoisted attribute](#text-index-on-a-hoisted-attribute). |
 
 The column is `MATERIALIZED`: ClickHouse computes it from the typed attribute group when a span is inserted. Its type is `Nullable`, so a span without the attribute holds `NULL` and not zero, `false` or an empty string. The typed groups stay the source of the attribute; a trace is still read from them, and `attribute_metadata` still records the attribute.
 
@@ -150,7 +151,7 @@ Three properties of the column matter to an operator:
 
 - The column shares the `spans` table with the backend's own columns and has no prefix. If a later release adds a column with the same name, the backend refuses to start and names the entry; the remedy is to remove the hoisted attribute and add it under another name, as described below. A name derived from the attribute key, such as `gen_ai_request_model`, is unlikely to collide.
 - If a span carries the same key twice in one typed group, which OTLP forbids, the column holds the first value, and a search for the second finds the span only when the attribute is not hoisted.
-- The backend creates no index on the column. An operator who wants granule pruning adds a skip index (`bloom_filter`, `minmax`, or another type that suits the values) and materializes it for existing parts.
+- The backend creates one index on the column, and only on request: the text index of an entry that has a `text_index` section. An operator who wants granule pruning for another kind of search adds a skip index (`bloom_filter`, `minmax`, or another type that suits the values) and materializes it for existing parts.
 
 #### Adding a hoisted attribute to an existing table
 
@@ -204,6 +205,58 @@ The mutation that stores the column in existing parts runs on `spans_local` only
 ALTER TABLE spans_local MATERIALIZE COLUMN input_tokens;
 SELECT hostName(), mutation_id, parts_to_do, is_done FROM clusterAllReplicas('my_cluster', system.mutations) WHERE database = currentDatabase() AND table = 'spans_local' AND NOT is_done;
 ```
+
+#### Text index on a hoisted attribute
+
+The `fulltext` operator of a structured filter finds the spans in which the value of an attribute contains every listed word. Without an index, ClickHouse splits into words the value of every span that passes the other conditions of the filter. A hoisted attribute of type `string` can have a text index, which records for each word the rows that contain it, so that ClickHouse reads only the granules that hold the listed words. An entry gets the index with a `text_index` section:
+
+```yaml
+hoisted_attributes:
+  - key: gen_ai.prompt
+    level: span
+    type: string
+    column: gen_ai_prompt
+    text_index: {}
+```
+
+The section has no parameters, so it is written `text_index: {}`. `text_index: {enabled: true}` means the same for an operator who prefers to spell it out, and `enabled: false` turns the index off. A bare `text_index:` with no value is read as an absent section: the index is off, and the backend reports no error. The backend refuses to start when an entry of a type other than `string` has the section.
+
+The index is defined on the lowercased column, with the tokenizer that `fulltext` splits a value with:
+
+```sql
+INDEX idx_gen_ai_prompt_text lower(`gen_ai_prompt`) TYPE text(tokenizer = 'splitByNonAlpha')
+```
+
+Both parts of the definition are fixed. ClickHouse uses a text index only for a condition on exactly the indexed expression, and `fulltext` reads the lowercased column. An index with another tokenizer splits a value into other words, and `fulltext` then returns other spans than it returns without the index.
+
+The index costs the storage of the words of every value, and CPU on every insert into the table.
+
+The index does not serve every text search:
+
+- It narrows a search only when the filter names the level of the attribute, `span` or `resource`, and joins the `fulltext` condition to its other conditions with AND. A filter that names no level searches the attribute at the span level and at the resource level, and an index on the column of one level does not narrow that search. A `fulltext` condition under OR is narrowed only when a text index answers the other operand of the OR too, and a condition under NOT is not narrowed. [RFC 0005 §5.3](../../../../docs/rfc/0005-structured-query-filters.md#53-operators-and-value-typing) states the rule and the tests behind it.
+- The `phrase` operator does not use the index.
+
+A search that the index does not narrow reads every value, as it does without the index, and returns the same spans.
+
+With `create_schema: true`, a table that the backend creates has the index. On an existing table, and always with `create_schema: false`, the operator adds the index before the section goes into the configuration, as for the column:
+
+```sql
+ALTER TABLE spans ADD INDEX idx_gen_ai_prompt_text lower(`gen_ai_prompt`) TYPE text(tokenizer = 'splitByNonAlpha');
+```
+
+At startup the backend looks in `system.data_skipping_indices` for a text index on that expression, under any name, and refuses to start when the table has none or when the index has another tokenizer. The error for a missing index contains the `ALTER TABLE` statement to run. The check compares the expression and the tokenizer only. An index that an operator defines with a `preprocessor` or a `postprocessor` argument therefore passes the check, and `fulltext` can then return other spans than it returns without the index. The definition that the backend prints has neither argument.
+
+The index covers only the parts that are written after it is added. A search reads every value of an older part and returns correct results. To build the index for the existing parts, run the mutation, which reads the column in every part, and wait for it to finish with the query for `system.mutations` above:
+
+```sql
+ALTER TABLE spans MATERIALIZE INDEX idx_gen_ai_prompt_text;
+```
+
+The backend never starts this mutation itself.
+
+In the Distributed layout the index goes on `spans_local` on every shard and not on `spans`, because a `Distributed` table stores no rows and has no indexes. The statements above then name `spans_local`, they reach the nodes as the statements for the column do, and the startup check reads the index of `spans_local` on the server it connects to. If that server has no `spans_local` table, the check cannot see the storage table and does not check the index, as it cannot check the column there either. A storage table without the index then lets the backend start, and `fulltext` reads every value. A storage table whose index has another tokenizer lets the backend start too, and `fulltext` can then return other spans.
+
+To remove the index, remove the `text_index` section from the configuration and drop the index with `ALTER TABLE spans DROP INDEX idx_gen_ai_prompt_text`. The drop loses no span data, and `fulltext` reads every value again. A release that does not have the `text_index` key refuses a configuration that sets it, so the section is removed before a rollback to such a release. The index can stay in the table, and ClickHouse keeps using it, because a release that has the `fulltext` operator sends the same condition with or without the key.
 
 #### Removing or changing a hoisted attribute
 
