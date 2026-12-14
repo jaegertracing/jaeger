@@ -50,7 +50,7 @@ func (fd fromDomain) fromDomain(trace *model.Trace) *uimodel.Trace {
 	var traceID uimodel.TraceID
 	for i, span := range trace.Spans {
 		if i == 0 {
-			traceID = uimodel.TraceID(span.TraceID.String())
+			traceID = FormatTraceID(span.TraceID)
 		}
 		processID := uimodel.ProcessID(processes.getKey(span.Process))
 		jSpans[i] = fd.convertSpan(span, processID)
@@ -66,7 +66,7 @@ func (fd fromDomain) fromDomain(trace *model.Trace) *uimodel.Trace {
 
 func (fd fromDomain) convertSpanInternal(span *model.Span) uimodel.Span {
 	return uimodel.Span{
-		TraceID:       uimodel.TraceID(span.TraceID.String()),
+		TraceID:       FormatTraceID(span.TraceID),
 		SpanID:        uimodel.SpanID(span.SpanID.String()),
 		Flags:         uint32(span.Flags),
 		OperationName: span.OperationName,
@@ -98,7 +98,7 @@ func (fd fromDomain) convertReferences(span *model.Span) []uimodel.Reference {
 	for _, ref := range span.References {
 		out = append(out, uimodel.Reference{
 			RefType: fd.convertRefType(ref.RefType),
-			TraceID: uimodel.TraceID(ref.TraceID.String()),
+			TraceID: FormatTraceID(ref.TraceID),
 			SpanID:  uimodel.SpanID(ref.SpanID.String()),
 		})
 	}
