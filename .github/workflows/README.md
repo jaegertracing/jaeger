@@ -136,6 +136,25 @@ the call site instead of relying on `write-all`:
   repository context with its own explicit `pull-requests: write` and
   `checks: write` permissions.
 
+### Storage e2e Go build-cache pilot
+
+Set the repository Actions variable `JAEGER_E2E_GO_CACHE` to `true` to enable
+the pilot for Cassandra 5.x e2e with automatic schema creation, ClickHouse
+August e2e, and gRPC e2e. Each job still runs the regular Go setup, builds
+its own coverage-enabled executable, and runs its own tests. An extra cache
+miss or failure does not skip the build or change coverage or metrics uploads.
+
+After a successful push to `main`, only the gRPC e2e job saves its Go build
+cache if there is no exact weekly entry. Older entries can be restored within
+the same Go, runner image, and build-input fingerprint. PRs do not write the
+extra cache, and no test job waits for a writer in its own run. The first
+successful enabled `main` run seeds the cache for subsequent runs.
+
+The extra archive takes runner time to transfer and may evict other Actions
+caches. Check cache size, restore times, and test-job elapsed times during
+the pilot. Unset the variable or set it to `false` to stop both restores and
+writes. Released binaries and stored application data are unaffected.
+
 ## Independent Workflows
 
 The following workflows operate independently and are **not** part of the orchestrator:

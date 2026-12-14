@@ -35,6 +35,10 @@ jobs:
 
     - uses: ./.github/actions/setup-go
 
+    - uses: ./.github/actions/restore-e2e-go-cache
+      if: vars.JAEGER_E2E_GO_CACHE == 'true' && matrix.storage_test == 'e2e' && matrix.clickhouse_version == 'lts-august'
+      continue-on-error: true
+
     - name: Run ClickHouse integration tests
       id: test-execution
       run: bash scripts/e2e/clickhouse.sh ${{ matrix.storage_test }} ${{ matrix.clickhouse_version }}
@@ -49,5 +53,4 @@ jobs:
       uses: ./.github/actions/upload-codecov
       with:
         flag: clickhouse-${{ matrix.storage_test }}-${{ matrix.clickhouse_version }}
-
 
