@@ -4,12 +4,15 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jaegertracing/jaeger/cmd/es-index-cleaner/app"
 
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
@@ -45,5 +48,5 @@ func TestMainRejectsTooLargeNumOfDays(t *testing.T) {
 	cmd.Env = append(os.Environ(), helperProcess+"=1")
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err)
-	assert.Contains(t, string(output), "NUM_OF_DAYS argument must be at most 106751")
+	assert.Contains(t, string(output), fmt.Sprintf("NUM_OF_DAYS argument must be at most %d", app.MaxNumOfDays))
 }

@@ -36,7 +36,8 @@ func TestCalculateDeletionCutoff(t *testing.T) {
 
 	t.Run("the largest accepted numOfDays stays in the past", func(t *testing.T) {
 		cutoffTime := CalculateDeletionCutoff(time20250309163053, MaxNumOfDays)
-		assert.True(t, cutoffTime.Before(time20250309163053))
+		length := 24 * time.Hour * time.Duration(MaxNumOfDays)
+		assert.Equal(t, time20250309163053.Add(-length), cutoffTime)
 	})
 
 	for _, test := range tests {
