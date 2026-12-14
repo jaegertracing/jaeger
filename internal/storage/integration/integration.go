@@ -771,9 +771,31 @@ func (s *StorageIntegration) testGetLatestProbability(t *testing.T) {
 	s.SamplingStore.InsertProbabilitiesAndQPS("newhostname1", samplemodel.ServiceOperationProbabilities{"new-srv3": {"op": 0.123}}, samplemodel.ServiceOperationQPS{"new-srv2": {"op": 11}})
 	s.SamplingStore.InsertProbabilitiesAndQPS("dell11eg843d", samplemodel.ServiceOperationProbabilities{"new-srv": {"op": 0.1}}, samplemodel.ServiceOperationQPS{"new-srv": {"op": 4}})
 
+	// Collectors keep writing throughput after the leader's last snapshot, so newer
+	// throughput rows must not hide the latest probabilities. The sleeps keep the
+	// probabilities out of the throughput window and the throughput strictly after
+	// its start, at the millisecond precision some backends store.
+	time.Sleep(10 * time.Millisecond)
+	throughputStart := time.Now()
+	time.Sleep(10 * time.Millisecond)
+	throughputs := make([]*samplemodel.Throughput, 15)
+	for i := range throughputs {
+		throughputs[i] = &samplemodel.Throughput{Service: fmt.Sprintf("svc-%d", i), Operation: "op"}
+	}
+	require.NoError(t, s.SamplingStore.InsertThroughput(throughputs))
+	found := s.waitForCondition(t, func(t *testing.T) bool {
+		actual, err := s.SamplingStore.GetThroughput(throughputStart, time.Now().Add(time.Minute))
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		return len(actual) == len(throughputs)
+	})
+	require.True(t, found, "throughput was not stored")
+
 	expected := samplemodel.ServiceOperationProbabilities{"new-srv": {"op": 0.1}}
 	var actual samplemodel.ServiceOperationProbabilities
-	found := s.waitForCondition(t, func(t *testing.T) bool {
+	found = s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
 		actual, err = s.SamplingStore.GetLatestProbabilities()
 		if err != nil {

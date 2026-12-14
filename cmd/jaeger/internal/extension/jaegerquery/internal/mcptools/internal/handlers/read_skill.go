@@ -69,13 +69,17 @@ func (h *readSkillHandler) handle(
 		cut--
 	}
 	content := string(buf[:cut])
-	if n > maxSize {
+	// Measured against the original size, not the backed-off cut.
+	truncated := n > maxSize
+	if truncated {
 		content += fmt.Sprintf("\n\nfile content truncated after %d bytes\n", cut)
 	}
 
+	// The SDK copies this output into StructuredContent, so the body stays in
+	// the content block alone rather than going out there a second time.
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: content}},
-	}, types.ReadSkillOutput{Instructions: content}, nil
+	}, types.ReadSkillOutput{Truncated: truncated}, nil
 }
 
 // open routes p to the custom tree when it names the custom/ prefix and to the

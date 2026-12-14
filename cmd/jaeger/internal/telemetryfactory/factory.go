@@ -19,9 +19,11 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jtracer"
 )
 
-// tracedComponents is the allowlist of otelcol.component.id values that receive
-// the real TracerProvider. All other components (receivers, processors, exporters,
-// connectors, and unlisted extensions) get a noop tracer, preventing recursive
+// tracedComponents is the allowlist of component types that receive the real
+// TracerProvider. It holds types and not IDs, so that a named extension such as
+// jaeger_storage/a is traced like the unnamed one. All other components
+// (receivers, processors, exporters,
+// connectors, and extensions of other types) get a noop tracer, preventing recursive
 // self-tracing loops when Jaeger's OTLP receiver is the export destination. Those
 // components cannot be trusted with a real tracer selectively, because most of them
 // come from the collector's own ecosystem and have nowhere to opt out.
@@ -30,9 +32,9 @@ import (
 // the real tracer and opt out where they write: tracing a span write would itself
 // produce spans to write, so a write path passes a noop provider explicitly, as
 // internal/storage/v2/grpc does for its writer connection.
-var tracedComponents = map[string]struct{}{
-	jaegerquery.ID.String():   {},
-	jaegerstorage.ID.String(): {},
+var tracedComponents = map[component.Type]struct{}{
+	jaegerquery.ID.Type():   {},
+	jaegerstorage.ID.Type(): {},
 }
 
 var componentIDKey = attribute.Key("otelcol.component.id")
@@ -58,8 +60,12 @@ var _ coltelemetry.TracerProvider = (*filteringTracerProvider)(nil)
 func (f *filteringTracerProvider) Tracer(name string, opts ...trace.TracerOption) trace.Tracer {
 	cfg := trace.NewTracerConfig(opts...)
 	attrs := cfg.InstrumentationAttributes()
-	id, _ := attrs.Value(componentIDKey)
-	if _, ok := tracedComponents[id.AsString()]; ok {
+	idAttr, _ := attrs.Value(componentIDKey)
+	var id component.ID
+	if err := id.UnmarshalText([]byte(idAttr.AsString())); err != nil {
+		return f.noop.Tracer(name, opts...)
+	}
+	if _, ok := tracedComponents[id.Type()]; ok {
 		return f.real.Tracer(name, opts...)
 	}
 	return f.noop.Tracer(name, opts...)

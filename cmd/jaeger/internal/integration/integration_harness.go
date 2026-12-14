@@ -49,6 +49,11 @@ type E2EStorageIntegration struct {
 	BinaryName         string
 	BinaryPath         string // overrides default "./cmd/jaeger/jaeger-e2e"; resolved relative to the repo root
 
+	// ConfigOverlays lists configuration files that the jaeger binary merges
+	// over ConfigFile, in this order. A test passes them to run a shared
+	// configuration with a few settings of its own.
+	ConfigOverlays []string
+
 	MetricsPort     int // overridable, default to 8888
 	HealthCheckPort int // overridable for tests (e.g. Kafka, query) which run two binaries and need different ports
 
@@ -66,8 +71,11 @@ type E2EStorageIntegration struct {
 	binary *Binary // set by e2eInitialize; allows mid-test shutdown via binary.Stop(t)
 }
 
-func (s *E2EStorageIntegration) args(configFile string) []string {
-	args := []string{"jaeger", "--config", configFile}
+func (s *E2EStorageIntegration) args(configFiles []string) []string {
+	args := []string{"jaeger"}
+	for _, configFile := range configFiles {
+		args = append(args, "--config", configFile)
+	}
 	if len(s.FeatureGates) > 0 {
 		args = append(args, "--feature-gates="+strings.Join(s.FeatureGates, ","))
 	}
@@ -143,6 +151,15 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	require.NoError(t, err)
 	t.Logf("Config file content:\n%s", string(cfgBytes))
 
+	configFiles := []string{configFile}
+	for _, overlay := range s.ConfigOverlays {
+		// The binary runs in another working directory, so it needs the absolute path.
+		overlay, err := filepath.Abs(overlay)
+		require.NoError(t, err, "Failed to get absolute path of the config overlay")
+		require.FileExists(t, overlay, "Config overlay does not exist at the resolved path")
+		configFiles = append(configFiles, overlay)
+	}
+
 	envVars := s.binaryEnv(os.LookupEnv)
 
 	binaryPath := s.BinaryPath
@@ -154,7 +171,7 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 		HealthCheckPort: s.HealthCheckPort,
 		Cmd: exec.Cmd{
 			Path: binaryPath,
-			Args: s.args(configFile),
+			Args: s.args(configFiles),
 			// Change the working directory to the root of this project
 			// since the binary config file jaeger_query's ui.config_file points to
 			// "./cmd/jaeger/config-ui.json"
@@ -165,10 +182,10 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	cmd.Start(t)
 	s.binary = &cmd
 
-	s.TraceWriter, err = createTraceWriter(logger, otlpPort)
+	s.TraceWriter, err = createTraceWriter(logger, otlpPort, nil)
 	require.NoError(t, err)
 
-	traceReader, err := createTraceReader(logger, ports.QueryGRPC)
+	traceReader, err := createTraceReader(logger, ports.QueryGRPC, nil)
 	require.NoError(t, err)
 	s.TraceReader = traceReader
 	s.DependencyReader = &dependencyReader{client: traceReader.client}
@@ -215,20 +232,29 @@ func createStorageCleanerConfig(t *testing.T, configFile string, storage string)
 
 	serviceAny, ok := config["service"]
 	require.True(t, ok)
-	service := serviceAny.(map[string]any)
-	service["extensions"] = append(service["extensions"].([]any), "storage_cleaner")
+	service, ok := serviceAny.(map[string]any)
+	require.True(t, ok, "expecting 'service' to be a map, found: %T", serviceAny)
+	serviceExtensions, ok := service["extensions"].([]any)
+	require.True(t, ok, "expecting 'service.extensions' to be a list, found: %T", service["extensions"])
+	service["extensions"] = append(serviceExtensions, "storage_cleaner")
 
 	extensionsAny, ok := config["extensions"]
 	require.True(t, ok)
-	extensions := extensionsAny.(map[string]any)
+	extensions, ok := extensionsAny.(map[string]any)
+	require.True(t, ok, "expecting 'extensions' to be a map, found: %T", extensionsAny)
 
 	var traceStorage string
 
 	// Try to get the storage from jaeger_query first
 	if queryAny, found := extensions["jaeger_query"]; found {
-		if storageAny, found := queryAny.(map[string]any)["storage"]; found {
-			if traceStorageAny, found := storageAny.(map[string]any)["traces"]; found {
-				traceStorage = traceStorageAny.(string)
+		query, isMap := queryAny.(map[string]any)
+		require.True(t, isMap, "expecting 'jaeger_query' to be a map, found: %T", queryAny)
+		if storageAny, found := query["storage"]; found {
+			queryStorage, isMap := storageAny.(map[string]any)
+			require.True(t, isMap, "expecting 'jaeger_query.storage' to be a map, found: %T", storageAny)
+			if traceStorageAny, found := queryStorage["traces"]; found {
+				traceStorage, ok = traceStorageAny.(string)
+				require.True(t, ok, "expecting 'jaeger_query.storage.traces' to be a string, found: %T", traceStorageAny)
 			}
 		}
 	}
@@ -236,8 +262,11 @@ func createStorageCleanerConfig(t *testing.T, configFile string, storage string)
 	// If jaeger_query not found or no storage, fallback to remote_storage
 	if traceStorage == "" {
 		if remoteAny, found := extensions["remote_storage"]; found {
-			if storageNameAny, found := remoteAny.(map[string]any)["storage"]; found {
-				traceStorage = storageNameAny.(string)
+			remote, isMap := remoteAny.(map[string]any)
+			require.True(t, isMap, "expecting 'remote_storage' to be a map, found: %T", remoteAny)
+			if storageNameAny, found := remote["storage"]; found {
+				traceStorage, ok = storageNameAny.(string)
+				require.True(t, ok, "expecting 'remote_storage.storage' to be a string, found: %T", storageNameAny)
 			}
 		}
 	}
@@ -248,19 +277,23 @@ func createStorageCleanerConfig(t *testing.T, configFile string, storage string)
 
 	jaegerStorageAny, ok := extensions["jaeger_storage"]
 	require.True(t, ok)
-	jaegerStorage := jaegerStorageAny.(map[string]any)
+	jaegerStorage, ok := jaegerStorageAny.(map[string]any)
+	require.True(t, ok, "expecting 'jaeger_storage' to be a map, found: %T", jaegerStorageAny)
 	backendsAny, ok := jaegerStorage["backends"]
 	require.True(t, ok)
-	backends := backendsAny.(map[string]any)
+	backends, ok := backendsAny.(map[string]any)
+	require.True(t, ok, "expecting 'backends' to be a map, found: %T", backendsAny)
 
 	switch storage {
 	case "elasticsearch", "opensearch":
 		someStoreAny, ok := backends["some_storage"]
 		require.True(t, ok, "expecting 'some_storage' entry, found: %v", jaegerStorage)
-		someStore := someStoreAny.(map[string]any)
+		someStore, ok := someStoreAny.(map[string]any)
+		require.True(t, ok, "expecting 'some_storage' to be a map, found: %T", someStoreAny)
 		esMainAny, ok := someStore[storage]
 		require.True(t, ok, "expecting '%s' entry, found %v", storage, someStore)
-		esMain := esMainAny.(map[string]any)
+		esMain, ok := esMainAny.(map[string]any)
+		require.True(t, ok, "expecting '%s' to be a map, found: %T", storage, esMainAny)
 		esMain["service_cache_ttl"] = "1ms"
 	default:
 		// Do Nothing

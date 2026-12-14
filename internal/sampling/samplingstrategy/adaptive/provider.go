@@ -11,7 +11,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
-	"github.com/jaegertracing/jaeger/internal/leaderelection"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 )
@@ -26,10 +25,9 @@ const defaultFollowerProbabilityInterval = 20 * time.Second
 type Provider struct {
 	Options
 
-	mu                  sync.RWMutex
-	electionParticipant leaderelection.ElectionParticipant
-	storage             samplingstore.Store
-	logger              *zap.Logger
+	mu      sync.RWMutex
+	storage samplingstore.Store
+	logger  *zap.Logger
 
 	// probabilities contains the latest calculated sampling probabilities for service operations.
 	probabilities model.ServiceOperationProbabilities
@@ -37,9 +35,7 @@ type Provider struct {
 	// strategyResponses is the cache of the sampling strategies for every service, in protobuf format.
 	strategyResponses map[string]*api_v2.SamplingStrategyResponse
 
-	// followerRefreshInterval determines how often the follower processor updates its probabilities.
-	// Given only the leader writes probabilities, the followers need to fetch the probabilities into
-	// cache.
+	// followerRefreshInterval determines how often the provider reloads probabilities from storage.
 	followerRefreshInterval time.Duration
 
 	shutdown   chan struct{}
@@ -47,14 +43,13 @@ type Provider struct {
 }
 
 // NewProvider creates a strategy store that holds adaptive sampling strategies.
-func NewProvider(options Options, logger *zap.Logger, participant leaderelection.ElectionParticipant, store samplingstore.Store) *Provider {
+func NewProvider(options Options, logger *zap.Logger, store samplingstore.Store) *Provider {
 	return &Provider{
 		Options:                 options,
 		storage:                 store,
 		probabilities:           make(model.ServiceOperationProbabilities),
 		strategyResponses:       make(map[string]*api_v2.SamplingStrategyResponse),
 		logger:                  logger,
-		electionParticipant:     participant,
 		followerRefreshInterval: defaultFollowerProbabilityInterval,
 		shutdown:                make(chan struct{}),
 	}
@@ -86,7 +81,8 @@ func (p *Provider) loadProbabilities() {
 }
 
 // runUpdateProbabilitiesLoop is a loop that reads probabilities from storage.
-// The follower updates its local cache with the latest probabilities and serves them.
+// Every instance, the leader included, updates its local cache with the latest
+// probabilities and serves them, since the post-aggregator only writes them to storage.
 func (p *Provider) runUpdateProbabilitiesLoop() {
 	select {
 	case <-time.After(addJitter(p.followerRefreshInterval)):
@@ -100,19 +96,12 @@ func (p *Provider) runUpdateProbabilitiesLoop() {
 	for {
 		select {
 		case <-ticker.C:
-			// Only load probabilities if this strategy_store doesn't hold the leader lock
-			if !p.isLeader() {
-				p.loadProbabilities()
-				p.generateStrategyResponses()
-			}
+			p.loadProbabilities()
+			p.generateStrategyResponses()
 		case <-p.shutdown:
 			return
 		}
 	}
-}
-
-func (p *Provider) isLeader() bool {
-	return p.electionParticipant.IsLeader()
 }
 
 // generateStrategyResponses generates and caches SamplingStrategyResponse from the calculated sampling probabilities.

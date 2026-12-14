@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 
 	aguitypes "github.com/ag-ui-protocol/ag-ui/sdks/community/go/pkg/core/types"
 	acp "github.com/coder/acp-go-sdk"
@@ -48,6 +49,9 @@ type chatEndpoint struct {
 	sidecarHeaders     configopaque.MapList
 	basePath           string
 	maxRequestBodySize int64
+	// crossOrigin rejects cross-origin browser requests. Always non-nil; NewHandler
+	// adds the trusted origins.
+	crossOrigin *http.CrossOriginProtection
 }
 
 // mcpServerName is the human-readable name the gateway gives its MCP server in the
@@ -115,12 +119,42 @@ func newChatEndpoint(logger *zap.Logger, turns *turnRegistry, sidecarWSURL strin
 		sidecarHeaders:     sidecarHeaders,
 		basePath:           normalizeBasePath(basePath),
 		maxRequestBodySize: maxRequestBodySize,
+		crossOrigin:        http.NewCrossOriginProtection(),
+	}
+}
+
+// trustOrigins trusts the CORS allowed_origins in the cross-origin check. Wildcard
+// and non-origin entries are skipped. Entries are lowercased because CORS matches
+// origins case-insensitively but the check matches them exactly.
+func (h *chatEndpoint) trustOrigins(origins []string) {
+	for _, origin := range origins {
+		if strings.Contains(origin, "*") {
+			h.Logger.Warn("Wildcard CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin))
+			continue
+		}
+		if err := h.crossOrigin.AddTrustedOrigin(strings.ToLower(origin)); err != nil {
+			h.Logger.Warn("CORS origin is not trusted by the AI chat endpoint", zap.String("origin", origin), zap.Error(err))
+		}
 	}
 }
 
 func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Only POST method is supported", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// Refuse cross-origin browser requests before anything reaches the agent.
+	// Without this, any page a user visits could POST a prompt here as a CORS
+	// "simple" request (e.g. Content-Type: text/plain), which browsers send
+	// without a preflight, and drive the agent on the user's behalf.
+	if err := h.crossOrigin.Check(r); err != nil {
+		h.Logger.Debug("Rejected cross-origin AI chat request",
+			zap.Error(err),
+			zap.String("origin", r.Header.Get("Origin")),
+			zap.String("sec_fetch_site", r.Header.Get("Sec-Fetch-Site")),
+			zap.String("host", r.Host))
+		http.Error(w, "Cross-origin request rejected", http.StatusForbidden)
 		return
 	}
 
