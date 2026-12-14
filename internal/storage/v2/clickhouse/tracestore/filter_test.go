@@ -1858,11 +1858,39 @@ func TestBuildFilterCondition_TextSearch(t *testing.T) {
 }
 
 // TestBuildFilterCondition_TextSearch_HoistedColumn snapshots the conditions of both
-// text-search operators on the span attribute "model", which the table hoists into a column.
+// text-search operators on the span attributes "model" and "prompt", which the table hoists
+// into columns. Only the column of "prompt" has a text index.
 func TestBuildFilterCondition_TextSearch_HoistedColumn(t *testing.T) {
+	filters := []filterSnapshotCase{
+		{
+			label:  "words in a hoisted attribute",
+			filter: p.Span().Attr("model").Fulltext("claude"),
+		},
+		{
+			label:  "a phrase in a hoisted attribute",
+			filter: p.Span().Attr("model").Phrase("claude", "fable"),
+		},
+		{
+			label:  "words in a hoisted attribute that has a text index",
+			filter: p.Span().Attr("prompt").Fulltext("Refund", "POLICY"),
+		},
+		{
+			label:  "a phrase in a hoisted attribute that has a text index",
+			filter: p.Span().Attr("prompt").Phrase("Refund", "POLICY"),
+		},
+		{
+			label:  "a negated phrase in a hoisted attribute that has a text index",
+			filter: p.Not(p.Span().Attr("prompt").Phrase("refund", "policy")),
+		},
+		{
+			label:  "a phrase in an attribute with no level, hoisted with a text index at the span level only",
+			filter: p.Attr("prompt").Phrase("refund", "policy"),
+		},
+	}
 	var snapshot strings.Builder
-	appendFilterSnapshot(t, &snapshot, newHoistedColumnReader(), "words in a hoisted attribute", p.Span().Attr("model").Fulltext("claude"))
-	appendFilterSnapshot(t, &snapshot, newHoistedColumnReader(), "a phrase in a hoisted attribute", p.Span().Attr("model").Phrase("claude", "fable"))
+	for _, filterCase := range filters {
+		appendFilterSnapshot(t, &snapshot, newHoistedColumnReader(), filterCase.label, filterCase.filter)
+	}
 	clickhousetest.VerifyQuerySnapshot(t, snapshot.String())
 }
 
