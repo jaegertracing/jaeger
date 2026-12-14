@@ -83,7 +83,7 @@ func TestNewHandler_ListTools(t *testing.T) {
 			}
 			assert.Contains(t, names, "find_traces")
 			assert.Equal(t, spanSearch, slices.Contains(names, findSpansToolName))
-			assert.NotContains(t, names, "get_service_metrics")
+			assert.NotContains(t, names, getServiceMetricsToolName)
 		})
 	}
 }
@@ -139,7 +139,7 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	session := connectTestClient(t, handler)
 
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "get_service_metrics",
+		Name: getServiceMetricsToolName,
 		Arguments: map[string]any{
 			"services":    []string{"frontend"},
 			"metric_type": "latency",
@@ -153,15 +153,15 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	var output types.GetServiceMetricsOutput
 	require.NoError(t, json.Unmarshal([]byte(text.Text), &output))
 	assert.Equal(t, types.MetricUnitMilliseconds, output.Unit)
-	require.Len(t, output.Metrics, 1)
-	assert.Equal(t, []string{"frontend"}, output.Metrics[0].Services)
-	require.Len(t, output.Metrics[0].DataPoints, 2)
-	require.NotNil(t, output.Metrics[0].DataPoints[0].Value)
-	assert.InDelta(t, 42.5, *output.Metrics[0].DataPoints[0].Value, 1e-9)
-	assert.Nil(t, output.Metrics[0].DataPoints[1].Value, "NaN must reach the client as null")
+	require.Len(t, output.Series, 1)
+	assert.Equal(t, []string{"frontend"}, output.Series[0].Services)
+	require.Len(t, output.Series[0].DataPoints, 2)
+	require.NotNil(t, output.Series[0].DataPoints[0].Value)
+	assert.InDelta(t, 42.5, *output.Series[0].DataPoints[0].Value, 1e-9)
+	assert.Nil(t, output.Series[0].DataPoints[1].Value, "NaN must reach the client as null")
 
 	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "get_service_metrics",
+		Name: getServiceMetricsToolName,
 		Arguments: map[string]any{
 			"services":    []string{"frontend"},
 			"metric_type": "throughput",
@@ -172,6 +172,20 @@ func TestNewHandler_CallServiceMetrics(t *testing.T) {
 	text, ok = result.Content[0].(*mcp.TextContent)
 	require.True(t, ok)
 	assert.Contains(t, text.Text, `validating "arguments"`, "the input schema must reject a metric_type outside the enum")
+
+	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: getServiceMetricsToolName,
+		Arguments: map[string]any{
+			"services":    []string{"frontend"},
+			"metric_type": "latency",
+			"span_kinds":  []string{"sideways"},
+		},
+	})
+	require.NoError(t, err)
+	require.True(t, result.IsError)
+	text, ok = result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Contains(t, text.Text, `validating "arguments"`, "the input schema must reject a span kind outside the enum")
 }
 
 // TestNewHandler_ToolPanicFailsOnlyThatCall drives a panicking tool through the

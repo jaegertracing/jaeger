@@ -5,6 +5,7 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"regexp"
 	"slices"
@@ -68,9 +69,25 @@ func TestRegisterTools(t *testing.T) {
 
 	listed, err := clientSession.ListTools(ctx, &mcp.ListToolsParams{})
 	require.NoError(t, err)
-	require.True(t, slices.ContainsFunc(listed.Tools, func(tool *mcp.Tool) bool {
-		return tool.Name == "get_service_metrics"
-	}))
+	i := slices.IndexFunc(listed.Tools, func(tool *mcp.Tool) bool {
+		return tool.Name == getServiceMetricsToolName
+	})
+	require.GreaterOrEqual(t, i, 0)
+	raw, err := json.Marshal(listed.Tools[i].InputSchema)
+	require.NoError(t, err)
+	var schema struct {
+		Properties struct {
+			SpanKinds struct {
+				Items struct {
+					Enum []string `json:"enum"`
+				} `json:"items"`
+			} `json:"span_kinds"`
+		} `json:"properties"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &schema))
+	assert.Equal(t,
+		[]string{"unspecified", "internal", "server", "client", "producer", "consumer"},
+		schema.Properties.SpanKinds.Items.Enum)
 
 	for _, tool := range listed.Tools {
 		assert.Regexp(t, toolNamePattern, tool.Name)

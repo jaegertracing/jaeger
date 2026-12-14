@@ -14,18 +14,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
 
 const (
 	defaultQuantile = 0.95
-	defaultLookback = time.Hour
 	// The step default is coarser than the HTTP API's 5s: at 5s a 1h window is
 	// 720 points per series. 1m keeps a 1h window at 60 points.
-	defaultStep    = time.Minute
-	defaultRatePer = 10 * time.Minute
+	defaultStep = time.Minute
 )
 
 // getServiceMetricsHandler implements the get_service_metrics MCP tool. It
@@ -89,10 +86,7 @@ func (h *getServiceMetricsHandler) handle(
 			})
 		}
 	default:
-		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf(
-			"invalid metric_type %q: must be one of %s, %s, %s",
-			input.MetricType, types.MetricTypeLatency, types.MetricTypeCallRate, types.MetricTypeErrorRate,
-		)
+		return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("invalid metric_type %q", input.MetricType)
 	}
 
 	params, err := h.buildQueryParams(input)
@@ -109,8 +103,8 @@ func (h *getServiceMetricsHandler) handle(
 	scale := 1.0
 	if input.MetricType == types.MetricTypeLatency {
 		switch unit := family.GetUnit(); unit {
-		case "ms":
-		case "s":
+		case metricstore.UnitMilliseconds:
+		case metricstore.UnitSeconds:
 			scale = 1000
 		default:
 			return nil, types.GetServiceMetricsOutput{}, fmt.Errorf("unsupported latency unit %q", unit)
@@ -127,7 +121,7 @@ func (h *getServiceMetricsHandler) handle(
 			total, len(family.GetMetrics()), h.maxDataPoints,
 		)
 	}
-	output.Metrics = buildSeries(family, scale)
+	output.Series = buildSeries(family, scale)
 	return nil, output, nil
 }
 
@@ -148,7 +142,7 @@ func (h *getServiceMetricsHandler) buildQueryParams(input types.GetServiceMetric
 		endTime = t
 	}
 
-	lookback, err := parsePositiveDuration("lookback", input.Lookback, defaultLookback)
+	lookback, err := parsePositiveDuration("lookback", input.Lookback, metricstore.DefaultLookback)
 	if err != nil {
 		return zero, err
 	}
@@ -156,9 +150,8 @@ func (h *getServiceMetricsHandler) buildQueryParams(input types.GetServiceMetric
 	if err != nil {
 		return zero, err
 	}
-	// ClickHouse truncates the step to whole seconds.
-	if step < time.Second || step%time.Second != 0 {
-		return zero, fmt.Errorf("invalid step %q: must be a whole number of seconds, at least 1s", input.Step)
+	if step < time.Second {
+		return zero, fmt.Errorf("invalid step %q: must be at least 1s", input.Step)
 	}
 	// Prometheus range queries include both ends, so a series can have lookback/step + 1 points.
 	if points := int64(lookback/step) + 1; points > int64(h.maxDataPoints) {
@@ -167,11 +160,18 @@ func (h *getServiceMetricsHandler) buildQueryParams(input types.GetServiceMetric
 			lookback, step, points, h.maxDataPoints,
 		)
 	}
-	ratePer := defaultRatePer
+	ratePer := metricstore.DefaultRatePer
 
-	spanKinds, err := normalizeSpanKinds(input.SpanKinds)
-	if err != nil {
-		return zero, err
+	spanKinds := metricstore.DefaultSpanKinds()
+	if len(input.SpanKinds) > 0 {
+		kinds := make([]string, len(input.SpanKinds))
+		for i, kind := range input.SpanKinds {
+			kinds[i] = string(kind)
+		}
+		spanKinds, err = metricstore.MapSpanKindsToOpenTelemetry(kinds)
+		if err != nil {
+			return zero, err
+		}
 	}
 
 	return metricstore.BaseQueryParameters{
@@ -199,23 +199,6 @@ func parsePositiveDuration(name, value string, def time.Duration) (time.Duration
 		return 0, fmt.Errorf("invalid %s %q: must be positive", name, value)
 	}
 	return d, nil
-}
-
-// normalizeSpanKinds maps the accepted span kind names to the enum names the
-// metricstore expects, defaulting to server, matching the HTTP API.
-func normalizeSpanKinds(kinds []string) ([]string, error) {
-	if len(kinds) == 0 {
-		return []string{metrics.SpanKind_SPAN_KIND_SERVER.String()}, nil
-	}
-	normalized := make([]string, 0, len(kinds))
-	for _, kind := range kinds {
-		mapped := jptrace.StringToProtoSpanKind(kind)
-		if mapped == "" {
-			return nil, fmt.Errorf("invalid span kind %q: must be one of unspecified, internal, server, client, producer, consumer", kind)
-		}
-		normalized = append(normalized, mapped)
-	}
-	return normalized, nil
 }
 
 // buildSeries converts a MetricFamily into the tool's output series. Non-finite

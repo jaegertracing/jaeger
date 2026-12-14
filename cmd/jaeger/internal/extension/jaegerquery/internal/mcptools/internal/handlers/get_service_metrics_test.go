@@ -73,9 +73,9 @@ func TestGetServiceMetrics_Latency(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.InDelta(t, 0.95, output.Quantile, 1e-9)
-	require.Len(t, output.Metrics, 1)
+	require.Len(t, output.Series, 1)
 
-	series := output.Metrics[0]
+	series := output.Series[0]
 	assert.Equal(t, []string{"frontend"}, series.Services)
 	assert.Equal(t, "GET /dispatch", series.OperationName)
 	require.Len(t, series.DataPoints, 3)
@@ -115,11 +115,11 @@ func TestGetServiceMetrics_LatencyUnit(t *testing.T) {
 			})
 			if test.expectedErr != "" {
 				require.ErrorContains(t, err, test.expectedErr)
-				assert.Empty(t, output.Metrics)
+				assert.Empty(t, output.Series)
 				return
 			}
 			require.NoError(t, err)
-			points := output.Metrics[0].DataPoints
+			points := output.Series[0].DataPoints
 			require.NotNil(t, points[0].Value)
 			assert.Equal(t, types.MetricUnitMilliseconds, output.Unit)
 			assert.InDelta(t, test.want, *points[0].Value, 1e-9)
@@ -153,7 +153,7 @@ func TestGetServiceMetrics_CallRateAndErrorRate(t *testing.T) {
 			require.NoError(t, err)
 			assert.Zero(t, output.Quantile, "quantile applies to latency only")
 			assert.Equal(t, test.wantUnit, output.Unit)
-			require.Len(t, output.Metrics, 1)
+			require.Len(t, output.Series, 1)
 		})
 	}
 }
@@ -196,7 +196,7 @@ func TestGetServiceMetrics_SeriesServices(t *testing.T) {
 			})
 			require.NoError(t, err)
 			var got [][]string
-			for _, series := range output.Metrics {
+			for _, series := range output.Series {
 				got = append(got, series.Services)
 			}
 			assert.Equal(t, test.want, got)
@@ -224,11 +224,11 @@ func TestGetServiceMetrics_CustomParameters(t *testing.T) {
 		Lookback:         "30m",
 		Step:             "5s",
 		GroupByOperation: true,
-		SpanKinds:        []string{"CLIENT", "producer"},
+		SpanKinds:        []types.SpanKind{"client", "producer"},
 	})
 	require.NoError(t, err)
-	assert.NotNil(t, output.Metrics, "empty result must be an empty list, not null")
-	assert.Empty(t, output.Metrics)
+	assert.NotNil(t, output.Series, "empty result must be an empty list, not null")
+	assert.Empty(t, output.Series)
 }
 
 func TestGetServiceMetrics_InputValidation(t *testing.T) {
@@ -279,8 +279,8 @@ func TestGetServiceMetrics_InputValidation(t *testing.T) {
 		},
 		{
 			name:        "invalid span kind",
-			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", SpanKinds: []string{"sideways"}},
-			expectedErr: "invalid span kind",
+			input:       types.GetServiceMetricsInput{Services: []string{"a"}, MetricType: "latency", SpanKinds: []types.SpanKind{"sideways"}},
+			expectedErr: "unsupported span kind: 'sideways'",
 		},
 	}
 	for _, test := range tests {
@@ -318,7 +318,7 @@ func makeSeries(n, points int) *metrics.MetricFamily {
 }
 
 func TestGetServiceMetrics_OutputBounds(t *testing.T) {
-	const stepErr = "must be a whole number of seconds, at least 1s"
+	const stepErr = "must be at least 1s"
 	tests := []struct {
 		name        string
 		lookback    string
@@ -329,7 +329,7 @@ func TestGetServiceMetrics_OutputBounds(t *testing.T) {
 		expectedErr string
 	}{
 		{name: "step below 1s", step: "500ms", max: testMaxDataPoints, expectedErr: `invalid step "500ms": ` + stepErr},
-		{name: "step not whole seconds", step: "1500ms", max: testMaxDataPoints, expectedErr: `invalid step "1500ms": ` + stepErr},
+		{name: "step of a fractional number of seconds", lookback: "3s", step: "1500ms", max: 4, result: makeSeries(1, 3), wantSeries: 1},
 		{name: "step of exactly 1s", lookback: "3s", step: "1s", max: 4, result: makeSeries(1, 4), wantSeries: 1},
 		{name: "points at the limit", lookback: "9m", step: "1m", max: 10, result: makeSeries(1, 10), wantSeries: 1},
 		{name: "ratio truncates to the limit", lookback: "9m30s", step: "1m", max: 10, result: makeSeries(1, 10), wantSeries: 1},
@@ -364,11 +364,11 @@ func TestGetServiceMetrics_OutputBounds(t *testing.T) {
 			})
 			if test.expectedErr == "" {
 				require.NoError(t, err)
-				assert.Len(t, output.Metrics, test.wantSeries)
+				assert.Len(t, output.Series, test.wantSeries)
 				return
 			}
 			require.ErrorContains(t, err, test.expectedErr)
-			assert.Empty(t, output.Metrics)
+			assert.Empty(t, output.Series)
 		})
 	}
 }

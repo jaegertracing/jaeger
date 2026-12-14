@@ -205,7 +205,7 @@ func buildFullLatencyMetricName(cfg config.Configuration) string {
 
 	// The long names are automatically appended to the metric name by OTEL's prometheus exporters and are defined in:
 	//   https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/pkg/translator/prometheus#metric-name
-	shortToLongName := map[string]string{"ms": "milliseconds", "s": "seconds"}
+	shortToLongName := map[string]string{metricstore.UnitMilliseconds: "milliseconds", metricstore.UnitSeconds: "seconds"}
 	lname, ok := shortToLongName[cfg.LatencyUnit]
 	if !ok {
 		panic("programming error: unknown latency unit: " + cfg.LatencyUnit)

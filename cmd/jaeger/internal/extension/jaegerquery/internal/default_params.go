@@ -5,16 +5,9 @@
 
 package app
 
-import (
-	"time"
-
-	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
-)
+import "time"
 
 var (
-	defaultDependencyLookbackDuration   = time.Hour * 24
-	defaultMetricsQueryLookbackDuration = time.Hour
-	defaultMetricsQueryStepDuration     = 5 * time.Second
-	defaultMetricsQueryRateDuration     = 10 * time.Minute
-	defaultMetricsSpanKinds             = []string{metrics.SpanKind_SPAN_KIND_SERVER.String()}
+	defaultDependencyLookbackDuration = time.Hour * 24
+	defaultMetricsQueryStepDuration   = 5 * time.Second
 )

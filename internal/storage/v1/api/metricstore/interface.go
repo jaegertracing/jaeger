@@ -5,10 +5,43 @@ package metricstore
 
 import (
 	"context"
+	"fmt"
 	"time"
 
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 )
+
+// The values of MetricFamily.Unit that GetLatencies returns.
+const (
+	UnitMilliseconds = "ms"
+	UnitSeconds      = "s"
+)
+
+// Defaults for the query parameters that callers leave unset.
+const (
+	DefaultLookback = time.Hour
+	DefaultRatePer  = 10 * time.Minute
+)
+
+// DefaultSpanKinds returns the span kinds queried when the caller names none.
+func DefaultSpanKinds() []string {
+	return []string{metrics.SpanKind_SPAN_KIND_SERVER.String()}
+}
+
+// MapSpanKindsToOpenTelemetry maps span kind names such as "server" to the
+// OpenTelemetry enum names the Reader expects, such as "SPAN_KIND_SERVER".
+func MapSpanKindsToOpenTelemetry(spanKinds []string) ([]string, error) {
+	otelSpanKinds := make([]string, len(spanKinds))
+	for i, spanKind := range spanKinds {
+		v := jptrace.StringToProtoSpanKind(spanKind)
+		if v == "" {
+			return otelSpanKinds, fmt.Errorf("unsupported span kind: '%s'", spanKind)
+		}
+		otelSpanKinds[i] = v
+	}
+	return otelSpanKinds, nil
+}
 
 // Reader can load aggregated trace metrics from storage.
 type Reader interface {

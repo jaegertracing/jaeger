@@ -20,7 +20,6 @@ import (
 var _ metricstore.Reader = (*Reader)(nil)
 
 const (
-	defaultLookback    = time.Hour
 	defaultStepSeconds = uint64(60)
 )
 
@@ -48,7 +47,7 @@ func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.Latencies
 	if err != nil {
 		return family, err
 	}
-	family.Unit = "ms"
+	family.Unit = metricstore.UnitMilliseconds
 	return family, nil
 }
 
@@ -186,7 +185,7 @@ func queryWindow(p metricstore.BaseQueryParameters) (start, end time.Time) {
 	if p.EndTime != nil {
 		end = p.EndTime.UTC()
 	}
-	lookback := defaultLookback
+	lookback := metricstore.DefaultLookback
 	if p.Lookback != nil {
 		lookback = *p.Lookback
 	}

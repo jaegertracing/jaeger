@@ -11,7 +11,9 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"maps"
 	"reflect"
+	"slices"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,10 +22,15 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
-const findSpansToolName = "find_spans"
+const (
+	findSpansToolName         = "find_spans"
+	getServiceMetricsToolName = "get_service_metrics"
+)
 
 //go:embed INSTRUCTIONS.md
 var serverInstructions string
@@ -179,10 +186,14 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 						string(types.MetricTypeErrorRate),
 					},
 				},
+				reflect.TypeFor[types.SpanKind](): {
+					Type: "string",
+					Enum: spanKindEnum(),
+				},
 			},
 		})
 		mcp.AddTool(s.mcpServer, &mcp.Tool{
-			Name: "get_service_metrics",
+			Name: getServiceMetricsToolName,
 			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
 				"as time series from Service Performance Monitoring. " +
 				"Each series is per-bucket data points over the query window. " +
@@ -209,4 +220,14 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"Start with SKILL.md which will guide you to more specific sub-skills.",
 		Annotations: toolAnnotations,
 	}, handlers.NewReadSkillHandler(s.skillsFS, s.params.CustomSkillsFS, s.params.MaxReadFileSize))
+}
+
+// spanKindEnum lists the span kind names the span_kinds parameter accepts, in
+// the proto enum order.
+func spanKindEnum() []any {
+	var names []any
+	for _, v := range slices.Sorted(maps.Keys(metrics.SpanKind_name)) {
+		names = append(names, jptrace.ProtoSpanKindToString(metrics.SpanKind_name[v]))
+	}
+	return names
 }
