@@ -84,8 +84,6 @@ Files assigned to Milestone 2 (update usage only)
   - Replace `JAEGER_VERSION=1...` convenience defaults with v2 or remove v1 convenience targets.
 - [ ] `docker-compose/monitor/Makefile`
   - Update dev convenience targets and README examples to use v2 by default.
-- [ ] `examples/otel-demo/deploy-all.sh`
-  - If the script is referenced by CI/docs, default to v2 (or make v1 explicit/legacy).
 - [ ] `examples/*` and README example lines that are invoked by CI or referenced in release docs
   - Update documented example commands to v2.
 - [ ] small convenience Makefile targets / scripts referenced in documentation or used by CI tests (identify by scan)
