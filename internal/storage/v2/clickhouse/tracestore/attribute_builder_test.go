@@ -16,14 +16,21 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
-// testHoistedColumns hoists the string span attribute "model" and the int resource attribute
-// "shard".
+// testHoistedColumns hoists the string span attribute "model", the string span attribute
+// "prompt", whose column has a text index, and the int resource attribute "shard".
 var testHoistedColumns = []HoistedColumn{
 	{
 		Name:  "model_column",
 		Level: expression.LevelSpan,
 		Key:   "model",
 		Type:  pcommon.ValueTypeStr,
+	},
+	{
+		Name:         "prompt_column",
+		Level:        expression.LevelSpan,
+		Key:          "prompt",
+		Type:         pcommon.ValueTypeStr,
+		HasTextIndex: true,
 	},
 	{
 		Name:  "shard_column",

@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	builder "github.com/jaegertracing/jaeger/internal/expression"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
@@ -167,8 +168,8 @@ func TestClickHouseStorage_MapLayout(t *testing.T) {
 }
 
 // textIndexTraces returns textIndexSpanCount traces of one span each. Every span has the
-// attribute "note" with words of its own, and only the span at needleIndex has the word
-// "needle" in it.
+// attribute "note" with words of its own, and only the span at needleIndex has the words
+// "needle" and "word" in it.
 func textIndexTraces(start time.Time, needleIndex int) ptrace.Traces {
 	traces := ptrace.NewTraces()
 	resourceSpans := traces.ResourceSpans().AppendEmpty()
@@ -256,17 +257,6 @@ func TestClickHouseStorage_TextIndex(t *testing.T) {
 	const needleIndex = textIndexSpanCount / 2
 	require.NoError(t, storage.TraceWriter.WriteTraces(ctx, textIndexTraces(start, needleIndex)))
 
-	// The filter names the level of the attribute and joins the condition with AND, which is
-	// the form that the index narrows.
-	var predicate builder.Predicate
-	query := filterQuery(t, predicate.And(
-		predicate.Resource().Service.Eq(textIndexServiceName),
-		predicate.Span().Attr("note").Fulltext("needle"),
-	), start.Add(-time.Minute), start.Add(time.Minute))
-	foundTraceIDs, _, err := storage.findPaginatedTraceIDs(ctx, *query)
-	require.NoError(t, err)
-	require.Equal(t, []pcommon.TraceID{textIndexTraceID(needleIndex)}, foundTraceIDs)
-
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: []string{"127.0.0.1:9000"},
 		Auth: clickhouse.Auth{
@@ -277,29 +267,63 @@ func TestClickHouseStorage_TextIndex(t *testing.T) {
 	})
 	require.NoError(t, err)
 	defer conn.Close()
-	// The query log holds the statement that the reader sent, with its bound values written
-	// into it, so the plan below is the plan of that statement.
-	require.NoError(t, conn.Exec(ctx, "SYSTEM FLUSH LOGS"))
-	var emittedQuery string
-	require.NoError(t, conn.QueryRow(ctx, `
+
+	var predicate builder.Predicate
+	tests := []struct {
+		name      string
+		condition *expression.Call
+		// conditionSQLFragment is a piece of the SQL of this operator's condition; the newest
+		// statement in the query log that holds it is the statement of the search.
+		conditionSQLFragment string
+	}{
+		{
+			name:                 "fulltext",
+			condition:            predicate.Span().Attr("note").Fulltext("needle"),
+			conditionSQLFragment: "hasAllTokens(lower(",
+		},
+		{
+			name:                 "phrase",
+			condition:            predicate.Span().Attr("note").Phrase("needle", "word"),
+			conditionSQLFragment: "hasSubstr(tokens(lower(",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// The filter names the level of the attribute and joins the condition with AND,
+			// which is the form that the index narrows.
+			query := filterQuery(t, predicate.And(
+				predicate.Resource().Service.Eq(textIndexServiceName),
+				test.condition,
+			), start.Add(-time.Minute), start.Add(time.Minute))
+			foundTraceIDs, _, err := storage.findPaginatedTraceIDs(ctx, *query)
+			require.NoError(t, err)
+			require.Equal(t, []pcommon.TraceID{textIndexTraceID(needleIndex)}, foundTraceIDs)
+
+			// The query log holds the statement that the reader sent, with its bound values
+			// written into it, so the plan below is the plan of that statement.
+			require.NoError(t, conn.Exec(ctx, "SYSTEM FLUSH LOGS"))
+			var emittedQuery string
+			require.NoError(t, conn.QueryRow(ctx, `
 SELECT query
 FROM system.query_log
-WHERE type = 'QueryFinish' AND current_database = ? AND position(query, 'hasAllTokens(lower(') > 0 AND position(query, 'system.query_log') = 0
+WHERE type = 'QueryFinish' AND current_database = ? AND position(query, ?) > 0 AND position(query, 'system.query_log') = 0
 ORDER BY event_time_microseconds DESC
-LIMIT 1`, database).Scan(&emittedQuery))
+LIMIT 1`, database, test.conditionSQLFragment).Scan(&emittedQuery))
 
-	var planJSON string
-	require.NoError(t, conn.QueryRow(ctx, "EXPLAIN json = 1, indexes = 1 "+emittedQuery).Scan(&planJSON))
-	t.Logf("plan of the emitted query:\n%s", planJSON)
-	var plans []struct {
-		Plan queryPlanNode `json:"Plan"`
+			var planJSON string
+			require.NoError(t, conn.QueryRow(ctx, "EXPLAIN json = 1, indexes = 1 "+emittedQuery).Scan(&planJSON))
+			t.Logf("plan of the emitted query:\n%s", planJSON)
+			var plans []struct {
+				Plan queryPlanNode `json:"Plan"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(planJSON), &plans))
+			require.Len(t, plans, 1)
+			skipIndexes := plans[0].Plan.skipIndexes()
+			// The condition names one indexed expression, and the other indexes of the table
+			// are on columns that the filter does not read.
+			require.Len(t, skipIndexes, 1)
+			assert.Greater(t, skipIndexes[0].InitialGranules, 1, "the spans must fill several granules, or the plan cannot show that the index excluded any")
+			assert.Equal(t, 1, skipIndexes[0].SelectedGranules, "the index must select only the granule of the one matching span")
+		})
 	}
-	require.NoError(t, json.Unmarshal([]byte(planJSON), &plans))
-	require.Len(t, plans, 1)
-	skipIndexes := plans[0].Plan.skipIndexes()
-	// The condition names one indexed expression, and the other indexes of the table are on
-	// columns that the filter does not read.
-	require.Len(t, skipIndexes, 1)
-	assert.Greater(t, skipIndexes[0].InitialGranules, 1, "the spans must fill several granules, or the plan cannot show that the index excluded any")
-	assert.Equal(t, 1, skipIndexes[0].SelectedGranules, "the index must select only the granule of the one matching span")
 }
