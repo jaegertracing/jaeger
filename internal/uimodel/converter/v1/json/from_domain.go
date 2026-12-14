@@ -18,6 +18,11 @@ const (
 	jsMinSafeInteger = -jsMaxSafeInteger
 )
 
+// FormatTraceID returns the 32-character lowercase hexadecimal form of a trace ID.
+func FormatTraceID(id model.TraceID) uimodel.TraceID {
+	return uimodel.TraceID(fmt.Sprintf("%016x%016x", id.High, id.Low))
+}
+
 // FromDomain converts model.Trace into json.Trace format.
 // It assumes that the domain model is valid, namely that all enums
 // have valid values, so that it does not need to check for errors.
