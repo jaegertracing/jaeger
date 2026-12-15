@@ -169,7 +169,8 @@ func (qs QueryService) GetTraces(
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
-			getTracesIter, yield, params.RawTraces, canStopReaderAtMaxTraceSize(params.TraceIDs),
+			getTracesIter, yield, params.RawTraces,
+			canStopReaderAtMaxTraceSize(params.TraceIDs),
 		)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
@@ -183,7 +184,8 @@ func (qs QueryService) GetTraces(
 					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
 				)
 				qs.receiveTraces(
-					getArchiveTracesIter, yield, params.RawTraces, canStopReaderAtMaxTraceSize(missingTraceIDs),
+					getArchiveTracesIter, yield, params.RawTraces,
+					canStopReaderAtMaxTraceSize(missingTraceIDs),
 				)
 			}
 		}
