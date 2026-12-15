@@ -134,6 +134,7 @@ func TestPutExpired(t *testing.T) {
 
 	assert.Nil(t, cache.Put("A", "Bar"))
 	assert.Equal(t, 1, evictions)
+	assert.Equal(t, 1, cache.Size())
 	assert.Equal(t, "Bar", cache.Get("A"))
 
 	assert.Equal(t, "Bar", cache.Put("A", "Baz"))
