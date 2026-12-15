@@ -15,13 +15,14 @@ type orderedChild struct {
 	position int
 }
 
-// childSpanIterator walks a parent's children from the latest finishing to the earliest.
-type childSpanIterator struct {
+// childrenByFinishTime keeps the children of a span sorted so the one that finished last
+// comes first. Children that finish at the same time stay in their ChildSpanIDs order.
+type childrenByFinishTime struct {
 	children []orderedChild
 	index    int
 }
 
-func newChildSpanIterator(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) childSpanIterator {
+func newChildrenByFinishTime(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) childrenByFinishTime {
 	children := make([]orderedChild, 0, len(parent.ChildSpanIDs))
 	for position, id := range parent.ChildSpanIDs {
 		if child, ok := spanMap[id]; ok {
@@ -35,16 +36,22 @@ func newChildSpanIterator(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) chil
 		// The original scan chooses the first child when finish times are equal.
 		return cmp.Compare(a.position, b.position)
 	})
-	return childSpanIterator{children: children}
+	return childrenByFinishTime{children: children}
 }
 
-// next returns the last finishing child before the returning child's start.
-// The boundary only moves backward during the walk, so skipped children cannot
-// become eligible later. Each child is inspected at most once after sorting.
-func (it *childSpanIterator) next(returningChildStartTime *uint64) *CPSpan {
-	for it.index < len(it.children) {
-		child := &it.children[it.index].span
-		it.index++
+// lastFinishingBefore gives back the child that finished last before
+// returningChildStartTime. If the time is nil, it gives back the child that
+// finished last overall. It returns nil when there is nothing left to pick.
+//
+// Each call has to pass the same time or an earlier one than the call before it,
+// and only the first call can pass nil. Children that get returned or skipped are
+// dropped and never looked at again, so a later time would give the wrong answer.
+// computeCriticalPath already works this way, since the start time it passes only
+// moves backward as it walks the trace.
+func (c *childrenByFinishTime) lastFinishingBefore(returningChildStartTime *uint64) *CPSpan {
+	for c.index < len(c.children) {
+		child := &c.children[c.index].span
+		c.index++
 		if childFinishesBefore(*child, returningChildStartTime) {
 			return child
 		}

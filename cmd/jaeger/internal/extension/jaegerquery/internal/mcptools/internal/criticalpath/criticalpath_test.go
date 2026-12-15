@@ -339,7 +339,7 @@ func TestComputeCriticalPath_DeepChain(t *testing.T) {
 	assert.Equal(t, uint64(2*depth), total)
 }
 
-func TestChildSpanIterator_MissingChild(t *testing.T) {
+func TestChildrenByFinishTime_MissingChild(t *testing.T) {
 	// Test a child ID in the list that is missing from the map.
 	parentSpan := CPSpan{
 		SpanID:       [8]byte{1},
@@ -347,8 +347,8 @@ func TestChildSpanIterator_MissingChild(t *testing.T) {
 	}
 	spanMap := map[pcommon.SpanID]CPSpan{} // Empty map
 
-	children := newChildSpanIterator(spanMap, parentSpan)
-	result := children.next(nil)
+	children := newChildrenByFinishTime(spanMap, parentSpan)
+	result := children.lastFinishingBefore(nil)
 	assert.Nil(t, result)
 	spanMap[parentSpan.SpanID] = parentSpan
 	assert.Nil(t, computeCriticalPath(spanMap, parentSpan.SpanID, nil, nil))

@@ -17,7 +17,7 @@ func spanID(id byte) pcommon.SpanID {
 	return pcommon.SpanID{id}
 }
 
-func TestChildSpanIterator(t *testing.T) {
+func TestChildrenByFinishTime(t *testing.T) {
 	tests := []struct {
 		name                    string
 		spanMap                 map[pcommon.SpanID]CPSpan
@@ -227,8 +227,8 @@ func TestChildSpanIterator(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			children := newChildSpanIterator(tt.spanMap, tt.currentSpan)
-			result := children.next(tt.returningChildStartTime)
+			children := newChildrenByFinishTime(tt.spanMap, tt.currentSpan)
+			result := children.lastFinishingBefore(tt.returningChildStartTime)
 
 			if tt.expectedSpanID == nil {
 				assert.Nil(t, result, "expected nil result")
@@ -242,7 +242,7 @@ func TestChildSpanIterator(t *testing.T) {
 	}
 }
 
-func TestChildSpanIterator_TiesAndBoundaries(t *testing.T) {
+func TestChildrenByFinishTime_TiesAndBoundaries(t *testing.T) {
 	parent := CPSpan{ChildSpanIDs: []pcommon.SpanID{{2}, {3}, {4}, {5}, {6}, {7}, {8}}}
 	spans := map[pcommon.SpanID]CPSpan{
 		{2}: {SpanID: spanID(2), StartTime: 90, Duration: 10},
@@ -254,20 +254,20 @@ func TestChildSpanIterator_TiesAndBoundaries(t *testing.T) {
 		// Child 8 is missing.
 	}
 	originalIDs := slices.Clone(parent.ChildSpanIDs)
-	children := newChildSpanIterator(spans, parent)
+	children := newChildrenByFinishTime(spans, parent)
 	var boundary *uint64
 	for _, id := range []byte{2, 5, 6} {
-		child := children.next(boundary)
+		child := children.lastFinishingBefore(boundary)
 		require.NotNil(t, child)
 		require.Equal(t, spans[spanID(id)], *child)
 		boundary = &child.StartTime
 	}
-	require.Nil(t, children.next(boundary))
-	require.Nil(t, children.next(boundary))
+	require.Nil(t, children.lastFinishingBefore(boundary))
+	require.Nil(t, children.lastFinishingBefore(boundary))
 	require.Equal(t, originalIDs, parent.ChildSpanIDs)
 }
 
-func TestChildSpanIterator_MatchesScan(t *testing.T) {
+func TestChildrenByFinishTime_MatchesScan(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	for range 1000 {
 		parent := CPSpan{}
@@ -282,11 +282,11 @@ func TestChildSpanIterator_MatchesScan(t *testing.T) {
 		random.Shuffle(len(parent.ChildSpanIDs), func(i, j int) {
 			parent.ChildSpanIDs[i], parent.ChildSpanIDs[j] = parent.ChildSpanIDs[j], parent.ChildSpanIDs[i]
 		})
-		children := newChildSpanIterator(spans, parent)
+		children := newChildrenByFinishTime(spans, parent)
 		var boundary *uint64
 		for {
 			expected := scanLastChild(spans, parent, boundary)
-			actual := children.next(boundary)
+			actual := children.lastFinishingBefore(boundary)
 			require.Equal(t, expected, actual)
 			if expected == nil {
 				break
