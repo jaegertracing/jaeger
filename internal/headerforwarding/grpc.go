@@ -38,7 +38,7 @@ func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader)
 		if rejectDuplicate(vals) {
 			return nil, status.Errorf(codes.InvalidArgument, "duplicate %s metadata", name)
 		}
-		if len(vals) > 0 {
+		if len(vals) > 0 && vals[0] != "" {
 			captured = append(captured, CapturedHeader{Header: &headers[i], Value: vals[0]})
 		}
 	}
@@ -110,6 +110,9 @@ func NewStreamClientInterceptor() grpc.StreamClientInterceptor {
 
 func appendOutgoing(ctx context.Context) context.Context {
 	for _, c := range CapturedFromContext(ctx) {
+		if c.Value == "" {
+			continue
+		}
 		ctx = metadata.AppendToOutgoingContext(ctx, c.Header.outboundGRPCName(), c.Value)
 	}
 	return ctx
