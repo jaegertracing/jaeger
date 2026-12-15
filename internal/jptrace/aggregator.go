@@ -45,11 +45,11 @@ func aggregateWithLimit(
 		currentTraceID := pcommon.NewTraceIDEmpty()
 		currentSpanCount := 0
 		currentTruncated := false
-		cont := true
+		canYield := true
 
 		tracesSeq(func(traces []ptrace.Traces, err error) bool {
 			if err != nil {
-				cont = yield(ptrace.NewTraces(), err)
+				canYield = yield(ptrace.NewTraces(), err)
 				return false
 			}
 			for _, trace := range traces {
@@ -69,7 +69,7 @@ func aggregateWithLimit(
 				} else {
 					if currentSpanCount > 0 {
 						if !yield(currentTrace, nil) {
-							cont = false
+							canYield = false
 							return false
 						}
 					}
@@ -89,15 +89,15 @@ func aggregateWithLimit(
 					}
 				}
 				if stopWhenTruncated && currentTruncated {
-					// cont stays true, so the truncated trace is still emitted below.
+					// canYield stays true, so the truncated trace is still emitted below.
 					return false
 				}
 			}
 			return true
 		})
 		// Emit the last accumulated trace if non-empty.
-		// `cont` guards against calling yield after consumer already returned false.
-		if cont && currentSpanCount > 0 {
+		// `canYield` guards against calling yield after consumer already returned false.
+		if canYield && currentSpanCount > 0 {
 			yield(currentTrace, nil)
 		}
 	}
