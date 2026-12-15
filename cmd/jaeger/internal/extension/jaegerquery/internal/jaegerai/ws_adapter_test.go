@@ -613,3 +613,17 @@ func TestDialWsAdapterForwardsCapturedHeaders(t *testing.T) {
 	assert.Equal(t, "tok-123", received.Get("X-Identity-Token"))
 	assert.Equal(t, "alice", received.Get("X-Caller"))
 }
+
+func TestDialWsAdapterNilLoggerOnHTTPError(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	adapter, err := DialWsAdapter(context.Background(), wsURL, nil, nil)
+	require.Error(t, err)
+	assert.Nil(t, adapter)
+}
