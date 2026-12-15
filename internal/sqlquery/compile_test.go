@@ -738,6 +738,31 @@ func TestCompileShapes(t *testing.T) {
 			}},
 		},
 		{
+			name: "qualified star is FindSpans",
+			sql: `
+				SELECT s.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND s.service = 'checkout'
+				ORDER BY ((duration)) DESC`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter, OrderBy: []tracestore.SpanSortOrder{
+				{Expression: &ast.FieldRef{Name: ast.SpanFieldDuration, Level: ast.LevelSpan}, Direction: tracestore.SortDescending},
+			}},
+		},
+		{
+			name: "qualified star over traces is FindTraces",
+			sql: `
+				SELECT t.*
+				FROM traces t
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans s
+					WHERE between(start_time, now() - '1h', now())
+						AND s.service = 'checkout'
+				)`,
+			want: Query{Kind: KindFindTraces, Filter: spanFilter},
+		},
+		{
 			name: "column list is FindSpans with a projection",
 			sql: `
 				SELECT s.span_id, duration, attributes['http.route']
@@ -1602,6 +1627,15 @@ func TestRefusals(t *testing.T) {
 					AND t.name = 'x'`,
 			at:   "t.name",
 			want: `unknown alias "t"`,
+		},
+		{
+			name: "qualified star names another alias",
+			sql: `
+				SELECT x.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "x.*",
+			want: `unknown alias "x"`,
 		},
 		{
 			name: "map without subscript",
