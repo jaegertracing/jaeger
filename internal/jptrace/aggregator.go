@@ -24,6 +24,22 @@ func AggregateTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[ptra
 //
 // The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
 func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+	return aggregateWithLimit(tracesSeq, maxSize, false)
+}
+
+// AggregateSingleTraceWithLimit is AggregateTracesWithLimit for a sequence that holds one
+// trace. It stops consuming tracesSeq as soon as the trace exceeds maxSize, which
+// AggregateTracesWithLimit cannot do, because the sequence gives it no way to skip to
+// the next trace.
+func AggregateSingleTraceWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+	return aggregateWithLimit(tracesSeq, maxSize, true)
+}
+
+func aggregateWithLimit(
+	tracesSeq iter.Seq2[[]ptrace.Traces, error],
+	maxSize int,
+	stopWhenTruncated bool,
+) iter.Seq2[ptrace.Traces, error] {
 	return func(yield func(trace ptrace.Traces, err error) bool) {
 		currentTrace := ptrace.NewTraces()
 		currentTraceID := pcommon.NewTraceIDEmpty()
@@ -71,6 +87,10 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 						currentTrace = trace
 						currentSpanCount = incomingSpanCount
 					}
+				}
+				if stopWhenTruncated && currentTruncated {
+					// cont stays true, so the truncated trace is still emitted below.
+					return false
 				}
 			}
 			return true
