@@ -38,7 +38,7 @@ import (
 func TestNewFactory_InvalidMaxRecvMsgSize(t *testing.T) {
 	for _, v := range []int{-1, math.MaxInt} {
 		cfg := &Config{MaxRecvMsgSizeMiB: v}
-		_, err := NewFactory(context.Background(), *cfg, telemetry.NoopSettings())
+		_, err := NewFactory(context.Background(), *cfg, telemetry.NoopSettings(), tenancy.Options{})
 		require.ErrorContains(t, err, "max_recv_msg_size_mib must be between 0 and")
 	}
 }
@@ -49,7 +49,7 @@ func TestNewFactory_NonEmptyAuthenticator(t *testing.T) {
 			Auth: configoptional.Some(configauth.Config{}),
 		},
 	}
-	_, err := NewFactory(context.Background(), *cfg, telemetry.NoopSettings())
+	_, err := NewFactory(context.Background(), *cfg, telemetry.NoopSettings(), tenancy.Options{})
 	require.ErrorContains(t, err, "authenticator is not supported")
 }
 
@@ -64,12 +64,12 @@ func TestNewFactory(t *testing.T) {
 		TimeoutConfig: exporterhelper.TimeoutConfig{
 			Timeout: 1 * time.Second,
 		},
-		Tenancy: tenancy.Options{
+		TenancyLegacy: tenancy.Options{
 			Enabled: true,
 		},
 	}
 	telset := telemetry.NoopSettings()
-	f, err := NewFactory(context.Background(), cfg, telset)
+	f, err := NewFactory(context.Background(), cfg, telset, tenancy.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	waitReady(t, f.readerConn, f.writerConn)
@@ -93,12 +93,12 @@ func TestNewFactory_WriteEndpointOverride(t *testing.T) {
 		TimeoutConfig: exporterhelper.TimeoutConfig{
 			Timeout: 1 * time.Second,
 		},
-		Tenancy: tenancy.Options{
+		TenancyLegacy: tenancy.Options{
 			Enabled: true,
 		},
 	}
 	telset := telemetry.NoopSettings()
-	f, err := NewFactory(context.Background(), cfg, telset)
+	f, err := NewFactory(context.Background(), cfg, telset, tenancy.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	waitReady(t, f.readerConn, f.writerConn)
@@ -151,7 +151,7 @@ func TestNewFactory_WithHeaderForwarding(t *testing.T) {
 			{HTTPName: "x-user", Role: headerforwarding.RoleUsername},
 		},
 	}
-	f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings())
+	f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings(), tenancy.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	waitReady(t, f.readerConn, f.writerConn)
@@ -272,7 +272,7 @@ func TestNewFactory_TracesReadsNotWrites(t *testing.T) {
 	}
 	telset := telemetry.NoopSettings()
 	telset.TracerProvider = tp
-	f, err := NewFactory(context.Background(), cfg, telset)
+	f, err := NewFactory(context.Background(), cfg, telset, tenancy.Options{})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 
@@ -344,7 +344,7 @@ func TestNewFactory_Timeout(t *testing.T) {
 				},
 				TimeoutConfig: exporterhelper.TimeoutConfig{Timeout: tt.timeout},
 			}
-			f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings())
+			f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings(), tenancy.Options{})
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, f.Close()) })
 			waitReady(t, f.readerConn, f.writerConn)
@@ -379,4 +379,87 @@ func TestTimeoutUnaryClientInterceptor_DeadlineExceeded(t *testing.T) {
 	}
 	err := interceptor(context.Background(), "/test/Slow", nil, nil, nil, slowInvoker)
 	assert.Equal(t, codes.DeadlineExceeded, status.Code(err))
+}
+
+func TestNewFactory_SendsTenant(t *testing.T) {
+	const (
+		readMethod   = "/jaeger.storage.v2.TraceReader/GetServices"
+		streamMethod = "/jaeger.storage.v2.TraceReader/GetTraces"
+	)
+	tests := []struct {
+		name           string
+		tenancyOpts    tenancy.Options
+		legacy         tenancy.Options
+		expectedHeader string
+	}{
+		{
+			name:           "options of the caller",
+			tenancyOpts:    tenancy.Options{Enabled: true, Header: "x-storage"},
+			legacy:         tenancy.Options{Enabled: true, Header: "x-legacy"},
+			expectedHeader: "x-storage",
+		},
+		{
+			name:           "legacy block",
+			tenancyOpts:    tenancy.Options{},
+			legacy:         tenancy.Options{Enabled: true, Header: "x-legacy"},
+			expectedHeader: "x-legacy",
+		},
+		{
+			name:        "tenancy not enabled",
+			tenancyOpts: tenancy.Options{},
+			legacy:      tenancy.Options{},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var mu sync.Mutex
+			captured := make(map[string]metadata.MD)
+			server := grpc.NewServer(grpc.UnknownServiceHandler(
+				func(_ any, stream grpc.ServerStream) error {
+					method, _ := grpc.MethodFromServerStream(stream)
+					md, _ := metadata.FromIncomingContext(stream.Context())
+					mu.Lock()
+					captured[method] = md
+					mu.Unlock()
+					return status.Error(codes.Unimplemented, "test server implements no services")
+				},
+			))
+			listener, err := net.Listen("tcp", ":0")
+			require.NoError(t, err)
+			go func() { server.Serve(listener) }()
+			t.Cleanup(server.Stop)
+
+			cfg := Config{
+				ClientConfig: configgrpc.ClientConfig{
+					Endpoint: listener.Addr().String(),
+					TLS:      configtls.ClientConfig{Insecure: true},
+				},
+				TenancyLegacy: test.legacy,
+			}
+			f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings(), test.tenancyOpts)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, f.Close()) })
+			waitReady(t, f.readerConn, f.writerConn)
+
+			ctx := tenancy.WithTenant(t.Context(), "acme")
+			err = f.readerConn.Invoke(ctx, readMethod, &emptypb.Empty{}, &emptypb.Empty{})
+			require.Equal(t, codes.Unimplemented, status.Code(err))
+			stream, err := f.readerConn.NewStream(ctx, &grpc.StreamDesc{ServerStreams: true}, streamMethod)
+			require.NoError(t, err)
+			require.NoError(t, stream.CloseSend())
+			require.Equal(t, codes.Unimplemented, status.Code(stream.RecvMsg(&emptypb.Empty{})))
+
+			mu.Lock()
+			defer mu.Unlock()
+			for _, method := range []string{readMethod, streamMethod} {
+				require.Contains(t, captured, method)
+				if test.expectedHeader == "" {
+					assert.Empty(t, captured[method].Get("x-storage"))
+					assert.Empty(t, captured[method].Get("x-legacy"))
+					continue
+				}
+				assert.Equal(t, []string{"acme"}, captured[method].Get(test.expectedHeader))
+			}
+		})
+	}
 }
