@@ -1094,15 +1094,27 @@ func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
 		maxTraceSize = 3
 	)
 	otherTraceID := pcommon.TraceID([16]byte{2})
+	const interceptedAttribute = "intercepted"
+	markSpansIntercepted := fakeInterceptor{
+		onResult: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+			for _, trace := range traces {
+				for _, span := range jptrace.SpanIter(trace) {
+					span.Attributes().PutBool(interceptedAttribute, true)
+				}
+			}
+			return traces, nil
+		},
+	}
 	tests := []struct {
-		name                 string
-		maxTraceSize         int
-		traceIDs             []tracestore.GetTraceParams
-		rawTraces            bool
-		interceptors         []queryinterceptor.Interceptor
-		expectedPulledChunks int
-		expectedSpans        int
-		expectedTruncated    bool
+		name                     string
+		maxTraceSize             int
+		traceIDs                 []tracestore.GetTraceParams
+		rawTraces                bool
+		interceptors             []queryinterceptor.Interceptor
+		expectedPulledChunks     int
+		expectedSpans            int
+		expectedInterceptedSpans int
+		expectedTruncated        bool
 	}{
 		{
 			name:                 "single trace over the limit stops the reader",
@@ -1143,13 +1155,15 @@ func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
 			expectedSpans:        chunkCount,
 		},
 		{
-			name:                 "query interceptor drains the reader",
+			name:                 "single trace with a query interceptor stops the reader",
 			maxTraceSize:         maxTraceSize,
 			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
-			interceptors:         []queryinterceptor.Interceptor{fakeInterceptor{}},
-			expectedPulledChunks: chunkCount,
+			interceptors:         []queryinterceptor.Interceptor{markSpansIntercepted},
+			expectedPulledChunks: maxTraceSize + 1,
 			expectedSpans:        maxTraceSize,
-			expectedTruncated:    true,
+			// Every returned span has passed through the interceptor.
+			expectedInterceptedSpans: maxTraceSize,
+			expectedTruncated:        true,
 		},
 	}
 	for _, tt := range tests {
@@ -1170,10 +1184,17 @@ func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
 			require.NoError(t, err)
 
 			spanCount := 0
+			interceptedSpanCount := 0
 			for _, trace := range gotTraces {
 				spanCount += trace.SpanCount()
+				for _, span := range jptrace.SpanIter(trace) {
+					if _, isIntercepted := span.Attributes().Get(interceptedAttribute); isIntercepted {
+						interceptedSpanCount++
+					}
+				}
 			}
 			assert.Equal(t, tt.expectedSpans, spanCount)
+			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
 			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
 			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)

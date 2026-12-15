@@ -169,7 +169,7 @@ func (qs QueryService) GetTraces(
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
-			getTracesIter, yield, params.RawTraces, qs.canStopReaderAtMaxTraceSize(params.TraceIDs),
+			getTracesIter, yield, params.RawTraces, canStopReaderAtMaxTraceSize(params.TraceIDs),
 		)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
@@ -183,7 +183,7 @@ func (qs QueryService) GetTraces(
 					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
 				)
 				qs.receiveTraces(
-					getArchiveTracesIter, yield, params.RawTraces, qs.canStopReaderAtMaxTraceSize(missingTraceIDs),
+					getArchiveTracesIter, yield, params.RawTraces, canStopReaderAtMaxTraceSize(missingTraceIDs),
 				)
 			}
 		}
@@ -191,12 +191,10 @@ func (qs QueryService) GetTraces(
 }
 
 // canStopReaderAtMaxTraceSize reports whether a reader that was asked for traceIDs can be
-// stopped as soon as a trace exceeds MaxTraceSize. Stopping drops whatever the reader
-// has not yielded yet. With several trace IDs that is the traces after the truncated
-// one, and with a query interceptor it is spans that the interceptor has not seen, any
-// of which can make it refuse the trace.
-func (qs QueryService) canStopReaderAtMaxTraceSize(traceIDs []tracestore.GetTraceParams) bool {
-	return len(traceIDs) == 1 && len(qs.options.Interceptors) == 0
+// stopped as soon as a trace exceeds MaxTraceSize. A reader that was asked for several
+// trace IDs cannot, because stopping it drops the traces after the truncated one.
+func canStopReaderAtMaxTraceSize(traceIDs []tracestore.GetTraceParams) bool {
+	return len(traceIDs) == 1
 }
 
 func (qs QueryService) GetServices(ctx context.Context) ([]string, error) {
