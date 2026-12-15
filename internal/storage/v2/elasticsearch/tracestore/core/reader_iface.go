@@ -5,6 +5,7 @@ package core
 
 import (
 	"context"
+	"iter"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
@@ -21,8 +22,9 @@ type Reader interface {
 	GetOperations(ctx context.Context, query dbmodel.OperationQueryParameters) ([]dbmodel.Operation, error)
 	// GetServices returns all services traced by Jaeger, ordered by frequency
 	GetServices(ctx context.Context) ([]string, error)
-	// GetTraces takes a traceID and returns a Trace associated with that traceID
-	GetTraces(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error)
+	// GetTraces loads the traces with the given IDs and yields them one page of spans at a
+	// time. All pages of one trace are consecutive, and no page is empty.
+	GetTraces(ctx context.Context, query []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error]
 	// FindTraceSummaries natively computes per-trace summaries for traces matching
 	// the query. It returns errors.ErrUnsupported when the backend cannot compute
 	// them (e.g. Painless scripting is disabled).

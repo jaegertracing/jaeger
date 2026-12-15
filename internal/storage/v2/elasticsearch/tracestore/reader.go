@@ -57,13 +57,12 @@ func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTra
 		for _, id := range params {
 			dbTraceIds = append(dbTraceIds, dbmodel.TraceID(id.TraceID.String()))
 		}
-		dbTraces, err := r.spanReader.GetTraces(ctx, dbTraceIds)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		for _, trace := range dbTraces {
-			td, err := FromDBModel(trace.Spans)
+		for spans, err := range r.spanReader.GetTraces(ctx, dbTraceIds) {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			td, err := FromDBModel(spans)
 			if err != nil {
 				yield(nil, err)
 				return

@@ -11,6 +11,7 @@ package mocks
 
 import (
 	"context"
+	"iter"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 	mock "github.com/stretchr/testify/mock"
@@ -444,31 +445,22 @@ func (_c *Reader_GetServices_Call) RunAndReturn(run func(ctx context.Context) ([
 }
 
 // GetTraces provides a mock function for the type Reader
-func (_mock *Reader) GetTraces(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error) {
+func (_mock *Reader) GetTraces(ctx context.Context, query []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error] {
 	ret := _mock.Called(ctx, query)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetTraces")
 	}
 
-	var r0 []dbmodel.Trace
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, []dbmodel.TraceID) ([]dbmodel.Trace, error)); ok {
-		return returnFunc(ctx, query)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, []dbmodel.TraceID) []dbmodel.Trace); ok {
+	var r0 iter.Seq2[[]dbmodel.Span, error]
+	if returnFunc, ok := ret.Get(0).(func(context.Context, []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error]); ok {
 		r0 = returnFunc(ctx, query)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]dbmodel.Trace)
+			r0 = ret.Get(0).(iter.Seq2[[]dbmodel.Span, error])
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, []dbmodel.TraceID) error); ok {
-		r1 = returnFunc(ctx, query)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
+	return r0
 }
 
 // Reader_GetTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetTraces'
@@ -501,12 +493,12 @@ func (_c *Reader_GetTraces_Call) Run(run func(ctx context.Context, query []dbmod
 	return _c
 }
 
-func (_c *Reader_GetTraces_Call) Return(traces []dbmodel.Trace, err error) *Reader_GetTraces_Call {
-	_c.Call.Return(traces, err)
+func (_c *Reader_GetTraces_Call) Return(seq2 iter.Seq2[[]dbmodel.Span, error]) *Reader_GetTraces_Call {
+	_c.Call.Return(seq2)
 	return _c
 }
 
-func (_c *Reader_GetTraces_Call) RunAndReturn(run func(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error)) *Reader_GetTraces_Call {
+func (_c *Reader_GetTraces_Call) RunAndReturn(run func(ctx context.Context, query []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error]) *Reader_GetTraces_Call {
 	_c.Call.Return(run)
 	return _c
 }

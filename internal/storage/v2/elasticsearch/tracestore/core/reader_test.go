@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -279,7 +280,7 @@ func TestSpanReader_GetTrace(t *testing.T) {
 			{Hits: esclient.HitsResult{Hits: hits}},
 		}, nil)
 		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
 		require.NotNil(t, trace)
@@ -358,7 +359,7 @@ func TestSpanReader_multiRead_followUp_query(t *testing.T) {
 			return len(reqs) == 1 && paginates(reqs[0], spanID1.StartTime, string(spanID1.SpanID))
 		})).Return(secondRound, nil).Once()
 
-		traces, err := r.reader.multiRead(context.Background(), []dbmodel.TraceID{traceID1, traceID2}, date, date)
+		traces, err := collectTraces(r.reader.multiRead(context.Background(), []dbmodel.TraceID{traceID1, traceID2}, date, date))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
 		require.NotNil(t, traces)
@@ -384,9 +385,11 @@ func TestSpanReader_multiRead_followUp_query(t *testing.T) {
 type searchAfterFake struct {
 	esclient.Searcher // only MultiSearch is exercised
 	corpus            []dbmodel.Span
+	requestCount      int // _msearch requests, one per call of MultiSearch
 }
 
 func (f *searchAfterFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
+	f.requestCount++
 	resps := make([]esclient.SearchResponse, len(reqs))
 	for i, req := range reqs {
 		resps[i] = f.page(req.Search)
@@ -458,7 +461,7 @@ func TestSpanReader_multiRead_tieBreakerAvoidsSpanLoss(t *testing.T) {
 		ServiceRotation:  indices.NewAliasedRotation("jaeger-service-write-000001", "jaeger-service-read"),
 	})
 
-	traces, err := reader.multiRead(context.Background(), []dbmodel.TraceID{traceID}, base, base.Add(time.Hour))
+	traces, err := collectTraces(reader.multiRead(context.Background(), []dbmodel.TraceID{traceID}, base, base.Add(time.Hour)))
 	require.NoError(t, err)
 	require.Len(t, traces, 1)
 
@@ -468,6 +471,235 @@ func TestSpanReader_multiRead_tieBreakerAvoidsSpanLoss(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"aa", "bb", "cc"}, gotSpanIDs,
 		"all spans sharing the boundary startTime must be returned; a missing span means search_after paged without a tie-breaker")
+}
+
+// spanKeys names each span of each page as "traceID/spanID", so that a test can
+// state which spans every page holds and in which order the pages arrive.
+func spanKeys(pages [][]dbmodel.Span) [][]string {
+	keys := make([][]string, len(pages))
+	for i, page := range pages {
+		for j := range page {
+			keys[i] = append(keys[i], string(page[j].TraceID)+"/"+string(page[j].SpanID))
+		}
+	}
+	return keys
+}
+
+func spanHits(t *testing.T, spans ...dbmodel.Span) []esclient.SearchHit {
+	hits := make([]esclient.SearchHit, len(spans))
+	for i := range spans {
+		source, err := json.Marshal(&spans[i])
+		require.NoError(t, err)
+		hits[i] = esclient.SearchHit{Source: source}
+	}
+	return hits
+}
+
+func fiveSpanTraceReader() (*SpanReader, *searchAfterFake) {
+	const traceID = dbmodel.TraceID("1234567890abcdef")
+	searcher := &searchAfterFake{
+		corpus: []dbmodel.Span{
+			{TraceID: traceID, SpanID: "aa", StartTime: 1},
+			{TraceID: traceID, SpanID: "bb", StartTime: 2},
+			{TraceID: traceID, SpanID: "cc", StartTime: 3},
+			{TraceID: traceID, SpanID: "dd", StartTime: 4},
+			{TraceID: traceID, SpanID: "ee", StartTime: 5},
+		},
+	}
+	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+		p.MaxDocCount = 2
+	})
+	return reader, searcher
+}
+
+func TestSpanReader_GetTraces_YieldsOnePagePerSearch(t *testing.T) {
+	reader, searcher := fiveSpanTraceReader()
+
+	var pages [][]dbmodel.Span
+	// The number of _msearch requests sent by the time each page arrives shows that a page
+	// is yielded before the next one is requested.
+	var requestCounts []int
+	for spans, err := range reader.GetTraces(context.Background(), []dbmodel.TraceID{"1234567890abcdef"}) {
+		require.NoError(t, err)
+		pages = append(pages, spans)
+		requestCounts = append(requestCounts, searcher.requestCount)
+	}
+
+	assert.Equal(t, [][]string{
+		{"1234567890abcdef/aa", "1234567890abcdef/bb"},
+		{"1234567890abcdef/cc", "1234567890abcdef/dd"},
+		{"1234567890abcdef/ee"},
+	}, spanKeys(pages))
+	assert.Equal(t, []int{1, 2, 3}, requestCounts)
+	assert.Equal(t, 3, searcher.requestCount, "a trace that is complete needs no further search")
+}
+
+func TestSpanReader_GetTraces_StopsSearchingWhenConsumerStops(t *testing.T) {
+	reader, searcher := fiveSpanTraceReader()
+
+	for _, err := range reader.GetTraces(context.Background(), []dbmodel.TraceID{"1234567890abcdef"}) {
+		require.NoError(t, err)
+		break
+	}
+
+	assert.Equal(t, 1, searcher.requestCount, "the second page must not be requested after the consumer stopped")
+}
+
+func TestSpanReader_GetTraces_KeepsPagesOfOneTraceConsecutive(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		const (
+			traceID1 = dbmodel.TraceID("trace1")
+			traceID2 = dbmodel.TraceID("trace2")
+		)
+		page := func(total int, span dbmodel.Span) esclient.SearchResponse {
+			return esclient.SearchResponse{
+				Hits: esclient.HitsResult{
+					Total: esclient.TotalHits{Value: total},
+					Hits:  spanHits(t, span),
+				},
+			}
+		}
+		// The first request asks for both traces; each later request asks for the
+		// next page of the first trace alone.
+		r.searcher.On("MultiSearch", mock.Anything, mock.MatchedBy(func(reqs []esclient.MultiSearchRequest) bool {
+			return len(reqs) == 2
+		})).Return([]esclient.SearchResponse{
+			page(3, dbmodel.Span{TraceID: traceID1, SpanID: "aa", StartTime: 1}),
+			page(1, dbmodel.Span{TraceID: traceID2, SpanID: "zz", StartTime: 1}),
+		}, nil).Once()
+		hasSingleSearch := func(reqs []esclient.MultiSearchRequest) bool {
+			return len(reqs) == 1
+		}
+		r.searcher.On("MultiSearch", mock.Anything, mock.MatchedBy(hasSingleSearch)).Return([]esclient.SearchResponse{
+			page(3, dbmodel.Span{TraceID: traceID1, SpanID: "bb", StartTime: 2}),
+		}, nil).Once()
+		r.searcher.On("MultiSearch", mock.Anything, mock.MatchedBy(hasSingleSearch)).Return([]esclient.SearchResponse{
+			page(3, dbmodel.Span{TraceID: traceID1, SpanID: "cc", StartTime: 3}),
+		}, nil).Once()
+
+		var pages [][]dbmodel.Span
+		for spans, err := range r.reader.GetTraces(context.Background(), []dbmodel.TraceID{traceID1, traceID2}) {
+			require.NoError(t, err)
+			pages = append(pages, spans)
+		}
+
+		assert.Equal(t, [][]string{
+			{"trace1/aa"},
+			{"trace1/bb"},
+			{"trace1/cc"},
+			{"trace2/zz"},
+		}, spanKeys(pages))
+	})
+}
+
+func TestSpanReader_GetTraces_LoadsRepeatedTraceIDOnce(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		const (
+			traceID1 = dbmodel.TraceID("trace1")
+			traceID2 = dbmodel.TraceID("trace2")
+		)
+		traceIDsWithRepeat := []dbmodel.TraceID{traceID2, traceID1, traceID2}
+		// The searcher answers each search with the trace that its query names, so a
+		// trace ID that is searched twice is yielded twice.
+		mockMultiSearchService(r).Return(
+			func(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
+				responses := make([]esclient.SearchResponse, len(reqs))
+				for i := range reqs {
+					query, err := reqs[i].Search.Query.Source()
+					require.NoError(t, err)
+					searchBody, err := json.Marshal(query)
+					require.NoError(t, err)
+					searchedTraceID := traceID1
+					if strings.Contains(string(searchBody), string(traceID2)) {
+						searchedTraceID = traceID2
+					}
+					responses[i] = esclient.SearchResponse{
+						Hits: esclient.HitsResult{
+							Total: esclient.TotalHits{Value: 1},
+							Hits:  spanHits(t, dbmodel.Span{TraceID: searchedTraceID, SpanID: "aa", StartTime: 1}),
+						},
+					}
+				}
+				return responses, nil
+			},
+		).Once()
+
+		var pages [][]dbmodel.Span
+		for spans, err := range r.reader.GetTraces(context.Background(), traceIDsWithRepeat) {
+			require.NoError(t, err)
+			pages = append(pages, spans)
+		}
+
+		assert.Equal(t, [][]string{
+			{"trace2/aa"},
+			{"trace1/aa"},
+		}, spanKeys(pages))
+	})
+}
+
+func TestSpanReader_GetTraces_LaterPageFailure(t *testing.T) {
+	tests := []struct {
+		name          string
+		laterPages    []esclient.SearchResponse
+		laterPagesErr error
+		expectedErr   string
+	}{
+		{
+			name:          "request fails",
+			laterPagesErr: errors.New("connection reset"),
+			expectedErr:   "connection reset",
+		},
+		{
+			name: "multi-search item fails",
+			laterPages: []esclient.SearchResponse{
+				{
+					Error:  json.RawMessage(`{"type":"search_phase_execution_exception","reason":"all shards failed"}`),
+					Status: 503,
+				},
+			},
+			expectedErr: "status 503",
+		},
+		{
+			// The reader takes a response without items as the end of the trace.
+			name:       "response has no items",
+			laterPages: []esclient.SearchResponse{},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				mockMultiSearchService(r).Return([]esclient.SearchResponse{
+					{
+						Hits: esclient.HitsResult{
+							Total: esclient.TotalHits{Value: 2},
+							Hits:  spanHits(t, dbmodel.Span{TraceID: "trace1", SpanID: "aa", StartTime: 1}),
+						},
+					},
+				}, nil).Once()
+				mockMultiSearchService(r).Return(test.laterPages, test.laterPagesErr).Once()
+
+				var pages [][]dbmodel.Span
+				var errs []error
+				for spans, err := range r.reader.GetTraces(context.Background(), []dbmodel.TraceID{"trace1"}) {
+					if err != nil {
+						assert.Nil(t, spans)
+						errs = append(errs, err)
+						continue
+					}
+					require.Empty(t, errs, "no page may follow an error")
+					pages = append(pages, spans)
+				}
+
+				assert.Equal(t, [][]string{{"trace1/aa"}}, spanKeys(pages))
+				if test.expectedErr == "" {
+					assert.Empty(t, errs)
+					return
+				}
+				require.Len(t, errs, 1)
+				assert.ErrorContains(t, errs[0], test.expectedErr)
+			})
+		})
+	}
 }
 
 func TestSpanReader_SearchAfter(t *testing.T) {
@@ -484,7 +716,7 @@ func TestSpanReader_SearchAfter(t *testing.T) {
 		mockMultiSearchService(r).Return(resp, nil).Times(2)
 
 		query := []dbmodel.TraceID{dbmodel.TraceID("testing-id")}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
 		require.NotNil(t, trace)
@@ -501,7 +733,7 @@ func TestSpanReader_GetTraceQueryError(t *testing.T) {
 		// An empty _msearch response set ends multiRead without producing traces.
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{}, nil)
 		query := []dbmodel.TraceID{dbmodel.TraceID("testing-id")}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NoError(t, err)
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.Empty(t, trace)
@@ -515,7 +747,7 @@ func TestSpanReader_GetTraceNilHits(t *testing.T) {
 		}, nil)
 
 		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NoError(t, err)
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.Empty(t, trace)
@@ -537,7 +769,7 @@ func TestSpanReader_GetTraceMultiSearchItemError(t *testing.T) {
 		}, nil)
 
 		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.ErrorContains(t, err, "status 503")
 		require.Nil(t, trace)
@@ -552,7 +784,7 @@ func TestSpanReader_GetTraceInvalidSpanError(t *testing.T) {
 		}, nil)
 
 		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
-		trace, err := r.reader.GetTraces(context.Background(), query)
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.Error(t, err, "invalid span")
 		require.Nil(t, trace)
@@ -1259,7 +1491,7 @@ func TestSpanReader_ArchiveTraces(t *testing.T) {
 				// An empty trace-ID list short-circuits multiRead before any search,
 				// so no searcher call is expected regardless of the rotation config.
 				query := []dbmodel.TraceID{}
-				trace, err := r.reader.GetTraces(context.Background(), query)
+				trace, err := collectTraces(r.reader.GetTraces(context.Background(), query))
 				require.NoError(t, err)
 				require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 				require.Empty(t, trace)
@@ -1409,7 +1641,7 @@ func TestSpanReader_ForwardsCapturedHeaders(t *testing.T) {
 			return err
 		},
 		"GetTraces": func(ctx context.Context, reader *SpanReader) error {
-			_, err := reader.GetTraces(ctx, []dbmodel.TraceID{"1234567890abcdef"})
+			_, err := collectTraces(reader.GetTraces(ctx, []dbmodel.TraceID{"1234567890abcdef"}))
 			return err
 		},
 	}
@@ -1512,7 +1744,7 @@ func TestReaderRequestSnapshots(t *testing.T) {
 		findTraceIDs[version] = rec.Marshal(t)
 
 		rec.Reset()
-		_, err = reader.multiRead(ctx, traceIDs, start, end)
+		_, err = collectTraces(reader.multiRead(ctx, traceIDs, start, end))
 		require.NoError(t, err)
 		getTraces[version] = rec.Marshal(t)
 	}

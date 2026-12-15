@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"strconv"
 	"time"
 
@@ -204,13 +205,16 @@ func (s *SpanReader) buildTraceReadRequest(q esquery.Query, cursor *traceReadCur
 	return req
 }
 
-// GetTraces takes a traceID and returns a Trace associated with that traceID
-func (s *SpanReader) GetTraces(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error) {
-	ctx, span := s.tracer.Start(ctx, "GetTrace")
-	defer span.End()
-	currentTime := time.Now()
-	// TODO: use start time & end time in "query" struct
-	return s.multiRead(ctx, query, currentTime.Add(-s.maxSpanAge), currentTime)
+// GetTraces loads the traces with the given IDs and yields them one page of spans
+// at a time, as multiRead does.
+func (s *SpanReader) GetTraces(ctx context.Context, query []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error] {
+	return func(yield func([]dbmodel.Span, error) bool) {
+		ctx, span := s.tracer.Start(ctx, "GetTrace")
+		defer span.End()
+		currentTime := time.Now()
+		// TODO: use start time & end time in "query" struct
+		s.multiRead(ctx, query, currentTime.Add(-s.maxSpanAge), currentTime)(yield)
+	}
 }
 
 func (s *SpanReader) collectSpans(esSpansRaw []esclient.SearchHit) ([]dbmodel.Span, error) {
@@ -283,7 +287,22 @@ func (s *SpanReader) FindTraces(ctx context.Context, traceQuery dbmodel.TraceQue
 	if err != nil {
 		return nil, err
 	}
-	return s.multiRead(ctx, uniqueTraceIDs, traceQuery.StartTimeMin, traceQuery.StartTimeMax)
+	return collectTraces(s.multiRead(ctx, uniqueTraceIDs, traceQuery.StartTimeMin, traceQuery.StartTimeMax))
+}
+
+func collectTraces(pages iter.Seq2[[]dbmodel.Span, error]) ([]dbmodel.Trace, error) {
+	traces := []dbmodel.Trace{}
+	for spans, err := range pages {
+		if err != nil {
+			return nil, err
+		}
+		if lastTraceIndex := len(traces) - 1; lastTraceIndex >= 0 && traces[lastTraceIndex].Spans[0].TraceID == spans[0].TraceID {
+			traces[lastTraceIndex].Spans = append(traces[lastTraceIndex].Spans, spans...)
+		} else {
+			traces = append(traces, dbmodel.Trace{Spans: spans})
+		}
+	}
+	return traces, nil
 }
 
 // FindTraceIDs retrieves traces IDs that match the traceQuery
@@ -306,101 +325,107 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 	return esTraceIDs, nil
 }
 
-func (s *SpanReader) multiRead(ctx context.Context, traceIDs []dbmodel.TraceID, startTime, endTime time.Time) ([]dbmodel.Trace, error) {
-	ctx, childSpan := s.tracer.Start(ctx, "multiRead")
-	defer childSpan.End()
+// multiRead requests the first pages of all traces in one _msearch, so that the
+// many small traces of a trace search cost one request. It requests the later pages
+// one trace at a time, because the chunks of one trace must be consecutive.
+// No page is empty, which collectTraces relies on.
+func (s *SpanReader) multiRead(ctx context.Context, traceIDs []dbmodel.TraceID, startTime, endTime time.Time) iter.Seq2[[]dbmodel.Span, error] {
+	return func(yield func([]dbmodel.Span, error) bool) {
+		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
+		defer childSpan.End()
 
-	if childSpan.IsRecording() {
-		tracesIDs := make([]string, len(traceIDs))
-		for i, traceID := range traceIDs {
-			tracesIDs[i] = string(traceID)
+		if childSpan.IsRecording() {
+			tracesIDs := make([]string, len(traceIDs))
+			for i, traceID := range traceIDs {
+				tracesIDs[i] = string(traceID)
+			}
+			childSpan.SetAttributes(attribute.Key("trace_ids").StringSlice(tracesIDs))
 		}
-		childSpan.SetAttributes(attribute.Key("trace_ids").StringSlice(tracesIDs))
-	}
 
-	traces := make([]dbmodel.Trace, 0, len(traceIDs))
+		if len(traceIDs) == 0 {
+			return
+		}
 
-	if len(traceIDs) == 0 {
-		return traces, nil
-	}
-
-	// See timeRangeDesign above for context on the padding and the alias filter.
-	idxList := s.spanRotation.ReadTargets(startTime.Add(-s.maxTraceDuration), endTime.Add(s.maxTraceDuration))
-	searchAfter := make(map[dbmodel.TraceID]traceReadCursor)
-	totalDocumentsFetched := make(map[dbmodel.TraceID]int)
-	tracesMap := make(map[dbmodel.TraceID]*dbmodel.Trace)
-	for len(traceIDs) != 0 {
-		searchRequests := make([]esclient.MultiSearchRequest, len(traceIDs))
-		for i, traceID := range traceIDs {
+		// See timeRangeDesign above for context on the padding and the alias filter.
+		idxList := s.spanRotation.ReadTargets(startTime.Add(-s.maxTraceDuration), endTime.Add(s.maxTraceDuration))
+		pageRequest := func(traceID dbmodel.TraceID, cursor *traceReadCursor) esclient.MultiSearchRequest {
 			traceQuery := buildTraceByIDQuery(traceID)
 			startTimeRangeQuery := s.buildStartTimeQuery(startTime.Add(-s.maxTraceDuration), endTime.Add(s.maxTraceDuration))
 			query := esquery.NewBoolQuery().
 				Must(traceQuery).
 				Must(startTimeRangeQuery)
-
-			// First page sends no search_after; follow-up pages resume from the
-			// previous page's last span.
-			var cursor *traceReadCursor
-			if val, ok := searchAfter[traceID]; ok {
-				cursor = &val
-			}
-
-			searchRequests[i] = esclient.MultiSearchRequest{
+			return esclient.MultiSearchRequest{
 				Indices: idxList,
 				Search:  s.buildTraceReadRequest(query, cursor),
 			}
 		}
-		// set traceIDs to empty
-		traceIDs = nil
-		responses, err := s.searcher.MultiSearch(ctx, searchRequests)
-		if err != nil {
+		yieldError := func(err error) {
 			logErrorToSpan(childSpan, err)
-			return nil, err
+			yield(nil, err)
 		}
 
-		if len(responses) == 0 {
-			break
-		}
-
-		for _, result := range responses {
-			// A failed _msearch item carries an error payload and no hits; skipping it
-			// like an empty result would silently drop the trace (or truncate it, when
-			// a later search_after page fails and the trace is never re-queued).
-			if itemErr := result.Err(); itemErr != nil {
-				err := fmt.Errorf("multi-search item failed: %w", itemErr)
-				logErrorToSpan(childSpan, err)
-				return nil, err
-			}
-			// Hits is a value (esclient.HitsResult), not a pointer, so there's no nil
-			// to guard — only the inner slice can be empty.
-			if len(result.Hits.Hits) == 0 {
+		// A repeated trace ID is loaded once, because a second copy would repeat the
+		// spans of the trace, and after another trace it would not be consecutive
+		// with the first.
+		seenTraceIDs := make(map[dbmodel.TraceID]struct{}, len(traceIDs))
+		firstPageRequests := make([]esclient.MultiSearchRequest, 0, len(traceIDs))
+		for _, traceID := range traceIDs {
+			if _, isRepeated := seenTraceIDs[traceID]; isRepeated {
 				continue
 			}
-			spans, err := s.collectSpans(result.Hits.Hits)
-			if err != nil {
-				logErrorToSpan(childSpan, err)
-				return nil, err
-			}
-			lastSpan := spans[len(spans)-1]
+			seenTraceIDs[traceID] = struct{}{}
+			firstPageRequests = append(firstPageRequests, pageRequest(traceID, nil))
+		}
+		firstPages, err := s.searcher.MultiSearch(ctx, firstPageRequests)
+		if err != nil {
+			yieldError(err)
+			return
+		}
 
-			if traceSpan, ok := tracesMap[lastSpan.TraceID]; ok {
-				traceSpan.Spans = append(traceSpan.Spans, spans...)
-			} else {
-				traces = append(traces, dbmodel.Trace{Spans: spans})
-				tracesMap[lastSpan.TraceID] = &traces[len(traces)-1]
-			}
-
-			totalDocumentsFetched[lastSpan.TraceID] += len(result.Hits.Hits)
-			if totalDocumentsFetched[lastSpan.TraceID] < result.Hits.Total.Value {
-				traceIDs = append(traceIDs, lastSpan.TraceID)
-				searchAfter[lastSpan.TraceID] = traceReadCursor{
+		for _, page := range firstPages {
+			spansFetched := 0
+			for {
+				// A failed _msearch item carries an error payload and no hits; skipping it
+				// like an empty result would silently drop the trace (or truncate it, when
+				// a later search_after page fails).
+				if itemErr := page.Err(); itemErr != nil {
+					yieldError(fmt.Errorf("multi-search item failed: %w", itemErr))
+					return
+				}
+				// Hits is a value (esclient.HitsResult), not a pointer, so there's no nil
+				// to guard — only the inner slice can be empty.
+				if len(page.Hits.Hits) == 0 {
+					break
+				}
+				spans, err := s.collectSpans(page.Hits.Hits)
+				if err != nil {
+					yieldError(err)
+					return
+				}
+				lastSpan := spans[len(spans)-1]
+				nextPageRequest := pageRequest(lastSpan.TraceID, &traceReadCursor{
 					startTime: lastSpan.StartTime,
 					spanID:    string(lastSpan.SpanID),
+				})
+				spansFetched += len(spans)
+				if !yield(spans, nil) {
+					return
 				}
+				if spansFetched >= page.Hits.Total.Value {
+					break
+				}
+				nextPages, err := s.searcher.MultiSearch(ctx, []esclient.MultiSearchRequest{nextPageRequest})
+				if err != nil {
+					yieldError(err)
+					return
+				}
+				if len(nextPages) == 0 {
+					break
+				}
+				page = nextPages[0]
 			}
 		}
 	}
-	return traces, nil
 }
 
 func buildTraceByIDQuery(traceID dbmodel.TraceID) esquery.Query {
