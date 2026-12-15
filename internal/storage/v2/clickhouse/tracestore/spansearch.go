@@ -38,10 +38,22 @@ var spanSortColumns = map[string]spanSortColumn{
 	expression.SpanFieldSpanID:    columnSpanID,
 }
 
-// sortTerm is one term of a span search's ORDER BY: a spans table column and its direction.
+// sortTerm is one term of an ORDER BY: a spans table column and its direction.
 type sortTerm struct {
 	column     spanSortColumn
 	descending bool
+	// isGroupMaximum is true in a statement that groups the span rows, where the term is the
+	// largest value of the column in a group.
+	isGroupMaximum bool
+}
+
+// expressionSQL returns the expression that the ORDER BY and the continuation predicate
+// compare.
+func (c sortTerm) expressionSQL() string {
+	if c.isGroupMaximum {
+		return "max(s." + string(c.column) + ")"
+	}
+	return "s." + string(c.column)
 }
 
 // placeholder is the bound parameter the term's column compares against.
@@ -138,33 +150,16 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 		return none, err
 	}
 	query.OrderBy = order
-	fingerprint, err := query.Fingerprint()
+	page, err := newPageRequest(query.Fingerprint, query.Pagination, sort, tracestore.MaxPageSize)
 	if err != nil {
 		return none, err
 	}
-	var after spanCursor
-	if query.Pagination.PageToken != "" {
-		raw, err := query.Pagination.PageToken.Cursor(fingerprint)
-		if err != nil {
-			return none, err
-		}
-		if after, err = decodeSpanCursor(raw, sort); err != nil {
-			return none, err
-		}
-	}
-	// The query service clamps the page size; a caller reaching the reader directly gets the
-	// same bound (RFC 0014 §4).
-	pageSize := min(query.Pagination.PageSize, tracestore.MaxPageSize)
-	if pageSize == 0 {
-		return none, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
-	}
-	q, args, err := r.buildFindSpansQuery(ctx, query, sort, after, pageSize)
+	q, args, err := r.buildFindSpansQuery(ctx, query, page)
 	if err != nil {
 		return none, fmt.Errorf("failed to build query: %w", err)
 	}
-	// One row beyond the page tells whether another page exists. The statement's LIMIT bounds
-	// the result, so the rows are read to the end and the iteration and close errors are
-	// checked on every page.
+	// The statement's LIMIT bounds the result, so the rows are read to the end and the
+	// iteration and close errors are checked on every page.
 	var found []*dbmodel.SpanRow
 	err = r.runStatement(ctx, statementSpans, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		row, err := dbmodel.ScanRow(rows)
@@ -177,16 +172,12 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	if err != nil {
 		return none, err
 	}
-	more := uint64(len(found)) > uint64(pageSize)
-	if more {
-		found = found[:pageSize]
-	}
 	chunk := tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces()}
-	if more {
-		next := newSpanCursor(found[len(found)-1], sort)
-		if chunk.NextPageToken, err = tracestore.NewPageToken(fingerprint, next.encode()); err != nil {
-			return none, err
-		}
+	found, chunk.NextPageToken, err = cutPage(page, found, func(row *dbmodel.SpanRow) sortCursor {
+		return newSortCursor(row, sort)
+	})
+	if err != nil {
+		return none, err
 	}
 	// Every span keeps its own ResourceSpans, so the page keeps the SQL order even where
 	// consecutive spans alternate between services.
@@ -197,15 +188,12 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 }
 
 // buildFindSpansQuery selects the span rows the query matches, after the cursor's key when
-// there is one, ordered by the sort terms. It fetches one row beyond the page, which tells
-// whether another page exists. It returns the builder, which holds the statement and its
-// attribute comparisons.
+// there is one, ordered by the sort terms. It returns the builder, which holds the statement
+// and its attribute comparisons.
 func (r *Reader) buildFindSpansQuery(
 	ctx context.Context,
 	query tracestore.SpanQueryParams,
-	sort []sortTerm,
-	after spanCursor,
-	pageSize uint32,
+	page pageRequest,
 ) (*sqlBuilder, []any, error) {
 	q := r.newSQLBuilder()
 	q.appendSelectSpans()
@@ -217,13 +205,13 @@ func (r *Reader) buildFindSpansQuery(
 			return nil, nil, err
 		}
 	}
-	if after != nil {
+	if page.after != nil {
 		q.appendAnd("")
-		args = q.appendContinuation(args, sort, after)
+		args = q.appendContinuation(args, page.sort, page.after)
 	}
-	q.appendOrderBy(sort)
+	q.appendOrderBy(page.sort)
 	q.appendClause("LIMIT ?")
-	args = append(args, uint64(pageSize)+1)
+	args = append(args, page.rowLimit())
 	return q, args, nil
 }
 
@@ -234,7 +222,7 @@ func (q *sqlBuilder) appendOrderBy(sort []sortTerm) {
 		if i > 0 {
 			q.WriteString(", ")
 		}
-		q.WriteString("s." + string(term.column))
+		q.WriteString(term.expressionSQL())
 		if term.descending {
 			q.WriteString(" DESC")
 		} else {
@@ -252,7 +240,7 @@ func (q *sqlBuilder) appendContinuation(args []any, sort []sortTerm, key []any) 
 	if term.descending {
 		past = "<"
 	}
-	column := "s." + string(term.column)
+	column := term.expressionSQL()
 	if len(sort) == 1 {
 		q.WriteString(column + " " + past + " " + term.placeholder())
 		return append(args, key[0])

@@ -54,7 +54,12 @@ type Corpus struct {
 	// in code.
 	NonFinite ptrace.Traces
 
-	// Pagination holds five traces under a dedicated service, including a start-time tie.
+	// Summary is a five-span trace over three services with two parentless spans, two error
+	// spans and one orphan, for the assertion that compares every field of a trace summary.
+	Summary ptrace.Traces
+
+	// Pagination holds six traces under a dedicated service, including a start-time tie and a
+	// trace with two spans.
 	Pagination map[string]ptrace.Traces
 
 	// SpanOrdering holds alternating resources, tied sort fields and duplicate occurrences.
@@ -145,6 +150,7 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 		c.NonFinite = buildNonFiniteTrace()
 	}
 	c.QueryTraces["complete_search"] = buildCompleteSearchTrace()
+	c.Summary = buildSummaryTrace()
 	c.Pagination = buildPaginationTraces()
 	c.SpanOrdering = buildSpanOrderingTraces()
 
@@ -272,30 +278,82 @@ func buildNonFiniteTrace() ptrace.Traces {
 	return trace
 }
 
+var (
+	summaryTraceID      = pcommon.TraceID{0x5A, 0x01}
+	summaryRootSpanID   = pcommon.SpanID{0x5A, 1}
+	summaryAbsentSpanID = pcommon.SpanID{0x5A, 0xFF}
+)
+
+// buildSummaryTrace is the trace that testFindTraceSummaries expects the summary of. Only the
+// two spans of summary-service-a match the search, so a summary of the matching spans alone
+// differs from the summary of the trace in every field but the trace ID. The orphan span ends last, and the
+// later of the two parentless spans has another service and name than the earlier one. Every
+// child lies within its parent, which leaves the clock-skew adjuster of jaeger-query nothing
+// to move.
+func buildSummaryTrace() ptrace.Traces {
+	trace := ptrace.NewTraces()
+	// Keep shared fixtures within the microsecond precision supported by all backends.
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for i, fixture := range []struct {
+		service  string
+		name     string
+		parent   pcommon.SpanID
+		start    time.Duration
+		duration time.Duration
+		status   ptrace.StatusCode
+	}{
+		{service: "summary-service-b", name: "summary-root", start: 0, duration: 10 * time.Second},
+		{service: "summary-service-a", name: "summary-child", parent: summaryRootSpanID, start: time.Second, duration: time.Second, status: ptrace.StatusCodeError},
+		{service: "summary-service-a", name: "summary-child", parent: summaryRootSpanID, start: 2 * time.Second, duration: time.Second},
+		{service: "summary-service-c", name: "summary-orphan", parent: summaryAbsentSpanID, start: 3 * time.Second, duration: 20 * time.Second, status: ptrace.StatusCodeError},
+		{service: "summary-service-c", name: "summary-late-root", start: 4 * time.Second, duration: time.Second},
+	} {
+		rs := trace.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, fixture.service)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(summaryTraceID)
+		span.SetSpanID(pcommon.SpanID{0x5A, byte(i + 1)})
+		span.SetParentSpanID(fixture.parent)
+		span.SetName(fixture.name)
+		span.Status().SetCode(fixture.status)
+		start := base.Add(fixture.start)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(fixture.duration)))
+	}
+	return trace
+}
+
+// buildPaginationTraces is the corpus that assertPagination pages through. Every span matches
+// the search. The trace with two spans is ordered by its later span, and its earlier span
+// starts before the second-oldest trace, so a trace search that resumes by comparing span rows
+// with the cursor, and not traces, returns the trace a second time.
 func buildPaginationTraces() map[string]ptrace.Traces {
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
 	traces := make(map[string]ptrace.Traces)
 	for _, fixture := range []struct {
 		name    string
-		seconds int
+		starts  []time.Duration
 		traceID byte
 	}{
-		{name: "oldest", seconds: 1, traceID: 1},
-		{name: "second-oldest", seconds: 2, traceID: 2},
-		{name: "tied-lower-id", seconds: 3, traceID: 3},
-		{name: "tied-higher-id", seconds: 3, traceID: 4},
-		{name: "newest", seconds: 4, traceID: 5},
+		{name: "oldest", starts: []time.Duration{time.Second}, traceID: 1},
+		{name: "second-oldest", starts: []time.Duration{2 * time.Second}, traceID: 2},
+		{name: "tied-lower-id", starts: []time.Duration{3 * time.Second}, traceID: 3},
+		{name: "tied-higher-id", starts: []time.Duration{3 * time.Second}, traceID: 4},
+		{name: "newest", starts: []time.Duration{4 * time.Second}, traceID: 5},
+		{name: "two-spans", starts: []time.Duration{2500 * time.Millisecond, 1500 * time.Millisecond}, traceID: 6},
 	} {
 		trace := ptrace.NewTraces()
 		rs := trace.ResourceSpans().AppendEmpty()
 		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, "pagination-service")
-		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-		span.SetTraceID(pcommon.TraceID{0xE1, fixture.traceID})
-		span.SetSpanID(pcommon.SpanID{1})
-		span.SetName("pagination-operation")
-		start := base.Add(time.Duration(fixture.seconds) * time.Second)
-		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
-		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+		for i, offset := range fixture.starts {
+			span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID(pcommon.TraceID{0xE1, fixture.traceID})
+			span.SetSpanID(pcommon.SpanID{byte(i + 1)})
+			span.SetName("pagination-operation")
+			start := base.Add(offset)
+			span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+			span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+		}
 		traces[fixture.name] = trace
 	}
 	return traces
@@ -319,6 +377,10 @@ func (c *Corpus) All() []ptrace.Traces {
 		all = append(all, c.NonFinite)
 	}
 	all = append(all, c.SpanOrdering...)
+	// A corpus built by hand may leave Summary unset, like Bounded.
+	if c.Summary != (ptrace.Traces{}) {
+		all = append(all, c.Summary)
+	}
 	for _, name := range slices.Sorted(maps(c.Pagination)) {
 		all = append(all, c.Pagination[name])
 	}
