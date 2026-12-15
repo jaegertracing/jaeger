@@ -115,6 +115,26 @@ func TestToUpsertItemWithSpanKind(t *testing.T) {
 	assert.NotEqual(t, serverKey, clientKey)
 }
 
+func TestToUpsertItemUsesLastSpanKindTag(t *testing.T) {
+	s := NewServiceOperationStorage(nil, zap.NewNop(), time.Hour)
+	span := &dbmodel.Span{
+		OperationName: "operation",
+		Process:       dbmodel.Process{ServiceName: "service"},
+		Tags: []dbmodel.KeyValue{
+			{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "client"},
+			{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"},
+		},
+	}
+
+	item, _, ok := s.toUpsertItem("jaeger-1995-04-21", span)
+	require.True(t, ok)
+	assert.Equal(t, dbmodel.Service{
+		ServiceName:   "service",
+		OperationName: "operation",
+		SpanKind:      "server",
+	}, item.Body)
+}
+
 func TestServiceOperationBatchKeepsDistinctPairsWithSameConcatenation(t *testing.T) {
 	indexName := "jaeger-1995-04-21"
 	store := NewServiceOperationStorage(nil, zap.NewNop(), time.Hour)

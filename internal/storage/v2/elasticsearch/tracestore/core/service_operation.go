@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"strconv"
 	"time"
 
@@ -97,7 +98,8 @@ func (s *ServiceOperationStorage) toUpsertItem(indexName string, jsonSpan *dbmod
 }
 
 func extractSpanKind(span *dbmodel.Span) string {
-	for _, tag := range span.Tags {
+	// OTLP conversion appends the span's kind after its attributes.
+	for _, tag := range slices.Backward(span.Tags) {
 		if tag.Key == model.SpanKindKey {
 			if spanKind, ok := tag.Value.(string); ok {
 				return spanKind
