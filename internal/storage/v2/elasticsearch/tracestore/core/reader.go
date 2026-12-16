@@ -414,7 +414,7 @@ func (s *SpanReader) multiRead(ctx context.Context, requestedTraces []traceTimeR
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
 		defer childSpan.End()
-		setTraceIDsAttribute(childSpan, requestedTraces)
+		logTraceIDs(childSpan, requestedTraces)
 
 		if len(requestedTraces) == 0 {
 			return
@@ -897,9 +897,9 @@ func (s *SpanReader) convertTagField(k string, v any) dbmodel.KeyValue {
 	return kv
 }
 
-// setTraceIDsAttribute records the IDs of the requested traces on the reader's own
+// logTraceIDs records the IDs of the requested traces on the reader's own
 // tracing span. It builds the list only when the span is recorded.
-func setTraceIDsAttribute(span trace.Span, requestedTraces []traceTimeRanges) {
+func logTraceIDs(span trace.Span, requestedTraces []traceTimeRanges) {
 	if !span.IsRecording() {
 		return
 	}
