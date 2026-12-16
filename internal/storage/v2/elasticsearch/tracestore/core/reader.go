@@ -244,9 +244,10 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 	}
 }
 
-// mergeLookupsByTraceID returns one lookup for each trace ID, with the time ranges of
-// all the lookups that name the ID. Two searches for one trace would yield its spans
-// twice, and not consecutively when another trace comes between them.
+// mergeLookupsByTraceID returns one lookup for each trace ID. A caller that knows a
+// trace was active in several periods lists its ID once for each period. The merged
+// lookup holds all of those time ranges, so that one search loads the trace and it is
+// yielded once.
 func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
 	mergedLookups := make([]TraceLookup, 0, len(lookups))
 	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
