@@ -361,9 +361,9 @@ func TestSpanReader_multiRead_followUp_query(t *testing.T) {
 		})).Return(secondRound, nil).Once()
 
 		timeRanges := []TimeRange{{Start: date, End: date}}
-		traces, err := collectTraces(r.reader.multiRead(context.Background(), []TraceLookup{
-			{TraceID: traceID1, TimeRanges: timeRanges},
-			{TraceID: traceID2, TimeRanges: timeRanges},
+		traces, err := collectTraces(r.reader.multiRead(context.Background(), []traceTimeRanges{
+			{traceID: traceID1, timeRanges: timeRanges},
+			{traceID: traceID2, timeRanges: timeRanges},
 		}))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
@@ -574,10 +574,10 @@ func TestSpanReader_multiRead_tieBreakerAvoidsSpanLoss(t *testing.T) {
 		ServiceRotation:  indices.NewAliasedRotation("jaeger-service-write-000001", "jaeger-service-read"),
 	})
 
-	traces, err := collectTraces(reader.multiRead(context.Background(), []TraceLookup{
+	traces, err := collectTraces(reader.multiRead(context.Background(), []traceTimeRanges{
 		{
-			TraceID:    traceID,
-			TimeRanges: []TimeRange{{Start: base, End: base.Add(time.Hour)}},
+			traceID:    traceID,
+			timeRanges: []TimeRange{{Start: base, End: base.Add(time.Hour)}},
 		},
 	}))
 	require.NoError(t, err)
@@ -613,8 +613,7 @@ func lookupsWithoutTimeRange(traceIDs ...dbmodel.TraceID) []TraceLookup {
 	lookups := make([]TraceLookup, len(traceIDs))
 	for i, traceID := range traceIDs {
 		lookups[i] = TraceLookup{
-			TraceID:    traceID,
-			TimeRanges: []TimeRange{{}},
+			TraceID: traceID,
 		}
 	}
 	return lookups
@@ -740,8 +739,9 @@ func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
 	})
 }
 
-// lookupsWithRepeatedTraceID names trace2 twice, with three time ranges in all, and
-// trace1 between the two. A time range is one hour of a day of January 2020.
+// lookupsWithRepeatedTraceID names trace2 three times, each time with another time
+// range, and trace1 before the last of them. A time range is one hour of a day of
+// January 2020.
 func lookupsWithRepeatedTraceID() []TraceLookup {
 	day := func(dayOfMonth int) TimeRange {
 		return TimeRange{
@@ -750,13 +750,14 @@ func lookupsWithRepeatedTraceID() []TraceLookup {
 		}
 	}
 	return []TraceLookup{
-		{TraceID: "trace2", TimeRanges: []TimeRange{day(12), day(14)}},
-		{TraceID: "trace1", TimeRanges: []TimeRange{day(12)}},
-		{TraceID: "trace2", TimeRanges: []TimeRange{day(10)}},
+		{TraceID: "trace2", TimeRange: day(12)},
+		{TraceID: "trace2", TimeRange: day(14)},
+		{TraceID: "trace1", TimeRange: day(12)},
+		{TraceID: "trace2", TimeRange: day(10)},
 	}
 }
 
-// A trace ID that the caller names twice is searched once, in all the time ranges that
+// A trace ID that the caller names several times is searched once, in all the time ranges that
 // the caller gave for it, so the trace is yielded once. TestReaderRequestSnapshots
 // holds the time filter of the search.
 func TestSpanReader_GetTraces_GroupsTimeRangesOfRepeatedTraceID(t *testing.T) {
@@ -836,44 +837,38 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	// does not depend on the time at which the lookup runs.
 	tests := []struct {
 		name            string
-		timeRanges      []TimeRange
+		timeRange       TimeRange
 		expectedGte     expectedBound
 		expectedLte     expectedBound
 		expectedIndices []string
 	}{
 		{
-			name:        "the lookup has no time range",
-			timeRanges:  nil,
-			expectedGte: expectedBound{fromNow: -96 * time.Hour},
-			expectedLte: expectedBound{fromNow: 24 * time.Hour},
-		},
-		{
 			name:        "start and end are not set",
-			timeRanges:  []TimeRange{{}},
+			timeRange:   TimeRange{},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "only start is set",
-			timeRanges:  []TimeRange{{Start: recentTime}},
+			timeRange:   TimeRange{Start: recentTime},
 			expectedGte: expectedBound{millis: recentTimeMs - dayMillis},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "only end is set",
-			timeRanges:  []TimeRange{{End: recentTime}},
+			timeRange:   TimeRange{End: recentTime},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
 		{
 			name:        "start and end are set",
-			timeRanges:  []TimeRange{{Start: recentTime.Add(-time.Hour), End: recentTime}},
+			timeRange:   TimeRange{Start: recentTime.Add(-time.Hour), End: recentTime},
 			expectedGte: expectedBound{millis: recentTimeMs - dayMillis - 60*60*1000},
 			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
 		{
 			name:            "start and end are older than MaxSpanAge",
-			timeRanges:      []TimeRange{{Start: oldTime, End: oldTime.Add(time.Hour)}},
+			timeRange:       TimeRange{Start: oldTime, End: oldTime.Add(time.Hour)},
 			expectedGte:     expectedBound{millis: oldTime.UnixMilli() - dayMillis},
 			expectedLte:     expectedBound{millis: oldTime.UnixMilli() + dayMillis + 60*60*1000},
 			expectedIndices: []string{"jaeger-span-2020-01-11", "jaeger-span-2020-01-10", "jaeger-span-2020-01-09"},
@@ -889,8 +884,8 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			earliestNow := time.Now()
 			_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
 				{
-					TraceID:    "trace1",
-					TimeRanges: test.timeRanges,
+					TraceID:   "trace1",
+					TimeRange: test.timeRange,
 				},
 			}))
 			latestNow := time.Now()
@@ -2419,10 +2414,10 @@ func TestReaderRequestSnapshots(t *testing.T) {
 				Requests: json.RawMessage(snapshottest.Marshal(t, rec.Requests()[skippedRequestCount:])),
 			})
 		}
-		recordCase("multiRead: a lookup with one time range", 0, reader.multiRead(ctx, []TraceLookup{
+		recordCase("multiRead: a lookup with one time range", 0, reader.multiRead(ctx, []traceTimeRanges{
 			{
-				TraceID:    "1234567890abcdef",
-				TimeRanges: []TimeRange{{Start: start, End: end}},
+				traceID:    "1234567890abcdef",
+				timeRanges: []TimeRange{{Start: start, End: end}},
 			},
 		}))
 		readerOfOldTraces := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {

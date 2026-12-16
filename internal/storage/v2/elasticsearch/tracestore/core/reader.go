@@ -91,7 +91,7 @@ var (
 //  2. GetTraces (by trace ID): the caller may supply a start time and an end time with each
 //     trace ID, and it may name one trace ID several times, each time with another time range.
 //     A start time that is not set stands for now-maxSpanAge, and an end time that is not set
-//     stands for now, so a lookup without a time range uses [now-maxSpanAge, now].
+//     stands for now, so a lookup with a zero time range uses [now-maxSpanAge, now].
 //     - Periodic indices: maxSpanAge should match data retention (e.g., 7d). ReadTargets generates
 //       only existing indices within that window.
 //     - Alias indices: a single alias covers all data. The factory overrides maxSpanAge to
@@ -203,10 +203,18 @@ type traceBatch struct {
 	totalSpanCount int
 }
 
+// traceTimeRanges is a trace ID with all the time ranges that are searched for the
+// spans of the trace. It is the grouped form of the lookups of one trace ID, and
+// one search is built from it.
+type traceTimeRanges struct {
+	traceID    dbmodel.TraceID
+	timeRanges []TimeRange
+}
+
 // unfinishedTrace is a trace whose first batch holds only a part of its spans.
 // missingSpanCount is the number of spans that the first batch lacks.
 type unfinishedTrace struct {
-	lookup           TraceLookup
+	searchedRanges   traceTimeRanges
 	firstBatch       traceBatch
 	missingSpanCount int
 }
@@ -235,7 +243,7 @@ func (*SpanReader) buildTraceReadRequest(q esquery.Query, size int, cursor *trac
 }
 
 // GetTraces loads the traces of the given lookups and yields their spans in batches,
-// as multiRead does. See timeRangeDesign above for the time ranges of a lookup.
+// as multiRead does. See timeRangeDesign above for the time range of a lookup.
 func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, span := s.tracer.Start(ctx, "GetTrace")
@@ -244,36 +252,31 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 	}
 }
 
-// groupLookupsByTraceID returns one lookup for each trace ID. A caller that knows a
-// trace was active in several periods lists its ID once for each period. The lookup of
-// the ID holds all of those time ranges, so that one search loads the trace and it is
-// yielded once. Time ranges that overlap are left as they are, because the search
-// returns a span once however many of its ranges the span starts in.
-func (s *SpanReader) groupLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
-	groupedLookups := make([]TraceLookup, 0, len(lookups))
+// groupLookupsByTraceID returns one traceTimeRanges for each trace ID. A caller that
+// knows a trace was active in several periods lists its ID once for each period. The
+// traceTimeRanges of the ID holds all of those time ranges, so that one search loads
+// the trace and it is yielded once. Time ranges that overlap are left as they are,
+// because the search returns a span once however many of its ranges the span starts in.
+func (s *SpanReader) groupLookupsByTraceID(lookups []TraceLookup, now time.Time) []traceTimeRanges {
+	groups := make([]traceTimeRanges, 0, len(lookups))
 	groupIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
 		groupIndex, isRepeated := groupIndexByTraceID[lookup.TraceID]
 		if !isRepeated {
-			groupIndex = len(groupedLookups)
+			groupIndex = len(groups)
 			groupIndexByTraceID[lookup.TraceID] = groupIndex
-			groupedLookups = append(groupedLookups, TraceLookup{TraceID: lookup.TraceID})
+			groups = append(groups, traceTimeRanges{traceID: lookup.TraceID})
 		}
-		timeRanges := lookup.TimeRanges
-		if len(timeRanges) == 0 {
-			timeRanges = []TimeRange{{}}
+		timeRange := lookup.TimeRange
+		if timeRange.Start.IsZero() {
+			timeRange.Start = now.Add(-s.maxSpanAge)
 		}
-		for _, timeRange := range timeRanges {
-			if timeRange.Start.IsZero() {
-				timeRange.Start = now.Add(-s.maxSpanAge)
-			}
-			if timeRange.End.IsZero() {
-				timeRange.End = now
-			}
-			groupedLookups[groupIndex].TimeRanges = append(groupedLookups[groupIndex].TimeRanges, timeRange)
+		if timeRange.End.IsZero() {
+			timeRange.End = now
 		}
+		groups[groupIndex].timeRanges = append(groups[groupIndex].timeRanges, timeRange)
 	}
-	return groupedLookups
+	return groups
 }
 
 func (s *SpanReader) collectSpans(esSpansRaw []esclient.SearchHit) ([]dbmodel.Span, error) {
@@ -349,11 +352,11 @@ func (s *SpanReader) FindTraces(ctx context.Context, traceQuery dbmodel.TraceQue
 			yield(nil, err)
 			return
 		}
-		lookups := make([]TraceLookup, len(uniqueTraceIDs))
+		foundTraces := make([]traceTimeRanges, len(uniqueTraceIDs))
 		for i, traceID := range uniqueTraceIDs {
-			lookups[i] = TraceLookup{
-				TraceID: traceID,
-				TimeRanges: []TimeRange{
+			foundTraces[i] = traceTimeRanges{
+				traceID: traceID,
+				timeRanges: []TimeRange{
 					{
 						Start: traceQuery.StartTimeMin,
 						End:   traceQuery.StartTimeMax,
@@ -361,7 +364,7 @@ func (s *SpanReader) FindTraces(ctx context.Context, traceQuery dbmodel.TraceQue
 				},
 			}
 		}
-		s.multiRead(ctx, lookups)(yield)
+		s.multiRead(ctx, foundTraces)(yield)
 	}
 }
 
@@ -385,7 +388,7 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 	return esTraceIDs, nil
 }
 
-// multiRead loads traces and yields their spans in batches. Each TraceLookup in the
+// multiRead loads traces and yields their spans in batches. Each traceTimeRanges in the
 // input names one trace ID and the time ranges in which to search for it. A batch is
 // the spans of one trace that one search returned, and maxDocCount limits the spans
 // that one search returns.
@@ -407,20 +410,20 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 // yielded in the order in which they were requested. A request or a search that fails
 // ends the iteration with the error, after the batches that were yielded before it.
 // No request is sent after the consumer stops.
-func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error] {
+func (s *SpanReader) multiRead(ctx context.Context, requestedTraces []traceTimeRanges) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
 		defer childSpan.End()
 
 		if childSpan.IsRecording() {
-			tracesIDs := make([]string, len(lookups))
-			for i, lookup := range lookups {
-				tracesIDs[i] = string(lookup.TraceID)
+			tracesIDs := make([]string, len(requestedTraces))
+			for i, requestedTrace := range requestedTraces {
+				tracesIDs[i] = string(requestedTrace.traceID)
 			}
 			childSpan.SetAttributes(attribute.Key("trace_ids").StringSlice(tracesIDs))
 		}
 
-		if len(lookups) == 0 {
+		if len(requestedTraces) == 0 {
 			return
 		}
 
@@ -431,10 +434,10 @@ func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.
 			return yield(spans, err)
 		}
 
-		firstBatchSize := max(s.maxDocCount/len(lookups), 1)
-		firstSearches := make([]esclient.MultiSearchRequest, len(lookups))
-		for i, lookup := range lookups {
-			firstSearches[i] = s.buildTraceSearch(lookup, firstBatchSize, nil)
+		firstBatchSize := max(s.maxDocCount/len(requestedTraces), 1)
+		firstSearches := make([]esclient.MultiSearchRequest, len(requestedTraces))
+		for i, requestedTrace := range requestedTraces {
+			firstSearches[i] = s.buildTraceSearch(requestedTrace, firstBatchSize, nil)
 		}
 		firstBatches, err := s.searchTraceBatches(ctx, firstSearches)
 		if err != nil {
@@ -450,7 +453,7 @@ func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.
 				// The trace was not found.
 			case missingSpanCount > 0:
 				unfinishedTraces = append(unfinishedTraces, unfinishedTrace{
-					lookup:           lookups[i],
+					searchedRanges:   requestedTraces[i],
 					firstBatch:       batch,
 					missingSpanCount: missingSpanCount,
 				})
@@ -489,7 +492,7 @@ func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.
 func (s *SpanReader) finishTraces(ctx context.Context, traces []unfinishedTrace, yield func([]dbmodel.Span, error) bool) bool {
 	searches := make([]esclient.MultiSearchRequest, len(traces))
 	for i, unfinishedTrace := range traces {
-		searches[i] = s.buildTraceSearch(unfinishedTrace.lookup, min(unfinishedTrace.missingSpanCount, s.maxDocCount), unfinishedTrace.firstBatch.spans)
+		searches[i] = s.buildTraceSearch(unfinishedTrace.searchedRanges, min(unfinishedTrace.missingSpanCount, s.maxDocCount), unfinishedTrace.firstBatch.spans)
 	}
 	// The first trace is the next one to be yielded, so its first batch does not
 	// have to wait for the request, and a consumer that stops here saves the request.
@@ -522,7 +525,7 @@ func (s *SpanReader) finishTraces(ctx context.Context, traces []unfinishedTrace,
 				break
 			}
 			nextBatches, err := s.searchTraceBatches(ctx, []esclient.MultiSearchRequest{
-				s.buildTraceSearch(unfinishedTrace.lookup, s.maxDocCount, batch.spans),
+				s.buildTraceSearch(unfinishedTrace.searchedRanges, s.maxDocCount, batch.spans),
 			})
 			if err != nil {
 				yield(nil, err)
@@ -567,14 +570,14 @@ func (s *SpanReader) searchTraceBatches(ctx context.Context, searches []esclient
 	return batches, nil
 }
 
-// buildTraceSearch builds the search that returns at most size spans of the trace of
-// the lookup, starting after the last span of loadedSpans. See timeRangeDesign above
+// buildTraceSearch builds the search that returns at most size spans of the requested
+// trace, starting after the last span of loadedSpans. See timeRangeDesign above
 // for the index list and the time filter.
-func (s *SpanReader) buildTraceSearch(lookup TraceLookup, size int, loadedSpans []dbmodel.Span) esclient.MultiSearchRequest {
-	earliestStart := lookup.TimeRanges[0].Start
-	latestEnd := lookup.TimeRanges[0].End
-	timeRangeQueries := make([]esquery.Query, len(lookup.TimeRanges))
-	for i, timeRange := range lookup.TimeRanges {
+func (s *SpanReader) buildTraceSearch(requestedTrace traceTimeRanges, size int, loadedSpans []dbmodel.Span) esclient.MultiSearchRequest {
+	earliestStart := requestedTrace.timeRanges[0].Start
+	latestEnd := requestedTrace.timeRanges[0].End
+	timeRangeQueries := make([]esquery.Query, len(requestedTrace.timeRanges))
+	for i, timeRange := range requestedTrace.timeRanges {
 		if timeRange.Start.Before(earliestStart) {
 			earliestStart = timeRange.Start
 		}
@@ -596,7 +599,7 @@ func (s *SpanReader) buildTraceSearch(lookup TraceLookup, size int, loadedSpans 
 		}
 	}
 	query := esquery.NewBoolQuery().
-		Must(buildTraceByIDQuery(lookup.TraceID)).
+		Must(buildTraceByIDQuery(requestedTrace.traceID)).
 		Must(timeFilter)
 	return esclient.MultiSearchRequest{
 		Indices: s.spanRotation.ReadTargets(earliestStart.Add(-s.maxTraceDuration), latestEnd.Add(s.maxTraceDuration)),

@@ -117,16 +117,20 @@ func TestTraceReader_GetTraces_PassesTimeRanges(t *testing.T) {
 	coreReader := &mocks.Reader{}
 	coreReader.On("GetTraces", mock.Anything, []core.TraceLookup{
 		{
-			TraceID:    "00000000000000010000000000000000",
-			TimeRanges: []core.TimeRange{{Start: start, End: start.Add(time.Hour)}},
+			TraceID: "00000000000000010000000000000000",
+			TimeRange: core.TimeRange{
+				Start: start,
+				End:   start.Add(time.Hour),
+			},
 		},
 		{
-			TraceID:    "00000000000000020000000000000000",
-			TimeRanges: []core.TimeRange{{}},
+			TraceID: "00000000000000020000000000000000",
 		},
 		{
-			TraceID:    "00000000000000010000000000000000",
-			TimeRanges: []core.TimeRange{{Start: start.Add(48 * time.Hour)}},
+			TraceID: "00000000000000010000000000000000",
+			TimeRange: core.TimeRange{
+				Start: start.Add(48 * time.Hour),
+			},
 		},
 	}).Return(spanBatches(nil))
 	reader := TraceReader{spanReader: coreReader}

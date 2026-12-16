@@ -20,12 +20,11 @@ type TimeRange struct {
 	End   time.Time
 }
 
-// TraceLookup is a trace ID with the time ranges that are searched for the spans of
-// the trace. GetTraces searches a lookup without a time range as if it had one
-// time range whose Start and End are zero.
+// TraceLookup is a trace ID with the time range that is searched for the spans of
+// the trace.
 type TraceLookup struct {
-	TraceID    dbmodel.TraceID
-	TimeRanges []TimeRange
+	TraceID   dbmodel.TraceID
+	TimeRange TimeRange
 }
 
 // Reader is a DB-Level abstraction which directly deals with database level operations
@@ -43,7 +42,8 @@ type Reader interface {
 	GetServices(ctx context.Context) ([]string, error)
 	// GetTraces loads the traces of the given lookups and yields their spans in batches.
 	// A batch holds spans of one trace, all batches of one trace are consecutive, and no
-	// batch is empty. Lookups with the same trace ID yield the trace once.
+	// batch is empty. The caller may list one trace ID in several lookups, each with its
+	// own time range. The trace is then searched in all of those ranges and yielded once.
 	GetTraces(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error]
 	// FindTraceSummaries natively computes per-trace summaries for traces matching
 	// the query. It returns errors.ErrUnsupported when the backend cannot compute
