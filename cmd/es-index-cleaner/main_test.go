@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/cmd/es-index-cleaner/app"
-
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
