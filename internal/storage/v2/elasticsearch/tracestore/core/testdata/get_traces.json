@@ -1,6 +1,6 @@
 [
   {
-    "case": "multiRead: a lookup with one time range",
+    "case": "multiRead: a trace with one time range",
     "requests": {
       "method": "POST",
       "path": "/_msearch",
@@ -48,7 +48,7 @@
     }
   },
   {
-    "case": "GetTraces: trace2 is named twice and matches a span that starts in any of its three time ranges",
+    "case": "GetTraces: trace2 is named three times and matches a span that starts in any of its three time ranges",
     "requests": {
       "method": "POST",
       "path": "/_msearch",

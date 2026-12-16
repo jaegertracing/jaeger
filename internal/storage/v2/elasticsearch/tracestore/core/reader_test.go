@@ -2414,7 +2414,7 @@ func TestReaderRequestSnapshots(t *testing.T) {
 				Requests: json.RawMessage(snapshottest.Marshal(t, rec.Requests()[skippedRequestCount:])),
 			})
 		}
-		recordCase("multiRead: a lookup with one time range", 0, reader.multiRead(ctx, []traceTimeRanges{
+		recordCase("multiRead: a trace with one time range", 0, reader.multiRead(ctx, []traceTimeRanges{
 			{
 				traceID:    "1234567890abcdef",
 				timeRanges: []TimeRange{{Start: start, End: end}},
@@ -2424,7 +2424,7 @@ func TestReaderRequestSnapshots(t *testing.T) {
 			p.MaxSpanAge = DawnOfTimeSpanAge
 		})
 		recordCase(
-			"GetTraces: trace2 is named twice and matches a span that starts in any of its three time ranges",
+			"GetTraces: trace2 is named three times and matches a span that starts in any of its three time ranges",
 			0,
 			readerOfOldTraces.GetTraces(ctx, lookupsWithRepeatedTraceID()),
 		)
