@@ -273,6 +273,7 @@ func TestGetTraceTraceIDError(t *testing.T) {
 	require.NoError(t, err)
 	recv, err := getTraceStream.Recv()
 	require.ErrorContains(t, err, `trace ID "0000000000000000000000000000000Z" is not valid hex`)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 }
 

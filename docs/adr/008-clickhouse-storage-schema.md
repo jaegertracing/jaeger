@@ -1,7 +1,7 @@
 # ADR-008: ClickHouse Storage Schema
 
 * **Status**: Implemented
-* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10)
+* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10; text index of a hoisted attribute added 2026-12-13)
 
 ## Context
 
@@ -159,7 +159,7 @@ The column holds one value per span, so hoisting treats the attributes of a leve
 
 The reader resolves an attribute's type exactly as before, and then, for each level and type it would search, compares the dedicated column when one is configured and the typed group otherwise. A key hoisted at one level or type is still searched in the groups at the others. The condition on the column is `(column IS NOT NULL AND column = ?)`, not a bare equality: a bare equality is `NULL` on a span without the attribute and stays `NULL` under `NOT`, which would drop a span that the array condition keeps.
 
-At startup the backend compares every configured column with `system.columns` and refuses to start on a missing or different column, because a reader that compared a column holding another attribute would return wrong results without an error. It adds the columns only to a table it creates, and it never rewrites existing parts; the operator runs the `ALTER TABLE` and the optional `MATERIALIZE COLUMN` (see the [backend README](../../internal/storage/v2/clickhouse/README.md#hoisted-attributes)).
+At startup the backend compares every configured column with `system.columns` and refuses to start on a missing or different column, because a reader that compared a column holding another attribute would return wrong results without an error. It adds the columns only to a table it creates, and it never rewrites existing parts; the operator runs the `ALTER TABLE` and the optional `MATERIALIZE COLUMN` (see the [backend README](../../internal/storage/v2/clickhouse/README.md#hoisted-attributes)). The backend treats the text index of a hoisted string attribute that has a `text_index` section in the same way. It declares the index only in a table that it creates, and the operator adds it to an existing table. The backend refuses to start when the table that stores the spans has no text index on the lowercased column, because a `fulltext` condition then reads every value. It also refuses to start when that index has a tokenizer other than `splitByNonAlpha`, or a `preprocessor` or `postprocessor` argument, because the condition then returns other rows than a scan. When `spans` is a `Distributed` table and the server that the backend connects to has no `spans_local` table, the backend cannot see the table that stores the spans and does not check the index.
 
 ---
 
@@ -224,6 +224,8 @@ Two skip indexes are defined on the `spans` table:
 |`duration`|`minmax` (granularity 1)|The query API exposes `DurationMin`/`DurationMax` filters; `minmax` lets the engine skip granules whose duration range falls entirely outside the query bounds.|
 
 `start_time` does not need a separate `minmax` index: daily partitioning provides coarse time pruning, and the third component of the primary key provides fine-grained pruning within each partition.
+
+The backend also declares a text index on the lowercased column of each [hoisted attribute](#hoisted-attributes) of type string that has a `text_index` section. ClickHouse answers a `fulltext` condition on that attribute from the index.
 
 ### TTL
 

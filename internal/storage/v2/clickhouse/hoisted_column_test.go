@@ -12,6 +12,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/config/configoptional"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -144,6 +145,34 @@ func TestNewHoistedColumns(t *testing.T) {
 			attributes: validWith(func(attribute *HoistedAttribute) { attribute.Codec = "ZSTD(23)" }),
 			wantErr:    "must be ZSTD(level)",
 		},
+		{
+			name:       "text index on a string attribute",
+			attributes: validWith(func(attribute *HoistedAttribute) { attribute.TextIndex = configoptional.Some(TextIndex{}) }),
+		},
+		{
+			name: "text index on an int attribute",
+			attributes: validWith(func(attribute *HoistedAttribute) {
+				attribute.Type = "int"
+				attribute.TextIndex = configoptional.Some(TextIndex{})
+			}),
+			wantErr: `hoisted_attributes[0]: text_index needs type string, not "int"`,
+		},
+		{
+			name: "text index on a double attribute",
+			attributes: validWith(func(attribute *HoistedAttribute) {
+				attribute.Type = "double"
+				attribute.TextIndex = configoptional.Some(TextIndex{})
+			}),
+			wantErr: `hoisted_attributes[0]: text_index needs type string, not "double"`,
+		},
+		{
+			name: "text index on a bool attribute",
+			attributes: validWith(func(attribute *HoistedAttribute) {
+				attribute.Type = "bool"
+				attribute.TextIndex = configoptional.Some(TextIndex{})
+			}),
+			wantErr: `hoisted_attributes[0]: text_index needs type string, not "bool"`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,6 +184,30 @@ func TestNewHoistedColumns(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNewHoistedColumns_TextIndex checks that a column has a text index only when its entry
+// has a text_index section.
+func TestNewHoistedColumns_TextIndex(t *testing.T) {
+	columns, err := newHoistedColumns([]HoistedAttribute{
+		{
+			Key:       "gen_ai.prompt",
+			Level:     "span",
+			Type:      "string",
+			Column:    "gen_ai_prompt",
+			TextIndex: configoptional.Some(TextIndex{}),
+		},
+		{
+			Key:    "gen_ai.request.model",
+			Level:  "span",
+			Type:   "string",
+			Column: "gen_ai_request_model",
+		},
+	}, chtracestore.NestedLayout{})
+	require.NoError(t, err)
+	require.Len(t, columns, 2)
+	assert.True(t, columns[0].HasTextIndex)
+	assert.False(t, columns[1].HasTextIndex)
 }
 
 // TestNewHoistedColumns_SpansTableColumns pins the columns of the spans table that a hoisted
@@ -215,8 +268,8 @@ type tableEngine struct {
 
 // hoistedColumnConn exists because the column lookups of the two tables send the same query
 // text, by which the shared test driver selects a response. It answers the lookup of the
-// table engines from the tables field, and a column lookup by the table name in the query
-// arguments.
+// table engines from the tables field, and a column lookup or a text index lookup by the
+// table name in the query arguments.
 type hoistedColumnConn struct {
 	driver.Conn
 
@@ -230,11 +283,19 @@ type hoistedColumnConn struct {
 	columnLookupErr    error
 	columnScanErr      error
 	columnRowsErr      error
+	// textIndexStateByTable holds how each table declares the text index on the searched
+	// expression; a table without an entry has no such index.
+	textIndexStateByTable map[string]hoistedTextIndexState
+	textIndexLookupErr    error
+	textIndexScanErr      error
+	textIndexRowsErr      error
 
 	// tableLookupArgs holds the arguments of the lookup of the table engines.
 	tableLookupArgs []any
 	// columnLookupArgs holds the arguments of every column lookup, in call order.
 	columnLookupArgs [][]any
+	// textIndexLookupArgs holds the arguments of every text index lookup, in call order.
+	textIndexLookupArgs [][]any
 }
 
 func (c *hoistedColumnConn) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {
@@ -251,6 +312,23 @@ func (c *hoistedColumnConn) Query(_ context.Context, query string, args ...any) 
 				return nil
 			},
 		}, c.tableLookupErr
+	}
+	if strings.Contains(query, "FROM system.data_skipping_indices") {
+		c.textIndexLookupArgs = append(c.textIndexLookupArgs, args)
+		rows := &clickhousetest.Rows[hoistedTextIndexState]{
+			ScanErr: c.textIndexScanErr,
+			RowsErr: c.textIndexRowsErr,
+			ScanFn: func(dest any, src hoistedTextIndexState) error {
+				fields := dest.([]any)
+				*fields[0].(*string) = src.tokenizer
+				*fields[1].(*[]string) = src.processorArguments
+				return nil
+			},
+		}
+		if state, ok := c.textIndexStateByTable[args[0].(string)]; ok {
+			rows.Data = []hoistedTextIndexState{state}
+		}
+		return rows, c.textIndexLookupErr
 	}
 	c.columnLookupArgs = append(c.columnLookupArgs, args)
 	rows := &clickhousetest.Rows[hoistedColumnState]{
@@ -508,6 +586,213 @@ func TestCheckHoistedColumns(t *testing.T) {
 			wantColumnLookupArgs = append(wantColumnLookupArgs, []any{columns[0].SourceExpression(), table, "input_tokens"})
 		}
 		assert.Equal(t, wantColumnLookupArgs, tt.conn.columnLookupArgs, tt.name)
+		// The column has no text index in its configuration, so no index is looked up.
+		assert.Empty(t, tt.conn.textIndexLookupArgs, tt.name)
+	}
+	clickhousetest.VerifyQuerySnapshot(t, errorsByCase.String())
+}
+
+// TestCheckHoistedColumns_TextIndex snapshots the result of the check for a column that is
+// configured with a text index, for each state of the index and of its column.
+func TestCheckHoistedColumns_TextIndex(t *testing.T) {
+	columns, err := newHoistedColumns([]HoistedAttribute{
+		{
+			Key:       "gen_ai.prompt",
+			Level:     "span",
+			Type:      "string",
+			Column:    "gen_ai_prompt",
+			TextIndex: configoptional.Some(TextIndex{}),
+		},
+	}, chtracestore.NestedLayout{})
+	require.NoError(t, err)
+	matchingState := hoistedColumnState{
+		Type:           "Nullable(String)",
+		Kind:           "MATERIALIZED",
+		Expression:     columns[0].SourceExpression(),
+		Codec:          "CODEC(ZSTD(1))",
+		SameExpression: 1,
+	}
+	stateWithAnotherCodec := matchingState
+	stateWithAnotherCodec.Codec = "CODEC(ZSTD(3))"
+	nonDistributedTables := []tableEngine{
+		{name: "spans", engine: "MergeTree"},
+	}
+	distributedTables := []tableEngine{
+		{name: "spans", engine: "Distributed"},
+		{name: "spans_local", engine: "ReplicatedMergeTree"},
+	}
+	columnInBothTables := map[string]hoistedColumnState{
+		"spans_local": matchingState,
+		"spans":       matchingState,
+	}
+	tests := []struct {
+		name string
+		conn *hoistedColumnConn
+		// wantIndexTable is the table whose index the check reads. It is empty when the check
+		// reads no index, because the server does not have the table that stores the rows.
+		wantIndexTable string
+	}{
+		{
+			name: "non-Distributed table, index with the tokenizer of the condition",
+			conn: &hoistedColumnConn{
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByNonAlpha"}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index is missing",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with another tokenizer",
+			conn: &hoistedColumnConn{
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByString"}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a preprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"preprocessor"},
+				}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a postprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"postprocessor"},
+				}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, index with a preprocessor and a postprocessor",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {
+					tokenizer:          "splitByNonAlpha",
+					processorArguments: []string{"preprocessor", "postprocessor"},
+				}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name:           "non-Distributed table, column and index are missing",
+			conn:           &hoistedColumnConn{tables: nonDistributedTables},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "non-Distributed table, another codec and index with another tokenizer",
+			conn: &hoistedColumnConn{
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": stateWithAnotherCodec},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "ngrams"}},
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "Distributed table, the storage table has the index",
+			conn: &hoistedColumnConn{
+				tables:                distributedTables,
+				columnStateByTable:    columnInBothTables,
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans_local": {tokenizer: "splitByNonAlpha"}},
+			},
+			wantIndexTable: "spans_local",
+		},
+		{
+			name: "Distributed table, the storage table has no index",
+			conn: &hoistedColumnConn{
+				tables:             distributedTables,
+				columnStateByTable: columnInBothTables,
+			},
+			wantIndexTable: "spans_local",
+		},
+		{
+			name: "Distributed table, the storage table has an index with another tokenizer",
+			conn: &hoistedColumnConn{
+				tables:                distributedTables,
+				columnStateByTable:    columnInBothTables,
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans_local": {tokenizer: "splitByString"}},
+			},
+			wantIndexTable: "spans_local",
+		},
+		{
+			name:           "Distributed table, columns and index are missing",
+			conn:           &hoistedColumnConn{tables: distributedTables},
+			wantIndexTable: "spans_local",
+		},
+		{
+			name: "Distributed table without a spans_local table, index is not checked",
+			conn: &hoistedColumnConn{
+				tables: []tableEngine{
+					{name: "spans", engine: "Distributed"},
+				},
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+			},
+		},
+		{
+			name: "index lookup fails",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexLookupErr: assert.AnError,
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "index lookup scan fails",
+			conn: &hoistedColumnConn{
+				tables:                nonDistributedTables,
+				columnStateByTable:    map[string]hoistedColumnState{"spans": matchingState},
+				textIndexStateByTable: map[string]hoistedTextIndexState{"spans": {tokenizer: "splitByNonAlpha"}},
+				textIndexScanErr:      assert.AnError,
+			},
+			wantIndexTable: "spans",
+		},
+		{
+			name: "index lookup rows fail",
+			conn: &hoistedColumnConn{
+				tables:             nonDistributedTables,
+				columnStateByTable: map[string]hoistedColumnState{"spans": matchingState},
+				textIndexRowsErr:   assert.AnError,
+			},
+			wantIndexTable: "spans",
+		},
+	}
+	var errorsByCase strings.Builder
+	for _, tt := range tests {
+		err := checkHoistedColumns(t.Context(), tt.conn, columns)
+
+		message := "no error"
+		if err != nil {
+			message = err.Error()
+		}
+		fmt.Fprintf(&errorsByCase, "-- %s\n%s\n\n", tt.name, message)
+		// The server looks the index up by the table that stores the rows and by the expression
+		// that the fulltext condition reads, and not by a name.
+		var wantIndexLookupArgs [][]any
+		if tt.wantIndexTable != "" {
+			wantIndexLookupArgs = [][]any{{tt.wantIndexTable, "lower(`gen_ai_prompt`)"}}
+		}
+		assert.Equal(t, wantIndexLookupArgs, tt.conn.textIndexLookupArgs, tt.name)
 	}
 	clickhousetest.VerifyQuerySnapshot(t, errorsByCase.String())
 }
