@@ -194,9 +194,10 @@ type traceReadCursor struct {
 	spanID    string
 }
 
-// traceBatch is the spans of one trace that one search returned. totalSpanCount is
-// the number of spans of the trace that the search matched, and it is larger than
-// the number of returned spans when the search was limited to fewer.
+// traceBatch is the spans of one trace that one search returned. A search returns
+// a limited number of spans, and also reports how many spans of the trace exist in
+// storage. totalSpanCount is that number. When it is larger than len(spans), the
+// trace has spans that are not loaded yet.
 type traceBatch struct {
 	spans          []dbmodel.Span
 	totalSpanCount int
