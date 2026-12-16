@@ -868,6 +868,12 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
 		{
+			name:        "end is after now",
+			timeRanges:  []TimeRange{{Start: recentTime, End: time.Now().AddDate(10, 0, 0)}},
+			expectedGte: expectedBound{millis: recentTimeMs - dayMillis},
+			expectedLte: expectedBound{fromNow: 24 * time.Hour},
+		},
+		{
 			name:        "start and end are set",
 			timeRanges:  []TimeRange{{Start: recentTime.Add(-time.Hour), End: recentTime}},
 			expectedGte: expectedBound{millis: recentTimeMs - dayMillis - 60*60*1000},
@@ -923,22 +929,43 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 // A start time in the distant past does not lengthen the list of daily indices: the
 // list covers MaxSpanAge, 72 hours, and MaxTraceDuration, 24 hours, on both sides.
 func TestSpanReader_GetTraces_IndexListCoversAtMostMaxSpanAge(t *testing.T) {
-	searcher := &searchAfterFake{}
-	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
-		p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
-	})
-
-	_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
+	tests := []struct {
+		name      string
+		timeRange TimeRange
+	}{
 		{
-			TraceID:    "trace1",
-			TimeRanges: []TimeRange{{Start: time.Unix(1, 0)}},
+			name:      "start is in the distant past",
+			timeRange: TimeRange{Start: time.Unix(1, 0)},
 		},
-	}))
+		{
+			name:      "end is in the distant future",
+			timeRange: TimeRange{End: time.Now().AddDate(10, 0, 0)},
+		},
+		{
+			name:      "start is in the distant past and end is in the distant future",
+			timeRange: TimeRange{Start: time.Unix(1, 0), End: time.Now().AddDate(10, 0, 0)},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			searcher := &searchAfterFake{}
+			reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+				p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+			})
 
-	require.NoError(t, err)
-	require.Len(t, searcher.requests, 1)
-	require.Len(t, searcher.requests[0], 1)
-	assert.Len(t, searcher.requests[0][0].Indices, 6)
+			_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
+				{
+					TraceID:    "trace1",
+					TimeRanges: []TimeRange{test.timeRange},
+				},
+			}))
+
+			require.NoError(t, err)
+			require.Len(t, searcher.requests, 1)
+			require.Len(t, searcher.requests[0], 1)
+			assert.Len(t, searcher.requests[0][0].Indices, 6)
+		})
+	}
 }
 
 // yieldedBatch is one batch that the reader yielded: the trace, the start times of

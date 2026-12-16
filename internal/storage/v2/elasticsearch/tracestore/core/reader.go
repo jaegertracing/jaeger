@@ -284,7 +284,9 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			if timeRange.Start.Before(earliestStart) {
 				timeRange.Start = earliestStart
 			}
-			if timeRange.End.IsZero() {
+			// An end time after now would add an index name for every day that it
+			// goes forward, in the same way.
+			if timeRange.End.IsZero() || timeRange.End.After(now) {
 				timeRange.End = now
 			}
 			mergedLookups[mergedIndex].TimeRanges = append(mergedLookups[mergedIndex].TimeRanges, timeRange)
