@@ -678,7 +678,7 @@ func TestSpanReader_GetTraces_YieldsOneBatchPerSearch(t *testing.T) {
 		{"1234567890abcdef/ee"},
 	}, spanKeys(batches))
 	assert.Equal(t, []int{1, 2, 3}, requestCounts)
-	assert.Equal(t, 3, len(searcher.requests), "a trace that is complete needs no further search")
+	assert.Len(t, searcher.requests, 3, "a trace that is complete needs no further search")
 }
 
 func TestSpanReader_GetTraces_StopsSearchingWhenConsumerStops(t *testing.T) {
@@ -689,7 +689,7 @@ func TestSpanReader_GetTraces_StopsSearchingWhenConsumerStops(t *testing.T) {
 		break
 	}
 
-	assert.Equal(t, 1, len(searcher.requests), "the second batch must not be requested after the consumer stopped")
+	assert.Len(t, searcher.requests, 1, "the second batch must not be requested after the consumer stopped")
 }
 
 func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
@@ -823,7 +823,7 @@ func searchQueryJSON(t *testing.T, search esclient.MultiSearchRequest) string {
 func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	// recentTime is younger than the MaxSpanAge of the reader.
 	recentTime := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	recentTimeMillis := recentTime.UnixMilli()
+	recentTimeMs := recentTime.UnixMilli()
 	const dayMillis = 24 * 60 * 60 * 1000
 	// expectedBound is a bound of the time filter: either a fixed time in epoch
 	// milliseconds, or a distance from the time at which the lookup runs.
@@ -852,7 +852,7 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 		{
 			name:        "only start is set",
 			timeRanges:  []TimeRange{{Start: recentTime}},
-			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis},
+			expectedGte: expectedBound{millis: recentTimeMs - dayMillis},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
@@ -865,13 +865,13 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			name:        "only end is set",
 			timeRanges:  []TimeRange{{End: recentTime}},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
-			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
+			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
 		{
 			name:        "start and end are set",
 			timeRanges:  []TimeRange{{Start: recentTime.Add(-time.Hour), End: recentTime}},
-			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis - 60*60*1000},
-			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
+			expectedGte: expectedBound{millis: recentTimeMs - dayMillis - 60*60*1000},
+			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
 	}
 	for _, test := range tests {
