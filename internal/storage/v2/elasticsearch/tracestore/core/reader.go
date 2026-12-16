@@ -259,14 +259,14 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 // all the lookups that name the ID. Two searches for one trace would yield its spans
 // twice, and not consecutively when another trace comes between them.
 func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
-	merged := make([]TraceLookup, 0, len(lookups))
+	mergedLookups := make([]TraceLookup, 0, len(lookups))
 	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
 		mergedIndex, isRepeated := mergedIndexByTraceID[lookup.TraceID]
 		if !isRepeated {
-			mergedIndex = len(merged)
+			mergedIndex = len(mergedLookups)
 			mergedIndexByTraceID[lookup.TraceID] = mergedIndex
-			merged = append(merged, TraceLookup{TraceID: lookup.TraceID})
+			mergedLookups = append(mergedLookups, TraceLookup{TraceID: lookup.TraceID})
 		}
 		for _, timeRange := range lookup.TimeRanges {
 			if timeRange.Start.IsZero() {
@@ -275,10 +275,10 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			if timeRange.End.IsZero() {
 				timeRange.End = now
 			}
-			merged[mergedIndex].TimeRanges = append(merged[mergedIndex].TimeRanges, timeRange)
+			mergedLookups[mergedIndex].TimeRanges = append(mergedLookups[mergedIndex].TimeRanges, timeRange)
 		}
 	}
-	return merged
+	return mergedLookups
 }
 
 func (s *SpanReader) collectSpans(esSpansRaw []esclient.SearchHit) ([]dbmodel.Span, error) {
@@ -508,8 +508,8 @@ func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.
 // iteration has to end, because the consumer stopped or a request failed.
 func (s *SpanReader) finishTraces(ctx context.Context, traces []unfinishedTrace, yield func([]dbmodel.Span, error) bool) bool {
 	searches := make([]esclient.MultiSearchRequest, len(traces))
-	for i, unfinished := range traces {
-		searches[i] = s.buildTraceSearch(unfinished.lookup, min(unfinished.missingSpanCount, s.maxDocCount), unfinished.firstBatch.spans)
+	for i, unfinishedTrace := range traces {
+		searches[i] = s.buildTraceSearch(unfinishedTrace.lookup, min(unfinishedTrace.missingSpanCount, s.maxDocCount), unfinishedTrace.firstBatch.spans)
 	}
 	// The first trace is the next one to be yielded, so its first batch does not
 	// have to wait for the request, and a consumer that stops here saves the request.
@@ -525,12 +525,12 @@ func (s *SpanReader) finishTraces(ctx context.Context, traces []unfinishedTrace,
 		return false
 	}
 	for i := range traces {
-		unfinished := &traces[i]
-		if i > 0 && !yield(unfinished.firstBatch.spans, nil) {
+		unfinishedTrace := &traces[i]
+		if i > 0 && !yield(unfinishedTrace.firstBatch.spans, nil) {
 			return false
 		}
-		unfinished.firstBatch.spans = nil
-		loadedSpanCount := unfinished.firstBatch.totalSpanCount - unfinished.missingSpanCount
+		unfinishedTrace.firstBatch.spans = nil
+		loadedSpanCount := unfinishedTrace.firstBatch.totalSpanCount - unfinishedTrace.missingSpanCount
 		batch := batches[i]
 		batches[i] = traceBatch{}
 		for len(batch.spans) > 0 {
@@ -542,7 +542,7 @@ func (s *SpanReader) finishTraces(ctx context.Context, traces []unfinishedTrace,
 				break
 			}
 			nextBatches, err := s.searchTraceBatches(ctx, []esclient.MultiSearchRequest{
-				s.buildTraceSearch(unfinished.lookup, s.maxDocCount, batch.spans),
+				s.buildTraceSearch(unfinishedTrace.lookup, s.maxDocCount, batch.spans),
 			})
 			if err != nil {
 				yield(nil, err)

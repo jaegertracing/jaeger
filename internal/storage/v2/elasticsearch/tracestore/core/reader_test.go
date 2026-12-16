@@ -921,10 +921,10 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 // its first and last span, and the number of _msearch requests that the reader had
 // sent when it yielded the batch.
 type yieldedBatch struct {
-	traceID      dbmodel.TraceID
-	firstSpan    uint64
-	lastSpan     uint64
-	requestCount int
+	traceID            dbmodel.TraceID
+	firstSpanStartTime uint64
+	lastSpanStartTime  uint64
+	requestCount       int
 }
 
 // multiReadCases are lookups of several traces with the searches and the batches that
@@ -959,10 +959,10 @@ var multiReadCases = []struct {
 			},
 		},
 		expectedBatches: []yieldedBatch{
-			{traceID: "t2", firstSpan: 1, lastSpan: 2, requestCount: 1},
-			{traceID: "t3", firstSpan: 1, lastSpan: 3, requestCount: 1},
-			{traceID: "t1", firstSpan: 1, lastSpan: 3, requestCount: 1},
-			{traceID: "t1", firstSpan: 4, lastSpan: 5, requestCount: 2},
+			{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 1},
+			{traceID: "t3", firstSpanStartTime: 1, lastSpanStartTime: 3, requestCount: 1},
+			{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 3, requestCount: 1},
+			{traceID: "t1", firstSpanStartTime: 4, lastSpanStartTime: 5, requestCount: 2},
 		},
 	},
 	{
@@ -996,15 +996,15 @@ var multiReadCases = []struct {
 			},
 		},
 		expectedBatches: []yieldedBatch{
-			{traceID: "t2", firstSpan: 1, lastSpan: 2, requestCount: 1},
-			{traceID: "t5", firstSpan: 1, lastSpan: 2, requestCount: 1},
-			{traceID: "t5", firstSpan: 3, lastSpan: 4, requestCount: 2},
-			{traceID: "t3", firstSpan: 1, lastSpan: 2, requestCount: 2},
-			{traceID: "t3", firstSpan: 3, lastSpan: 5, requestCount: 2},
-			{traceID: "t4", firstSpan: 1, lastSpan: 2, requestCount: 2},
-			{traceID: "t4", firstSpan: 3, lastSpan: 6, requestCount: 2},
-			{traceID: "t1", firstSpan: 1, lastSpan: 2, requestCount: 2},
-			{traceID: "t1", firstSpan: 3, lastSpan: 9, requestCount: 3},
+			{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 1},
+			{traceID: "t5", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 1},
+			{traceID: "t5", firstSpanStartTime: 3, lastSpanStartTime: 4, requestCount: 2},
+			{traceID: "t3", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 2},
+			{traceID: "t3", firstSpanStartTime: 3, lastSpanStartTime: 5, requestCount: 2},
+			{traceID: "t4", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 2},
+			{traceID: "t4", firstSpanStartTime: 3, lastSpanStartTime: 6, requestCount: 2},
+			{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 2},
+			{traceID: "t1", firstSpanStartTime: 3, lastSpanStartTime: 9, requestCount: 3},
 		},
 	},
 	{
@@ -1035,12 +1035,12 @@ var multiReadCases = []struct {
 			},
 		},
 		expectedBatches: []yieldedBatch{
-			{traceID: "t1", firstSpan: 1, lastSpan: 2, requestCount: 1},
-			{traceID: "t1", firstSpan: 3, lastSpan: 3, requestCount: 2},
-			{traceID: "t2", firstSpan: 1, lastSpan: 2, requestCount: 2},
-			{traceID: "t2", firstSpan: 3, lastSpan: 6, requestCount: 3},
-			{traceID: "t2", firstSpan: 7, lastSpan: 10, requestCount: 4},
-			{traceID: "t2", firstSpan: 11, lastSpan: 12, requestCount: 5},
+			{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 1},
+			{traceID: "t1", firstSpanStartTime: 3, lastSpanStartTime: 3, requestCount: 2},
+			{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 2, requestCount: 2},
+			{traceID: "t2", firstSpanStartTime: 3, lastSpanStartTime: 6, requestCount: 3},
+			{traceID: "t2", firstSpanStartTime: 7, lastSpanStartTime: 10, requestCount: 4},
+			{traceID: "t2", firstSpanStartTime: 11, lastSpanStartTime: 12, requestCount: 5},
 		},
 	},
 	{
@@ -1070,11 +1070,11 @@ var multiReadCases = []struct {
 			},
 		},
 		expectedBatches: []yieldedBatch{
-			{traceID: "t1", firstSpan: 1, lastSpan: 5, requestCount: 1},
-			{traceID: "t1", firstSpan: 6, lastSpan: 7, requestCount: 2},
-			{traceID: "t1", firstSpan: 8, lastSpan: 10, requestCount: 3},
-			{traceID: "t2", firstSpan: 1, lastSpan: 5, requestCount: 3},
-			{traceID: "t2", firstSpan: 6, lastSpan: 8, requestCount: 3},
+			{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 5, requestCount: 1},
+			{traceID: "t1", firstSpanStartTime: 6, lastSpanStartTime: 7, requestCount: 2},
+			{traceID: "t1", firstSpanStartTime: 8, lastSpanStartTime: 10, requestCount: 3},
+			{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 5, requestCount: 3},
+			{traceID: "t2", firstSpanStartTime: 6, lastSpanStartTime: 8, requestCount: 3},
 		},
 	},
 	{
@@ -1094,9 +1094,9 @@ var multiReadCases = []struct {
 			},
 		},
 		expectedBatches: []yieldedBatch{
-			{traceID: "t1", firstSpan: 1, lastSpan: 1, requestCount: 1},
-			{traceID: "t2", firstSpan: 1, lastSpan: 1, requestCount: 1},
-			{traceID: "t3", firstSpan: 1, lastSpan: 1, requestCount: 1},
+			{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 1, requestCount: 1},
+			{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 1, requestCount: 1},
+			{traceID: "t3", firstSpanStartTime: 1, lastSpanStartTime: 1, requestCount: 1},
 		},
 	},
 }
@@ -1118,22 +1118,22 @@ func newSeveralTracesReader(maxDocCount int, spanCountByTraceID map[dbmodel.Trac
 // yieldedBatches runs the iterator and describes each batch that it yields. It stops
 // after maxBatchCount batches, or at the first error, which it returns.
 func yieldedBatches(batches iter.Seq2[[]dbmodel.Span, error], searcher *searchAfterFake, maxBatchCount int) ([]yieldedBatch, error) {
-	var yielded []yieldedBatch
+	var batchRecords []yieldedBatch
 	for spans, err := range batches {
 		if err != nil {
-			return yielded, err
+			return batchRecords, err
 		}
-		yielded = append(yielded, yieldedBatch{
-			traceID:      spans[0].TraceID,
-			firstSpan:    spans[0].StartTime,
-			lastSpan:     spans[len(spans)-1].StartTime,
-			requestCount: len(searcher.requests),
+		batchRecords = append(batchRecords, yieldedBatch{
+			traceID:            spans[0].TraceID,
+			firstSpanStartTime: spans[0].StartTime,
+			lastSpanStartTime:  spans[len(spans)-1].StartTime,
+			requestCount:       len(searcher.requests),
 		})
-		if len(yielded) == maxBatchCount {
+		if len(batchRecords) == maxBatchCount {
 			break
 		}
 	}
-	return yielded, nil
+	return batchRecords, nil
 }
 
 func TestSpanReader_GetTraces_SearchesAndBatches(t *testing.T) {
@@ -1244,19 +1244,19 @@ func TestSpanReader_GetTraces_RequestFailureAfterBatches(t *testing.T) {
 			name:                "the request that two unfinished traces share",
 			failingRequestIndex: 1,
 			expectedBatches: []yieldedBatch{
-				{traceID: "t3", firstSpan: 1, lastSpan: 3, requestCount: 1},
-				{traceID: "t1", firstSpan: 1, lastSpan: 4, requestCount: 1},
+				{traceID: "t3", firstSpanStartTime: 1, lastSpanStartTime: 3, requestCount: 1},
+				{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 4, requestCount: 1},
 			},
 		},
 		{
 			name:                "the request for one trace that still lacks spans",
 			failingRequestIndex: 2,
 			expectedBatches: []yieldedBatch{
-				{traceID: "t3", firstSpan: 1, lastSpan: 3, requestCount: 1},
-				{traceID: "t1", firstSpan: 1, lastSpan: 4, requestCount: 1},
-				{traceID: "t1", firstSpan: 5, lastSpan: 5, requestCount: 2},
-				{traceID: "t2", firstSpan: 1, lastSpan: 4, requestCount: 2},
-				{traceID: "t2", firstSpan: 5, lastSpan: 12, requestCount: 2},
+				{traceID: "t3", firstSpanStartTime: 1, lastSpanStartTime: 3, requestCount: 1},
+				{traceID: "t1", firstSpanStartTime: 1, lastSpanStartTime: 4, requestCount: 1},
+				{traceID: "t1", firstSpanStartTime: 5, lastSpanStartTime: 5, requestCount: 2},
+				{traceID: "t2", firstSpanStartTime: 1, lastSpanStartTime: 4, requestCount: 2},
+				{traceID: "t2", firstSpanStartTime: 5, lastSpanStartTime: 12, requestCount: 2},
 			},
 		},
 	}
