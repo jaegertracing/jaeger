@@ -85,7 +85,7 @@ func testPaginationErrorStatus(t *testing.T, collector *E2EStorageIntegration) {
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+ports.PortToHostPort(ports.QueryHTTP)+"/api/v3/trace-summaries?"+params.Encode(), http.NoBody)
 	require.NoError(t, err)
-	resp, err := testingHttpClient(t).Do(req)
+	resp, err := testingHTTPClient(t).Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)

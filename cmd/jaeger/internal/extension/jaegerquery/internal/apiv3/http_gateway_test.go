@@ -183,7 +183,7 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 		},
 	}
 
-	testUri := "/api/v3/traces/1"
+	testURI := "/api/v3/traces/1"
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -198,12 +198,12 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			for k, v := range tc.params {
 				q.Set(k, v)
 			}
-			testUrl := testUri
+			testURL := testURI
 			if len(tc.params) > 0 {
-				testUrl += "?" + q.Encode()
+				testURL += "?" + q.Encode()
 			}
 
-			r, err := http.NewRequest(http.MethodGet, testUrl, http.NoBody)
+			r, err := http.NewRequest(http.MethodGet, testURL, http.NoBody)
 			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			gw.router.ServeHTTP(w, r)
@@ -389,42 +389,42 @@ func TestHTTPGatewayFindTracesDeprecatedNumTraces(t *testing.T) {
 func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 	testCases := []struct {
 		name          string
-		requestUrl    string
+		requestURL    string
 		expectedError string
 	}{
 		{
 			name:          "bad trace ID",
-			requestUrl:    "/api/v3/traces/xyz",
+			requestURL:    "/api/v3/traces/xyz",
 			expectedError: "malformed parameter trace_id",
 		},
 		{
 			name:          "invalid startTime (canonical)",
-			requestUrl:    "/api/v3/traces/1?startTime=abc",
+			requestURL:    "/api/v3/traces/1?startTime=abc",
 			expectedError: "malformed parameter startTime",
 		},
 		{
 			name:          "invalid start_time (deprecated)",
-			requestUrl:    "/api/v3/traces/1?start_time=abc",
+			requestURL:    "/api/v3/traces/1?start_time=abc",
 			expectedError: "malformed parameter start_time",
 		},
 		{
 			name:          "invalid endTime (canonical)",
-			requestUrl:    "/api/v3/traces/1?endTime=xyz",
+			requestURL:    "/api/v3/traces/1?endTime=xyz",
 			expectedError: "malformed parameter endTime",
 		},
 		{
 			name:          "invalid end_time (deprecated)",
-			requestUrl:    "/api/v3/traces/1?end_time=xyz",
+			requestURL:    "/api/v3/traces/1?end_time=xyz",
 			expectedError: "malformed parameter end_time",
 		},
 		{
 			name:          "invalid rawTraces (canonical)",
-			requestUrl:    "/api/v3/traces/1?rawTraces=foobar",
+			requestURL:    "/api/v3/traces/1?rawTraces=foobar",
 			expectedError: "malformed parameter rawTraces",
 		},
 		{
 			name:          "invalid raw_traces (deprecated)",
-			requestUrl:    "/api/v3/traces/1?raw_traces=foobar",
+			requestURL:    "/api/v3/traces/1?raw_traces=foobar",
 			expectedError: "malformed parameter raw_traces",
 		},
 	}
@@ -437,7 +437,7 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 					yield([]ptrace.Traces{}, nil)
 				})).Once()
 
-			r, err := http.NewRequest(http.MethodGet, tc.requestUrl, http.NoBody)
+			r, err := http.NewRequest(http.MethodGet, tc.requestURL, http.NoBody)
 			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			gw.router.ServeHTTP(w, r)

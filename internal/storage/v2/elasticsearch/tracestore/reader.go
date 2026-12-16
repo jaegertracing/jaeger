@@ -53,11 +53,11 @@ func (*TraceReader) SearchCapabilities(context.Context) (tracestore.SearchCapabi
 
 func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		dbTraceIds := make([]dbmodel.TraceID, 0, len(params))
+		dbTraceIDs := make([]dbmodel.TraceID, 0, len(params))
 		for _, id := range params {
-			dbTraceIds = append(dbTraceIds, dbmodel.TraceID(id.TraceID.String()))
+			dbTraceIDs = append(dbTraceIDs, dbmodel.TraceID(id.TraceID.String()))
 		}
-		dbTraces, err := r.spanReader.GetTraces(ctx, dbTraceIds)
+		dbTraces, err := r.spanReader.GetTraces(ctx, dbTraceIDs)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -187,24 +187,24 @@ func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQu
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 			return
 		}
-		traceIds, err := r.spanReader.FindTraceIDs(ctx, toDBTraceQueryParams(query))
+		traceIDs, err := r.spanReader.FindTraceIDs(ctx, toDBTraceQueryParams(query))
 		if err != nil {
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 			return
 		}
-		otelTraceIds := make([]tracestore.FoundTraceID, 0, len(traceIds))
-		for _, traceId := range traceIds {
-			dbTraceId, err := traceId.ToOTEL()
+		otelTraceIDs := make([]tracestore.FoundTraceID, 0, len(traceIDs))
+		for _, traceID := range traceIDs {
+			dbTraceID, err := traceID.ToOTEL()
 			if err != nil {
 				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 				return
 			}
-			otelTraceIds = append(otelTraceIds, tracestore.FoundTraceID{
-				TraceID: dbTraceId,
+			otelTraceIDs = append(otelTraceIDs, tracestore.FoundTraceID{
+				TraceID: dbTraceID,
 			})
 		}
 		// The trace searches do not page yet (RFC 0014 M3), so the page is the last one.
-		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: otelTraceIds}, nil)
+		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: otelTraceIDs}, nil)
 	}
 }
 

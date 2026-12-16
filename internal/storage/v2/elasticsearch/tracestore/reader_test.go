@@ -199,7 +199,7 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 	}
 	expected := make([]tracestore.FoundTraceID, 0, len(dbTraceIDs))
 	for _, dbTraceID := range dbTraceIDs {
-		expected = append(expected, fromDBTraceId(t, dbTraceID))
+		expected = append(expected, fromDBTraceID(t, dbTraceID))
 	}
 	coreReader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(dbTraceIDs, nil)
 	for chunk, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
@@ -215,7 +215,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 	tests := []struct {
 		name                   string
 		errFromCoreReader      error
-		traceIdsFromCoreReader []dbmodel.TraceID
+		traceIDsFromCoreReader []dbmodel.TraceID
 		expectedErr            string
 	}{
 		{
@@ -225,7 +225,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 		},
 		{
 			name:                   "wrong trace id sent from core reader",
-			traceIdsFromCoreReader: []dbmodel.TraceID{"wrong-id"},
+			traceIDsFromCoreReader: []dbmodel.TraceID{"wrong-id"},
 			expectedErr:            "encoding/hex: invalid byte: U+0077 'w'",
 		},
 	}
@@ -255,7 +255,7 @@ func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 				DurationMax:   1 * time.Hour,
 				SearchDepth:   10,
 			}
-			coreReader.On("FindTraceIDs", mock.Anything, dbTraceQueryParams).Return(test.traceIdsFromCoreReader, test.errFromCoreReader)
+			coreReader.On("FindTraceIDs", mock.Anything, dbTraceQueryParams).Return(test.traceIDsFromCoreReader, test.errFromCoreReader)
 			reader := TraceReader{spanReader: coreReader}
 			for chunk, err := range reader.FindTraceIDs(context.Background(), traceQueryParams) {
 				require.ErrorContains(t, err, test.expectedErr)
@@ -298,10 +298,10 @@ func Test_NewTraceReader(t *testing.T) {
 	assert.IsType(t, &core.SpanReader{}, reader.spanReader)
 }
 
-func fromDBTraceId(t *testing.T, traceID dbmodel.TraceID) tracestore.FoundTraceID {
-	traceId, err := traceID.ToOTEL()
+func fromDBTraceID(t *testing.T, dbTraceID dbmodel.TraceID) tracestore.FoundTraceID {
+	traceID, err := dbTraceID.ToOTEL()
 	require.NoError(t, err)
 	return tracestore.FoundTraceID{
-		TraceID: traceId,
+		TraceID: traceID,
 	}
 }
