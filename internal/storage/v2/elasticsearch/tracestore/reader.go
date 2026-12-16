@@ -53,23 +53,37 @@ func (*TraceReader) SearchCapabilities(context.Context) (tracestore.SearchCapabi
 
 func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		dbTraceIds := make([]dbmodel.TraceID, 0, len(params))
-		for _, id := range params {
-			dbTraceIds = append(dbTraceIds, dbmodel.TraceID(id.TraceID.String()))
+		lookups := make([]core.TraceLookup, 0, len(params))
+		for _, param := range params {
+			lookups = append(lookups, core.TraceLookup{
+				TraceID: dbmodel.TraceID(param.TraceID.String()),
+				TimeRanges: []core.TimeRange{
+					{
+						Start: param.Start,
+						End:   param.End,
+					},
+				},
+			})
 		}
-		for spans, err := range r.spanReader.GetTraces(ctx, dbTraceIds) {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			td, err := FromDBModel(spans)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
+		yieldConvertedBatches(r.spanReader.GetTraces(ctx, lookups), yield)
+	}
+}
+
+// yieldConvertedBatches converts each batch of spans to ptrace.Traces and yields it as
+// one chunk. The first error ends the iteration.
+func yieldConvertedBatches(batches iter.Seq2[[]dbmodel.Span, error], yield func([]ptrace.Traces, error) bool) {
+	for spans, err := range batches {
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		td, err := FromDBModel(spans)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if !yield([]ptrace.Traces{td}, nil) {
+			return
 		}
 	}
 }
@@ -98,21 +112,7 @@ func (r *TraceReader) GetOperations(ctx context.Context, query tracestore.Operat
 
 func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		traces, err := r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query))
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		for _, trace := range traces {
-			td, err := FromDBModel(trace.Spans)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
-		}
+		yieldConvertedBatches(r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query)), yield)
 	}
 }
 

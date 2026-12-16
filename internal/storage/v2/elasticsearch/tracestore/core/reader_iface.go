@@ -16,15 +16,17 @@ type Reader interface {
 	FindSpans(ctx context.Context, spanQuery dbmodel.SpanQueryParameters) (dbmodel.SpanPage, error)
 	// FindTraceIDs retrieves traces IDs that match the traceQuery
 	FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.TraceID, error)
-	// FindTraces retrieves traces that match the traceQuery
-	FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.Trace, error)
+	// FindTraces finds the traces that match the traceQuery and yields their spans in
+	// batches, in the same way as GetTraces.
+	FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) iter.Seq2[[]dbmodel.Span, error]
 	// GetOperations returns all operations for a specific service traced by Jaeger
 	GetOperations(ctx context.Context, query dbmodel.OperationQueryParameters) ([]dbmodel.Operation, error)
 	// GetServices returns all services traced by Jaeger, ordered by frequency
 	GetServices(ctx context.Context) ([]string, error)
-	// GetTraces loads the traces with the given IDs and yields them one page of spans at a
-	// time. All pages of one trace are consecutive, and no page is empty.
-	GetTraces(ctx context.Context, query []dbmodel.TraceID) iter.Seq2[[]dbmodel.Span, error]
+	// GetTraces loads the traces of the given lookups and yields their spans in batches.
+	// A batch holds spans of one trace, all batches of one trace are consecutive, and no
+	// batch is empty. Lookups with the same trace ID yield the trace once.
+	GetTraces(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error]
 	// FindTraceSummaries natively computes per-trace summaries for traces matching
 	// the query. It returns errors.ErrUnsupported when the backend cannot compute
 	// them (e.g. Painless scripting is disabled).

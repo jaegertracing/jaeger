@@ -97,10 +97,10 @@ func TestTraceReader_GetTraces(t *testing.T) {
 	tracesStr, spanStr := loadFixtures(t, 1)
 	var span dbmodel.Span
 	require.NoError(t, json.Unmarshal(spanStr, &span))
-	page := []dbmodel.Span{span}
+	batch := []dbmodel.Span{span}
 	span.TraceID = "00000000000000020000000000000000"
-	page2 := []dbmodel.Span{span}
-	coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(spanPages(nil, page, page2))
+	batch2 := []dbmodel.Span{span}
+	coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, batch, batch2))
 	traces := reader.GetTraces(context.Background(), tracestore.GetTraceParams{})
 	for td, err := range traces {
 		require.NoError(t, err)
@@ -110,49 +110,112 @@ func TestTraceReader_GetTraces(t *testing.T) {
 	}
 }
 
-// TestTraceReader_GetTraces_YieldsEachPageAsChunk checks that the reader passes on every page
-// of the core reader as one chunk, and asks for a page only after the consumer took the one
-// before it.
-func TestTraceReader_GetTraces_YieldsEachPageAsChunk(t *testing.T) {
+// The reader passes the start and the end of each parameter to the core reader with its trace
+// ID, also when two parameters name the same trace.
+func TestTraceReader_GetTraces_PassesTimeRanges(t *testing.T) {
+	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	coreReader := &mocks.Reader{}
+	coreReader.On("GetTraces", mock.Anything, []core.TraceLookup{
+		{
+			TraceID:    "00000000000000010000000000000000",
+			TimeRanges: []core.TimeRange{{Start: start, End: start.Add(time.Hour)}},
+		},
+		{
+			TraceID:    "00000000000000020000000000000000",
+			TimeRanges: []core.TimeRange{{}},
+		},
+		{
+			TraceID:    "00000000000000010000000000000000",
+			TimeRanges: []core.TimeRange{{Start: start.Add(48 * time.Hour)}},
+		},
+	}).Return(spanBatches(nil))
+	reader := TraceReader{spanReader: coreReader}
+
+	for _, err := range reader.GetTraces(context.Background(),
+		tracestore.GetTraceParams{
+			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
+			Start:   start,
+			End:     start.Add(time.Hour),
+		},
+		tracestore.GetTraceParams{
+			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 2},
+		},
+		tracestore.GetTraceParams{
+			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
+			Start:   start.Add(48 * time.Hour),
+		},
+	) {
+		require.NoError(t, err)
+	}
+	coreReader.AssertExpectations(t)
+}
+
+// TestTraceReader_YieldsEachBatchAsChunk checks that the reader passes on every batch of the
+// core reader as one chunk, and asks for a batch only after the consumer took the one before
+// it.
+func TestTraceReader_YieldsEachBatchAsChunk(t *testing.T) {
 	const traceID = "00000000000000010000000000000000"
-	pages := [][]dbmodel.Span{
+	batches := [][]dbmodel.Span{
 		{{TraceID: traceID, SpanID: "0000000000000001"}, {TraceID: traceID, SpanID: "0000000000000002"}},
 		{{TraceID: traceID, SpanID: "0000000000000003"}},
 	}
-	pagesYielded := 0
-	coreReader := &mocks.Reader{}
-	coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(iter.Seq2[[]dbmodel.Span, error](
-		func(yield func([]dbmodel.Span, error) bool) {
-			for _, page := range pages {
-				pagesYielded++
-				if !yield(page, nil) {
-					return
-				}
-			}
+	tests := []struct {
+		coreMethod   string
+		actualTraces func(r TraceReader) iter.Seq2[[]ptrace.Traces, error]
+	}{
+		{
+			coreMethod: "GetTraces",
+			actualTraces: func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
+				return r.GetTraces(context.Background(), tracestore.GetTraceParams{})
+			},
 		},
-	))
-	reader := TraceReader{spanReader: coreReader}
-
-	var spanCounts []int
-	for chunk, err := range reader.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
-		require.NoError(t, err)
-		require.Len(t, chunk, 1)
-		spanCounts = append(spanCounts, chunk[0].SpanCount())
+		{
+			coreMethod: "FindTraces",
+			actualTraces: func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
+				return r.FindTraces(context.Background(), tracestore.TraceQueryParams{
+					Attributes: pcommon.NewMap(),
+				})
+			},
+		},
 	}
-	assert.Equal(t, []int{2, 1}, spanCounts)
+	for _, test := range tests {
+		t.Run(test.coreMethod, func(t *testing.T) {
+			batchesYielded := 0
+			coreReader := &mocks.Reader{}
+			coreReader.On(test.coreMethod, mock.Anything, mock.Anything).Return(iter.Seq2[[]dbmodel.Span, error](
+				func(yield func([]dbmodel.Span, error) bool) {
+					for _, batch := range batches {
+						batchesYielded++
+						if !yield(batch, nil) {
+							return
+						}
+					}
+				},
+			))
+			reader := TraceReader{spanReader: coreReader}
 
-	pagesYielded = 0
-	for _, err := range reader.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
-		require.NoError(t, err)
-		break
+			var spanCounts []int
+			for chunk, err := range test.actualTraces(reader) {
+				require.NoError(t, err)
+				require.Len(t, chunk, 1)
+				spanCounts = append(spanCounts, chunk[0].SpanCount())
+			}
+			assert.Equal(t, []int{2, 1}, spanCounts)
+
+			batchesYielded = 0
+			for _, err := range test.actualTraces(reader) {
+				require.NoError(t, err)
+				break
+			}
+			assert.Equal(t, 1, batchesYielded, "the second batch must not be requested after the consumer stopped")
+		})
 	}
-	assert.Equal(t, 1, pagesYielded, "the second page must not be requested after the consumer stopped")
 }
 
-func spanPages(err error, pages ...[]dbmodel.Span) iter.Seq2[[]dbmodel.Span, error] {
+func spanBatches(err error, batches ...[]dbmodel.Span) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
-		for _, page := range pages {
-			if !yield(page, nil) {
+		for _, batch := range batches {
+			if !yield(batch, nil) {
 				return
 			}
 		}
@@ -208,10 +271,10 @@ func testTraceReaderGetTracesAndFindTracesErrors(
 func TestTraceReader_GetTraces_Errors(t *testing.T) {
 	mockResult := func(m *mocks.Reader, spans []dbmodel.Span, err error) {
 		if err != nil {
-			m.On("GetTraces", mock.Anything, mock.Anything).Return(spanPages(err))
+			m.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(err))
 			return
 		}
-		m.On("GetTraces", mock.Anything, mock.Anything).Return(spanPages(nil, spans))
+		m.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, spans))
 	}
 	testTraceReaderGetTracesAndFindTracesErrors(t, mockResult, func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
 		return r.GetTraces(context.Background(), tracestore.GetTraceParams{})
@@ -224,10 +287,10 @@ func TestTraceReader_FindTraces(t *testing.T) {
 	tracesStr, spanStr := loadFixtures(t, 1)
 	var span dbmodel.Span
 	require.NoError(t, json.Unmarshal(spanStr, &span))
-	dbTrace := dbmodel.Trace{Spans: []dbmodel.Span{span}}
+	batch := []dbmodel.Span{span}
 	span.TraceID = "00000000000000020000000000000000"
-	dbTrace2 := dbmodel.Trace{Spans: []dbmodel.Span{span}}
-	coreReader.On("FindTraces", mock.Anything, mock.Anything).Return([]dbmodel.Trace{dbTrace, dbTrace2}, nil)
+	batch2 := []dbmodel.Span{span}
+	coreReader.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, batch, batch2))
 	traces := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
 		Attributes: pcommon.NewMap(),
 	})
@@ -242,10 +305,10 @@ func TestTraceReader_FindTraces(t *testing.T) {
 func TestTraceReader_FindTraces_Errors(t *testing.T) {
 	mockResult := func(m *mocks.Reader, spans []dbmodel.Span, err error) {
 		if err != nil {
-			m.On("FindTraces", mock.Anything, mock.Anything).Return(nil, err)
+			m.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(err))
 			return
 		}
-		m.On("FindTraces", mock.Anything, mock.Anything).Return([]dbmodel.Trace{{Spans: spans}}, nil)
+		m.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, spans))
 	}
 	testTraceReaderGetTracesAndFindTracesErrors(t, mockResult, func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
 		return r.FindTraces(context.Background(), tracestore.TraceQueryParams{
