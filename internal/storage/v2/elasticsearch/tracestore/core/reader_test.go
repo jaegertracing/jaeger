@@ -742,7 +742,8 @@ func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
 
 // lookupsWithRepeatedTraceID names trace2 twice, with three time ranges in all, and
 // trace1 between the two. A time range is one hour of a day of January 2020, which is
-// older than the MaxSpanAge of most readers.
+// older than the 72-hour MaxSpanAge of newSnapshotReader. A test that uses these
+// lookups sets the MaxSpanAge of its reader to DawnOfTimeSpanAge.
 func lookupsWithRepeatedTraceID() []TraceLookup {
 	day := func(dayOfMonth int) TimeRange {
 		return TimeRange{
@@ -817,9 +818,9 @@ func searchQueryJSON(t *testing.T, search esclient.MultiSearchRequest) string {
 }
 
 // A time range without a start, or with a start that is older than MaxSpanAge, begins
-// MaxSpanAge before now, and a time range without an end ends now. The reader of this
-// test has a MaxSpanAge of 72 hours and widens every time range by its
-// MaxTraceDuration of 24 hours.
+// MaxSpanAge before now, and a time range without an end, or with an end after now,
+// ends now. The reader of this test has a MaxSpanAge of 72 hours and widens every
+// time range by its MaxTraceDuration of 24 hours.
 func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	// recentTime is younger than the MaxSpanAge of the reader.
 	recentTime := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
@@ -926,8 +927,9 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	}
 }
 
-// A start time in the distant past does not lengthen the list of daily indices: the
-// list covers MaxSpanAge, 72 hours, and MaxTraceDuration, 24 hours, on both sides.
+// A start time before now-MaxSpanAge is moved to now-MaxSpanAge and an end time after
+// now is moved to now, so the index list never covers more than MaxSpanAge, 72 hours,
+// plus MaxTraceDuration, 24 hours, before it and after it, which is six daily indices.
 func TestSpanReader_GetTraces_IndexListCoversAtMostMaxSpanAge(t *testing.T) {
 	tests := []struct {
 		name      string

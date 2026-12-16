@@ -232,8 +232,9 @@ type Configuration struct {
 	CreateIndexTemplates bool `mapstructure:"create_mappings"`
 
 	// ---- jaeger-specific configs ----
-	// MaxDocCount Defines maximum number of results that one request to storage returns.
-	// A request that loads several traces divides it between them.
+	// MaxDocCount defines the maximum number of results that one search returns.
+	// A request that loads several traces divides it between their searches, with
+	// at least one span for each trace.
 	MaxDocCount int `mapstructure:"max_doc_count"`
 	// SpanSearchTieBreakByID makes a span search (RFC 0016) sort on the document _id after the
 	// caller's ordering terms and the backing index, which lets a page resume exactly after its

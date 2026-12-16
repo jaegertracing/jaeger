@@ -92,8 +92,9 @@ var (
 //     trace ID, and it may name one trace ID several times, each time with another time range.
 //     A start time that is not set stands for now-maxSpanAge, and an end time that is not set
 //     stands for now, so a lookup without a time range uses [now-maxSpanAge, now].
-//     A start time before now-maxSpanAge is moved to now-maxSpanAge, so the index list
-//     never covers more than maxSpanAge and maxTraceDuration on both sides.
+//     A start time before now-maxSpanAge is moved to now-maxSpanAge and an end time after
+//     now is moved to now, so the index list never covers more than maxSpanAge, plus
+//     maxTraceDuration before it and after it.
 //     - Periodic indices: maxSpanAge should match data retention (e.g., 7d). ReadTargets generates
 //       only existing indices within that window.
 //     - Alias indices: a single alias covers all data. The factory overrides maxSpanAge to
@@ -195,9 +196,10 @@ type traceReadCursor struct {
 	spanID    string
 }
 
-// TimeRange bounds the start times of the spans that a lookup loads. In GetTraces a
-// Start that is zero or earlier than now minus maxSpanAge stands for now minus
-// maxSpanAge, and a zero End stands for now.
+// TimeRange is the time in which the caller expects the spans of a trace to start.
+// multiRead widens it by maxTraceDuration on both sides. In GetTraces a Start that is
+// zero or earlier than now minus maxSpanAge stands for now minus maxSpanAge, and an
+// End that is zero or later than now stands for now.
 type TimeRange struct {
 	Start time.Time
 	End   time.Time
@@ -264,7 +266,7 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 // all the lookups that name the ID. Two searches for one trace would yield its spans
 // twice, and not consecutively when another trace comes between them.
 func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
-	earliestStart := now.Add(-s.maxSpanAge)
+	oldestAllowedStart := now.Add(-s.maxSpanAge)
 	mergedLookups := make([]TraceLookup, 0, len(lookups))
 	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
@@ -279,10 +281,10 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			timeRanges = []TimeRange{{}}
 		}
 		for _, timeRange := range timeRanges {
-			// A zero start time is before earliestStart as well. An earlier start time
+			// A zero start time is before oldestAllowedStart as well. An earlier start time
 			// would add an index name to the search for every day that it goes back.
-			if timeRange.Start.Before(earliestStart) {
-				timeRange.Start = earliestStart
+			if timeRange.Start.Before(oldestAllowedStart) {
+				timeRange.Start = oldestAllowedStart
 			}
 			// An end time after now would add an index name for every day that it
 			// goes forward, in the same way.
@@ -404,9 +406,10 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 	return esTraceIDs, nil
 }
 
-// multiRead loads the traces of the given lookups, one lookup for each trace, and
-// yields their spans in batches. A batch is the spans of one trace that one search
-// returned, and maxDocCount limits the spans that one search returns.
+// multiRead loads traces and yields their spans in batches. Each TraceLookup in the
+// input names one trace ID and the time ranges in which to search for it. A batch is
+// the spans of one trace that one search returned, and maxDocCount limits the spans
+// that one search returns.
 //
 // The first _msearch request holds one search for each trace, and the searches share
 // maxDocCount between them. Traces that came back whole are yielded first. The others
@@ -414,15 +417,17 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 // request while the spans that they lack fit in maxDocCount, and a trace that lacks
 // more than that gets requests of its own.
 //
-// The memory held is therefore bounded, however many traces are requested and however
-// large they are: the first batches that are not yielded yet, and the batches of one
-// later request, each at most maxDocCount spans. Two cases exceed that. With more
-// traces than maxDocCount, the first request returns one span for each trace. While
-// a trace that grew after the first request is finished, the batches of the request
-// that it shared with other traces stay in memory.
+// The memory held is therefore bounded, however large the traces are: at most
+// maxDocCount spans in the first batches that are not yielded yet, and at most
+// maxDocCount spans in the batches of one later request. Two cases exceed that. With
+// more traces than maxDocCount, the first request returns one span for each trace.
+// While multiRead finishes a trace that grew after the first request, it also holds
+// the batches of the request that the trace shared with other traces.
 //
 // The batches of one trace are consecutive, no batch is empty, and the traces are not
-// yielded in the order of the lookups. No request is sent after the consumer stops.
+// yielded in the order in which they were requested. A request or a search that fails
+// ends the iteration with the error, after the batches that were yielded before it.
+// No request is sent after the consumer stops.
 func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
