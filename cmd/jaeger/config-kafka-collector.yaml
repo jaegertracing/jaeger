@@ -48,6 +48,10 @@ exporters:
     traces:
       topic: ${env:KAFKA_TOPIC:-jaeger-spans}
       encoding: ${env:KAFKA_ENCODING:-otlp_proto}
+    # max_message_bytes sets the maximum size of a single message sent to Kafka.
+    # Messages larger than this will be split or rejected depending on Kafka broker config.
+    # Requires opentelemetry-collector-contrib/exporter/kafkaexporter v0.167.0+
+    max_message_bytes: ${env:KAFKA_MAX_MESSAGE_BYTES:-1048576}
     sending_queue:
       batch:
         enabled: true
