@@ -451,6 +451,7 @@ func (s *SpanReader) multiRead(ctx context.Context, requestedTraces []traceTimeR
 					missingSpanCount: missingSpanCount,
 				})
 			default:
+				// The first search loaded the whole trace.
 				if !yield(batch.spans, nil) {
 					return
 				}
