@@ -1317,9 +1317,11 @@ func TestSpanReader_GetTraces_LaterBatchFailure(t *testing.T) {
 			expectedErr: "status 503",
 		},
 		{
-			// The reader takes a response without items as the end of the trace.
+			// A response without an item for the search is malformed. Taking it for
+			// the end of the trace would truncate the trace without an error.
 			name:         "response has no items",
 			laterBatches: []esclient.SearchResponse{},
+			expectedErr:  "multi-search returned 0 responses for 1 searches",
 		},
 	}
 	for _, test := range tests {
@@ -1348,10 +1350,6 @@ func TestSpanReader_GetTraces_LaterBatchFailure(t *testing.T) {
 				}
 
 				assert.Equal(t, [][]string{{"trace1/aa"}}, spanKeys(batches))
-				if test.expectedErr == "" {
-					assert.Empty(t, errs)
-					return
-				}
 				require.Len(t, errs, 1)
 				assert.ErrorContains(t, errs[0], test.expectedErr)
 			})
@@ -1387,11 +1385,12 @@ func TestSpanReader_SearchAfter(t *testing.T) {
 
 func TestSpanReader_GetTraceQueryError(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		// An empty _msearch response set ends multiRead without producing traces.
+		// An _msearch response without an item for the search is malformed, and
+		// multiRead fails on it instead of reporting that the trace was not found.
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{}, nil)
 		query := []dbmodel.TraceID{dbmodel.TraceID("testing-id")}
 		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(query...)))
-		require.NoError(t, err)
+		require.ErrorContains(t, err, "multi-search returned 0 responses for 1 searches")
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.Empty(t, trace)
 	})
@@ -1632,6 +1631,8 @@ func TestSpanReader_FindTraces(t *testing.T) {
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{
 			{Hits: esclient.HitsResult{Hits: hits}},
 			{Hits: esclient.HitsResult{Hits: hits}},
+			// The third trace has no spans.
+			{Hits: esclient.HitsResult{}},
 		}, nil)
 
 		traceQuery := dbmodel.TraceQueryParameters{

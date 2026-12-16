@@ -539,9 +539,14 @@ func (s *SpanReader) searchTraceBatches(ctx context.Context, searches []esclient
 	if err != nil {
 		return nil, err
 	}
-	// A search without a response keeps an empty batch, as a trace without spans does.
+	// A response that lacks the item of a search is malformed. Taking the missing
+	// item for an empty result would report a trace as not found, or end it after
+	// the batches that were already yielded.
+	if len(responses) != len(searches) {
+		return nil, fmt.Errorf("multi-search returned %d responses for %d searches", len(responses), len(searches))
+	}
 	batches := make([]traceBatch, len(searches))
-	for i := range min(len(searches), len(responses)) {
+	for i := range responses {
 		// A failed _msearch item carries an error payload and no hits; taking it for
 		// an empty result would silently drop the trace, or truncate it when a later
 		// search of the trace fails.
