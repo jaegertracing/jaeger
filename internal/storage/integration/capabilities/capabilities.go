@@ -27,8 +27,11 @@ const (
 	// Filter cases on built-in fields that a backend's lowering does not map, which the levels and
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
 	// needs no entry here: the battery reads the declaration and expects a refusal instead.
-	filterSpanKindTest            = "the_span_kind"
-	filterSpanStatusTest          = "the_span_status"
+	filterSpanKindTest   = "the_span_kind"
+	filterSpanStatusTest = "the_span_status"
+	// filterLegacyErrorSelectsTest finds only the `worker` trace, the one whose scope carries
+	// attributes, so a backend that does not store a scope's attributes cannot return it as written.
+	filterLegacyErrorSelectsTest  = "the_legacy_error_attribute_selects_error_spans"
 	filterEventTimeSinceStartTest = "the_time_of_an_event_since_the_start_of_its_span"
 )
 
@@ -324,6 +327,9 @@ func Elasticsearch() Capabilities {
 			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
 			filterSpanKindTest,
 			filterSpanStatusTest,
+			// The legacy error filter is evaluated, but its only match is the trace whose scope
+			// attributes the span document folds into the span's tags.
+			filterLegacyErrorSelectsTest,
 			// The dependency reader returns the links that a batch job wrote.
 			dependenciesFromTracesTest,
 			// Elasticsearch lowers no built-in field of an event except its name.
