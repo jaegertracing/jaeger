@@ -123,6 +123,7 @@ func requireReplicatedTables(t *testing.T, cfg ch.Configuration) {
 // testTraceIDTimestamps checks that trace_id_timestamps records the end of the
 // latest-finishing span as the trace end.
 func (s *ClickHouseStorageIntegration) testTraceIDTimestamps(t *testing.T) {
+	defer s.cleanUp(t)
 	ctx := context.Background()
 	writer, reader := s.TraceWriter, s.TraceReader
 
@@ -154,6 +155,14 @@ func (s *ClickHouseStorageIntegration) testTraceIDTimestamps(t *testing.T) {
 				{start: 3 * time.Second, duration: 1 * time.Second},
 			},
 			end: 10 * time.Second,
+		},
+		{
+			// The span ends after the last instant DateTime64(9) can hold, so its
+			// start stands in for the end instead of failing the insert.
+			name:    "span ending past DateTime64 range",
+			traceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7e, 3}),
+			spans:   []span{{start: 0, duration: time.Date(2263, 1, 1, 0, 0, 0, 0, time.UTC).Sub(base)}},
+			end:     0,
 		},
 	}
 	for _, tt := range tests {
