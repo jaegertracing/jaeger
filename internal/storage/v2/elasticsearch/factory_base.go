@@ -209,7 +209,6 @@ func (f *FactoryBase) CreateSamplingStore(int /* maxBuckets */) (samplingstore.S
 	params := essamplestore.Params{
 		Searcher:    f.searcher,
 		BatchWriter: f.asyncBulkWriter,
-		IndexClient: &esclient.IndicesClient{Client: f.esClient},
 		Logger:      f.logger,
 		Lookback:    f.config.AdaptiveSamplingLookback,
 		MaxDocCount: f.config.MaxDocCount,
@@ -273,7 +272,11 @@ func (f *FactoryBase) Purge(ctx context.Context) error {
 	return err
 }
 
-// TODO: Support RemoteClusters for sampling via a feature flag.
+// buildSamplingRotation builds the rotation for the adaptive sampling indices.
+// It is deliberately local, writes included: this rotation serves GetThroughput,
+// whose search shares one MaxDocCount budget across every read target, so a
+// federated rotation would spread that budget over clusters and fold foreign
+// rates into the snapshot the leader saves locally.
 func (f *FactoryBase) buildSamplingRotation() indices.Rotation {
 	return indices.BuildRotation(
 		f.config.Indices.IndexPrefix,

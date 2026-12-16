@@ -124,17 +124,16 @@ func TestStrategiesValidate(t *testing.T) {
 			wantErr: `service "svc", operation "op": probabilistic sampling param must be between 0 and 1, got 10`,
 		},
 		{
-			name: "null service strategy",
+			name: "null service strategy does not panic",
 			strategies: &strategies{
 				ServiceStrategies: []*serviceStrategy{
 					{Service: "a", strategy: strategy{Type: samplerTypeProbabilistic, Param: 0.5}},
 					nil,
 				},
 			},
-			wantErr: "service strategy 1 must not be null",
 		},
 		{
-			name: "null operation strategy",
+			name: "null operation strategy does not panic",
 			strategies: &strategies{
 				ServiceStrategies: []*serviceStrategy{
 					{
@@ -144,17 +143,15 @@ func TestStrategiesValidate(t *testing.T) {
 					},
 				},
 			},
-			wantErr: `service "svc": operation strategy 0 must not be null`,
 		},
 		{
-			name: "null default operation strategy",
+			name: "null default operation strategy does not panic",
 			strategies: &strategies{
 				DefaultStrategy: &serviceStrategy{
 					strategy:            strategy{Type: samplerTypeProbabilistic, Param: 0.5},
 					OperationStrategies: []*operationStrategy{nil},
 				},
 			},
-			wantErr: "default strategy: operation strategy 0 must not be null",
 		},
 		{
 			name: "default operation ratelimiting negative",
@@ -212,12 +209,12 @@ func TestNewProviderRejectsInvalidParam(t *testing.T) {
 		{
 			name:    "null service strategy",
 			content: `{"default_strategy":{"type":"probabilistic","param":0.5},"service_strategies":[null]}`,
-			wantErr: "invalid sampling strategies: service strategy 0 must not be null",
+			wantErr: "failed to parse sampling strategies: service_strategies[0]: null service strategy",
 		},
 		{
 			name:    "null operation strategy",
 			content: `{"service_strategies":[{"service":"svc","type":"probabilistic","param":0.5,"operation_strategies":[null]}]}`,
-			wantErr: `invalid sampling strategies: service "svc": operation strategy 0 must not be null`,
+			wantErr: "failed to parse sampling strategies: service_strategies[0]: operation_strategies[0]: null operation strategy",
 		},
 	}
 	for _, test := range tests {

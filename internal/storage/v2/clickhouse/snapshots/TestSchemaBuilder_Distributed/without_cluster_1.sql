@@ -77,7 +77,7 @@ CREATE TABLE IF NOT EXISTS
         span_kind String
     ) ENGINE = AggregatingMergeTree
 ORDER BY
-    (service_name, span_kind);
+    (service_name, span_kind, name);
 
 -- operations materialized view
 CREATE MATERIALIZED VIEW IF NOT EXISTS operations_mv TO operations AS
@@ -86,7 +86,11 @@ SELECT
     kind AS span_kind,
     service_name
 FROM
-    spans;
+    spans
+GROUP BY
+    service_name,
+    name,
+    kind;
 
 -- trace id timestamps table
 CREATE TABLE IF NOT EXISTS trace_id_timestamps

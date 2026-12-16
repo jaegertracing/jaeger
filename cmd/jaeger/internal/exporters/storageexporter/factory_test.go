@@ -13,6 +13,8 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/configretry"
+	"go.opentelemetry.io/collector/confmap"
+	"go.opentelemetry.io/collector/connector"
 	"go.opentelemetry.io/collector/exporter"
 )
 
@@ -54,6 +56,14 @@ func TestConfig_Validate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.StorageExtensionID)
+	conf := confmap.NewFromStringMap(map[string]any{"storage_extension": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.StorageExtensionID)
 }
 
 func createTestExporterSettings() exporter.Settings {
@@ -167,4 +177,16 @@ func TestCreateTracesExporter_Validation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCreateTracesExporter_InvalidConfig(t *testing.T) {
+	exp, err := createTracesExporter(context.Background(), createTestExporterSettings(), struct{}{})
+	require.ErrorContains(t, err, "unexpected config type")
+	assert.Nil(t, exp)
+}
+
+func TestCreateTracesToTraces_InvalidConfig(t *testing.T) {
+	conn, err := createTracesToTraces(context.Background(), connector.Settings{}, struct{}{}, nil)
+	require.ErrorContains(t, err, "unexpected config type")
+	assert.Nil(t, conn)
 }

@@ -59,11 +59,10 @@ func (s *serviceStrategy) validate(where string) error {
 	if err := s.strategy.validate(where); err != nil {
 		return err
 	}
-	for i, op := range s.OperationStrategies {
-		// A JSON null in the list unmarshals to a nil pointer, which
-		// parseServiceStrategies would dereference.
+	for _, op := range s.OperationStrategies {
+		// Nil entries are rejected with index context by parseServiceStrategies.
 		if op == nil {
-			return fmt.Errorf("%s: operation strategy %d must not be null", where, i)
+			continue
 		}
 		if err := op.validate(fmt.Sprintf("%s, operation %q", where, op.Operation)); err != nil {
 			return err
@@ -84,9 +83,10 @@ func (s *strategies) validate() error {
 			return err
 		}
 	}
-	for i, svc := range s.ServiceStrategies {
+	for _, svc := range s.ServiceStrategies {
+		// Nil entries are rejected with index context by parseStrategies.
 		if svc == nil {
-			return fmt.Errorf("service strategy %d must not be null", i)
+			continue
 		}
 		if err := svc.validate(fmt.Sprintf("service %q", svc.Service)); err != nil {
 			return err
