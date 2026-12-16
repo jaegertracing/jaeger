@@ -325,10 +325,14 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 	return esTraceIDs, nil
 }
 
-// multiRead requests the first pages of all traces in one _msearch, so that the
-// many small traces of a trace search cost one request. It requests the later pages
-// one trace at a time, because the chunks of one trace must be consecutive.
-// No page is empty, which collectTraces relies on.
+// multiRead yields the spans of the given traces one page at a time. It yields
+// every page of one trace before the first page of the next trace, and each
+// page holds at least one span.
+//
+// The first page of every trace comes from a single _msearch request, because
+// most traces fit in one page, and a trace search that returns many of them
+// then costs one request. A trace with more spans than one page holds gets one
+// more request for each later page.
 func (s *SpanReader) multiRead(ctx context.Context, traceIDs []dbmodel.TraceID, startTime, endTime time.Time) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
