@@ -404,41 +404,23 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQ
 
 // multiRead loads the traces of the given lookups, one lookup for each trace, and
 // yields their spans in batches. A batch is the spans of one trace that one search
-// returned. maxDocCount is the limit on the number of spans that one search may
-// return, so a trace with more spans than that takes several searches. One _msearch
-// request holds one or more searches. multiRead limits the searches of one request
-// so that together they return at most maxDocCount spans, which bounds the memory
-// that the lookup of many large traces takes.
+// returned, and maxDocCount limits the spans that one search returns.
 //
-// multiRead takes these steps, in this order:
+// The first _msearch request holds one search for each trace, and the searches share
+// maxDocCount between them. Traces that came back whole are yielded first. The others
+// are finished starting with the one that lacks the fewest spans: several share one
+// request while the spans that they lack fit in maxDocCount, and a trace that lacks
+// more than that gets requests of its own.
 //
-//  1. It sends the first _msearch request, which holds one search for each trace.
-//     With N traces, each search returns at most maxDocCount / N spans. When N is
-//     larger than maxDocCount, each search returns at most one span, and the
-//     request returns up to N spans. The spans that this request returned for a
-//     trace are the first batch of the trace.
-//  2. It yields every trace whose first batch holds all the spans of the trace.
-//     It keeps the first batches of the other traces in memory.
-//  3. It finishes the other traces in the order of the number of spans that each
-//     of them still lacks, starting with the smallest number. Traces that together
-//     lack at most maxDocCount spans share one _msearch request, which holds one
-//     search for each of them. Each search returns the spans that its trace lacks,
-//     which are the spans after the last span of the first batch. Each trace of
-//     the request is yielded as two batches: the first batch, then the batch that
-//     this request returned.
-//  4. A trace that lacks more than maxDocCount spans gets _msearch requests of its
-//     own. Each of them holds one search that returns the next maxDocCount spans,
-//     and multiRead yields that batch before it sends the next request. A trace of
-//     step 3 is finished the same way when it received more spans after the first
-//     request, which happens to a trace that is still being written.
+// The memory held is therefore bounded, however many traces are requested and however
+// large they are: the first batches that are not yielded yet, and the batches of one
+// later request, each at most maxDocCount spans. Two cases exceed that. With more
+// traces than maxDocCount, the first request returns one span for each trace. While
+// a trace that grew after the first request is finished, the batches of the request
+// that it shared with other traces stay in memory.
 //
-// The batches of one trace are consecutive, and no batch is empty. The traces are
-// not yielded in the order of the lookups. In memory multiRead holds the first
-// batches that it has not yielded and the batches of one later request. While it
-// finishes a trace that received more spans, it also holds the batches of the
-// request that the trace shared with other traces. A request or a search that fails
-// ends the iteration with the error, after the batches that were yielded before it.
-// After the consumer stops, multiRead sends no request.
+// The batches of one trace are consecutive, no batch is empty, and the traces are not
+// yielded in the order of the lookups. No request is sent after the consumer stops.
 func (s *SpanReader) multiRead(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error] {
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, childSpan := s.tracer.Start(ctx, "multiRead")
