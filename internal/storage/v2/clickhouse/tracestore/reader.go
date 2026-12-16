@@ -10,6 +10,7 @@ import (
 	"iter"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -37,6 +38,10 @@ type ReaderConfig struct {
 	// HoistedColumns lists the hoisted columns of the spans table. A search for the attribute
 	// of one of them compares the column.
 	HoistedColumns []HoistedColumn
+	// OptimizeSkipUnusedShards sends optimize_skip_unused_shards = 1 with the statements that
+	// filter by trace ID, so that a sharded cluster reads them only on the shards that can
+	// hold those trace IDs.
+	OptimizeSkipUnusedShards bool
 }
 
 type Reader struct {
@@ -65,6 +70,18 @@ func NewReader(conn driver.Conn, layout AttributeLayout, cfg ReaderConfig) *Read
 		attrMetaCache: attrMetaCache,
 		attrBuilder:   newAttributeBuilder(layout, cfg.HoistedColumns),
 	}
+}
+
+// skipUnusedShardsContext returns ctx with the ClickHouse setting optimize_skip_unused_shards = 1
+// when the reader is configured to skip unused shards, and ctx unchanged otherwise. The setting
+// travels with the one query that receives the returned context, not with the connection.
+func (r *Reader) skipUnusedShardsContext(ctx context.Context) context.Context {
+	if !r.config.OptimizeSkipUnusedShards {
+		return ctx
+	}
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"optimize_skip_unused_shards": 1,
+	}))
 }
 
 func (r *Reader) newSQLBuilder() *sqlBuilder {
@@ -101,7 +118,7 @@ func (r *Reader) GetTraces(
 	return func(yield func([]ptrace.Traces, error) bool) {
 		for _, traceID := range traceIDs {
 			query, args := r.buildGetTracesQuery(traceID)
-			rows, err := r.conn.Query(ctx, query, args...)
+			rows, err := r.conn.Query(r.skipUnusedShardsContext(ctx), query, args...)
 			if err != nil {
 				yield(nil, fmt.Errorf("failed to query trace: %w", err))
 				return
@@ -184,7 +201,7 @@ func (r *Reader) FindTraces(
 			return
 		}
 		q, args := r.buildFindTracesQuery(traceIDs)
-		rows, err := r.conn.Query(ctx, q, args...)
+		rows, err := r.conn.Query(r.skipUnusedShardsContext(ctx), q, args...)
 		if err != nil {
 			yield(nil, fmt.Errorf("failed to query traces: %w", err))
 			return
@@ -270,7 +287,7 @@ func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.Fo
 		ids = append(ids, trace.TraceID.String())
 		positions[trace.TraceID] = i
 	}
-	rows, err := r.conn.Query(ctx, sql.SelectTraceIDTimestamps, ids)
+	rows, err := r.conn.Query(r.skipUnusedShardsContext(ctx), sql.SelectTraceIDTimestamps, ids)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query trace timestamps: %w", err)
 	}
