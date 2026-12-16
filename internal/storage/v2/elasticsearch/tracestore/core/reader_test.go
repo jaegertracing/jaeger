@@ -740,40 +740,42 @@ func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
 	})
 }
 
-// A trace ID that the caller names twice is searched once, in all the time ranges that
-// the caller gave for it, so the trace is yielded once.
-func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
-	const (
-		traceID1 = dbmodel.TraceID("trace1")
-		traceID2 = dbmodel.TraceID("trace2")
-	)
+// lookupsWithRepeatedTraceID names trace2 twice, with three time ranges in all, and
+// trace1 between the two. A time range is one hour of a day of January 2020, which is
+// older than the MaxSpanAge of most readers.
+func lookupsWithRepeatedTraceID() []TraceLookup {
 	day := func(dayOfMonth int) TimeRange {
 		return TimeRange{
 			Start: time.Date(2020, 1, dayOfMonth, 12, 0, 0, 0, time.UTC),
 			End:   time.Date(2020, 1, dayOfMonth, 13, 0, 0, 0, time.UTC),
 		}
 	}
-	lookupsWithRepeat := []TraceLookup{
-		{TraceID: traceID2, TimeRanges: []TimeRange{day(12), day(14)}},
-		{TraceID: traceID1, TimeRanges: []TimeRange{day(12)}},
-		{TraceID: traceID2, TimeRanges: []TimeRange{day(10)}},
+	return []TraceLookup{
+		{TraceID: "trace2", TimeRanges: []TimeRange{day(12), day(14)}},
+		{TraceID: "trace1", TimeRanges: []TimeRange{day(12)}},
+		{TraceID: "trace2", TimeRanges: []TimeRange{day(10)}},
 	}
+}
+
+// A trace ID that the caller names twice is searched once, in all the time ranges that
+// the caller gave for it, so the trace is yielded once. TestReaderRequestSnapshots
+// holds the time filter of the search.
+func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
 	// The searcher answers each search with the trace that its query names, so a
 	// trace ID that is searched twice is yielded twice.
 	searcher := &searchAfterFake{
 		corpus: []dbmodel.Span{
-			{TraceID: traceID1, SpanID: "aa", StartTime: 1},
-			{TraceID: traceID2, SpanID: "aa", StartTime: 1},
+			{TraceID: "trace1", SpanID: "aa", StartTime: 1},
+			{TraceID: "trace2", SpanID: "aa", StartTime: 1},
 		},
 	}
-	// The time ranges of this test are older than the MaxSpanAge of most readers.
 	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
 		p.MaxSpanAge = DawnOfTimeSpanAge
 		p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
 	})
 
 	var batches [][]dbmodel.Span
-	for spans, err := range reader.GetTraces(context.Background(), lookupsWithRepeat) {
+	for spans, err := range reader.GetTraces(context.Background(), lookupsWithRepeatedTraceID()) {
 		require.NoError(t, err)
 		batches = append(batches, spans)
 	}
@@ -786,22 +788,9 @@ func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
 	requests := searcher.requests
 	require.Len(t, requests, 1)
 	require.Len(t, requests[0], 2)
-	// Each time range is widened by the MaxTraceDuration of the reader, 24 hours.
-	// The time filter of trace2 accepts a span that starts in any of its ranges.
-	assert.JSONEq(t, `{"bool": {"must": [
-			{"term": {"traceID": "trace2"}},
-			{"bool": {"should": [
-				{"range": {"startTimeMillis": {"gte": 1578744000000, "lte": 1578920400000}}},
-				{"range": {"startTimeMillis": {"gte": 1578916800000, "lte": 1579093200000}}},
-				{"range": {"startTimeMillis": {"gte": 1578571200000, "lte": 1578747600000}}}
-			]}}
-		]}}`, searchQueryJSON(t, requests[0][0]))
-	assert.JSONEq(t, `{"bool": {"must": [
-			{"term": {"traceID": "trace1"}},
-			{"range": {"startTimeMillis": {"gte": 1578744000000, "lte": 1578920400000}}}
-		]}}`, searchQueryJSON(t, requests[0][1]))
 	// The indices of trace2 cover the time from the start of its earliest range to
-	// the end of its latest range.
+	// the end of its latest range, each widened by the MaxTraceDuration of the
+	// reader, 24 hours.
 	assert.Equal(t, []string{
 		"jaeger-span-2020-01-15",
 		"jaeger-span-2020-01-14",
@@ -1187,7 +1176,8 @@ func TestSpanReader_GetTraces_SearchesAndBatches(t *testing.T) {
 }
 
 // FindTraces loads the traces that it found in the same way as GetTraces loads the
-// traces of its lookups, and in the time range of the query.
+// traces of its lookups. TestReaderRequestSnapshots holds the time filter of its
+// searches.
 func TestSpanReader_FindTraces_SearchesAndBatches(t *testing.T) {
 	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, test := range multiReadCases {
@@ -1203,12 +1193,6 @@ func TestSpanReader_FindTraces_SearchesAndBatches(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, test.expectedBatches, batches)
 			assert.Equal(t, test.expectedSearches, searcher.allSearches())
-			// The time filter is the time range of the query, widened by the
-			// MaxTraceDuration of the reader, 24 hours.
-			assert.JSONEq(t, `{"bool": {"must": [
-				{"term": {"traceID": "t1"}},
-				{"range": {"startTimeMillis": {"gte": 1577847845000, "lte": 1578024245000}}}
-			]}}`, searchQueryJSON(t, searcher.requests[0][0]))
 		})
 	}
 }
@@ -2394,7 +2378,13 @@ func TestSpanReader_ForwardsCapturedHeaders(t *testing.T) {
 // TestReaderRequestSnapshots freezes the wire format of the trace-read path:
 // find_trace_ids (_search with a terms aggregation) and get_traces (_msearch
 // with search_after). Fixed query times keep the range filters deterministic.
+// get_traces holds one labeled case for each way in which a trace gets its time
+// ranges; every time range is widened by the MaxTraceDuration of the reader, 24 hours.
 func TestReaderRequestSnapshots(t *testing.T) {
+	type labeledRequests struct {
+		Case     string          `json:"case"`
+		Requests json.RawMessage `json:"requests"`
+	}
 	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	end := start.Add(time.Hour)
 	traceQuery := dbmodel.TraceQueryParameters{
@@ -2411,7 +2401,9 @@ func TestReaderRequestSnapshots(t *testing.T) {
 	getTraces := map[es.BackendVersion]string{}
 
 	for _, version := range es.AllVersions {
-		rec := dataRecorder()
+		// The recorder answers the search for trace IDs with one trace ID, so that
+		// FindTraces has a trace to load.
+		rec := summaryRecorder()
 		server := httptest.NewServer(rec)
 		t.Cleanup(server.Close)
 		esClient, err := esclient.NewClient(context.Background(), &config.Configuration{Servers: []string{server.URL}, Version: uint(version)}, zap.NewNop(), nil)
@@ -2425,15 +2417,42 @@ func TestReaderRequestSnapshots(t *testing.T) {
 		require.NoError(t, err)
 		findTraceIDs[version] = rec.Marshal(t)
 
-		rec.Reset()
-		_, err = collectTraces(reader.multiRead(ctx, []TraceLookup{
+		var getTracesCases []labeledRequests
+		// recordCase runs the iterator and adds the requests that it sent, except
+		// the first skippedRequestCount of them, as a case of get_traces.
+		recordCase := func(label string, skippedRequestCount int, batches iter.Seq2[[]dbmodel.Span, error]) {
+			rec.Reset()
+			_, err := collectTraces(batches)
+			require.NoError(t, err)
+			getTracesCases = append(getTracesCases, labeledRequests{
+				Case:     label,
+				Requests: json.RawMessage(snapshottest.Marshal(t, rec.Requests()[skippedRequestCount:])),
+			})
+		}
+		recordCase("multiRead: a lookup with one time range", 0, reader.multiRead(ctx, []TraceLookup{
 			{
 				TraceID:    "1234567890abcdef",
 				TimeRanges: []TimeRange{{Start: start, End: end}},
 			},
 		}))
+		readerOfOldTraces := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+			p.MaxSpanAge = DawnOfTimeSpanAge
+		})
+		recordCase(
+			"GetTraces: trace2 is named twice and matches a span that starts in any of its three time ranges",
+			0,
+			readerOfOldTraces.GetTraces(ctx, lookupsWithRepeatedTraceID()),
+		)
+		// The first request of FindTraces is the search for trace IDs, which
+		// find_trace_ids holds.
+		recordCase(
+			"FindTraces: the trace that it found is searched in the time range of the query",
+			1,
+			reader.FindTraces(ctx, traceQuery),
+		)
+		getTracesJSON, err := json.MarshalIndent(getTracesCases, "", "  ")
 		require.NoError(t, err)
-		getTraces[version] = rec.Marshal(t)
+		getTraces[version] = string(getTracesJSON)
 	}
 
 	snapshottest.AssertByVersion(t, "testdata/find_trace_ids", findTraceIDs)

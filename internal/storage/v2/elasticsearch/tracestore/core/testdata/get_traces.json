@@ -1,45 +1,207 @@
-{
-  "method": "POST",
-  "path": "/_msearch",
-  "ndjson": [
-    {
-      "ignore_unavailable": true,
-      "index": "jaeger-span-read"
-    },
-    {
-      "query": {
-        "bool": {
-          "must": [
+[
+  {
+    "case": "multiRead: a lookup with one time range",
+    "requests": {
+      "method": "POST",
+      "path": "/_msearch",
+      "ndjson": [
+        {
+          "ignore_unavailable": true,
+          "index": "jaeger-span-read"
+        },
+        {
+          "query": {
+            "bool": {
+              "must": [
+                {
+                  "term": {
+                    "traceID": "1234567890abcdef"
+                  }
+                },
+                {
+                  "range": {
+                    "startTimeMillis": {
+                      "gte": 1577847845000,
+                      "lte": 1578024245000
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "size": 100,
+          "sort": [
             {
-              "term": {
-                "traceID": "1234567890abcdef"
+              "startTime": {
+                "order": "asc"
               }
             },
             {
-              "range": {
-                "startTimeMillis": {
-                  "gte": 1577847845000,
-                  "lte": 1578024245000
-                }
+              "spanID": {
+                "order": "asc"
               }
             }
-          ]
+          ],
+          "track_total_hits": true
         }
-      },
-      "size": 100,
-      "sort": [
+      ]
+    }
+  },
+  {
+    "case": "GetTraces: trace2 is named twice and matches a span that starts in any of its three time ranges",
+    "requests": {
+      "method": "POST",
+      "path": "/_msearch",
+      "ndjson": [
         {
-          "startTime": {
-            "order": "asc"
-          }
+          "ignore_unavailable": true,
+          "index": "jaeger-span-read"
         },
         {
-          "spanID": {
-            "order": "asc"
-          }
+          "query": {
+            "bool": {
+              "must": [
+                {
+                  "term": {
+                    "traceID": "trace2"
+                  }
+                },
+                {
+                  "bool": {
+                    "should": [
+                      {
+                        "range": {
+                          "startTimeMillis": {
+                            "gte": 1578744000000,
+                            "lte": 1578920400000
+                          }
+                        }
+                      },
+                      {
+                        "range": {
+                          "startTimeMillis": {
+                            "gte": 1578916800000,
+                            "lte": 1579093200000
+                          }
+                        }
+                      },
+                      {
+                        "range": {
+                          "startTimeMillis": {
+                            "gte": 1578571200000,
+                            "lte": 1578747600000
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "size": 50,
+          "sort": [
+            {
+              "startTime": {
+                "order": "asc"
+              }
+            },
+            {
+              "spanID": {
+                "order": "asc"
+              }
+            }
+          ],
+          "track_total_hits": true
+        },
+        {
+          "ignore_unavailable": true,
+          "index": "jaeger-span-read"
+        },
+        {
+          "query": {
+            "bool": {
+              "must": [
+                {
+                  "term": {
+                    "traceID": "trace1"
+                  }
+                },
+                {
+                  "range": {
+                    "startTimeMillis": {
+                      "gte": 1578744000000,
+                      "lte": 1578920400000
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "size": 50,
+          "sort": [
+            {
+              "startTime": {
+                "order": "asc"
+              }
+            },
+            {
+              "spanID": {
+                "order": "asc"
+              }
+            }
+          ],
+          "track_total_hits": true
         }
-      ],
-      "track_total_hits": true
+      ]
     }
-  ]
-}
+  },
+  {
+    "case": "FindTraces: the trace that it found is searched in the time range of the query",
+    "requests": {
+      "method": "POST",
+      "path": "/_msearch",
+      "ndjson": [
+        {
+          "ignore_unavailable": true,
+          "index": "jaeger-span-read"
+        },
+        {
+          "query": {
+            "bool": {
+              "must": [
+                {
+                  "term": {
+                    "traceID": "1234567890abcdef"
+                  }
+                },
+                {
+                  "range": {
+                    "startTimeMillis": {
+                      "gte": 1577847845000,
+                      "lte": 1578024245000
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "size": 100,
+          "sort": [
+            {
+              "startTime": {
+                "order": "asc"
+              }
+            },
+            {
+              "spanID": {
+                "order": "asc"
+              }
+            }
+          ],
+          "track_total_hits": true
+        }
+      ]
+    }
+  }
+]
