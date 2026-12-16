@@ -92,9 +92,6 @@ var (
 //     trace ID, and it may name one trace ID several times, each time with another time range.
 //     A start time that is not set stands for now-maxSpanAge, and an end time that is not set
 //     stands for now, so a lookup without a time range uses [now-maxSpanAge, now].
-//     A start time before now-maxSpanAge is moved to now-maxSpanAge and an end time after
-//     now is moved to now, so the index list never covers more than maxSpanAge, plus
-//     maxTraceDuration before it and after it.
 //     - Periodic indices: maxSpanAge should match data retention (e.g., 7d). ReadTargets generates
 //       only existing indices within that window.
 //     - Alias indices: a single alias covers all data. The factory overrides maxSpanAge to
@@ -198,8 +195,7 @@ type traceReadCursor struct {
 
 // TimeRange is the time in which the caller expects the spans of a trace to start.
 // multiRead widens it by maxTraceDuration on both sides. In GetTraces a Start that is
-// zero or earlier than now minus maxSpanAge stands for now minus maxSpanAge, and an
-// End that is zero or later than now stands for now.
+// zero stands for now minus maxSpanAge, and an End that is zero stands for now.
 type TimeRange struct {
 	Start time.Time
 	End   time.Time
@@ -266,7 +262,6 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 // all the lookups that name the ID. Two searches for one trace would yield its spans
 // twice, and not consecutively when another trace comes between them.
 func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
-	oldestAllowedStart := now.Add(-s.maxSpanAge)
 	mergedLookups := make([]TraceLookup, 0, len(lookups))
 	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
@@ -281,14 +276,10 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			timeRanges = []TimeRange{{}}
 		}
 		for _, timeRange := range timeRanges {
-			// A zero start time is before oldestAllowedStart as well. An earlier start time
-			// would add an index name to the search for every day that it goes back.
-			if timeRange.Start.Before(oldestAllowedStart) {
-				timeRange.Start = oldestAllowedStart
+			if timeRange.Start.IsZero() {
+				timeRange.Start = now.Add(-s.maxSpanAge)
 			}
-			// An end time after now would add an index name for every day that it
-			// goes forward, in the same way.
-			if timeRange.End.IsZero() || timeRange.End.After(now) {
+			if timeRange.End.IsZero() {
 				timeRange.End = now
 			}
 			mergedLookups[mergedIndex].TimeRanges = append(mergedLookups[mergedIndex].TimeRanges, timeRange)

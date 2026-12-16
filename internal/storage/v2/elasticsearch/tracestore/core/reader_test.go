@@ -741,9 +741,7 @@ func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
 }
 
 // lookupsWithRepeatedTraceID names trace2 twice, with three time ranges in all, and
-// trace1 between the two. A time range is one hour of a day of January 2020, which is
-// older than the 72-hour MaxSpanAge of newSnapshotReader. A test that uses these
-// lookups sets the MaxSpanAge of its reader to DawnOfTimeSpanAge.
+// trace1 between the two. A time range is one hour of a day of January 2020.
 func lookupsWithRepeatedTraceID() []TraceLookup {
 	day := func(dayOfMonth int) TimeRange {
 		return TimeRange{
@@ -817,14 +815,16 @@ func searchQueryJSON(t *testing.T, search esclient.MultiSearchRequest) string {
 	return string(queryJSON)
 }
 
-// A time range without a start, or with a start that is older than MaxSpanAge, begins
-// MaxSpanAge before now, and a time range without an end, or with an end after now,
-// ends now. The reader of this test has a MaxSpanAge of 72 hours and widens every
-// time range by its MaxTraceDuration of 24 hours.
+// A time range without a start begins MaxSpanAge before now, and a time range without
+// an end ends now. A start or an end that the caller set is used as given. The reader
+// of this test has a MaxSpanAge of 72 hours and widens every time range by its
+// MaxTraceDuration of 24 hours.
 func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	// recentTime is younger than the MaxSpanAge of the reader.
 	recentTime := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
 	recentTimeMs := recentTime.UnixMilli()
+	// oldTime is older than the MaxSpanAge of the reader.
+	oldTime := time.Date(2020, 1, 10, 12, 0, 0, 0, time.UTC)
 	const dayMillis = 24 * 60 * 60 * 1000
 	// expectedBound is a bound of the time filter: either a fixed time in epoch
 	// milliseconds, or a distance from the time at which the lookup runs.
@@ -832,11 +832,14 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 		millis  int64
 		fromNow time.Duration
 	}
+	// expectedIndices is the index list of the search, for a case whose time range
+	// does not depend on the time at which the lookup runs.
 	tests := []struct {
-		name        string
-		timeRanges  []TimeRange
-		expectedGte expectedBound
-		expectedLte expectedBound
+		name            string
+		timeRanges      []TimeRange
+		expectedGte     expectedBound
+		expectedLte     expectedBound
+		expectedIndices []string
 	}{
 		{
 			name:        "the lookup has no time range",
@@ -857,22 +860,10 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
-			name:        "start is older than MaxSpanAge",
-			timeRanges:  []TimeRange{{Start: time.Unix(1, 0)}},
-			expectedGte: expectedBound{fromNow: -96 * time.Hour},
-			expectedLte: expectedBound{fromNow: 24 * time.Hour},
-		},
-		{
 			name:        "only end is set",
 			timeRanges:  []TimeRange{{End: recentTime}},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
-		},
-		{
-			name:        "end is after now",
-			timeRanges:  []TimeRange{{Start: recentTime, End: time.Now().AddDate(10, 0, 0)}},
-			expectedGte: expectedBound{millis: recentTimeMs - dayMillis},
-			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "start and end are set",
@@ -880,11 +871,20 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			expectedGte: expectedBound{millis: recentTimeMs - dayMillis - 60*60*1000},
 			expectedLte: expectedBound{millis: recentTimeMs + dayMillis},
 		},
+		{
+			name:            "start and end are older than MaxSpanAge",
+			timeRanges:      []TimeRange{{Start: oldTime, End: oldTime.Add(time.Hour)}},
+			expectedGte:     expectedBound{millis: oldTime.UnixMilli() - dayMillis},
+			expectedLte:     expectedBound{millis: oldTime.UnixMilli() + dayMillis + 60*60*1000},
+			expectedIndices: []string{"jaeger-span-2020-01-11", "jaeger-span-2020-01-10", "jaeger-span-2020-01-09"},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			searcher := &searchAfterFake{}
-			reader := newSnapshotReader(searcher)
+			reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+				p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+			})
 
 			earliestNow := time.Now()
 			_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
@@ -923,49 +923,9 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			}
 			assertBound(test.expectedGte, timeFilter.Gte)
 			assertBound(test.expectedLte, timeFilter.Lte)
-		})
-	}
-}
-
-// A start time before now-MaxSpanAge is moved to now-MaxSpanAge and an end time after
-// now is moved to now, so the index list never covers more than MaxSpanAge, 72 hours,
-// plus MaxTraceDuration, 24 hours, before it and after it, which is six daily indices.
-func TestSpanReader_GetTraces_IndexListCoversAtMostMaxSpanAge(t *testing.T) {
-	tests := []struct {
-		name      string
-		timeRange TimeRange
-	}{
-		{
-			name:      "start is in the distant past",
-			timeRange: TimeRange{Start: time.Unix(1, 0)},
-		},
-		{
-			name:      "end is in the distant future",
-			timeRange: TimeRange{End: time.Now().AddDate(10, 0, 0)},
-		},
-		{
-			name:      "start is in the distant past and end is in the distant future",
-			timeRange: TimeRange{Start: time.Unix(1, 0), End: time.Now().AddDate(10, 0, 0)},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			searcher := &searchAfterFake{}
-			reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
-				p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
-			})
-
-			_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
-				{
-					TraceID:    "trace1",
-					TimeRanges: []TimeRange{test.timeRange},
-				},
-			}))
-
-			require.NoError(t, err)
-			require.Len(t, searcher.requests, 1)
-			require.Len(t, searcher.requests[0], 1)
-			assert.Len(t, searcher.requests[0][0].Indices, 6)
+			if test.expectedIndices != nil {
+				assert.Equal(t, test.expectedIndices, searcher.requests[0][0].Indices)
+			}
 		})
 	}
 }
