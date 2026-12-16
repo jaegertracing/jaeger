@@ -245,7 +245,9 @@ func (m MetricsReader) GetErrorRates(ctx context.Context, requestParams *metrics
 			errors := fmt.Sprintf(`sum(rate(%s{service_name =~ %q, status_code = "STATUS_CODE_ERROR", %s}[%s])) by (%s)`,
 				m.callsMetricName, p.serviceFilter, p.extraSelector, p.rate, p.groupBy)
 			calls := m.callRateQuery(p)
-			// A group can have calls before it has an error counter. Use its call series to supply zero at those timestamps.
+			// The ratio has no sample until a group has an error counter. At each step,
+			// "or" keeps the measured ratio where present. Otherwise, 0 * calls supplies
+			// zero with the same group labels, but only where a call-rate sample exists.
 			return errors + " / " + calls + " or 0 * " + calls
 		},
 	}
