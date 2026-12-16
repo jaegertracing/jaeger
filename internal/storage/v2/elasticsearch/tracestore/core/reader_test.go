@@ -15,7 +15,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -388,20 +387,106 @@ func TestSpanReader_multiRead_followUp_query(t *testing.T) {
 // sort keys and cursor each request declares. It lets multiRead's real paging
 // loop run end-to-end: with the (startTime, spanID) tie-breaker the whole trace
 // is returned; paging on startTime alone skips spans that share the boundary
-// timestamp — the bug this reproduces.
+// timestamp — the bug this reproduces. The corpus may hold several traces, and
+// each search gets the spans of the trace that its traceID term names.
 type searchAfterFake struct {
-	esclient.Searcher // only MultiSearch is exercised
+	esclient.Searcher // only Search and MultiSearch are exercised
 	corpus            []dbmodel.Span
-	requestCount      int // _msearch requests, one per call of MultiSearch
+	// spansAddedBeforeRequest adds spans to traces just before the fake answers the
+	// _msearch request with the given index, as a trace that is still being written does.
+	spansAddedBeforeRequest map[int]map[dbmodel.TraceID]int
+	errByRequestIndex       map[int]error
+	requests                [][]esclient.MultiSearchRequest // one entry per call of MultiSearch
+}
+
+// searchOfTrace is one search of an _msearch request, as searchAfterFake records it.
+type searchOfTrace struct {
+	traceID dbmodel.TraceID
+	// size is the largest number of spans that the search may return.
+	size int
+	// afterStartTime is the start time of the span after which the search continues,
+	// or 0 for a search from the first span of the trace.
+	afterStartTime uint64
+}
+
+// addSpans appends spanCount spans to the trace. In a trace that only addSpans
+// built, the start times of the spans are 1, 2, 3 and so on, so a test names a
+// span of such a trace by its start time.
+func (f *searchAfterFake) addSpans(traceID dbmodel.TraceID, spanCount int) {
+	startTime := uint64(0)
+	for i := range f.corpus {
+		if f.corpus[i].TraceID == traceID {
+			startTime++
+		}
+	}
+	for range spanCount {
+		startTime++
+		f.corpus = append(f.corpus, dbmodel.Span{
+			TraceID:   traceID,
+			SpanID:    dbmodel.SpanID(fmt.Sprintf("span%d", startTime)),
+			StartTime: startTime,
+		})
+	}
+}
+
+// Search answers the search for trace IDs with every trace of the corpus.
+func (f *searchAfterFake) Search(context.Context, []string, esclient.SearchRequest) (*esclient.SearchResponse, error) {
+	traceIDs := make([]string, len(f.corpus))
+	for i := range f.corpus {
+		traceIDs[i] = string(f.corpus[i].TraceID)
+	}
+	slices.Sort(traceIDs)
+	traceIDs = slices.Compact(traceIDs)
+	buckets := make([]esclient.AggregationBucket, len(traceIDs))
+	for i, traceID := range traceIDs {
+		buckets[i] = esclient.AggregationBucket{Key: traceID}
+	}
+	return &esclient.SearchResponse{
+		Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+			traceIDAggregation: {Buckets: buckets},
+		}),
+	}, nil
 }
 
 func (f *searchAfterFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
-	f.requestCount++
+	requestIndex := len(f.requests)
+	f.requests = append(f.requests, reqs)
+	for traceID, spanCount := range f.spansAddedBeforeRequest[requestIndex] {
+		f.addSpans(traceID, spanCount)
+	}
+	if err := f.errByRequestIndex[requestIndex]; err != nil {
+		return nil, err
+	}
 	resps := make([]esclient.SearchResponse, len(reqs))
 	for i, req := range reqs {
 		resps[i] = f.page(req.Search)
 	}
 	return resps, nil
+}
+
+// searchedTraceID returns the trace ID in the traceID term of the search.
+func searchedTraceID(req esclient.SearchRequest) dbmodel.TraceID {
+	query, err := req.Query.Source()
+	if err != nil {
+		panic(err)
+	}
+	queryJSON, err := json.Marshal(query)
+	if err != nil {
+		panic(err)
+	}
+	var traceQuery struct {
+		Bool struct {
+			Must []struct {
+				Term struct {
+					TraceID dbmodel.TraceID `json:"traceID"`
+				} `json:"term"`
+			} `json:"must"`
+		} `json:"bool"`
+	}
+	if err := json.Unmarshal(queryJSON, &traceQuery); err != nil {
+		panic(err)
+	}
+	return traceQuery.Bool.Must[0].Term.TraceID
 }
 
 func (f *searchAfterFake) page(req esclient.SearchRequest) esclient.SearchResponse {
@@ -417,14 +502,20 @@ func (f *searchAfterFake) page(req esclient.SearchRequest) esclient.SearchRespon
 			afterSpanID, _ = req.SearchAfter[1].(string)
 		}
 	}
+	traceID := searchedTraceID(req)
+	traceSpanCount := 0
 	var hits []esclient.SearchHit
 	for i := range f.corpus {
 		sp := &f.corpus[i]
+		if sp.TraceID != traceID {
+			continue
+		}
+		traceSpanCount++
 		after := sp.StartTime > afterTime
 		if !after && tieBreak {
 			after = sp.StartTime == afterTime && string(sp.SpanID) > afterSpanID
 		}
-		if !after {
+		if !after || len(hits) == req.Size {
 			continue
 		}
 		src, err := json.Marshal(sp)
@@ -432,13 +523,28 @@ func (f *searchAfterFake) page(req esclient.SearchRequest) esclient.SearchRespon
 			panic(err)
 		}
 		hits = append(hits, esclient.SearchHit{Source: src})
-		if len(hits) == req.Size {
-			break
-		}
 	}
 	return esclient.SearchResponse{
-		Hits: esclient.HitsResult{Total: esclient.TotalHits{Value: len(f.corpus)}, Hits: hits},
+		Hits: esclient.HitsResult{Total: esclient.TotalHits{Value: traceSpanCount}, Hits: hits},
 	}
+}
+
+// allSearches returns the searches of every _msearch request that the fake received.
+func (f *searchAfterFake) allSearches() [][]searchOfTrace {
+	searches := make([][]searchOfTrace, len(f.requests))
+	for requestIndex, reqs := range f.requests {
+		for _, req := range reqs {
+			search := searchOfTrace{
+				traceID: searchedTraceID(req.Search),
+				size:    req.Search.Size,
+			}
+			if len(req.Search.SearchAfter) > 0 {
+				search.afterStartTime, _ = req.Search.SearchAfter[0].(uint64)
+			}
+			searches[requestIndex] = append(searches[requestIndex], search)
+		}
+	}
+	return searches
 }
 
 // TestSpanReader_multiRead_tieBreakerAvoidsSpanLoss is the regression test for the
@@ -563,7 +669,7 @@ func TestSpanReader_GetTraces_YieldsOneBatchPerSearch(t *testing.T) {
 	for spans, err := range reader.GetTraces(context.Background(), lookupsWithoutTimeRange("1234567890abcdef")) {
 		require.NoError(t, err)
 		batches = append(batches, spans)
-		requestCounts = append(requestCounts, searcher.requestCount)
+		requestCounts = append(requestCounts, len(searcher.requests))
 	}
 
 	assert.Equal(t, [][]string{
@@ -572,7 +678,7 @@ func TestSpanReader_GetTraces_YieldsOneBatchPerSearch(t *testing.T) {
 		{"1234567890abcdef/ee"},
 	}, spanKeys(batches))
 	assert.Equal(t, []int{1, 2, 3}, requestCounts)
-	assert.Equal(t, 3, searcher.requestCount, "a trace that is complete needs no further search")
+	assert.Equal(t, 3, len(searcher.requests), "a trace that is complete needs no further search")
 }
 
 func TestSpanReader_GetTraces_StopsSearchingWhenConsumerStops(t *testing.T) {
@@ -583,7 +689,7 @@ func TestSpanReader_GetTraces_StopsSearchingWhenConsumerStops(t *testing.T) {
 		break
 	}
 
-	assert.Equal(t, 1, searcher.requestCount, "the second batch must not be requested after the consumer stopped")
+	assert.Equal(t, 1, len(searcher.requests), "the second batch must not be requested after the consumer stopped")
 }
 
 func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
@@ -637,61 +743,52 @@ func TestSpanReader_GetTraces_KeepsBatchesOfOneTraceConsecutive(t *testing.T) {
 // A trace ID that the caller names twice is searched once, in all the time ranges that
 // the caller gave for it, so the trace is yielded once.
 func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		const (
-			traceID1 = dbmodel.TraceID("trace1")
-			traceID2 = dbmodel.TraceID("trace2")
-		)
-		day := func(dayOfMonth int) TimeRange {
-			return TimeRange{
-				Start: time.Date(2020, 1, dayOfMonth, 12, 0, 0, 0, time.UTC),
-				End:   time.Date(2020, 1, dayOfMonth, 13, 0, 0, 0, time.UTC),
-			}
+	const (
+		traceID1 = dbmodel.TraceID("trace1")
+		traceID2 = dbmodel.TraceID("trace2")
+	)
+	day := func(dayOfMonth int) TimeRange {
+		return TimeRange{
+			Start: time.Date(2020, 1, dayOfMonth, 12, 0, 0, 0, time.UTC),
+			End:   time.Date(2020, 1, dayOfMonth, 13, 0, 0, 0, time.UTC),
 		}
-		lookupsWithRepeat := []TraceLookup{
-			{TraceID: traceID2, TimeRanges: []TimeRange{day(12), day(14)}},
-			{TraceID: traceID1, TimeRanges: []TimeRange{day(12)}},
-			{TraceID: traceID2, TimeRanges: []TimeRange{day(10)}},
-		}
-		// The searcher answers each search with the trace that its query names, so a
-		// trace ID that is searched twice is yielded twice.
-		var requests [][]esclient.MultiSearchRequest
-		mockMultiSearchService(r).Return(
-			func(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
-				requests = append(requests, reqs)
-				responses := make([]esclient.SearchResponse, len(reqs))
-				for i := range reqs {
-					searchedTraceID := traceID1
-					if strings.Contains(searchQueryJSON(t, reqs[i]), string(traceID2)) {
-						searchedTraceID = traceID2
-					}
-					responses[i] = esclient.SearchResponse{
-						Hits: esclient.HitsResult{
-							Total: esclient.TotalHits{Value: 1},
-							Hits:  spanHits(t, dbmodel.Span{TraceID: searchedTraceID, SpanID: "aa", StartTime: 1}),
-						},
-					}
-				}
-				return responses, nil
-			},
-		).Once()
+	}
+	lookupsWithRepeat := []TraceLookup{
+		{TraceID: traceID2, TimeRanges: []TimeRange{day(12), day(14)}},
+		{TraceID: traceID1, TimeRanges: []TimeRange{day(12)}},
+		{TraceID: traceID2, TimeRanges: []TimeRange{day(10)}},
+	}
+	// The searcher answers each search with the trace that its query names, so a
+	// trace ID that is searched twice is yielded twice.
+	searcher := &searchAfterFake{
+		corpus: []dbmodel.Span{
+			{TraceID: traceID1, SpanID: "aa", StartTime: 1},
+			{TraceID: traceID2, SpanID: "aa", StartTime: 1},
+		},
+	}
+	// The time ranges of this test are older than the MaxSpanAge of most readers.
+	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+		p.MaxSpanAge = DawnOfTimeSpanAge
+		p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	})
 
-		var batches [][]dbmodel.Span
-		for spans, err := range r.reader.GetTraces(context.Background(), lookupsWithRepeat) {
-			require.NoError(t, err)
-			batches = append(batches, spans)
-		}
+	var batches [][]dbmodel.Span
+	for spans, err := range reader.GetTraces(context.Background(), lookupsWithRepeat) {
+		require.NoError(t, err)
+		batches = append(batches, spans)
+	}
 
-		assert.Equal(t, [][]string{
-			{"trace2/aa"},
-			{"trace1/aa"},
-		}, spanKeys(batches))
+	assert.Equal(t, [][]string{
+		{"trace2/aa"},
+		{"trace1/aa"},
+	}, spanKeys(batches))
 
-		require.Len(t, requests, 1)
-		require.Len(t, requests[0], 2)
-		// Each time range is widened by the MaxTraceDuration of the reader, 24 hours.
-		// The time filter of trace2 accepts a span that starts in any of its ranges.
-		assert.JSONEq(t, `{"bool": {"must": [
+	requests := searcher.requests
+	require.Len(t, requests, 1)
+	require.Len(t, requests[0], 2)
+	// Each time range is widened by the MaxTraceDuration of the reader, 24 hours.
+	// The time filter of trace2 accepts a span that starts in any of its ranges.
+	assert.JSONEq(t, `{"bool": {"must": [
 			{"term": {"traceID": "trace2"}},
 			{"bool": {"should": [
 				{"range": {"startTimeMillis": {"gte": 1578744000000, "lte": 1578920400000}}},
@@ -699,27 +796,26 @@ func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
 				{"range": {"startTimeMillis": {"gte": 1578571200000, "lte": 1578747600000}}}
 			]}}
 		]}}`, searchQueryJSON(t, requests[0][0]))
-		assert.JSONEq(t, `{"bool": {"must": [
+	assert.JSONEq(t, `{"bool": {"must": [
 			{"term": {"traceID": "trace1"}},
 			{"range": {"startTimeMillis": {"gte": 1578744000000, "lte": 1578920400000}}}
 		]}}`, searchQueryJSON(t, requests[0][1]))
-		// The indices of trace2 cover the time from the start of its earliest range to
-		// the end of its latest range.
-		assert.Equal(t, []string{
-			"jaeger-span-2020-01-15",
-			"jaeger-span-2020-01-14",
-			"jaeger-span-2020-01-13",
-			"jaeger-span-2020-01-12",
-			"jaeger-span-2020-01-11",
-			"jaeger-span-2020-01-10",
-			"jaeger-span-2020-01-09",
-		}, requests[0][0].Indices)
-		assert.Equal(t, []string{
-			"jaeger-span-2020-01-13",
-			"jaeger-span-2020-01-12",
-			"jaeger-span-2020-01-11",
-		}, requests[0][1].Indices)
-	})
+	// The indices of trace2 cover the time from the start of its earliest range to
+	// the end of its latest range.
+	assert.Equal(t, []string{
+		"jaeger-span-2020-01-15",
+		"jaeger-span-2020-01-14",
+		"jaeger-span-2020-01-13",
+		"jaeger-span-2020-01-12",
+		"jaeger-span-2020-01-11",
+		"jaeger-span-2020-01-10",
+		"jaeger-span-2020-01-09",
+	}, requests[0][0].Indices)
+	assert.Equal(t, []string{
+		"jaeger-span-2020-01-13",
+		"jaeger-span-2020-01-12",
+		"jaeger-span-2020-01-11",
+	}, requests[0][1].Indices)
 }
 
 // searchQueryJSON returns the query of the search as JSON.
@@ -777,7 +873,7 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			searcher := &tracesFake{}
+			searcher := &searchAfterFake{}
 			reader := newSnapshotReader(searcher)
 
 			earliestNow := time.Now()
@@ -819,121 +915,6 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			assertBound(test.expectedLte, timeFilter.Lte)
 		})
 	}
-}
-
-// searchOfTrace is one search of an _msearch request, as tracesFake records it.
-type searchOfTrace struct {
-	traceID dbmodel.TraceID
-	// size is the largest number of spans that the search may return.
-	size int
-	// afterStartTime is the start time of the span after which the search continues,
-	// or 0 for a search from the first span of the trace.
-	afterStartTime uint64
-}
-
-// tracesFake is a Searcher that holds several traces and answers each search of an
-// _msearch request with the spans of the trace that the search names, honoring its
-// size and its search_after. A trace has spanCountByTraceID spans, whose start times
-// are 1, 2, 3 and so on, so a test names a span by its start time.
-type tracesFake struct {
-	spanCountByTraceID map[dbmodel.TraceID]int
-	// spansAddedBeforeRequest adds spans to traces just before the fake answers the
-	// _msearch request with the given index, as a trace that is still being written does.
-	spansAddedBeforeRequest map[int]map[dbmodel.TraceID]int
-	errByRequestIndex       map[int]error
-	requests                [][]esclient.MultiSearchRequest
-}
-
-// Search answers the search for trace IDs with every trace that the fake holds.
-func (f *tracesFake) Search(context.Context, []string, esclient.SearchRequest) (*esclient.SearchResponse, error) {
-	traceIDs := slices.Sorted(maps.Keys(f.spanCountByTraceID))
-	buckets := make([]esclient.AggregationBucket, len(traceIDs))
-	for i, traceID := range traceIDs {
-		buckets[i] = esclient.AggregationBucket{Key: string(traceID)}
-	}
-	return &esclient.SearchResponse{
-		Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: buckets},
-		}),
-	}, nil
-}
-
-func (f *tracesFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
-	requestIndex := len(f.requests)
-	f.requests = append(f.requests, reqs)
-	for traceID, spanCount := range f.spansAddedBeforeRequest[requestIndex] {
-		f.spanCountByTraceID[traceID] += spanCount
-	}
-	if err := f.errByRequestIndex[requestIndex]; err != nil {
-		return nil, err
-	}
-	responses := make([]esclient.SearchResponse, len(reqs))
-	for i, search := range f.searchesOfRequest(requestIndex) {
-		spanCount := f.spanCountByTraceID[search.traceID]
-		var hits []esclient.SearchHit
-		for startTime := search.afterStartTime + 1; startTime <= uint64(spanCount) && len(hits) < search.size; startTime++ {
-			source, err := json.Marshal(dbmodel.Span{
-				TraceID:   search.traceID,
-				SpanID:    dbmodel.SpanID(fmt.Sprintf("span%d", startTime)),
-				StartTime: startTime,
-			})
-			if err != nil {
-				return nil, err
-			}
-			hits = append(hits, esclient.SearchHit{Source: source})
-		}
-		responses[i] = esclient.SearchResponse{
-			Hits: esclient.HitsResult{
-				Total: esclient.TotalHits{Value: spanCount},
-				Hits:  hits,
-			},
-		}
-	}
-	return responses, nil
-}
-
-// searchesOfRequest returns the searches of the _msearch request with the given index.
-func (f *tracesFake) searchesOfRequest(requestIndex int) []searchOfTrace {
-	searches := make([]searchOfTrace, len(f.requests[requestIndex]))
-	for i, req := range f.requests[requestIndex] {
-		query, err := req.Search.Query.Source()
-		if err != nil {
-			panic(err)
-		}
-		queryJSON, err := json.Marshal(query)
-		if err != nil {
-			panic(err)
-		}
-		var traceQuery struct {
-			Bool struct {
-				Must []struct {
-					Term struct {
-						TraceID dbmodel.TraceID `json:"traceID"`
-					} `json:"term"`
-				} `json:"must"`
-			} `json:"bool"`
-		}
-		if err := json.Unmarshal(queryJSON, &traceQuery); err != nil {
-			panic(err)
-		}
-		searches[i] = searchOfTrace{
-			traceID: traceQuery.Bool.Must[0].Term.TraceID,
-			size:    req.Search.Size,
-		}
-		if len(req.Search.SearchAfter) > 0 {
-			searches[i].afterStartTime, _ = req.Search.SearchAfter[0].(uint64)
-		}
-	}
-	return searches
-}
-
-// allSearches returns the searches of every _msearch request that the fake received.
-func (f *tracesFake) allSearches() [][]searchOfTrace {
-	searches := make([][]searchOfTrace, len(f.requests))
-	for requestIndex := range f.requests {
-		searches[requestIndex] = f.searchesOfRequest(requestIndex)
-	}
-	return searches
 }
 
 // yieldedBatch is one batch that the reader yielded: the trace, the start times of
@@ -1120,19 +1101,23 @@ var multiReadCases = []struct {
 	},
 }
 
-// newTracesFakeReader returns a reader over a tracesFake that holds the given traces,
-// and lookups that name these traces in the order of their IDs.
-func newTracesFakeReader(maxDocCount int, spanCountByTraceID map[dbmodel.TraceID]int) (*SpanReader, *tracesFake, []TraceLookup) {
-	searcher := &tracesFake{spanCountByTraceID: maps.Clone(spanCountByTraceID)}
+// newSeveralTracesReader returns a reader over a searchAfterFake that holds the given
+// traces, and lookups that name these traces in the order of their IDs.
+func newSeveralTracesReader(maxDocCount int, spanCountByTraceID map[dbmodel.TraceID]int) (*SpanReader, *searchAfterFake, []TraceLookup) {
+	searcher := &searchAfterFake{}
+	traceIDs := slices.Sorted(maps.Keys(spanCountByTraceID))
+	for _, traceID := range traceIDs {
+		searcher.addSpans(traceID, spanCountByTraceID[traceID])
+	}
 	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
 		p.MaxDocCount = maxDocCount
 	})
-	return reader, searcher, lookupsWithoutTimeRange(slices.Sorted(maps.Keys(spanCountByTraceID))...)
+	return reader, searcher, lookupsWithoutTimeRange(traceIDs...)
 }
 
 // yieldedBatches runs the iterator and describes each batch that it yields. It stops
 // after maxBatchCount batches, or at the first error, which it returns.
-func yieldedBatches(batches iter.Seq2[[]dbmodel.Span, error], searcher *tracesFake, maxBatchCount int) ([]yieldedBatch, error) {
+func yieldedBatches(batches iter.Seq2[[]dbmodel.Span, error], searcher *searchAfterFake, maxBatchCount int) ([]yieldedBatch, error) {
 	var yielded []yieldedBatch
 	for spans, err := range batches {
 		if err != nil {
@@ -1154,7 +1139,7 @@ func yieldedBatches(batches iter.Seq2[[]dbmodel.Span, error], searcher *tracesFa
 func TestSpanReader_GetTraces_SearchesAndBatches(t *testing.T) {
 	for _, test := range multiReadCases {
 		t.Run(test.name, func(t *testing.T) {
-			reader, searcher, lookups := newTracesFakeReader(test.maxDocCount, test.spanCountByTraceID)
+			reader, searcher, lookups := newSeveralTracesReader(test.maxDocCount, test.spanCountByTraceID)
 			searcher.spansAddedBeforeRequest = test.spansAddedBeforeRequest
 
 			batches, err := yieldedBatches(reader.GetTraces(context.Background(), lookups), searcher, len(test.expectedBatches)+1)
@@ -1172,7 +1157,7 @@ func TestSpanReader_FindTraces_SearchesAndBatches(t *testing.T) {
 	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, test := range multiReadCases {
 		t.Run(test.name, func(t *testing.T) {
-			reader, searcher, _ := newTracesFakeReader(test.maxDocCount, test.spanCountByTraceID)
+			reader, searcher, _ := newSeveralTracesReader(test.maxDocCount, test.spanCountByTraceID)
 			searcher.spansAddedBeforeRequest = test.spansAddedBeforeRequest
 
 			batches, err := yieldedBatches(reader.FindTraces(context.Background(), dbmodel.TraceQueryParameters{
@@ -1230,7 +1215,7 @@ func TestSpanReader_GetTraces_SendsNoRequestAfterConsumerStops(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			reader, searcher, lookups := newTracesFakeReader(10, map[dbmodel.TraceID]int{
+			reader, searcher, lookups := newSeveralTracesReader(10, map[dbmodel.TraceID]int{
 				"t1": 9,
 				"t2": 2,
 				"t3": 5,
@@ -1280,7 +1265,7 @@ func TestSpanReader_GetTraces_RequestFailureAfterBatches(t *testing.T) {
 			// t1 and t2 lack 1 and 8 spans after the first request and share the
 			// second request. t2 grows by 9 spans before that request, so it needs
 			// a third request, of its own.
-			reader, searcher, lookups := newTracesFakeReader(12, map[dbmodel.TraceID]int{
+			reader, searcher, lookups := newSeveralTracesReader(12, map[dbmodel.TraceID]int{
 				"t1": 5,
 				"t2": 12,
 				"t3": 3,
