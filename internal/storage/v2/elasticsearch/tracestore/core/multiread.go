@@ -134,7 +134,7 @@ func (s *SpanReader) multiRead(ctx context.Context, requestedTraces []traceTimeR
 }
 
 // buildTraceSearch builds the search that returns at most size spans of the requested
-// trace, starting after the last span of loadedSpans. See timeRangeDesign above
+// trace, starting after the last span of loadedSpans. See timeRangeDesign in reader.go
 // for the index list and the time filter.
 func (s *SpanReader) buildTraceSearch(requestedTrace traceTimeRanges, size int, loadedSpans []dbmodel.Span) esclient.MultiSearchRequest {
 	earliestStart := requestedTrace.timeRanges[0].Start
