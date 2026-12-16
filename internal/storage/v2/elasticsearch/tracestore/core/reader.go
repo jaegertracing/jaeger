@@ -261,8 +261,8 @@ func (s *SpanReader) groupLookupsByTraceID(lookups []TraceLookup, now time.Time)
 	groups := make([]traceTimeRanges, 0, len(lookups))
 	groupIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
-		groupIndex, isRepeated := groupIndexByTraceID[lookup.TraceID]
-		if !isRepeated {
+		groupIndex, ok := groupIndexByTraceID[lookup.TraceID]
+		if !ok {
 			groupIndex = len(groups)
 			groupIndexByTraceID[lookup.TraceID] = groupIndex
 			groups = append(groups, traceTimeRanges{traceID: lookup.TraceID})
