@@ -286,6 +286,12 @@ func TestGetTraces_Success(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			conn := &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectTraceIDTimestamps: {
+						Rows: &clickhousetest.Rows[[]any]{
+							Data:   [][]any{},
+							ScanFn: scanTraceIDFn(),
+						},
+					},
 					nestedSelectSpansByTraceID: {
 						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 							Data:   tt.data,
@@ -303,7 +309,11 @@ func TestGetTraces_Success(t *testing.T) {
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"trace"}, endedSpanNames(spans))
-			require.Len(t, conn.RecordedQueries, 1)
+			expectedQueries := 2
+			if !tt.params.Start.IsZero() || !tt.params.End.IsZero() {
+				expectedQueries = 1
+			}
+			require.Len(t, conn.RecordedQueries, expectedQueries)
 			clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
 			requireTracesEqual(t, tt.data, traces)
 		})
@@ -320,6 +330,12 @@ func TestGetTraces_ErrorCases(t *testing.T) {
 			name: "QueryError",
 			driver: &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectTraceIDTimestamps: {
+						Rows: &clickhousetest.Rows[[]any]{
+							Data:   [][]any{},
+							ScanFn: scanTraceIDFn(),
+						},
+					},
 					nestedSelectSpansByTraceID: {
 						Rows: nil,
 						Err:  assert.AnError,
@@ -332,6 +348,12 @@ func TestGetTraces_ErrorCases(t *testing.T) {
 			name: "ScanError",
 			driver: &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectTraceIDTimestamps: {
+						Rows: &clickhousetest.Rows[[]any]{
+							Data:   [][]any{},
+							ScanFn: scanTraceIDFn(),
+						},
+					},
 					nestedSelectSpansByTraceID: {
 						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 							Data:    singleSpan,
@@ -347,6 +369,12 @@ func TestGetTraces_ErrorCases(t *testing.T) {
 			name: "CloseError",
 			driver: &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectTraceIDTimestamps: {
+						Rows: &clickhousetest.Rows[[]any]{
+							Data:   [][]any{},
+							ScanFn: scanTraceIDFn(),
+						},
+					},
 					nestedSelectSpansByTraceID: {
 						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 							Data:     singleSpan,
@@ -376,6 +404,12 @@ func TestGetTraces_ErrorCases(t *testing.T) {
 func TestGetTraces_RowsError(t *testing.T) {
 	conn := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
 			nestedSelectSpansByTraceID: {
 				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 					RowsErr: assert.AnError,
@@ -404,6 +438,12 @@ func TestGetTraces_ScanErrorStopsIteration(t *testing.T) {
 
 	conn := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
 			nestedSelectSpansByTraceID: {
 				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 					Data:   multipleSpans,
@@ -429,6 +469,12 @@ func TestGetTraces_YieldFalseOnSuccessStopsIteration(t *testing.T) {
 	}
 	conn := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
 			nestedSelectSpansByTraceID: {Rows: rows},
 		},
 	}
@@ -449,14 +495,21 @@ func TestGetTraces_YieldFalseOnSuccessStopsIteration(t *testing.T) {
 
 	require.Len(t, gotTraces, 1)
 	requireTracesEqual(t, multipleSpans[0:1], gotTraces)
-	// The consumer stopped during the first trace, so the second trace is never queried.
-	require.Len(t, conn.RecordedQueries, 1)
+	// The consumer stopped during the first trace, so only that trace's timestamps
+	// lookup and span query ran; the second trace is never queried.
+	require.Len(t, conn.RecordedQueries, 2)
 	require.True(t, rows.Closed)
 }
 
 func TestGetTraces_YieldFalseSkipsRowsError(t *testing.T) {
 	conn := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
 			nestedSelectSpansByTraceID: {
 				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
 					Data:    multipleSpans,
@@ -481,6 +534,57 @@ func TestGetTraces_YieldFalseSkipsRowsError(t *testing.T) {
 	})
 
 	require.Equal(t, 1, called)
+}
+
+func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
+	tests := []struct {
+		name          string
+		traceID       pcommon.TraceID
+		timestampRows [][]any
+	}{
+		{
+			name:          "bounds found bounds the query",
+			traceID:       traceID,
+			timestampRows: [][]any{{traceIDHex1, now.Add(-2 * time.Hour), now.Add(-1 * time.Hour)}},
+		},
+		{
+			name:          "no timestamps row keeps the query unbounded",
+			traceID:       pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}),
+			timestampRows: [][]any{{traceIDHex2, time.Time{}, time.Time{}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			conn := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectTraceIDTimestamps: {
+						Rows: &clickhousetest.Rows[[]any]{
+							Data:   tt.timestampRows,
+							ScanFn: scanTraceIDFn(),
+						},
+					},
+					nestedSelectSpansByTraceID: {
+						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+							Data:   singleSpan,
+							ScanFn: scanSpanRowFn(),
+						},
+					},
+				},
+			}
+
+			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+			getTracesIter := reader.GetTraces(context.Background(), tracestore.GetTraceParams{
+				TraceID: tt.traceID,
+			})
+			traces, err := jiter.FlattenWithErrors(getTracesIter)
+
+			require.NoError(t, err)
+			require.Len(t, conn.RecordedQueries, 2)
+			clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+			requireTracesEqual(t, singleSpan, traces)
+		})
+	}
 }
 
 func TestGetServices(t *testing.T) {
