@@ -6,9 +6,27 @@ package core
 import (
 	"context"
 	"iter"
+	"time"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
+
+// TimeRange is the time in which the caller expects the spans of a trace to start.
+// The reader widens it by the maximum trace duration on both sides. In GetTraces a
+// Start that is zero stands for now minus the maximum span age, and an End that is
+// zero stands for now.
+type TimeRange struct {
+	Start time.Time
+	End   time.Time
+}
+
+// TraceLookup is a trace ID with the time ranges that are searched for the spans of
+// the trace. GetTraces searches a lookup without a time range as if it had one
+// time range whose Start and End are zero.
+type TraceLookup struct {
+	TraceID    dbmodel.TraceID
+	TimeRanges []TimeRange
+}
 
 // Reader is a DB-Level abstraction which directly deals with database level operations
 type Reader interface {

@@ -194,22 +194,6 @@ type traceReadCursor struct {
 	spanID    string
 }
 
-// TimeRange is the time in which the caller expects the spans of a trace to start.
-// multiRead widens it by maxTraceDuration on both sides. In GetTraces a Start that is
-// zero stands for now minus maxSpanAge, and an End that is zero stands for now.
-type TimeRange struct {
-	Start time.Time
-	End   time.Time
-}
-
-// TraceLookup is a trace ID with the time ranges that are searched for the spans of
-// the trace. GetTraces searches a lookup without a time range as if it had one
-// time range whose Start and End are zero.
-type TraceLookup struct {
-	TraceID    dbmodel.TraceID
-	TimeRanges []TimeRange
-}
-
 // traceBatch is the spans of one trace that one search returned. totalSpanCount is
 // the number of spans of the trace that the search matched, and it is larger than
 // the number of returned spans when the search was limited to fewer.
