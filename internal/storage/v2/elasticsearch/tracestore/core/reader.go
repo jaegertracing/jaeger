@@ -191,6 +191,29 @@ type traceReadCursor struct {
 	spanID    string
 }
 
+// buildTraceReadRequest builds the per-trace search body multiRead pages through:
+// the trace's query, ordered by (startTime, spanID) ascending, with track_total_hits
+// so the loop knows when a trace is fully fetched. The first page passes a nil
+// cursor and omits search_after — the startTime range filter already bounds the
+// lower end; follow-up pages pass the previous page's last (startTime, spanID) to
+// resume. See traceReadCursor for why the spanID tie-breaker is required.
+// The search returns at most size spans.
+func (*SpanReader) buildTraceReadRequest(q esquery.Query, size int, cursor *traceReadCursor) esclient.SearchRequest {
+	req := esclient.SearchRequest{
+		Query: q,
+		Size:  size,
+		Sort: []esclient.SortOrder{
+			{Field: startTimeField, Order: esquery.Ascending},
+			{Field: spanIDField, Order: esquery.Ascending},
+		},
+		TrackTotalHits: true,
+	}
+	if cursor != nil {
+		req.SearchAfter = []any{cursor.startTime, cursor.spanID}
+	}
+	return req
+}
+
 // GetTraces loads the traces of the given lookups and yields their spans in batches,
 // as multiRead does. See timeRangeDesign above for the time range of a lookup.
 func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error] {

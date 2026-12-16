@@ -170,29 +170,6 @@ func (s *SpanReader) buildTraceSearch(requestedTrace traceTimeRanges, size int, 
 	}
 }
 
-// buildTraceReadRequest builds the search body for one batch of a trace: the trace's
-// query, limited to size spans, ordered by (startTime, spanID) ascending, with
-// track_total_hits so multiRead knows when a trace is fully fetched. The first
-// search of a trace passes a nil cursor and omits search_after — the startTime range
-// filter already bounds the lower end; a later search passes the (startTime, spanID)
-// of the last span that was loaded to resume after it. See traceReadCursor for why
-// the spanID tie-breaker is required.
-func (*SpanReader) buildTraceReadRequest(q esquery.Query, size int, cursor *traceReadCursor) esclient.SearchRequest {
-	req := esclient.SearchRequest{
-		Query: q,
-		Size:  size,
-		Sort: []esclient.SortOrder{
-			{Field: startTimeField, Order: esquery.Ascending},
-			{Field: spanIDField, Order: esquery.Ascending},
-		},
-		TrackTotalHits: true,
-	}
-	if cursor != nil {
-		req.SearchAfter = []any{cursor.startTime, cursor.spanID}
-	}
-	return req
-}
-
 // searchTraceBatches sends the searches in one _msearch request and returns the
 // batch of each search, in the order of the searches.
 func (s *SpanReader) searchTraceBatches(ctx context.Context, searches []esclient.MultiSearchRequest) ([]traceBatch, error) {
