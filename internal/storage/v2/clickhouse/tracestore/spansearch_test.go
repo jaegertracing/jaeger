@@ -330,10 +330,10 @@ func TestSpanSort_Continuation(t *testing.T) {
 	query.Filter = nil
 	q, args, err := reader.buildFindSpansQuery(context.Background(), query, sort, after, 2)
 	require.NoError(t, err)
-	assert.Contains(t, q, "AND (s.duration < ? OR (s.duration = ? AND "+
+	assert.Contains(t, q.String(), "AND (s.duration < ? OR (s.duration = ? AND "+
 		"(s.start_time > fromUnixTimestamp64Nano(?) OR (s.start_time = fromUnixTimestamp64Nano(?) AND "+
 		"(s.trace_id > ? OR (s.trace_id = ? AND s.id > ?))))))")
-	assert.Contains(t, q, "ORDER BY s.duration DESC, s.start_time ASC, s.trace_id ASC, s.id ASC")
+	assert.Contains(t, q.String(), "ORDER BY s.duration DESC, s.start_time ASC, s.trace_id ASC, s.id ASC")
 	assert.Equal(t, []any{
 		now.Add(-time.Hour).UnixNano(), now.UnixNano(),
 		int64(1000), int64(1000), now.UnixNano(), now.UnixNano(), traceIDHex1, traceIDHex1, "0000000000000001",

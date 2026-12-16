@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
@@ -169,11 +172,189 @@ func TestAttributeBuilder_AppendComparison(t *testing.T) {
 						fmt.Fprintf(&snapshot, ", hoisted into the column %q", c.hoistedColumn)
 					}
 					var q sqlBuilder
-					args := builder.appendComparison(&q, 0, nil, level, c.op, c.tav)
+					args := builder.appendComparison(&q, 0, nil, level, c.op, c.op, c.tav)
 					fmt.Fprintf(&snapshot, "\n-- binds %v%s", args, q.String())
 				}
 			}
 			clickhousetest.VerifyQuerySnapshot(t, snapshot.String())
+		})
+	}
+}
+
+func newAttributeComparison(
+	level expression.Level,
+	key string,
+	op expression.Operator,
+	storage attributeStorage,
+	onTextIndex bool,
+) attributeComparison {
+	return attributeComparison{
+		attributeComparisonLabels: attributeComparisonLabels{
+			operator:    op,
+			level:       level,
+			storage:     storage,
+			onTextIndex: onTextIndex,
+		},
+		key: key,
+	}
+}
+
+func TestAttributeBuilder_AppendComparison_ListsComparisons(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		filter              *expression.Call
+		expectedComparisons []attributeComparison
+	}{
+		{
+			name:   "fulltext on a hoisted column with a text index",
+			filter: p.Span().Attr("prompt").Fulltext("tell", "me"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "prompt", expression.OpFulltext, attributeStorageHoistedColumn, true),
+			},
+		},
+		{
+			name:   "phrase on a hoisted column with a text index",
+			filter: p.Span().Attr("prompt").Phrase("tell", "me"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "prompt", expression.OpPhrase, attributeStorageHoistedColumn, true),
+			},
+		},
+		{
+			name:   "equality on a hoisted column with a text index",
+			filter: p.Span().Attr("prompt").Eq(p.String("tell me")),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "prompt", expression.OpEq, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "fulltext on a hoisted column without a text index",
+			filter: p.Span().Attr("model").Fulltext("large"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "model", expression.OpFulltext, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "phrase on a hoisted column without a text index",
+			filter: p.Span().Attr("model").Phrase("large", "one"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "model", expression.OpPhrase, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "fulltext on an attribute that is not hoisted",
+			filter: p.Span().Attr("answer").Fulltext("yes"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "answer", expression.OpFulltext, attributeStorageAttributeGroup, false),
+			},
+		},
+		{
+			name:   "the key of a hoisted column at another level",
+			filter: p.Resource().Attr("prompt").Fulltext("tell"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelResource, "prompt", expression.OpFulltext, attributeStorageAttributeGroup, false),
+			},
+		},
+		{
+			name:   "an attribute without a level",
+			filter: p.Attr("prompt").Fulltext("tell"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "prompt", expression.OpFulltext, attributeStorageHoistedColumn, true),
+				newAttributeComparison(expression.LevelResource, "prompt", expression.OpFulltext, attributeStorageAttributeGroup, false),
+			},
+		},
+		{
+			name: "inside some, beside a comparison outside it",
+			filter: p.And(
+				p.Some(p.Event(), p.Event().Attr("attempt").Gt(p.Int(1))),
+				p.Resource().Attr("shard").Lt(p.Int(8)),
+			),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelEvent, "attempt", expression.OpGt, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelResource, "shard", expression.OpLt, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "ne is counted as ne, although its condition negates an equality",
+			filter: p.Span().Attr("model").Ne(p.String("large")),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "model", expression.OpNe, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "in is counted as in, once per element of its list",
+			filter: p.Resource().Attr("shard").In(p.List(expression.ValueTypeInt, 1, 2)),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelResource, "shard", expression.OpIn, attributeStorageHoistedColumn, false),
+				newAttributeComparison(expression.LevelResource, "shard", expression.OpIn, attributeStorageHoistedColumn, false),
+			},
+		},
+		{
+			name:   "not_in is counted as not_in, once per element of its list",
+			filter: p.Span().Attr("answer").NotIn("yes", "no"),
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "answer", expression.OpNotIn, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelSpan, "answer", expression.OpNotIn, attributeStorageAttributeGroup, false),
+			},
+		},
+		{
+			name:                "exists is not a comparison",
+			filter:              p.Span().Attr("prompt").Exists(),
+			expectedComparisons: nil,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := newHoistedColumnReader()
+			q := reader.newSQLBuilder()
+
+			_, err := lowerFilter(t, reader, q, tc.filter)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedComparisons, q.attributeComparisons)
+		})
+	}
+
+	for _, tc := range []struct {
+		name                string
+		putAttribute        func(attributes pcommon.Map)
+		expectedComparisons []attributeComparison
+	}{
+		{
+			name: "legacy attribute map with an int value",
+			putAttribute: func(attributes pcommon.Map) {
+				attributes.PutInt("shard", 7)
+			},
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "shard", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelResource, "shard", expression.OpEq, attributeStorageHoistedColumn, false),
+				newAttributeComparison(expression.LevelScope, "shard", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelEvent, "shard", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelLink, "shard", expression.OpEq, attributeStorageAttributeGroup, false),
+			},
+		},
+		{
+			name: "legacy attribute map with a bytes value, whose key has the prefix of its type",
+			putAttribute: func(attributes pcommon.Map) {
+				attributes.PutEmptyBytes("payload").FromRaw([]byte{1, 2})
+			},
+			expectedComparisons: []attributeComparison{
+				newAttributeComparison(expression.LevelSpan, "@bytes@payload", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelResource, "@bytes@payload", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelScope, "@bytes@payload", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelEvent, "@bytes@payload", expression.OpEq, attributeStorageAttributeGroup, false),
+				newAttributeComparison(expression.LevelLink, "@bytes@payload", expression.OpEq, attributeStorageAttributeGroup, false),
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attributes := pcommon.NewMap()
+			tc.putAttribute(attributes)
+
+			q, _, err := newHoistedColumnReader().buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{
+				Attributes: attributes,
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.expectedComparisons, q.attributeComparisons)
 		})
 	}
 }
