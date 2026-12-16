@@ -5,6 +5,7 @@ package remotesampling
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/asaskevich/govalidator"
@@ -14,8 +15,11 @@ import (
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/confmap"
 
+	"github.com/jaegertracing/jaeger/internal/leaderelection"
 	"github.com/jaegertracing/jaeger/internal/sampling/samplingstrategy/adaptive"
 )
+
+const minFollowerLeaseRefreshInterval = 2 * time.Second
 
 var (
 	errNoProvider                   = errors.New("no sampling strategy provider specified, expecting 'adaptive' or 'file'")
@@ -87,6 +91,23 @@ func (cfg *Config) Validate() error {
 		}
 		if adaptiveCfg.FollowerLeaseRefreshInterval <= 0 {
 			return errFollowerLeaseRefreshInterval
+		}
+		// Require follower_lease_refresh_interval >= 2s so the effective TTL retains a 1s safety
+		// margin against Cassandra's whole-second TTL truncation without falling below actual expiry.
+		if adaptiveCfg.FollowerLeaseRefreshInterval < minFollowerLeaseRefreshInterval {
+			return fmt.Errorf(
+				"follower_lease_refresh_interval (%s) must be at least %s",
+				adaptiveCfg.FollowerLeaseRefreshInterval, minFollowerLeaseRefreshInterval,
+			)
+		}
+		// Require leader_lease_refresh_interval < effectiveLeaseTTL across all lock backends so
+		// local leadership does not expire before renewal, which would bump the term and reload state.
+		effectiveTTL := leaderelection.EffectiveLeaseTTL(adaptiveCfg.FollowerLeaseRefreshInterval)
+		if adaptiveCfg.LeaderLeaseRefreshInterval >= effectiveTTL {
+			return fmt.Errorf(
+				"leader_lease_refresh_interval (%s) must be less than the effective lease TTL (%s) derived from follower_lease_refresh_interval (%s)",
+				adaptiveCfg.LeaderLeaseRefreshInterval, effectiveTTL, adaptiveCfg.FollowerLeaseRefreshInterval,
+			)
 		}
 	}
 

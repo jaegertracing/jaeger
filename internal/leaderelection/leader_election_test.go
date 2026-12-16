@@ -717,6 +717,30 @@ func TestDistributedElectionParticipantCassandraWholeSecondEarlyExpiry(t *testin
 	mockLock.AssertCalled(t, "Forfeit", "sampling_lock")
 }
 
+func TestEffectiveLeaseTTL(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    time.Duration
+		expected time.Duration
+	}{
+		{name: "zero", input: 0, expected: 0},
+		{name: "sub-second", input: 500 * time.Millisecond, expected: 500 * time.Millisecond},
+		{name: "one second clamp", input: time.Second, expected: time.Second},
+		{name: "1.5s clamp", input: 1500 * time.Millisecond, expected: time.Second},
+		{name: "2s boundary", input: 2 * time.Second, expected: time.Second},
+		{name: "2.5s truncates and subtracts 1s", input: 2500 * time.Millisecond, expected: time.Second},
+		{name: "5.5s truncates and subtracts 1s", input: 5500 * time.Millisecond, expected: 4 * time.Second},
+		{name: "10s", input: 10 * time.Second, expected: 9 * time.Second},
+		{name: "60s default", input: 60 * time.Second, expected: 59 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, EffectiveLeaseTTL(tt.input))
+		})
+	}
+}
+
 func TestMain(m *testing.M) {
 	testutils.VerifyGoLeaks(m)
 }

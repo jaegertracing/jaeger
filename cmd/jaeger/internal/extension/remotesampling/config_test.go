@@ -136,6 +136,110 @@ func Test_Validate(t *testing.T) {
 			},
 			expectedErr: "follower_lease_refresh_interval must be a positive value",
 		},
+		{
+			name: "Adaptive provider has follower lease refresh interval below 2s (1.5s)",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 1500 * time.Millisecond
+						o.LeaderLeaseRefreshInterval = 500 * time.Millisecond
+					}),
+				}),
+			},
+			expectedErr: "follower_lease_refresh_interval (1.5s) must be at least 2s",
+		},
+		{
+			name: "Adaptive provider has follower lease refresh interval below 2s (500ms)",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 500 * time.Millisecond
+						o.LeaderLeaseRefreshInterval = 100 * time.Millisecond
+					}),
+				}),
+			},
+			expectedErr: "follower_lease_refresh_interval (500ms) must be at least 2s",
+		},
+		{
+			name: "Adaptive provider accepts follower lease refresh interval equal to 2s",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 2 * time.Second
+						o.LeaderLeaseRefreshInterval = 500 * time.Millisecond
+					}),
+				}),
+			},
+			expectedErr: "",
+		},
+		{
+			name: "Adaptive provider accepts leader interval strictly below effective TTL",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 2 * time.Second
+						o.LeaderLeaseRefreshInterval = 999 * time.Millisecond
+					}),
+				}),
+			},
+			expectedErr: "",
+		},
+		{
+			name: "Adaptive provider rejects leader interval equal to effective TTL (2s follower)",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 2 * time.Second
+						o.LeaderLeaseRefreshInterval = time.Second
+					}),
+				}),
+			},
+			expectedErr: "leader_lease_refresh_interval (1s) must be less than the effective lease TTL (1s) derived from follower_lease_refresh_interval (2s)",
+		},
+		{
+			name: "Adaptive provider rejects leader interval equal to effective TTL (10s follower)",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 10 * time.Second
+						o.LeaderLeaseRefreshInterval = 9 * time.Second
+					}),
+				}),
+			},
+			expectedErr: "leader_lease_refresh_interval (9s) must be less than the effective lease TTL (9s) derived from follower_lease_refresh_interval (10s)",
+		},
+		{
+			name: "Adaptive provider rejects leader interval greater than effective TTL",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 2 * time.Second
+						o.LeaderLeaseRefreshInterval = 1500 * time.Millisecond
+					}),
+				}),
+			},
+			expectedErr: "leader_lease_refresh_interval (1.5s) must be less than the effective lease TTL (1s) derived from follower_lease_refresh_interval (2s)",
+		},
+		{
+			name: "Adaptive provider accepts longer valid intervals (5s leader / 10s follower)",
+			config: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore: "test-store",
+					Options: adaptiveOptions(func(o *adaptive.Options) {
+						o.FollowerLeaseRefreshInterval = 10 * time.Second
+						o.LeaderLeaseRefreshInterval = 5 * time.Second
+					}),
+				}),
+			},
+			expectedErr: "",
+		},
 	}
 
 	for _, tt := range tests {

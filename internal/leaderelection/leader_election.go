@@ -156,15 +156,15 @@ func (p *DistributedElectionParticipant) currentTime() time.Time {
 	return time.Now()
 }
 
-func (p *DistributedElectionParticipant) effectiveLeaseTTL() time.Duration {
-	leaseTTL := p.FollowerLeaseRefreshInterval
+// EffectiveLeaseTTL returns the conservative local lease TTL corresponding to a configured
+// follower lease refresh interval. For intervals >= 2s, it truncates to whole seconds and
+// subtracts a 1s safety margin so local expiry tracking does not outlive distributed backends
+// (such as Cassandra) that truncate TTLs via int(ttl.Seconds()) and compute localDeletionTime
+// in whole seconds. For intervals in [1s, 2s), it clamps to 1s to keep local expiry tracking
+// enabled (without guaranteeing detection before Cassandra's actual expiry), and sub-second
+// durations are returned unchanged.
+func EffectiveLeaseTTL(leaseTTL time.Duration) time.Duration {
 	if leaseTTL >= time.Second {
-		// Distributed backends like Cassandra truncate lease TTLs via int(ttl.Seconds()) and compute
-		// localDeletionTime in whole seconds from when the write lands (nowInSec + ttlSec), so a
-		// lease can expire up to ~1s earlier than acquireStart + truncatedTTL. Subtract a 1s safety
-		// margin when truncated >= 2s. For [1s, 2s) (ttlSec == 1), Cassandra's earliest expiry
-		// approaches 0ms; clamping to 1s keeps local expiry tracking enabled (instead of disabling it
-		// at 0) but does NOT guarantee detection before Cassandra's actual expiry.
 		effective := leaseTTL.Truncate(time.Second)
 		if effective > time.Second {
 			return effective - time.Second
@@ -172,6 +172,10 @@ func (p *DistributedElectionParticipant) effectiveLeaseTTL() time.Duration {
 		return effective
 	}
 	return leaseTTL
+}
+
+func (p *DistributedElectionParticipant) effectiveLeaseTTL() time.Duration {
+	return EffectiveLeaseTTL(p.FollowerLeaseRefreshInterval)
 }
 
 // acquireLock attempts to acquire the lock and returns the interval to sleep before the next retry.
