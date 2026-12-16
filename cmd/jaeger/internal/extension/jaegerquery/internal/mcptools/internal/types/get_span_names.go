@@ -26,7 +26,7 @@ type GetSpanNamesOutput struct {
 	TotalCount int `json:"total_count"`
 
 	// Truncated is true when the limit dropped some matching span names from the result.
-	Truncated bool `json:"truncated"`
+	Truncated bool `json:"truncated" jsonschema:"True if results were truncated by the limit; raise limit or refine pattern to see more"`
 }
 
 // SpanNameInfo contains information about a span name.

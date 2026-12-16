@@ -19,7 +19,7 @@ type GetTraceTopologyInput struct {
 // that span (e.g. "rootID/parentID/spanID").
 type GetTraceTopologyOutput struct {
 	TraceID        string         `json:"trace_id"`
-	TotalSpanCount int            `json:"total_span_count"`
+	TotalSpanCount int            `json:"total_span_count" jsonschema:"Total number of spans in the trace. With depth 0 a shorter spans list means the per-request limit cut it; with depth > 0 truncated_children marks where the depth limit cut the tree"`
 	Spans          []TopologySpan `json:"spans"`
 }
 
@@ -38,5 +38,5 @@ type TopologySpan struct {
 	StartTime         string `json:"start_time"`
 	DurationUs        int64  `json:"duration_us"`
 	Status            string `json:"status"`
-	TruncatedChildren int    `json:"truncated_children,omitempty"`
+	TruncatedChildren int    `json:"truncated_children,omitempty" jsonschema:"Number of direct children excluded due to depth limit"`
 }
