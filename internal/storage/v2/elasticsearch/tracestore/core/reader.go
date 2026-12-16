@@ -451,7 +451,7 @@ func (s *SpanReader) multiRead(ctx context.Context, requestedTraces []traceTimeR
 					missingSpanCount: missingSpanCount,
 				})
 			default:
-				if !yieldAndLogError(batch.spans, nil) {
+				if !yield(batch.spans, nil) {
 					return
 				}
 			}
