@@ -105,7 +105,18 @@ type HoistedAttribute struct {
 	// Codec is the compression codec of the column, in the form ZSTD(level) with a level from
 	// 1 through 22. The default is ZSTD(1).
 	Codec string `mapstructure:"codec"`
+	// TextIndex adds a text index over the lowercased column, which narrows the values that
+	// the fulltext and phrase operators of a structured filter read. It is valid for Type
+	// "string" only.
+	// The backend declares the index in a table that it creates; on an existing table the
+	// operator adds it, as for the column.
+	TextIndex configoptional.Optional[TextIndex] `mapstructure:"text_index"`
 }
+
+// TextIndex has no parameters, because the tokenizer is fixed: it has to be the one that the
+// fulltext condition splits a stored value with, or the index returns other rows than a scan
+// of the column does.
+type TextIndex struct{}
 
 type Authentication struct {
 	Basic configoptional.Optional[basicauthextension.ClientAuthSettings] `mapstructure:"basic"`

@@ -5,6 +5,7 @@ package tracestore
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -15,8 +16,8 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
-// testHoistedColumns hoists the string span attribute "model" and the int resource attribute
-// "shard".
+// testHoistedColumns hoists the string span attribute "model", the string span attribute
+// "prompt", whose column has a text index, and the int resource attribute "shard".
 var testHoistedColumns = []HoistedColumn{
 	{
 		Name:  "model_column",
@@ -25,10 +26,32 @@ var testHoistedColumns = []HoistedColumn{
 		Type:  pcommon.ValueTypeStr,
 	},
 	{
+		Name:         "prompt_column",
+		Level:        expression.LevelSpan,
+		Key:          "prompt",
+		Type:         pcommon.ValueTypeStr,
+		HasTextIndex: true,
+	},
+	{
 		Name:  "shard_column",
 		Level: expression.LevelResource,
 		Key:   "shard",
 		Type:  pcommon.ValueTypeInt,
+	},
+}
+
+// testLayouts lists every attribute layout, for a test that snapshots one file per layout.
+var testLayouts = []struct {
+	name   string
+	layout AttributeLayout
+}{
+	{
+		name:   "nested layout",
+		layout: NestedLayout{},
+	},
+	{
+		name:   "map layout",
+		layout: MapLayout{},
 	},
 }
 
@@ -71,8 +94,8 @@ func newNestedSQLBuilder() sqlBuilder {
 
 // TestAttributeBuilder_AppendComparison snapshots, in one file per layout, the condition for
 // every level and comparison below. The span attribute "model" of type string and the
-// resource attribute "shard" of type int are hoisted. Each condition is followed by the
-// values that it binds.
+// resource attribute "shard" of type int are hoisted. Each condition follows the values that
+// it binds.
 func TestAttributeBuilder_AppendComparison(t *testing.T) {
 	levels := []expression.Level{
 		expression.LevelSpan,
@@ -134,34 +157,58 @@ func TestAttributeBuilder_AppendComparison(t *testing.T) {
 			},
 		},
 	}
-	layouts := []struct {
-		name   string
-		layout AttributeLayout
-	}{
-		{
-			name:   "nested layout",
-			layout: NestedLayout{},
-		},
-		{
-			name:   "map layout",
-			layout: MapLayout{},
-		},
-	}
-	for _, tt := range layouts {
+	for _, tt := range testLayouts {
 		t.Run(tt.name, func(t *testing.T) {
 			builder := newAttributeBuilder(tt.layout, testHoistedColumns)
-			var q sqlBuilder
+			var snapshot strings.Builder
 			for _, level := range levels {
 				for _, c := range comparisons {
-					fmt.Fprintf(&q, "\n-- %s attribute %q of type %s", level, c.tav.key, c.tav.valueType)
+					fmt.Fprintf(&snapshot, "\n-- %s attribute %q of type %s", level, c.tav.key, c.tav.valueType)
 					if c.hoistedColumn != "" && c.hoistedLevel == level {
-						fmt.Fprintf(&q, ", hoisted into the column %q", c.hoistedColumn)
+						fmt.Fprintf(&snapshot, ", hoisted into the column %q", c.hoistedColumn)
 					}
+					var q sqlBuilder
 					args := builder.appendComparison(&q, 0, nil, level, c.op, c.tav)
-					fmt.Fprintf(&q, " -- binds %v", args)
+					fmt.Fprintf(&snapshot, "\n-- binds %v%s", args, q.String())
 				}
 			}
-			clickhousetest.VerifyQuerySnapshot(t, q.String())
+			clickhousetest.VerifyQuerySnapshot(t, snapshot.String())
+		})
+	}
+}
+
+// TestAttributeBuilder_AppendExists snapshots, in one file per layout, the condition that an
+// attribute is stored at a level with a value of one type, for each level and each type. Each
+// condition follows the values that it binds.
+func TestAttributeBuilder_AppendExists(t *testing.T) {
+	levels := []expression.Level{
+		expression.LevelSpan,
+		expression.LevelResource,
+		expression.LevelScope,
+		expression.LevelEvent,
+		expression.LevelLink,
+	}
+	valueTypes := []pcommon.ValueType{
+		pcommon.ValueTypeBool,
+		pcommon.ValueTypeDouble,
+		pcommon.ValueTypeInt,
+		pcommon.ValueTypeStr,
+		pcommon.ValueTypeBytes,
+		pcommon.ValueTypeMap,
+		pcommon.ValueTypeSlice,
+	}
+	for _, tt := range testLayouts {
+		t.Run(tt.name, func(t *testing.T) {
+			builder := newAttributeBuilder(tt.layout, testHoistedColumns)
+			var snapshot strings.Builder
+			for _, level := range levels {
+				for _, valueType := range valueTypes {
+					var q sqlBuilder
+					args := builder.appendExists(&q, 0, nil, level, "model", []pcommon.ValueType{valueType})
+					fmt.Fprintf(&snapshot, "\n-- %s attribute %q of type %s\n-- binds %v%s", level, "model", valueType, args, q.String())
+				}
+			}
+			clickhousetest.VerifyQuerySnapshot(t, snapshot.String())
 		})
 	}
 }

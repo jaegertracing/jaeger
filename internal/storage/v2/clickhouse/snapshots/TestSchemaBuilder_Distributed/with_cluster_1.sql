@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS
         span_kind String
     ) ENGINE = ReplicatedAggregatingMergeTree
 ORDER BY
-    (service_name, span_kind);
+    (service_name, span_kind, name);
 
 -- operations distributed table
 CREATE TABLE
@@ -117,7 +117,11 @@ SELECT
     kind AS span_kind,
     service_name
 FROM
-    spans_local;
+    spans_local
+GROUP BY
+    service_name,
+    name,
+    kind;
 
 -- trace id timestamps table
 CREATE TABLE IF NOT EXISTS trace_id_timestamps_local

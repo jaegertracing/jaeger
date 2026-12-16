@@ -53,8 +53,9 @@ type schemaTemplateParams struct {
 	// AggregatingMergeTree is the ENGINE clause body of the derived tables, whose rows
 	// collapse on their sort key.
 	AggregatingMergeTree string
-	// HoistedColumns holds the column definitions of the hoisted attributes of the spans table.
-	HoistedColumns []string
+	// HoistedColumns holds the hoisted columns of the spans table. The template renders the
+	// definition of each and, for a column with a text index, the definition of the index.
+	HoistedColumns []chtracestore.HoistedColumn
 	// LocalTableSuffix is "_local" under the distributed layout (table_engine.cluster
 	// set), "" otherwise. The tables and the views take it in every table name, so that
 	// the views attach to the storage tables.
@@ -136,10 +137,8 @@ func newSchemaBuilder(
 		MergeTree:            engineClauses[mergeTreeFamily],
 		ReplacingMergeTree:   engineClauses[replacingMergeTreeFamily],
 		AggregatingMergeTree: engineClauses[aggregatingMergeTreeFamily],
+		HoistedColumns:       hoistedColumns,
 		LocalTableSuffix:     suffix,
-	}
-	for _, column := range hoistedColumns {
-		params.HoistedColumns = append(params.HoistedColumns, column.Definition())
 	}
 	// Every statement is rendered as a template, and one without template actions renders
 	// to itself. The materialized views carry no engine of their own, because each writes

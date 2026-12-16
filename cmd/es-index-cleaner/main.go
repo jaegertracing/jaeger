@@ -51,6 +51,9 @@ func main() {
 			if numOfDays < 0 {
 				return errors.New("NUM_OF_DAYS argument must be non-negative")
 			}
+			if numOfDays > app.MaxNumOfDays {
+				return fmt.Errorf("NUM_OF_DAYS argument must be at most %d", app.MaxNumOfDays)
+			}
 
 			if err := cfg.InitFromViper(v); err != nil {
 				return fmt.Errorf("failed to initialize config: %w", err)

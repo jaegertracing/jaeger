@@ -54,7 +54,10 @@ CREATE TABLE
         -- send the column, never makes two of its spans collapse into one.
         span_hash FixedString(16) DEFAULT reinterpretAsFixedString(generateUUIDv4()),
 {{- range .HoistedColumns }}
-        {{ . }},
+        {{ .Definition }},
+{{- if .HasTextIndex }}
+        {{ .TextIndexDefinition }},
+{{- end }}
 {{- end }}
         INDEX idx_trace_id trace_id TYPE bloom_filter GRANULARITY 1,
         INDEX idx_duration duration TYPE minmax GRANULARITY 1
