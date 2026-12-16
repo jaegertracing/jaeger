@@ -195,14 +195,17 @@ type traceReadCursor struct {
 	spanID    string
 }
 
-// TimeRange is a start time and an end time.
+// TimeRange bounds the start times of the spans that a lookup loads. In GetTraces a
+// Start that is zero or earlier than now minus maxSpanAge stands for now minus
+// maxSpanAge, and a zero End stands for now.
 type TimeRange struct {
 	Start time.Time
 	End   time.Time
 }
 
 // TraceLookup is a trace ID with the time ranges that are searched for the spans of
-// the trace. It has at least one time range.
+// the trace. GetTraces searches a lookup without a time range as if it had one
+// time range whose Start and End are zero.
 type TraceLookup struct {
 	TraceID    dbmodel.TraceID
 	TimeRanges []TimeRange
@@ -271,7 +274,11 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			mergedIndexByTraceID[lookup.TraceID] = mergedIndex
 			mergedLookups = append(mergedLookups, TraceLookup{TraceID: lookup.TraceID})
 		}
-		for _, timeRange := range lookup.TimeRanges {
+		timeRanges := lookup.TimeRanges
+		if len(timeRanges) == 0 {
+			timeRanges = []TimeRange{{}}
+		}
+		for _, timeRange := range timeRanges {
 			// A zero start time is before earliestStart as well. An earlier start time
 			// would add an index name to the search for every day that it goes back.
 			if timeRange.Start.Before(earliestStart) {

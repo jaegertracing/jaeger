@@ -844,37 +844,43 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 	}
 	tests := []struct {
 		name        string
-		timeRange   TimeRange
+		timeRanges  []TimeRange
 		expectedGte expectedBound
 		expectedLte expectedBound
 	}{
 		{
+			name:        "the lookup has no time range",
+			timeRanges:  nil,
+			expectedGte: expectedBound{fromNow: -96 * time.Hour},
+			expectedLte: expectedBound{fromNow: 24 * time.Hour},
+		},
+		{
 			name:        "start and end are not set",
-			timeRange:   TimeRange{},
+			timeRanges:  []TimeRange{{}},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "only start is set",
-			timeRange:   TimeRange{Start: recentTime},
+			timeRanges:  []TimeRange{{Start: recentTime}},
 			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "start is older than MaxSpanAge",
-			timeRange:   TimeRange{Start: time.Unix(1, 0)},
+			timeRanges:  []TimeRange{{Start: time.Unix(1, 0)}},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "only end is set",
-			timeRange:   TimeRange{End: recentTime},
+			timeRanges:  []TimeRange{{End: recentTime}},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
 		},
 		{
 			name:        "start and end are set",
-			timeRange:   TimeRange{Start: recentTime.Add(-time.Hour), End: recentTime},
+			timeRanges:  []TimeRange{{Start: recentTime.Add(-time.Hour), End: recentTime}},
 			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis - 60*60*1000},
 			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
 		},
@@ -888,7 +894,7 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
 				{
 					TraceID:    "trace1",
-					TimeRanges: []TimeRange{test.timeRange},
+					TimeRanges: test.timeRanges,
 				},
 			}))
 			latestNow := time.Now()
