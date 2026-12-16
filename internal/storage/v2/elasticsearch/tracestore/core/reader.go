@@ -98,8 +98,9 @@ var (
 //       DawnOfTimeSpanAge (50 years) so the time-range filter doesn't exclude old traces.
 //
 // multiRead loads the traces for GetTraces and for FindTraces. For FindTraces every trace has
-// one time range, the user's search window. For GetTraces a trace has one time range for each
-// time that the caller named its ID, and a span is loaded when it starts in any of them.
+// one time range, the user's search window. For GetTraces the caller may list the same trace
+// ID more than once, each entry with its own time range. The trace then has all of those time
+// ranges, and multiRead loads a span that starts in any of them.
 //
 // multiRead widens every time range by maxTraceDuration on both sides, because a trace may
 // extend beyond the range that the caller knows: the search window of FindTraces has to hold
