@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -388,7 +390,8 @@ type searchAfterFake struct {
 
 func (f *searchAfterFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
 	resps := make([]esclient.SearchResponse, len(reqs))
-	for i, req := range reqs {
+	for i := range reqs {
+		req := &reqs[i]
 		resps[i] = f.page(req.Search)
 	}
 	return resps, nil
@@ -632,103 +635,244 @@ func TestSpanReaderIndexWithDate(t *testing.T) {
 	})
 }
 
-func testGet(typ string, t *testing.T) {
-	goodResp := &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-		typ: {Buckets: []esclient.AggregationBucket{{Key: "123", DocCount: 16}}},
-	})}
-	// Aggregations present but missing the requested bucket → "could not find".
-	missingResp := &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-		"other": {},
-	})}
+func collapsedTraceIDsResponse(ids ...string) *esclient.SearchResponse {
+	hits := make([]esclient.SearchHit, len(ids))
+	for i, id := range ids {
+		hits[i].Sort = []json.RawMessage{json.RawMessage("1577934245000000"), json.RawMessage(strconv.Quote(id))}
+	}
+	return &esclient.SearchResponse{Hits: esclient.HitsResult{Hits: hits}}
+}
 
-	testCases := []struct {
-		caption        string
-		resp           *esclient.SearchResponse
-		searchError    error
-		expectedError  func() string
-		expectedOutput map[string]any
+func TestFindTraceIDs(t *testing.T) {
+	end := time.Date(2020, 1, 2, 0, 2, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		lookback  time.Duration
+		depth     uint32
+		windows   []time.Duration
+		responses [][]string
 	}{
 		{
-			caption: typ + " full behavior",
-			resp:    goodResp,
-			expectedOutput: map[string]any{
-				operationsAggregation: []dbmodel.Operation{{Name: "123"}},
-				traceIDAggregation:    []dbmodel.TraceID{"123"},
-				"default":             []string{"123"},
-			},
-			expectedError: func() string {
-				return ""
-			},
+			name:      "recent window fills depth",
+			lookback:  time.Hour,
+			depth:     2,
+			windows:   []time.Duration{time.Minute},
+			responses: [][]string{{"1", "2"}},
 		},
 		{
-			caption:     typ + " search error",
-			searchError: errors.New("Search failure"),
-			expectedError: func() string {
-				if typ == operationsAggregation {
-					return "search operations failed: Search failure"
-				}
-				return "search services failed: Search failure"
-			},
+			name:      "wider result replaces overlapping recent hits",
+			lookback:  time.Hour,
+			depth:     3,
+			windows:   []time.Duration{time.Minute, 4 * time.Minute, 16 * time.Minute},
+			responses: [][]string{{"1"}, {"1", "2"}, {"1", "2", "3"}},
 		},
 		{
-			caption: typ + " missing aggregation",
-			resp:    missingResp,
-			expectedError: func() string {
-				return "could not find aggregation of " + typ
-			},
+			name:      "minimum reached with fewer hits than default depth",
+			lookback:  6 * time.Minute,
+			windows:   []time.Duration{time.Minute, 4 * time.Minute, 6 * time.Minute},
+			responses: [][]string{nil, {"1"}, {"1", "2"}},
 		},
-	}
-
-	for _, tc := range testCases {
-		testCase := tc
-		t.Run(testCase.caption, func(t *testing.T) {
+		{
+			name:      "short range is searched once",
+			lookback:  30 * time.Second,
+			depth:     1,
+			windows:   []time.Duration{30 * time.Second},
+			responses: [][]string{{"1"}},
+		},
+		{
+			name:      "same minimum and maximum",
+			depth:     1,
+			windows:   []time.Duration{0},
+			responses: [][]string{nil},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			withSpanReader(t, func(r *spanReaderTest) {
-				mockSearchService(r).Return(testCase.resp, testCase.searchError)
-				actual, err := returnSearchFunc(typ, r)
-				if testCase.expectedError() != "" {
-					require.EqualError(t, err, testCase.expectedError())
-					assert.Nil(t, actual)
-				} else if expectedOutput, ok := testCase.expectedOutput[typ]; ok {
-					assert.Equal(t, expectedOutput, actual)
-				} else {
-					assert.Equal(t, testCase.expectedOutput["default"], actual)
+				depth := tc.depth
+				if depth == 0 {
+					depth = defaultSearchDepth
 				}
+				rotation := indices.NewPeriodicRotation("test-jaeger-span", "2006-01-02", 24*time.Hour)
+				r.reader.spanRotation = rotation
+				calls := make([]*mock.Call, 0, len(tc.windows))
+				for i, window := range tc.windows {
+					start := end.Add(-window)
+					calls = append(calls, r.searcher.On("Search", mock.Anything, rotation.ReadTargets(start, end),
+						mock.MatchedBy(func(req esclient.SearchRequest) bool {
+							if req.Size != int(depth) {
+								return false
+							}
+							got, err := req.Query.Source()
+							require.NoError(t, err)
+							want, err := esquery.NewBoolQuery().Must(r.reader.buildStartTimeQuery(start, end)).Source()
+							require.NoError(t, err)
+							return reflect.DeepEqual(want, got)
+						})).Return(collapsedTraceIDsResponse(tc.responses[i]...), nil).Once())
+				}
+				mock.InOrder(calls...)
+
+				got, err := r.reader.FindTraceIDs(context.Background(), dbmodel.TraceQueryParameters{
+					StartTimeMin: end.Add(-tc.lookback),
+					StartTimeMax: end,
+					SearchDepth:  tc.depth,
+				})
+				require.NoError(t, err)
+				last := tc.responses[len(tc.responses)-1]
+				want := make([]dbmodel.TraceID, len(last))
+				for i, id := range last {
+					want[i] = dbmodel.TraceID(id)
+				}
+				assert.Equal(t, want, got)
 			})
 		})
 	}
 }
 
-func returnSearchFunc(typ string, r *spanReaderTest) (any, error) {
-	switch typ {
-	case servicesAggregation:
-		return r.reader.GetServices(context.Background())
-	case operationsAggregation:
-		return r.reader.GetOperations(
-			context.Background(),
-			dbmodel.OperationQueryParameters{ServiceName: "someService"},
-		)
-	case traceIDAggregation:
-		return r.reader.findTraceIDsFromQuery(context.Background(), dbmodel.TraceQueryParameters{})
-	default:
-		return nil, errors.New("Specify services, operations, traceIDs only")
+func TestFindTraceIDsRangeCrossesEpoch(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		start := time.Unix(-1, 0).UTC()
+		end := time.Unix(120, 0).UTC()
+		r.reader.spanRotation = indices.NewPeriodicRotation("test-jaeger-span", "2006-01-02", 24*time.Hour)
+		mockSearchService(r).Run(func(args mock.Arguments) {
+			request := args.Get(2).(esclient.SearchRequest)
+			got, err := request.Query.Source()
+			require.NoError(t, err)
+			want, err := esquery.NewBoolQuery().Must(r.reader.buildStartTimeQuery(start, end)).Source()
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		}).Return(collapsedTraceIDsResponse(), nil).Once()
+
+		ids, err := r.reader.FindTraceIDs(context.Background(), dbmodel.TraceQueryParameters{
+			StartTimeMin: start,
+			StartTimeMax: end,
+			SearchDepth:  1,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+	})
+}
+
+func TestFindTraceIDsPartialResultsFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		timedOut     bool
+		failedShards int
+	}{
+		{name: "timeout", timedOut: true},
+		{name: "shard failure", failedShards: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				result := collapsedTraceIDsResponse("1")
+				result.TimedOut = tc.timedOut
+				result.Shards.Failed = tc.failedShards
+				first := mockSearchService(r).Return(result, nil).Once()
+				fallback := r.searcher.On("Search", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(req esclient.SearchRequest) bool {
+						return req.Collapse == nil && req.Aggregations[traceIDAggregation] != nil
+					})).Return(&esclient.SearchResponse{
+					Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+						traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "2"}}},
+					}),
+				}, nil).Once()
+				mock.InOrder(first, fallback)
+				query := validSummaryQuery()
+				query.SearchDepth = 1 // A partial response may already have this many hits.
+				ids, err := r.reader.FindTraceIDs(context.Background(), query)
+				require.NoError(t, err)
+				assert.Equal(t, []dbmodel.TraceID{"2"}, ids)
+			})
+		})
 	}
 }
 
-// TestSpanReader_findTraceIDsMultipleBuckets asserts every terms-aggregation
-// bucket key is returned as a trace ID, in order.
-func TestSpanReader_findTraceIDsMultipleBuckets(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		resp := &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{
-				{Key: "hello"}, {Key: "world"}, {Key: "2"},
-			}},
-		})}
-		mockSearchService(r).Return(resp, nil)
+func TestFindTraceIDsInvalidHit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sort []json.RawMessage
+		err  string
+	}{
+		{name: "missing sort", err: "expected two sort values"},
+		{name: "wrong type", sort: []json.RawMessage{[]byte("1"), []byte("2")}, err: "decode collapsed trace ID"},
+		{name: "null trace ID", sort: []json.RawMessage{[]byte("1"), []byte("null")}, err: "collapsed trace hit is missing a trace ID"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				mockSearchService(r).Return(&esclient.SearchResponse{
+					Hits: esclient.HitsResult{Hits: []esclient.SearchHit{{Sort: tc.sort}}},
+				}, nil).Once()
+				ids, err := r.reader.FindTraceIDs(context.Background(), validSummaryQuery())
+				require.ErrorContains(t, err, tc.err)
+				assert.Nil(t, ids)
+			})
+		})
+	}
+}
 
-		actual, err := r.reader.findTraceIDsFromQuery(context.Background(), dbmodel.TraceQueryParameters{})
-		require.NoError(t, err)
-		assert.Equal(t, []dbmodel.TraceID{"hello", "world", "2"}, actual)
-	})
+func TestFindTraceIDsResultWindowFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		resp *esclient.SearchResponse
+		err  error
+		want []dbmodel.TraceID
+	}{
+		{
+			name: "returns the aggregation buckets in order",
+			resp: &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
+				traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "3"}, {Key: "1"}}},
+			})},
+			want: []dbmodel.TraceID{"3", "1"},
+		},
+		{name: "search error", err: errors.New("aggregation failed")},
+		{name: "missing bucket", resp: &esclient.SearchResponse{
+			Aggregations: termsAggregations(map[string]esclient.AggregationResult{"other": {}}),
+		}, err: ErrUnableToFindTraceIDAggregation},
+		{name: "empty response", resp: &esclient.SearchResponse{}, want: []dbmodel.TraceID{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				query := validSummaryQuery()
+				query.StartTimeMin = query.StartTimeMax.Add(-time.Hour)
+				query.SearchDepth = tracestore.MaxSearchDepth + 1
+				windowErr := esclient.ResponseError{
+					Err:        errors.New("all shards failed"),
+					StatusCode: http.StatusBadRequest,
+					Body:       []byte(`{"error":{"reason":"Result window is too large"}}`),
+				}
+				first := mockSearchService(r).Return(nil, windowErr).Once()
+				fallback := r.searcher.On("Search", mock.Anything, mock.Anything,
+					mock.MatchedBy(func(req esclient.SearchRequest) bool {
+						agg := req.Aggregations[traceIDAggregation]
+						if req.Size != 0 || req.Collapse != nil || agg == nil {
+							return false
+						}
+						q, err := req.Query.Source()
+						require.NoError(t, err)
+						fullQuery, err := r.reader.buildFindTraceIDsQuery(query)
+						require.NoError(t, err)
+						full, err := fullQuery.Source()
+						require.NoError(t, err)
+						body, err := agg.Source()
+						require.NoError(t, err)
+						want := map[string]any{
+							"terms": map[string]any{
+								"field": "traceID",
+								"size":  uint64(query.SearchDepth),
+								"order": []any{map[string]string{"startTime": "desc"}},
+							},
+							"aggregations": map[string]any{
+								"startTime": map[string]any{"max": map[string]any{"field": "startTime"}},
+							},
+						}
+						return reflect.DeepEqual(full, q) && reflect.DeepEqual(want, body)
+					})).Return(tc.resp, tc.err).Once()
+				mock.InOrder(first, fallback)
+				ids, err := r.reader.FindTraceIDs(context.Background(), query)
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, tc.want, ids)
+			})
+		})
+	}
 }
 
 func TestSpanReader_FindTraces(t *testing.T) {
@@ -736,9 +880,7 @@ func TestSpanReader_FindTraces(t *testing.T) {
 
 	withSpanReader(t, func(r *spanReaderTest) {
 		// find trace IDs
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}, {Key: "3"}}},
-		})}, nil)
+		mockSearchService(r).Return(collapsedTraceIDsResponse("1"), nil)
 		// bulk read traces
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{
 			{Hits: esclient.HitsResult{Hits: hits}},
@@ -790,12 +932,10 @@ func TestSpanReader_FindTracesRejectsQueryBeforeSearching(t *testing.T) {
 	})
 }
 
-func TestSpanReader_FindTracesAggregationFailure(t *testing.T) {
+func TestSpanReader_FindTracesSearchFailure(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		// Aggregations present but without the traceIDs bucket → aggregation error.
-		mockSearchService(r).Return(&esclient.SearchResponse{
-			Aggregations: termsAggregations(map[string]esclient.AggregationResult{}),
-		}, nil)
+		searchErr := errors.New("search failure")
+		mockSearchService(r).Return(nil, searchErr).Once()
 
 		traceQuery := dbmodel.TraceQueryParameters{
 			ServiceName: serviceName,
@@ -808,16 +948,14 @@ func TestSpanReader_FindTracesAggregationFailure(t *testing.T) {
 
 		traces, err := r.reader.FindTraces(context.Background(), traceQuery)
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.Error(t, err)
+		require.ErrorIs(t, err, searchErr)
 		assert.Nil(t, traces)
 	})
 }
 
 func TestSpanReader_FindTracesNoTraceIDs(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{}},
-		})}, nil)
+		mockSearchService(r).Return(collapsedTraceIDsResponse(), nil)
 
 		traceQuery := dbmodel.TraceQueryParameters{
 			ServiceName: serviceName,
@@ -837,9 +975,7 @@ func TestSpanReader_FindTracesNoTraceIDs(t *testing.T) {
 
 func TestSpanReader_FindTracesReadTraceFailure(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}}},
-		})}, nil)
+		mockSearchService(r).Return(collapsedTraceIDsResponse("1"), nil)
 		mockMultiSearchService(r).Return(nil, errors.New("read error"))
 
 		traceQuery := dbmodel.TraceQueryParameters{
@@ -863,9 +999,7 @@ func TestSpanReader_FindTracesSpanCollectionFailure(t *testing.T) {
 	badHits := []esclient.SearchHit{{Source: badSpan}}
 
 	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}}},
-		})}, nil)
+		mockSearchService(r).Return(collapsedTraceIDsResponse("1"), nil)
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{
 			{Hits: esclient.HitsResult{Hits: badHits}},
 			{Hits: esclient.HitsResult{Hits: badHits}},
@@ -885,22 +1019,6 @@ func TestSpanReader_FindTracesSpanCollectionFailure(t *testing.T) {
 		require.Error(t, err)
 		assert.Empty(t, traces)
 	})
-}
-
-func TestFindTraceIDs(t *testing.T) {
-	// Services/operations reads are covered by TestSpanReader_GetServices/
-	// GetOperations; findTraceIDs runs over the esclient searcher exercised here.
-	testGet(traceIDAggregation, t)
-}
-
-func TestReturnSearchFunc_DefaultCase(t *testing.T) {
-	r := &spanReaderTest{}
-
-	result, err := returnSearchFunc("unknownAggregationType", r)
-
-	assert.Nil(t, result)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "Specify services, operations, traceIDs only")
 }
 
 func mockMultiSearchService(r *spanReaderTest) *mock.Call {
@@ -945,42 +1063,6 @@ func TestTraceQueryParameterValidation(t *testing.T) {
 	tqp.DurationMax = time.Minute
 	err = validateQuery(tqp)
 	require.EqualError(t, err, ErrDurationMinGreaterThanMax.Error())
-}
-
-func TestSpanReader_buildTraceIDAggregation(t *testing.T) {
-	expectedStr := `{ "terms":{
-            "field":"traceID",
-            "size":123,
-            "order":{
-               "startTime":"desc"
-            }
-         },
-         "aggregations": {
-            "startTime" : { "max": {"field": "startTime"}}
-         }}`
-	withSpanReader(t, func(r *spanReaderTest) {
-		traceIDAggregation := r.reader.buildTraceIDAggregation(123)
-		actual, err := traceIDAggregation.Source()
-		require.NoError(t, err)
-
-		expected := make(map[string]any)
-		json.Unmarshal([]byte(expectedStr), &expected)
-		expected["terms"].(map[string]any)["size"] = uint64(123)
-		expected["terms"].(map[string]any)["order"] = []any{map[string]string{"startTime": "desc"}}
-		assert.EqualValues(t, expected, actual)
-	})
-
-	withSpanReader(t, func(r *spanReaderTest) {
-		traceIDAggregation := r.reader.buildTraceIDAggregation(tracestore.MaxSearchDepth + 1)
-		actual, err := traceIDAggregation.Source()
-		require.NoError(t, err)
-
-		expected := make(map[string]any)
-		json.Unmarshal([]byte(expectedStr), &expected)
-		expected["terms"].(map[string]any)["size"] = uint64(tracestore.MaxSearchDepth + 1)
-		expected["terms"].(map[string]any)["order"] = []any{map[string]string{"startTime": "desc"}}
-		assert.EqualValues(t, expected, actual)
-	})
 }
 
 func TestSpanReader_buildFindTraceIDsQuery(t *testing.T) {
@@ -1476,7 +1558,7 @@ func TestSpanReader_ForwardsCapturedHeaders(t *testing.T) {
 }
 
 // TestReaderRequestSnapshots freezes the wire format of the trace-read path:
-// find_trace_ids (_search with a terms aggregation) and get_traces (_msearch
+// find_trace_ids (_search collapsed by traceID) and get_traces (_msearch
 // with search_after). Fixed query times keep the range filters deterministic.
 func TestReaderRequestSnapshots(t *testing.T) {
 	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -1485,7 +1567,7 @@ func TestReaderRequestSnapshots(t *testing.T) {
 		ServiceName:   "test-service",
 		OperationName: "test-operation",
 		Tags:          map[string]string{"http.status_code": "200"},
-		StartTimeMin:  start,
+		StartTimeMin:  end.Add(-30 * time.Second),
 		StartTimeMax:  end,
 		DurationMin:   time.Second,
 		DurationMax:   time.Minute,
