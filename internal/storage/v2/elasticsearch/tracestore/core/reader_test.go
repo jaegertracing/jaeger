@@ -759,7 +759,7 @@ func lookupsWithRepeatedTraceID() []TraceLookup {
 // A trace ID that the caller names twice is searched once, in all the time ranges that
 // the caller gave for it, so the trace is yielded once. TestReaderRequestSnapshots
 // holds the time filter of the search.
-func TestSpanReader_GetTraces_MergesTimeRangesOfRepeatedTraceID(t *testing.T) {
+func TestSpanReader_GetTraces_GroupsTimeRangesOfRepeatedTraceID(t *testing.T) {
 	// The searcher answers each search with the trace that its query names, so a
 	// trace ID that is searched twice is yielded twice.
 	searcher := &searchAfterFake{

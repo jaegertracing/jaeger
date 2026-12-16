@@ -240,23 +240,24 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 	return func(yield func([]dbmodel.Span, error) bool) {
 		ctx, span := s.tracer.Start(ctx, "GetTrace")
 		defer span.End()
-		s.multiRead(ctx, s.mergeLookupsByTraceID(lookups, time.Now()))(yield)
+		s.multiRead(ctx, s.groupLookupsByTraceID(lookups, time.Now()))(yield)
 	}
 }
 
-// mergeLookupsByTraceID returns one lookup for each trace ID. A caller that knows a
-// trace was active in several periods lists its ID once for each period. The merged
-// lookup holds all of those time ranges, so that one search loads the trace and it is
-// yielded once.
-func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
-	mergedLookups := make([]TraceLookup, 0, len(lookups))
-	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
+// groupLookupsByTraceID returns one lookup for each trace ID. A caller that knows a
+// trace was active in several periods lists its ID once for each period. The lookup of
+// the ID holds all of those time ranges, so that one search loads the trace and it is
+// yielded once. Time ranges that overlap are left as they are, because the search
+// returns a span once however many of its ranges the span starts in.
+func (s *SpanReader) groupLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
+	groupedLookups := make([]TraceLookup, 0, len(lookups))
+	groupIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
-		mergedIndex, isRepeated := mergedIndexByTraceID[lookup.TraceID]
+		groupIndex, isRepeated := groupIndexByTraceID[lookup.TraceID]
 		if !isRepeated {
-			mergedIndex = len(mergedLookups)
-			mergedIndexByTraceID[lookup.TraceID] = mergedIndex
-			mergedLookups = append(mergedLookups, TraceLookup{TraceID: lookup.TraceID})
+			groupIndex = len(groupedLookups)
+			groupIndexByTraceID[lookup.TraceID] = groupIndex
+			groupedLookups = append(groupedLookups, TraceLookup{TraceID: lookup.TraceID})
 		}
 		timeRanges := lookup.TimeRanges
 		if len(timeRanges) == 0 {
@@ -269,10 +270,10 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			if timeRange.End.IsZero() {
 				timeRange.End = now
 			}
-			mergedLookups[mergedIndex].TimeRanges = append(mergedLookups[mergedIndex].TimeRanges, timeRange)
+			groupedLookups[groupIndex].TimeRanges = append(groupedLookups[groupIndex].TimeRanges, timeRange)
 		}
 	}
-	return mergedLookups
+	return groupedLookups
 }
 
 func (s *SpanReader) collectSpans(esSpansRaw []esclient.SearchHit) ([]dbmodel.Span, error) {
