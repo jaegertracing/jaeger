@@ -827,12 +827,14 @@ func searchQueryJSON(t *testing.T, search esclient.MultiSearchRequest) string {
 	return string(queryJSON)
 }
 
-// A time range without a start begins MaxSpanAge before now, and a time range without
-// an end ends now. The reader of this test has a MaxSpanAge of 72 hours and widens
-// every time range by its MaxTraceDuration of 24 hours.
+// A time range without a start, or with a start that is older than MaxSpanAge, begins
+// MaxSpanAge before now, and a time range without an end ends now. The reader of this
+// test has a MaxSpanAge of 72 hours and widens every time range by its
+// MaxTraceDuration of 24 hours.
 func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
-	fixedTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	const fixedTimeMillis = 1577934245000
+	// recentTime is younger than the MaxSpanAge of the reader.
+	recentTime := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
+	recentTimeMillis := recentTime.UnixMilli()
 	const dayMillis = 24 * 60 * 60 * 1000
 	// expectedBound is a bound of the time filter: either a fixed time in epoch
 	// milliseconds, or a distance from the time at which the lookup runs.
@@ -854,21 +856,27 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 		},
 		{
 			name:        "only start is set",
-			timeRange:   TimeRange{Start: fixedTime},
-			expectedGte: expectedBound{millis: fixedTimeMillis - dayMillis},
+			timeRange:   TimeRange{Start: recentTime},
+			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis},
+			expectedLte: expectedBound{fromNow: 24 * time.Hour},
+		},
+		{
+			name:        "start is older than MaxSpanAge",
+			timeRange:   TimeRange{Start: time.Unix(1, 0)},
+			expectedGte: expectedBound{fromNow: -96 * time.Hour},
 			expectedLte: expectedBound{fromNow: 24 * time.Hour},
 		},
 		{
 			name:        "only end is set",
-			timeRange:   TimeRange{End: fixedTime},
+			timeRange:   TimeRange{End: recentTime},
 			expectedGte: expectedBound{fromNow: -96 * time.Hour},
-			expectedLte: expectedBound{millis: fixedTimeMillis + dayMillis},
+			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
 		},
 		{
 			name:        "start and end are set",
-			timeRange:   TimeRange{Start: fixedTime.Add(-time.Hour), End: fixedTime},
-			expectedGte: expectedBound{millis: fixedTimeMillis - dayMillis - 60*60*1000},
-			expectedLte: expectedBound{millis: fixedTimeMillis + dayMillis},
+			timeRange:   TimeRange{Start: recentTime.Add(-time.Hour), End: recentTime},
+			expectedGte: expectedBound{millis: recentTimeMillis - dayMillis - 60*60*1000},
+			expectedLte: expectedBound{millis: recentTimeMillis + dayMillis},
 		},
 	}
 	for _, test := range tests {
@@ -915,6 +923,27 @@ func TestSpanReader_GetTraces_TimeRangeDefaults(t *testing.T) {
 			assertBound(test.expectedLte, timeFilter.Lte)
 		})
 	}
+}
+
+// A start time in the distant past does not lengthen the list of daily indices: the
+// list covers MaxSpanAge, 72 hours, and MaxTraceDuration, 24 hours, on both sides.
+func TestSpanReader_GetTraces_IndexListCoversAtMostMaxSpanAge(t *testing.T) {
+	searcher := &searchAfterFake{}
+	reader := newSnapshotReaderWithParams(searcher, func(p *SpanReaderParams) {
+		p.SpanRotation = indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	})
+
+	_, err := collectTraces(reader.GetTraces(context.Background(), []TraceLookup{
+		{
+			TraceID:    "trace1",
+			TimeRanges: []TimeRange{{Start: time.Unix(1, 0)}},
+		},
+	}))
+
+	require.NoError(t, err)
+	require.Len(t, searcher.requests, 1)
+	require.Len(t, searcher.requests[0], 1)
+	assert.Len(t, searcher.requests[0][0].Indices, 6)
 }
 
 // yieldedBatch is one batch that the reader yielded: the trace, the start times of

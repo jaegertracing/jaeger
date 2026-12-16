@@ -92,6 +92,8 @@ var (
 //     trace ID, and it may name one trace ID several times, each time with another time range.
 //     A start time that is not set stands for now-maxSpanAge, and an end time that is not set
 //     stands for now, so a lookup without a time range uses [now-maxSpanAge, now].
+//     A start time before now-maxSpanAge is moved to now-maxSpanAge, so the index list
+//     never covers more than maxSpanAge and maxTraceDuration on both sides.
 //     - Periodic indices: maxSpanAge should match data retention (e.g., 7d). ReadTargets generates
 //       only existing indices within that window.
 //     - Alias indices: a single alias covers all data. The factory overrides maxSpanAge to
@@ -259,6 +261,7 @@ func (s *SpanReader) GetTraces(ctx context.Context, lookups []TraceLookup) iter.
 // all the lookups that name the ID. Two searches for one trace would yield its spans
 // twice, and not consecutively when another trace comes between them.
 func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time) []TraceLookup {
+	earliestStart := now.Add(-s.maxSpanAge)
 	mergedLookups := make([]TraceLookup, 0, len(lookups))
 	mergedIndexByTraceID := make(map[dbmodel.TraceID]int, len(lookups))
 	for _, lookup := range lookups {
@@ -269,8 +272,10 @@ func (s *SpanReader) mergeLookupsByTraceID(lookups []TraceLookup, now time.Time)
 			mergedLookups = append(mergedLookups, TraceLookup{TraceID: lookup.TraceID})
 		}
 		for _, timeRange := range lookup.TimeRanges {
-			if timeRange.Start.IsZero() {
-				timeRange.Start = now.Add(-s.maxSpanAge)
+			// A zero start time is before earliestStart as well. An earlier start time
+			// would add an index name to the search for every day that it goes back.
+			if timeRange.Start.Before(earliestStart) {
+				timeRange.Start = earliestStart
 			}
 			if timeRange.End.IsZero() {
 				timeRange.End = now
