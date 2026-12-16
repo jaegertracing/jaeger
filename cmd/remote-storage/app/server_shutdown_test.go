@@ -93,6 +93,26 @@ func startServerWithPendingWrite(t *testing.T, ignoreCancel bool) (*Server, bloc
 	return server, factory.writer, result
 }
 
+// shutdownBound is how long a test waits for Close before giving up. It is far
+// above any timeout used here, so that a slow runner does not cause a failure.
+const shutdownBound = 5 * time.Second
+
+// closeAndTime calls Close and returns how long it took, failing the test if it
+// does not return within shutdownBound.
+func closeAndTime(t *testing.T, server *Server) time.Duration {
+	t.Helper()
+	start := time.Now()
+	closed := make(chan error, 1)
+	go func() { closed <- server.Close() }()
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(shutdownBound):
+		t.Fatal("Close did not return in bounded time")
+	}
+	return time.Since(start)
+}
+
 func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
 	server, writer, result := startServerWithPendingWrite(t, false)
 
@@ -107,9 +127,12 @@ func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
 		}
 		assert.NoError(t, conn.Close())
 		return false
-	}, 5*time.Second, 10*time.Millisecond)
+	}, shutdownBound, 10*time.Millisecond)
 
+	// Close must keep waiting for the write, which has not been released yet.
 	select {
+	case err := <-closed:
+		t.Fatalf("Close returned while a write was in flight: %v", err)
 	case err := <-result:
 		t.Fatalf("the write ended before it was released: %v", err)
 	case <-time.After(100 * time.Millisecond):
@@ -117,31 +140,30 @@ func TestServerCloseWaitsForInFlightWrite(t *testing.T) {
 	close(writer.release)
 
 	require.NoError(t, <-result)
-	require.NoError(t, <-closed)
+	select {
+	case err := <-closed:
+		require.NoError(t, err)
+	case <-time.After(shutdownBound):
+		t.Fatal("Close did not return after the write was released")
+	}
 }
 
 func TestServerCloseStopsAfterTimeout(t *testing.T) {
 	server, _, result := startServerWithPendingWrite(t, false)
-	server.shutdownTimeout = 10 * time.Millisecond
+	server.shutdownTimeout = 200 * time.Millisecond
 
-	require.NoError(t, server.Close())
+	elapsed := closeAndTime(t, server)
+	assert.GreaterOrEqual(t, elapsed, server.shutdownTimeout, "Close returned before the timeout")
 	assert.Equal(t, codes.Unavailable, status.Code(<-result))
 }
 
 func TestServerCloseReturnsWhenWriteIgnoresCancellation(t *testing.T) {
 	server, writer, result := startServerWithPendingWrite(t, true)
 	t.Cleanup(func() { close(writer.release) })
-	server.shutdownTimeout = 10 * time.Millisecond
+	server.shutdownTimeout = 200 * time.Millisecond
 
-	closed := make(chan error, 1)
-	go func() { closed <- server.Close() }()
-
-	select {
-	case err := <-closed:
-		require.NoError(t, err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("Close is still waiting for the write")
-	}
+	elapsed := closeAndTime(t, server)
+	assert.GreaterOrEqual(t, elapsed, server.shutdownTimeout, "Close returned before the timeout")
 	assert.Equal(t, codes.Unavailable, status.Code(<-result))
 }
 
