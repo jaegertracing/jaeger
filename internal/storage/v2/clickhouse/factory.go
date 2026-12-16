@@ -302,6 +302,7 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
+		OptimizeSkipUnusedShards:      f.config.OptimizeSkipUnusedShards,
 	}), nil
 }
 
