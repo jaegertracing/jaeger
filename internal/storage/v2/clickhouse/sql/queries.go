@@ -452,6 +452,19 @@ SELECT
 FROM system.columns
 WHERE database = currentDatabase() AND table = ? AND name = ?`
 
+// SelectHoistedTextIndex returns the tokenizer of the text index that the given table has on
+// the given expression, and which of the preprocessor and postprocessor arguments the index
+// has, and no row when the table has no such index. The expressions are compared as SelectHoistedColumn
+// compares them. Both values are taken out of type_full, which holds the index type as the
+// operator wrote it, with any other argument.
+const SelectHoistedTextIndex = `
+SELECT
+    extract(type_full, 'tokenizer\\s*=\\s*''?(\\w+)') AS tokenizer,
+    extractAll(type_full, '\\b((?:pre|post)processor)\\s*=') AS processor_arguments
+FROM system.data_skipping_indices
+WHERE database = currentDatabase() AND table = ? AND type = 'text'
+    AND formatQuerySingleLine(concat('SELECT ', expr)) = formatQuerySingleLine(concat('SELECT ', ?))`
+
 // SelectAttributeGroupType returns how the spans table declares the str_attributes group, and
 // no row when the table does not exist. The server lists a Nested group as the array
 // str_attributes.key, or as str_attributes when flatten_nested is off.
