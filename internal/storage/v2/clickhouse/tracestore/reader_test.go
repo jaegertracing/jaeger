@@ -538,19 +538,31 @@ func TestGetTraces_YieldFalseSkipsRowsError(t *testing.T) {
 
 func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
 	tests := []struct {
-		name          string
-		traceID       pcommon.TraceID
-		timestampRows [][]any
+		name             string
+		traceID          pcommon.TraceID
+		hex              string
+		timestampRows    [][]any
+		expectedSpanArgs []any
 	}{
 		{
 			name:          "bounds found bounds the query",
 			traceID:       traceID,
+			hex:           traceIDHex1,
 			timestampRows: [][]any{{traceIDHex1, now.Add(-2 * time.Hour), now.Add(-1 * time.Hour)}},
+			expectedSpanArgs: []any{
+				traceID,
+				now.Add(-2 * time.Hour).UnixNano(),
+				now.Add(-1 * time.Hour).UnixNano(),
+			},
 		},
 		{
 			name:          "no timestamps row keeps the query unbounded",
 			traceID:       pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}),
+			hex:           traceIDHex2,
 			timestampRows: [][]any{{traceIDHex2, time.Time{}, time.Time{}}},
+			expectedSpanArgs: []any{
+				pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}),
+			},
 		},
 	}
 
@@ -582,6 +594,9 @@ func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, conn.RecordedQueries, 2)
 			clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+			require.Len(t, conn.RecordedArgs, 2)
+			require.Equal(t, []any{[]string{tt.hex}}, conn.RecordedArgs[0])
+			require.Equal(t, tt.expectedSpanArgs, conn.RecordedArgs[1])
 			requireTracesEqual(t, singleSpan, traces)
 		})
 	}
