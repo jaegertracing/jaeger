@@ -5,6 +5,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -222,18 +223,28 @@ func (s *ServiceOperationStorage) getOperations(
 		return operations, nil
 	}
 
-	resp, err := s.searcher.Search(ctx, indices, esclient.SearchRequest{
+	size := uint64(max(0, maxDocCount))
+	req := esclient.SearchRequest{
 		Size:  0,
 		Query: query.NewTermQuery(serviceName, params.ServiceName),
 		Aggregations: map[string]query.Aggregation{
 			operationsAggregation: query.NewTermsAggregation(operationNameField).
-				Size(uint64(max(0, maxDocCount))).
+				Size(size).
 				SubAggregation(
 					spanKindsAggregation,
 					query.NewTermsAggregation(spanKindField).Size(maxSpanKinds).Missing(""),
 				),
 		},
-	})
+	}
+	resp, err := s.searcher.Search(ctx, indices, req)
+	// Nested kind buckets count toward search.max_buckets. Retry once
+	// with just the operation names, preserving the original name limit.
+	if esErr, ok := errors.AsType[esclient.ResponseError](err); ok && bytes.Contains(esErr.Body, []byte(`"too_many_buckets_exception"`)) {
+		req.Aggregations = map[string]query.Aggregation{
+			operationsAggregation: query.NewTermsAggregation(operationNameField).Size(size),
+		}
+		resp, err = s.searcher.Search(ctx, indices, req)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("search operations failed: %w", err)
 	}
@@ -261,6 +272,11 @@ func operationBuckets(resp *esclient.SearchResponse) ([]dbmodel.Operation, error
 			continue
 		}
 		for _, kindBucket := range kindAgg.Buckets {
+			// Legacy documents lack a kind. Only return the empty bucket
+			// when no newer document supplies a kind for this operation.
+			if kindBucket.Key == "" && len(kindAgg.Buckets) > 1 {
+				continue
+			}
 			operations = append(operations, dbmodel.Operation{
 				Name:     opBucket.Key,
 				SpanKind: kindBucket.Key,

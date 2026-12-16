@@ -332,6 +332,52 @@ func TestServiceOperationStorage_ReadWithoutSearcher(t *testing.T) {
 	require.ErrorIs(t, err, errNoSearcher)
 }
 
+func TestGetOperationsMixedServiceDocuments(t *testing.T) {
+	// The old document has no spanKind. A new document for the same
+	// operation adds a known kind without replacing the old document.
+	var resp esclient.SearchResponse
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"aggregations": {"distinct_operations": {"buckets": [
+			{"key":"checkout","doc_count":2,"distinct_span_kinds":{"buckets":[
+				{"key":"","doc_count":1},{"key":"internal","doc_count":1}
+			]}},
+			{"key":"legacy","doc_count":1,"distinct_span_kinds":{"buckets":[
+				{"key":"","doc_count":1}
+			]}}
+		]}}
+	}`), &resp))
+	ops, err := operationBuckets(&resp)
+	require.NoError(t, err)
+	assert.Equal(t, []dbmodel.Operation{
+		{Name: "checkout", SpanKind: "internal"},
+		{Name: "legacy"},
+	}, ops)
+}
+
+func TestGetOperationsBucketLimit(t *testing.T) {
+	calls := 0
+	rec := snapshottest.NewRecorder(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			w.Write([]byte(`{"error":{"root_cause":[{"type":"too_many_buckets_exception"}]}}`))
+			return
+		}
+		w.Write([]byte(`{"aggregations":{"distinct_operations":{"buckets":[{"key":"checkout","doc_count":2}]}}}`))
+	})
+	server := httptest.NewServer(rec)
+	defer server.Close()
+	cfg := &config.Configuration{Servers: []string{server.URL}, Version: 8}
+	client, err := esclient.NewClient(t.Context(), cfg, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer client.Close()
+	store := NewServiceOperationStorage(esclient.SearchClient{Client: client}, zap.NewNop(), 0)
+	ops, err := store.getOperations(t.Context(), []string{"idx"}, dbmodel.OperationQueryParameters{ServiceName: "svc"}, 10000)
+	require.NoError(t, err)
+	assert.Equal(t, []dbmodel.Operation{{Name: "checkout"}}, ops)
+	rec.Assert(t, "testdata/get_operations_bucket_limit")
+}
+
 func TestSpanReader_GetOperationsWithSpanKind(t *testing.T) {
 	t.Run("unfiltered returns operations with each span kind", func(t *testing.T) {
 		withSpanReader(t, func(r *spanReaderTest) {
