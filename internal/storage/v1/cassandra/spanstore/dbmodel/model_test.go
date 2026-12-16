@@ -6,6 +6,8 @@ package dbmodel
 
 import (
 	"bytes"
+	"encoding/gob"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -495,6 +497,40 @@ func TestSpanHash(t *testing.T) {
 	}
 	assert.Equal(t, codes[0], codes[1])
 	assert.NotEqual(t, codes[0], codes[2])
+}
+
+func TestSpanHashMatchesNewEncoder(t *testing.T) {
+	span := makeSpan(KeyValue{Key: "a", ValueType: StringType, ValueString: "a"})
+	span.Logs = []Log{{Timestamp: 1, Fields: []KeyValue{{Key: "b", ValueType: Int64Type, ValueInt64: 2}}}}
+	for _, s := range []Span{{}, span} {
+		var want, got bytes.Buffer
+		require.NoError(t, gob.NewEncoder(&want).Encode(s))
+		s.SpanHash = 42
+		require.NoError(t, s.Hash(&got))
+		require.NoError(t, s.Hash(&got))
+		assert.Equal(t, append(bytes.Clone(want.Bytes()), want.Bytes()...), got.Bytes())
+	}
+}
+
+type failingWriter struct {
+	writes int
+	failAt int
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > w.failAt {
+		return 0, errors.New("write failed")
+	}
+	return len(p), nil
+}
+
+func TestSpanHashWriteError(t *testing.T) {
+	for _, failAt := range []int{0, 1} {
+		require.Error(t, Span{}.Hash(&failingWriter{failAt: failAt}))
+	}
+	var buf bytes.Buffer
+	require.NoError(t, Span{}.Hash(&buf))
 }
 
 func Test_compareInt64(t *testing.T) {
