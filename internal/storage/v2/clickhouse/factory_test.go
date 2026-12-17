@@ -31,6 +31,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/jaegertracing/jaeger/internal/metrics"
+	"github.com/jaegertracing/jaeger/internal/metricstest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -842,6 +843,36 @@ func TestCreateTraceReader_HoistedColumns(t *testing.T) {
 
 	// The driver writes the bind value into the query.
 	assert.Contains(t, (*queries)[len(*queries)-1], "(s.`input_tokens` IS NOT NULL AND s.`input_tokens` = 7)")
+}
+
+func TestCreateTraceReader_RequestMetrics(t *testing.T) {
+	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(srv.Close)
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+	metricsFactory := metricstest.NewFactory(0)
+	t.Cleanup(metricsFactory.Stop)
+	factory, err := NewFactory(context.Background(), cfg, telemetry.Settings{
+		Logger:  zap.NewNop(),
+		Metrics: metricsFactory,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, factory.Close()) })
+	reader, err := factory.CreateTraceReader()
+	require.NoError(t, err)
+
+	_, err = reader.GetServices(context.Background())
+	require.NoError(t, err)
+
+	metricsFactory.AssertCounterMetrics(t, metricstest.ExpectedMetric{
+		Name: "requests",
+		Tags: map[string]string{
+			"operation": "get_services",
+			"result":    "ok",
+		},
+		Value: 1,
+	})
 }
 
 func TestNewFactory_InvalidAttributeLayout(t *testing.T) {
