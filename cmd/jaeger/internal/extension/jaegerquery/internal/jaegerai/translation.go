@@ -200,6 +200,9 @@ func toolResultMessageID(toolCallID acp.ToolCallId) string {
 	return "tool-msg-" + string(toolCallID)
 }
 
+// unknownToolName stands in for a tool title the agent left empty.
+const unknownToolName = "unknown_tool"
+
 // stripUIToolPrefix removes UIToolPrefix from a tool name the agent reports in
 // an ACP session/update notification, so the frontend sees the name it
 // registered rather than the namespaced name the MCP endpoint advertised.
@@ -209,8 +212,11 @@ func toolResultMessageID(toolCallID acp.ToolCallId) string {
 // events reject and which would break SSE encoding. The ACP client
 // receives agent notifications directly, so it falls back to the original
 // (still non-empty) name rather than terminating the run over a malformed
-// upstream tool name.
+// upstream tool name. An empty name gets unknownToolName for the same reason.
 func stripUIToolPrefix(name string) string {
+	if name == "" {
+		return unknownToolName
+	}
 	if stripped, ok := strings.CutPrefix(name, UIToolPrefix); ok && stripped != "" {
 		return stripped
 	}
@@ -251,8 +257,9 @@ func flattenToolResultContent(raw any) string {
 					texts = append(texts, text)
 				}
 			}
-			if len(texts) > 0 {
-				return strings.Join(texts, "\n")
+			// AG-UI rejects empty content, so empty text falls through to JSON.
+			if text := strings.Join(texts, "\n"); text != "" {
+				return text
 			}
 		}
 	}

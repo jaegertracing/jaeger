@@ -911,3 +911,42 @@ func TestACPClientUnsupportedOperationsReturnError(t *testing.T) {
 	_, err = c.WaitForTerminalExit(context.Background(), acp.WaitForTerminalExitRequest{})
 	require.ErrorIs(t, err, errNotSupported)
 }
+
+func TestACPClientSessionUpdateEmptyToolFieldsStillFinishRun(t *testing.T) {
+	tests := []struct {
+		name   string
+		update acp.SessionUpdate
+		types  []string
+	}{
+		{
+			name: "empty tool title",
+			update: acp.SessionUpdate{
+				ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "tool-1", Title: ""},
+			},
+			types: []string{"RUN_STARTED", "TOOL_CALL_START", "RUN_FINISHED"},
+		},
+		{
+			name: "empty tool result text",
+			update: acp.SessionUpdate{
+				ToolCallUpdate: &acp.SessionToolCallUpdate{
+					ToolCallId: "tool-1",
+					RawOutput: map[string]any{
+						"content": []any{map[string]any{"type": "text", "text": ""}},
+					},
+				},
+			},
+			types: []string{"RUN_STARTED", "TOOL_CALL_RESULT", "RUN_FINISHED"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+			c.startRun()
+			require.NoError(t, newACPClient(c).SessionUpdate(context.Background(), acp.SessionNotification{Update: tt.update}))
+			c.finishRun("end_turn")
+
+			assert.Equal(t, tt.types, eventTypes(parseSSEEvents(t, rec.Body.String())))
+		})
+	}
+}
