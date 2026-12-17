@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
+	"github.com/jaegertracing/jaeger/internal/metricstest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
@@ -217,6 +218,46 @@ func TestGetAttributeMetadata_CacheHit(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, metadata, 1)
 	assert.Len(t, d.RecordedQueries, 1, "expected no additional queries due to cache hit")
+}
+
+func TestGetAttributeMetadata_CacheMetrics(t *testing.T) {
+	telset, metricsFactory, _ := recordingTelemetry(t)
+	reader := NewReader(makeTestDriverWithMetadata(), NestedLayout{}, ReaderConfig{
+		AttributeMetadataCacheTTL:     time.Minute,
+		AttributeMetadataCacheMaxSize: 1000,
+	}, telset)
+	assertCacheRequests := func(hits, misses int) {
+		t.Helper()
+		metricsFactory.AssertCounterMetrics(t,
+			metricstest.ExpectedMetric{
+				Name:  "attribute_metadata_cache_requests",
+				Tags:  map[string]string{"result": "hit"},
+				Value: hits,
+			},
+			metricstest.ExpectedMetric{
+				Name:  "attribute_metadata_cache_requests",
+				Tags:  map[string]string{"result": "miss"},
+				Value: misses,
+			},
+		)
+	}
+
+	nonStringAttrs := pcommon.NewMap()
+	nonStringAttrs.PutInt("some.int", 42)
+	_, err := reader.getAttributeMetadata(t.Context(), nonStringAttrs)
+	require.NoError(t, err)
+	assertCacheRequests(0, 0)
+
+	attrs := pcommon.NewMap()
+	attrs.PutStr("http.method", "GET")
+	attrs.PutBool("some.bool", true)
+	_, err = reader.getAttributeMetadata(t.Context(), attrs)
+	require.NoError(t, err)
+	assertCacheRequests(0, 1)
+
+	_, err = reader.getAttributeMetadata(t.Context(), attrs)
+	require.NoError(t, err)
+	assertCacheRequests(1, 1)
 }
 
 func TestGetAttributeMetadata_CacheTTLExpiration(t *testing.T) {
