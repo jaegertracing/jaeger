@@ -318,12 +318,80 @@ func receiveTraces(
 			return asStatusError(err)
 		}
 		for _, trace := range traces {
-			tracesData := jptrace.TracesData(trace)
-			if err := sendFn(&tracesData); err != nil {
-				return status.Error(codes.Internal,
-					fmt.Sprintf("failed to send response stream chunk to client: %v", err))
+			if err := sendTraceChunks(trace, sendFn); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+// Clients must join spans by trace ID even when raw_traces is false.
+// Keep each uncompressed protobuf within the default gRPC receive limit.
+const maxTraceMessageSize = 4 << 20
+
+func sendTraceChunks(trace ptrace.Traces, sendFn func(*jptrace.TracesData) error) error {
+	send := func(td ptrace.Traces) error {
+		data := jptrace.TracesData(td)
+		if err := sendFn(&data); err != nil {
+			return status.Errorf(codes.Internal, "failed to send response stream chunk to client: %v", err)
+		}
+		return nil
+	}
+	var enc ptrace.ProtoMarshaler
+	if enc.TracesSize(trace) <= maxTraceMessageSize {
+		return send(trace)
+	}
+
+	// Each repeated message has a one-byte tag and at most four bytes of
+	// length at 4 MiB. Reserve these up front so growing a nested message
+	// never requires sizing the accumulated spans again.
+	const framing = 5
+	chunk := ptrace.NewTraces()
+	size := 0
+	for _, rs := range trace.ResourceSpans().All() {
+		resource := ptrace.NewResourceSpans()
+		rs.Resource().CopyTo(resource.Resource())
+		resource.SetSchemaUrl(rs.SchemaUrl())
+		resourceSize := enc.ResourceSpansSize(resource) + framing
+		pendingResource := resourceSize
+		var dstResource ptrace.ResourceSpans
+		for _, ss := range rs.ScopeSpans().All() {
+			scope := ptrace.NewScopeSpans()
+			ss.Scope().CopyTo(scope.Scope())
+			scope.SetSchemaUrl(ss.SchemaUrl())
+			scopeSize := enc.ScopeSpansSize(scope) + framing
+			pendingScope := scopeSize
+			var dstScope ptrace.ScopeSpans
+			for _, span := range ss.Spans().All() {
+				spanSize := enc.SpanSize(span) + framing
+				if resourceSize+scopeSize+spanSize > maxTraceMessageSize {
+					return status.Error(codes.ResourceExhausted, "single span with resource and scope exceeds gRPC message limit")
+				}
+				if size+pendingResource+pendingScope+spanSize > maxTraceMessageSize {
+					if err := send(chunk); err != nil {
+						return err
+					}
+					chunk = ptrace.NewTraces()
+					size = 0
+					pendingResource, pendingScope = resourceSize, scopeSize
+				}
+				if pendingResource > 0 {
+					dstResource = chunk.ResourceSpans().AppendEmpty()
+					resource.CopyTo(dstResource)
+					size += resourceSize
+					pendingResource = 0
+				}
+				if pendingScope > 0 {
+					dstScope = dstResource.ScopeSpans().AppendEmpty()
+					scope.CopyTo(dstScope)
+					size += scopeSize
+					pendingScope = 0
+				}
+				span.CopyTo(dstScope.Spans().AppendEmpty())
+				size += spanSize
+			}
+		}
+	}
+	return send(chunk)
 }
