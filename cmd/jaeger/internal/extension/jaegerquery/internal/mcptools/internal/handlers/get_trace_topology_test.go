@@ -1002,3 +1002,18 @@ func withStartOrder(td ptrace.Traces, spanIDs ...string) ptrace.Traces {
 	}
 	return td
 }
+
+func TestGetTraceTopologyHandler_Handle_ReportsTruncation(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		mock := newMockYieldingTraces(createTestTrace(testTraceID, "test-service", "/api/test", false))
+		mock.truncated = truncated
+		handler := &getTraceTopologyHandler{queryService: mock}
+
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceTopologyInput{
+			TraceID: testTraceID,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, output.TotalSpanCount)
+		assert.Equal(t, truncated, output.Truncated)
+	}
+}

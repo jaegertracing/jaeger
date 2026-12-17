@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -48,13 +49,24 @@ type mockQueryService struct {
 	getTracesFunc          func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
 	findTraceSummariesFunc func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error]
 	findSpansFunc          func(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error]
+	// truncated is reported on every trace that GetAggregatedTraces returns.
+	truncated bool
 }
 
-func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-	if m.getTracesFunc != nil {
-		return m.getTracesFunc(ctx, params)
+// GetAggregatedTraces aggregates the chunks returned by getTracesFunc into traces, the way
+// the query service does.
+func (m *mockQueryService) GetAggregatedTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[querysvc.TraceResult, error] {
+	return func(yield func(querysvc.TraceResult, error) bool) {
+		if m.getTracesFunc == nil {
+			return
+		}
+		chunks := m.getTracesFunc(ctx, querysvc.GetTraceParams{TraceIDs: traceIDs})
+		for trace, err := range jptrace.AggregateTraces(chunks) {
+			if !yield(querysvc.TraceResult{Trace: trace, Truncated: m.truncated}, err) {
+				return
+			}
+		}
 	}
-	return func(_ func([]ptrace.Traces, error) bool) {}
 }
 
 func (m *mockQueryService) FindTraceSummaries(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error] {

@@ -509,3 +509,98 @@ func TestAggregateTraces_DoesNotYieldAfterConsumerStops(t *testing.T) {
 	// being called after the consumer has already returned false.
 	require.Equal(t, 1, yieldCount, "yield should only be called once since consumer returned false")
 }
+
+func TestAggregateTracesWithTruncation(t *testing.T) {
+	createTrace := func(traceID byte, spanCount int) ptrace.Traces {
+		trace := ptrace.NewTraces()
+		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+		for range spanCount {
+			spans.AppendEmpty().SetTraceID(pcommon.TraceID([16]byte{traceID}))
+		}
+		return trace
+	}
+	const maxSize = 3
+	tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
+		batches := [][]ptrace.Traces{
+			// trace 1 exceeds the limit in its first chunk
+			{createTrace(1, maxSize+1)},
+			// trace 2 fits
+			{createTrace(2, 1), createTrace(2, 1)},
+			// trace 3 exceeds the limit when its chunks are merged
+			{createTrace(3, 2)},
+			{createTrace(3, 2)},
+			// trace 4 is exactly at the limit
+			{createTrace(4, maxSize)},
+		}
+		for _, batch := range batches {
+			if !yield(batch, nil) {
+				return
+			}
+		}
+	}
+
+	var truncated []bool
+	var spanCounts []int
+	for trace, err := range AggregateTracesWithTruncation(tracesSeq, maxSize, false) {
+		require.NoError(t, err)
+		truncated = append(truncated, trace.Truncated)
+		spanCounts = append(spanCounts, trace.Trace.SpanCount())
+		firstSpan := trace.Trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		_, hasWarning := firstSpan.Attributes().Get(WarningsAttribute)
+		assert.Equal(t, trace.Truncated, hasWarning, "the flag and the span warning must agree")
+	}
+	assert.Equal(t, []bool{true, false, true, false}, truncated)
+	assert.Equal(t, []int{maxSize, 2, maxSize, maxSize}, spanCounts)
+}
+
+func TestAggregateTracesWithTruncation_SingleTrace(t *testing.T) {
+	createTrace := func(spanCount int) ptrace.Traces {
+		trace := ptrace.NewTraces()
+		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+		for range spanCount {
+			spans.AppendEmpty().SetTraceID(pcommon.TraceID([16]byte{1}))
+		}
+		return trace
+	}
+	tests := []struct {
+		name              string
+		maxSize           int
+		batches           [][]ptrace.Traces
+		expectedTruncated bool
+	}{
+		{
+			name:              "over the limit",
+			maxSize:           2,
+			batches:           [][]ptrace.Traces{{createTrace(2)}, {createTrace(1)}},
+			expectedTruncated: true,
+		},
+		{
+			name:    "at the limit",
+			maxSize: 2,
+			batches: [][]ptrace.Traces{{createTrace(1)}, {createTrace(1)}},
+		},
+		{
+			name:    "no limit",
+			maxSize: 0,
+			batches: [][]ptrace.Traces{{createTrace(5)}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
+				for _, batch := range tt.batches {
+					if !yield(batch, nil) {
+						return
+					}
+				}
+			}
+			var results []AggregatedTrace
+			for trace, err := range AggregateTracesWithTruncation(tracesSeq, tt.maxSize, true) {
+				require.NoError(t, err)
+				results = append(results, trace)
+			}
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.expectedTruncated, results[0].Truncated)
+		})
+	}
+}

@@ -64,26 +64,24 @@ func (h *getTraceTopologyHandler) handle(
 		return nil, types.GetTraceTopologyOutput{}, err
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
-
-	// AggregateTraces reassembles the full trace so TotalSpanCount counts every span and
+	// GetAggregatedTraces reassembles the full trace so TotalSpanCount counts every span and
 	// the tree is built from all of them. Capping here, in container order, would drop a
 	// root stored after its children and promote them to roots. The per-request cap is
 	// applied later in the DFS walk, which keeps a DFS prefix: later roots and later
 	// sibling subtrees are omitted, and TruncatedChildren only reports the depth cut.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
 	var spans []rawSpan
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for result, err := range h.queryService.GetAggregatedTraces(ctx, params.TraceIDs...) {
 		if err != nil {
 			return nil, types.GetTraceTopologyOutput{}, fmt.Errorf("failed to get trace: %w", err)
 		}
 
 		traceFound = true
+		truncated = truncated || result.Truncated
 
-		for pos, span := range jptrace.SpanIter(trace) {
+		for pos, span := range jptrace.SpanIter(result.Trace) {
 			spans = append(spans, extractRawSpan(pos, span))
 		}
 	}
@@ -99,6 +97,7 @@ func (h *getTraceTopologyHandler) handle(
 		TraceID:        input.TraceID,
 		TotalSpanCount: totalSpans,
 		Spans:          topology,
+		Truncated:      truncated,
 	}
 
 	return nil, output, nil

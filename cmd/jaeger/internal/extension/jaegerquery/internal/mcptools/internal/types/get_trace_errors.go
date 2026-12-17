@@ -14,4 +14,6 @@ type GetTraceErrorsOutput struct {
 	TraceID         string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
 	TotalErrorCount int          `json:"total_error_count" jsonschema:"Total number of error spans in the trace (may exceed the size of the spans list due to per-request limits)"`
 	Spans           []SpanDetail `json:"spans,omitempty" jsonschema:"Error span details (possibly truncated to server-configured limit)"`
+	// Truncated is true when max_trace_size cut the trace, so errors in spans that were not loaded are missing.
+	Truncated bool `json:"truncated" jsonschema:"True if the trace has more spans than the server allows per trace (max_trace_size), so this result covers only the first spans that were loaded"`
 }

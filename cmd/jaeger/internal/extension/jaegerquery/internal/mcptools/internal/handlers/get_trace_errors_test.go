@@ -457,3 +457,18 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	// Returned Spans are capped at exactly the limit (5 errors, limit=3 → exactly 3 spans).
 	assert.Len(t, output.Spans, 3)
 }
+
+func TestGetTraceErrorsHandler_Handle_ReportsTruncation(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		mock := newMockYieldingTraces(createTestTrace(testTraceID, "test-service", "/api/test", true))
+		mock.truncated = truncated
+		handler := &getTraceErrorsHandler{queryService: mock}
+
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+			TraceID: testTraceID,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, output.TotalErrorCount)
+		assert.Equal(t, truncated, output.Truncated)
+	}
+}

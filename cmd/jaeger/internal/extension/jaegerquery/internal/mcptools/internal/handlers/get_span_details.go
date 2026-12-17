@@ -23,7 +23,7 @@ import (
 
 // queryServiceGetTracesInterface defines the interface we need from QueryService for get_span_details
 type queryServiceGetTracesInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetAggregatedTraces(ctx context.Context, traceIDs ...tracestore.GetTraceParams) iter.Seq2[querysvc.TraceResult, error]
 }
 
 // getSpanDetailsHandler implements the get_span_details MCP tool.
@@ -66,25 +66,22 @@ func (h *getSpanDetailsHandler) handle(
 		spanIDSet[spanID] = struct{}{}
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
-
-	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
 	// Collect spans matching the requested span IDs
 	var spanDetails []types.SpanDetail
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for result, err := range h.queryService.GetAggregatedTraces(ctx, params.TraceIDs...) {
 		if err != nil {
 			// For singular lookups, return error directly
 			return nil, types.GetSpanDetailsOutput{}, fmt.Errorf("failed to get trace: %w", err)
 		}
 
 		traceFound = true
+		truncated = truncated || result.Truncated
 
 		// Iterate through all spans in the trace
-		for pos, span := range jptrace.SpanIter(trace) {
+		for pos, span := range jptrace.SpanIter(result.Trace) {
 			spanIDStr := span.SpanID().String()
 
 			// Check if this span ID is in the requested set
@@ -103,8 +100,9 @@ func (h *getSpanDetailsHandler) handle(
 	}
 
 	output := types.GetSpanDetailsOutput{
-		TraceID: input.TraceID,
-		Spans:   spanDetails,
+		TraceID:   input.TraceID,
+		Spans:     spanDetails,
+		Truncated: truncated,
 	}
 
 	// Report any span IDs that were not found
@@ -114,6 +112,10 @@ func (h *getSpanDetailsHandler) handle(
 			missingIDs = append(missingIDs, spanID)
 		}
 		output.Error = fmt.Sprintf("spans not found: %v", missingIDs)
+		if truncated {
+			output.Error += "; the trace was truncated to the server's span limit, " +
+				"so these spans may be among the ones that were not loaded"
+		}
 	}
 
 	return nil, output, nil

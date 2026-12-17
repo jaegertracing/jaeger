@@ -49,26 +49,23 @@ func (h *getTraceErrorsHandler) handle(
 		return nil, types.GetTraceErrorsOutput{}, err
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
-
-	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	// The Spans slice is capped inside the iteration loop below.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
-	// Collect spans with error status
+	// GetAggregatedTraces reassembles the full trace so TotalErrorCount reflects every error
+	// span that was loaded. The Spans slice is capped inside the iteration loop below.
 	var errorSpans []types.SpanDetail
 	totalErrors := 0
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for result, err := range h.queryService.GetAggregatedTraces(ctx, params.TraceIDs...) {
 		if err != nil {
 			return nil, types.GetTraceErrorsOutput{}, err
 		}
 
 		traceFound = true
+		truncated = truncated || result.Truncated
 
 		// Iterate through all spans in the trace
-		for pos, span := range jptrace.SpanIter(trace) {
+		for pos, span := range jptrace.SpanIter(result.Trace) {
 			// Check if span has error status
 			if span.Status().Code() == ptrace.StatusCodeError {
 				totalErrors++
@@ -89,6 +86,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Spans:           errorSpans,
+		Truncated:       truncated,
 	}
 
 	return nil, output, nil
