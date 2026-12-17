@@ -73,6 +73,25 @@ func TestGetTimeReference(t *testing.T) {
 	}
 }
 
+func TestGetTimeReference_Overflow(t *testing.T) {
+	now := time.Date(2026, time.December, 17, 12, 0, 0, 0, time.UTC)
+
+	for _, unit := range []string{"seconds", "minutes", "hours", "days", "weeks"} {
+		t.Run(unit, func(t *testing.T) {
+			max, ok := maxDurationUnitCount(unit)
+			require.True(t, ok)
+
+			ref, err := getTimeReference(now, unit, max+1)
+			require.Error(t, err)
+			assert.Equal(t, time.Time{}, ref)
+
+			ref, err = getTimeReference(now, unit, max)
+			require.NoError(t, err)
+			assert.False(t, ref.After(now), "cutoff %s is in the future", ref)
+		})
+	}
+}
+
 func TestGetTimeReference_UnknownUnit(t *testing.T) {
 	now := time.Date(2021, time.October, 10, 10, 10, 10, 10, time.UTC)
 	unitCount := 30

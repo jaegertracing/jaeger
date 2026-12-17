@@ -5,6 +5,7 @@ package lookback
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -12,7 +13,31 @@ import (
 // validUnits are the only values getTimeReference accepts for the --unit flag.
 var validUnits = []string{"seconds", "minutes", "hours", "days", "weeks", "months", "years"}
 
+// maxDurationUnitCount is the largest unit-count whose length fits in a time.Duration.
+// A larger value overflows and places the lookback cutoff in the future.
+func maxDurationUnitCount(units string) (int, bool) {
+	var step time.Duration
+	switch units {
+	case "seconds":
+		step = time.Second
+	case "minutes":
+		step = time.Minute
+	case "hours":
+		step = time.Hour
+	case "days":
+		step = 24 * time.Hour
+	case "weeks":
+		step = 7 * 24 * time.Hour
+	default:
+		return 0, false
+	}
+	return int(math.MaxInt64 / int64(step)), true
+}
+
 func getTimeReference(currentTime time.Time, units string, unitCount int) (time.Time, error) {
+	if max, ok := maxDurationUnitCount(units); ok && unitCount > max {
+		return time.Time{}, fmt.Errorf("unit-count %d for unit %q overflows time.Duration (max %d)", unitCount, units, max)
+	}
 	switch units {
 	case "seconds":
 		return currentTime.Truncate(time.Second).Add(-time.Duration(unitCount) * time.Second), nil
