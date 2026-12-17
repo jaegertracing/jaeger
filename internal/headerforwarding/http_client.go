@@ -38,19 +38,24 @@ func (rt *httpClientRoundTripper) RoundTrip(req *http.Request) (*http.Response, 
 	return rt.base.RoundTrip(cloned)
 }
 
-// SetForwardedHTTPHeaders sets the header values captured in ctx on header,
-// each under its outbound HTTP name. It is for an outbound HTTP request that
-// does not go through an http.RoundTripper, such as a WebSocket handshake;
-// NewHTTPClientRoundTripper applies the same rule to ordinary clients.
+// SetForwardedHTTPHeaders writes the headers captured in ctx into the header
+// map. Each captured header goes under its outbound HTTP name, and its values
+// replace the values that the map already holds under that name. It is for an
+// outbound HTTP request that does not go through an http.RoundTripper, such as
+// a WebSocket handshake; NewHTTPClientRoundTripper applies the same rule to
+// ordinary clients.
 func SetForwardedHTTPHeaders(ctx context.Context, header http.Header) {
 	for _, c := range CapturedFromContext(ctx) {
-		if c.Value == "" || c.Header == nil {
+		if c.Header == nil {
 			continue
 		}
 		name := c.Header.outboundHTTPName()
 		if name == "" {
 			continue
 		}
-		header.Set(name, c.Value)
+		header.Del(name)
+		for _, v := range c.Values {
+			header.Add(name, v)
+		}
 	}
 }
