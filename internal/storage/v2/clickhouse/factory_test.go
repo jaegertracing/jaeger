@@ -789,6 +789,112 @@ func TestNewFactory_HoistedTextIndex(t *testing.T) {
 	assert.Contains(t, (*queries)[checkQueryIndex], "concat('SELECT ', 'lower(`gen_ai_prompt`)')")
 }
 
+func TestCreateTraceReader_LogsHoistedColumns(t *testing.T) {
+	tests := []struct {
+		name               string
+		hoistedAttributes  []HoistedAttribute
+		columnType         string
+		textIndexTokenizer string
+		expected           []any
+	}{
+		{
+			name: "text index",
+			hoistedAttributes: []HoistedAttribute{
+				{
+					Key:       "gen_ai.prompt",
+					Level:     "span",
+					Type:      "string",
+					Column:    "gen_ai_prompt",
+					TextIndex: configoptional.Some(TextIndex{}),
+				},
+			},
+			columnType:         "Nullable(String)",
+			textIndexTokenizer: "splitByNonAlpha",
+			expected: []any{
+				map[string]any{
+					"level":      "span",
+					"key":        "gen_ai.prompt",
+					"type":       "str",
+					"column":     "gen_ai_prompt",
+					"text_index": true,
+				},
+			},
+		},
+		{
+			name: "no text index",
+			hoistedAttributes: []HoistedAttribute{
+				{
+					Key:    "gen_ai.usage.input_tokens",
+					Level:  "span",
+					Type:   "int",
+					Column: "input_tokens",
+				},
+			},
+			columnType: "Nullable(Int64)",
+			expected: []any{
+				map[string]any{
+					"level":      "span",
+					"key":        "gen_ai.usage.input_tokens",
+					"type":       "int",
+					"column":     "input_tokens",
+					"text_index": false,
+				},
+			},
+		},
+		{
+			name:     "no hoisted column",
+			expected: []any{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, _ := hoistedColumnServer(t, hoistedColumnState{
+				Type:           tt.columnType,
+				Kind:           "MATERIALIZED",
+				Codec:          "CODEC(ZSTD(1))",
+				SameExpression: 1,
+			}, tt.textIndexTokenizer)
+			cfg := DefaultConfiguration()
+			cfg.Protocol = "http"
+			cfg.Addresses = []string{srv.Listener.Addr().String()}
+			cfg.HoistedAttributes = tt.hoistedAttributes
+			core, observed := observer.New(zap.InfoLevel)
+			telset := telemetry.NoopSettings()
+			telset.Logger = zap.New(core)
+
+			factory, err := NewFactory(context.Background(), cfg, telset)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, factory.Close()) })
+			_, err = factory.CreateTraceReader()
+			require.NoError(t, err)
+
+			lines := observed.FilterMessage("hoisted columns that the trace reader searches").All()
+			require.Len(t, lines, 1)
+			assert.Equal(t, zap.InfoLevel, lines[0].Level)
+			assert.Equal(t, map[string]any{"hoisted_columns": tt.expected}, lines[0].ContextMap())
+		})
+	}
+}
+
+func TestCreateMetricsReader_DoesNotLogHoistedColumns(t *testing.T) {
+	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(srv.Close)
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+	core, observed := observer.New(zap.InfoLevel)
+	telset := telemetry.NoopSettings()
+	telset.Logger = zap.New(core)
+
+	factory, err := NewFactory(context.Background(), cfg, telset)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, factory.Close()) })
+	_, err = factory.CreateMetricsReader()
+	require.NoError(t, err)
+
+	assert.Empty(t, observed.FilterMessage("hoisted columns that the trace reader searches").All())
+}
+
 // TestNewFactory_HoistedTextIndexMissing checks that the factory refuses to start when the
 // spans table has the column and no text index on it.
 func TestNewFactory_HoistedTextIndexMissing(t *testing.T) {

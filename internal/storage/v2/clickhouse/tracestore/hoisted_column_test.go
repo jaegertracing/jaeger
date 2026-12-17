@@ -7,11 +7,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.uber.org/zap/zapcore"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 )
+
+func TestHoistedColumn_MarshalLogObject(t *testing.T) {
+	column := HoistedColumn{
+		Name:         "gen_ai_prompt",
+		Level:        expression.LevelResource,
+		Key:          "gen_ai.prompt",
+		Type:         pcommon.ValueTypeStr,
+		Codec:        "ZSTD(1)",
+		Layout:       NestedLayout{},
+		HasTextIndex: true,
+	}
+	encoder := zapcore.NewMapObjectEncoder()
+	require.NoError(t, column.MarshalLogObject(encoder))
+	assert.Equal(t, map[string]any{
+		"level":      "resource",
+		"key":        "gen_ai.prompt",
+		"type":       "str",
+		"column":     "gen_ai_prompt",
+		"text_index": true,
+	}, encoder.Fields)
+}
 
 // TestHoistedColumn_Definition snapshots the column definitions that CREATE TABLE gets, one
 // per stored type and level, plus a key that needs escaping, a name that is a keyword, and two
