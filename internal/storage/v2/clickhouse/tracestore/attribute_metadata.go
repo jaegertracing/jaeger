@@ -101,7 +101,7 @@ func (r *Reader) getAttributeMetadata(ctx context.Context, attributes pcommon.Ma
 		return metadata, nil
 	}
 
-	err := r.runStatement(ctx, statementAttributeMetadata, query, args, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statementAttributeMetadata, query, args, nil, func(rows driver.Rows) error {
 		var attrMeta dbmodel.AttributeMetadata
 		if err := rows.ScanStruct(&attrMeta); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)

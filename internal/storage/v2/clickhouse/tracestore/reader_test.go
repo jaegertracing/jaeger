@@ -12,6 +12,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -28,8 +29,13 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/metrics"
 	"github.com/jaegertracing/jaeger/internal/metricstest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
@@ -1673,7 +1679,7 @@ func TestRunStatement_Span(t *testing.T) {
 			telset, metricsFactory, spans := recordingTelemetry(t)
 			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
 
-			err := reader.runStatement(context.Background(), statementOperations, sql.SelectOperationsAllKinds, []any{bindValue}, tc.scan)
+			err := reader.runStatement(context.Background(), statementOperations, sql.SelectOperationsAllKinds, []any{bindValue}, nil, tc.scan)
 
 			if tc.expectedErr == "" {
 				require.NoError(t, err)
@@ -1744,7 +1750,7 @@ func TestRunStatement_TruncatedQueryText(t *testing.T) {
 			telset, _, spans := recordingTelemetry(t)
 			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
 
-			err := reader.runStatement(context.Background(), statementServices, tc.query, nil, func(chdriver.Rows) error { return nil })
+			err := reader.runStatement(context.Background(), statementServices, tc.query, nil, nil, func(chdriver.Rows) error { return nil })
 
 			require.NoError(t, err)
 			require.Equal(t, []string{tc.query}, conn.RecordedQueries)
@@ -1775,7 +1781,7 @@ func TestRunStatement_NonRecordingSpan(t *testing.T) {
 		}
 		reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 		return int(testing.AllocsPerRun(100, func() {
-			err := reader.runStatement(context.Background(), statementServices, query, nil, func(chdriver.Rows) error { return nil })
+			err := reader.runStatement(context.Background(), statementServices, query, nil, nil, func(chdriver.Rows) error { return nil })
 			require.NoError(t, err)
 		}))
 	}
@@ -1882,4 +1888,214 @@ func TestRunStatement_ReadRowsAndBytes(t *testing.T) {
 		"clickhouse.read_rows":  int64(1234),
 		"clickhouse.read_bytes": int64(45678),
 	}, spanAttributes(span))
+}
+
+func endedSpan(t *testing.T, spans *tracetest.SpanRecorder, name string) sdktrace.ReadOnlySpan {
+	t.Helper()
+	var matchingSpans []sdktrace.ReadOnlySpan
+	for _, span := range spans.Ended() {
+		if span.Name() == name {
+			matchingSpans = append(matchingSpans, span)
+		}
+	}
+	require.Len(t, matchingSpans, 1, "spans named %s", name)
+	return matchingSpans[0]
+}
+
+func TestReportAttributeComparisons(t *testing.T) {
+	filter := p.And(
+		p.Span().Attr("prompt").Fulltext("tell", "me"),
+		p.Attr("answer").Fulltext("yes"),
+	)
+	expectedEntries := []string{
+		"level=span operator=fulltext storage=hoisted_column text_index=true key=prompt",
+		"level=span operator=fulltext storage=attribute_group text_index=false key=answer",
+		"level=resource operator=fulltext storage=attribute_group text_index=false key=answer",
+	}
+	const (
+		onTextIndexCounter = "attribute_comparisons|level=span|operator=fulltext|storage=hoisted_column|text_index=true"
+		spanGroupCounter   = "attribute_comparisons|level=span|operator=fulltext|storage=attribute_group|text_index=false"
+		resourceCounter    = "attribute_comparisons|level=resource|operator=fulltext|storage=attribute_group|text_index=false"
+	)
+	for _, tc := range []struct {
+		name         string
+		logLevel     zapcore.Level
+		expectedLogs int
+	}{
+		{
+			name:         "debug level",
+			logLevel:     zapcore.DebugLevel,
+			expectedLogs: 2,
+		},
+		{
+			name:         "info level",
+			logLevel:     zapcore.InfoLevel,
+			expectedLogs: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn, _ := spanSearchConn(spanSearchRow("a", "0000000000000001", now))
+			addTraceSearchResponses(conn)
+			telset, metricsFactory, spans := recordingTelemetry(t)
+			logCore, logs := observer.New(tc.logLevel)
+			telset.Logger = zap.New(logCore)
+			config := testReaderConfig
+			config.HoistedColumns = testHoistedColumns
+			reader := NewReader(conn, NestedLayout{}, config, telset)
+
+			for _, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{Filter: filter}) {
+				require.NoError(t, err)
+			}
+			spanQuery := spanSearchQuery(1, "")
+			spanQuery.Filter = filter
+			require.NoError(t, findSpansError(reader, spanQuery))
+
+			counters, _ := metricsFactory.Snapshot()
+			assert.Equal(t, map[string]int64{
+				onTextIndexCounter: 2,
+				spanGroupCounter:   2,
+				resourceCounter:    2,
+			}, counters, "each of the two searches counts its three comparisons, without the key")
+			for _, statement := range []string{"trace_ids", "spans"} {
+				attributes := spanAttributes(endedSpan(t, spans, statement))
+				assert.Equal(t, expectedEntries, attributes["clickhouse.attribute_comparisons"], statement)
+			}
+			assert.NotContains(t, spanAttributes(endedSpan(t, spans, "trace_bounds")), "clickhouse.attribute_comparisons",
+				"a statement without a filter has no comparisons")
+			require.Equal(t, tc.expectedLogs, logs.Len())
+			for _, entry := range logs.All() {
+				assert.Equal(t, zapcore.DebugLevel, entry.Level)
+				assert.Equal(t, "attribute comparisons of a search", entry.Message)
+				assert.Equal(t, map[string]any{
+					"comparisons": []any{expectedEntries[0], expectedEntries[1], expectedEntries[2]},
+				}, entry.ContextMap())
+			}
+		})
+	}
+}
+
+func TestReportAttributeComparisons_ListsFirstComparisons(t *testing.T) {
+	const comparisonCount = maxListedComparisons + 1
+	var comparisons []attributeComparison
+	for i := range comparisonCount {
+		key := fmt.Sprintf("attribute-%d", i)
+		comparisons = append(comparisons,
+			newAttributeComparison(expression.LevelSpan, key, expression.OpIn, attributeStorageAttributeGroup, false))
+	}
+	const (
+		firstEntry      = "level=span operator=in storage=attribute_group text_index=false key=attribute-0"
+		lastListedEntry = "level=span operator=in storage=attribute_group text_index=false key=attribute-99"
+	)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectServices: {Rows: &clickhousetest.Rows[string]{}},
+		},
+	}
+	telset, metricsFactory, spans := recordingTelemetry(t)
+	logCore, logs := observer.New(zapcore.DebugLevel)
+	telset.Logger = zap.New(logCore)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
+
+	err := reader.runStatement(context.Background(), statementServices, sql.SelectServices, nil, comparisons,
+		func(chdriver.Rows) error { return nil })
+
+	require.NoError(t, err)
+	counters, _ := metricsFactory.Snapshot()
+	assert.Equal(t, map[string]int64{
+		"attribute_comparisons|level=span|operator=in|storage=attribute_group|text_index=false": comparisonCount,
+	}, counters, "the counter counts the comparisons that are not listed as well")
+	listedOnSpan := spanAttributes(endedSpan(t, spans, "services"))["clickhouse.attribute_comparisons"]
+	require.Len(t, listedOnSpan, maxListedComparisons)
+	entries := listedOnSpan.([]string)
+	assert.Equal(t, firstEntry, entries[0])
+	assert.Equal(t, lastListedEntry, entries[maxListedComparisons-1])
+	require.Equal(t, 1, logs.Len())
+	listedInLog := logs.All()[0].ContextMap()["comparisons"]
+	require.Len(t, listedInLog, maxListedComparisons)
+	assert.Equal(t, firstEntry, listedInLog.([]any)[0])
+	assert.Equal(t, lastListedEntry, listedInLog.([]any)[maxListedComparisons-1])
+}
+
+func TestCountAttributeComparisons_Concurrent(t *testing.T) {
+	metricsFactory := metricstest.NewFactory(0)
+	t.Cleanup(metricsFactory.Stop)
+	readerMetrics := newReaderMetrics(metricsFactory)
+	comparisons := []attributeComparison{
+		newAttributeComparison(expression.LevelSpan, "prompt", expression.OpEq, attributeStorageAttributeGroup, false),
+	}
+	const searches = 50
+	var group sync.WaitGroup
+	for range searches {
+		group.Go(func() {
+			readerMetrics.countAttributeComparisons(comparisons)
+		})
+	}
+	group.Wait()
+
+	counters, _ := metricsFactory.Snapshot()
+	assert.Equal(t, map[string]int64{
+		"attribute_comparisons|level=span|operator=eq|storage=attribute_group|text_index=false": searches,
+	}, counters)
+}
+
+// blockingCounterFactory is a metrics factory whose counter with the level blockedLevel
+// blocks in Inc until release is closed. Every other counter does nothing.
+type blockingCounterFactory struct {
+	metrics.Factory
+	blockedLevel string
+	// entered is closed when the blocked counter enters Inc.
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingCounterFactory) Counter(options metrics.Options) metrics.Counter {
+	if options.Tags["level"] != f.blockedLevel {
+		return metrics.NullCounter
+	}
+	return blockingCounter{entered: f.entered, release: f.release}
+}
+
+type blockingCounter struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c blockingCounter) Inc(int64) {
+	close(c.entered)
+	<-c.release
+}
+
+func TestCountAttributeComparisons_IncrementDoesNotHoldLock(t *testing.T) {
+	metricsFactory := &blockingCounterFactory{
+		Factory:      metrics.NullFactory,
+		blockedLevel: string(expression.LevelResource),
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	readerMetrics := newReaderMetrics(metricsFactory)
+	blockedSearch := make(chan struct{})
+	go func() {
+		defer close(blockedSearch)
+		readerMetrics.countAttributeComparisons([]attributeComparison{
+			newAttributeComparison(expression.LevelResource, "prompt", expression.OpEq, attributeStorageAttributeGroup, false),
+		})
+	}()
+	<-metricsFactory.entered
+
+	otherSearch := make(chan struct{})
+	go func() {
+		defer close(otherSearch)
+		readerMetrics.countAttributeComparisons([]attributeComparison{
+			newAttributeComparison(expression.LevelSpan, "prompt", expression.OpEq, attributeStorageAttributeGroup, false),
+		})
+	}()
+	select {
+	case <-otherSearch:
+	case <-time.After(5 * time.Second):
+		t.Error("a search on another label set waited for an increment that was still running")
+	}
+
+	close(metricsFactory.release)
+	<-blockedSearch
+	<-otherSearch
 }
