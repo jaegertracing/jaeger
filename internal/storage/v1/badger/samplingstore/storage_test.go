@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	jaegermodel "github.com/jaegertracing/jaeger-idl/model/v1"
 	samplemodel "github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore/model"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
@@ -93,6 +94,54 @@ func TestGetLatestProbabilities(t *testing.T) {
 		actual, err := store.GetLatestProbabilities()
 		require.NoError(t, err)
 		assert.Equal(t, expected, actual)
+	})
+}
+
+func TestGetLatestProbabilitiesReadsOnlyNewestRecord(t *testing.T) {
+	runWithBadger(t, func(t *testing.T, store *SamplingStore) {
+		now := jaegermodel.TimeAsEpochMicroseconds(time.Now())
+		expected := samplemodel.ServiceOperationProbabilities{"svc": {"op": 0.5}}
+		newestKey, newestVal, err := store.createProbabilitiesKV("host", expected, samplemodel.ServiceOperationQPS{"svc": {"op": 1}}, now)
+		require.NoError(t, err)
+		olderKey, _, err := store.createProbabilitiesKV("host", nil, nil, now-1000)
+		require.NoError(t, err)
+
+		err = store.store.Update(func(txn *badger.Txn) error {
+			// Older records are not read, so one that cannot be decoded is ignored.
+			if err := txn.Set(olderKey, []byte("not json")); err != nil {
+				return err
+			}
+			if err := txn.Set(newestKey, newestVal); err != nil {
+				return err
+			}
+			return txn.Set([]byte{probabilitiesKeyPrefix + 1, 0xFF}, []byte("not json"))
+		})
+		require.NoError(t, err)
+
+		actual, err := store.GetLatestProbabilities()
+		require.NoError(t, err)
+		assert.Equal(t, expected, actual)
+	})
+}
+
+func TestGetLatestProbabilitiesEmpty(t *testing.T) {
+	runWithBadger(t, func(t *testing.T, store *SamplingStore) {
+		actual, err := store.GetLatestProbabilities()
+		require.NoError(t, err)
+		assert.Nil(t, actual)
+	})
+}
+
+func TestGetLatestProbabilitiesDecodeError(t *testing.T) {
+	runWithBadger(t, func(t *testing.T, store *SamplingStore) {
+		key, _, err := store.createProbabilitiesKV("host", nil, nil, jaegermodel.TimeAsEpochMicroseconds(time.Now()))
+		require.NoError(t, err)
+		require.NoError(t, store.store.Update(func(txn *badger.Txn) error {
+			return txn.Set(key, []byte("not json"))
+		}))
+
+		_, err = store.GetLatestProbabilities()
+		require.Error(t, err)
 	})
 }
 

@@ -43,11 +43,13 @@ func (s *SpanHashDeduper) Adjust(traces ptrace.Traces) {
 		hashResourceSpan := hashTrace.ResourceSpans().AppendEmpty()
 		hashScopeSpan := hashResourceSpan.ScopeSpans().AppendEmpty()
 		hashSpan := hashScopeSpan.Spans().AppendEmpty()
-		rs.Resource().Attributes().CopyTo(hashResourceSpan.Resource().Attributes())
+		rs.Resource().CopyTo(hashResourceSpan.Resource())
+		hashResourceSpan.SetSchemaUrl(rs.SchemaUrl())
 		for j := 0; j < scopeSpans.Len(); j++ {
 			ss := scopeSpans.At(j)
 			spans := ss.Spans()
-			ss.Scope().Attributes().CopyTo(hashScopeSpan.Scope().Attributes())
+			ss.Scope().CopyTo(hashScopeSpan.Scope())
+			hashScopeSpan.SetSchemaUrl(ss.SchemaUrl())
 			dedupedSpans := ptrace.NewSpanSlice()
 			for k := 0; k < spans.Len(); k++ {
 				span := spans.At(k)

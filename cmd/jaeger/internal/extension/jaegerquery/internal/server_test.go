@@ -846,7 +846,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 	}
 
 	serverOptions := &QueryOptions{
-		Tenancy: tenancy.Options{
+		TenancyLegacy: tenancy.Options{
 			Enabled: true,
 		}, HTTP: confighttp.ServerConfig{
 			NetAddr: confignet.AddrConfig{
@@ -861,7 +861,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 			},
 		},
 	}
-	tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+	tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 	querySvc := makeQuerySvc()
 	querySvc.traceReader.On("FindTraces", mock.Anything, mock.Anything).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
@@ -959,7 +959,7 @@ func TestServerHTTP_TracesRequest(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, tracerProvider.Shutdown(context.Background()))
 			})
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			querySvc := makeQuerySvc()
 			querySvc.traceReader.On("GetTraces", mock.Anything, mock.MatchedBy(func(params []tracestore.GetTraceParams) bool {
 				return len(params) == 1 && params[0].TraceID == v1adapter.FromV1TraceID(model.NewTraceID(0, 0x123456abc))
@@ -1014,7 +1014,7 @@ func TestServerAPINotFound(t *testing.T) {
 				},
 				BasePath: basePath,
 			}
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 
 			server, err := NewServer(context.Background(), querySvc.qs, nil, serverOptions, noBackendCaps, tenancyMgr, telset)
@@ -1097,13 +1097,13 @@ func TestServerGRPC_HeaderForwarding(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // TestServerGRPC_RecoversFromPanic checks that a panic while serving one call,
@@ -1118,11 +1118,11 @@ func TestServerGRPC_RecoversFromPanic(t *testing.T) {
 	qs := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{})
 
 	opts := &QueryOptions{
-		Tenancy: tenancy.Options{Enabled: true},
-		HTTP:    confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
-		GRPC:    configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		TenancyLegacy: tenancy.Options{Enabled: true},
+		HTTP:          confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		GRPC:          configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
 	}
-	tenancyMgr := tenancy.NewManager(&opts.Tenancy)
+	tenancyMgr := tenancy.NewManager(&opts.TenancyLegacy)
 	core, logs := observer.New(zap.ErrorLevel)
 	telset := initTelSet(zap.New(core), nooptrace.NewTracerProvider())
 	server, err := NewServer(context.Background(), qs, nil, opts, noBackendCaps, tenancyMgr, telset)
@@ -1182,13 +1182,13 @@ func TestInitRouter_HeaderForwarding(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // A header named in header_forwarding reaches the agent on each turn's WebSocket
@@ -1289,6 +1289,33 @@ func TestInitRouterAIHandlerRegistration(t *testing.T) {
 		handler.ServeHTTP(rr, req)
 
 		require.Equal(t, http.StatusBadGateway, rr.Code)
+	})
+
+	// The chat endpoint trusts the origins the query server's CORS config already
+	// allows, and refuses other cross-origin browser requests before dialing the agent.
+	t.Run("ai chat trusts cors allowed origins", func(t *testing.T) {
+		opts := DefaultQueryOptions()
+		opts.HTTP.CORS = configoptional.Some(confighttp.CORSConfig{AllowedOrigins: []string{"https://ui.example.com"}})
+		opts.AI = configoptional.Some(jaegerai.Config{AgentURL: "ws://127.0.0.1:1", MaxRequestBodySize: 1 << 20})
+
+		handler, cs, err := initRouter(context.Background(), querySvc.qs, nil, &opts, noBackendCaps, tenancyMgr, telset)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			require.NoError(t, cs.Close())
+		})
+
+		post := func(origin string) int {
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			return rr.Code
+		}
+
+		// Bad gateway means the request passed the check and the gateway tried the agent.
+		assert.Equal(t, http.StatusBadGateway, post("https://ui.example.com"))
+		assert.Equal(t, http.StatusForbidden, post("https://attacker.example"))
 	})
 
 	t.Run("ai handler registered with base path", func(t *testing.T) {

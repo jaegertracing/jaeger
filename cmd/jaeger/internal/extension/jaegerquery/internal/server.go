@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
 	"go.opentelemetry.io/collector/config/configgrpc"
+	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confighttp/xconfighttp"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
@@ -226,6 +227,9 @@ func initRouter(
 			QueryService: querySvc,
 			Tenancy:      tenancyMgr,
 			Telemetry:    telset,
+			// Origins the operator already lets the UI call from, so the chat
+			// endpoint's cross-origin check does not lock them out.
+			TrustedOrigins: corsAllowedOrigins(queryOpts.HTTP),
 		})
 		if err != nil {
 			return nil, nil, errors.Join(err, cs.Close())
@@ -450,4 +454,13 @@ func (s *Server) Close() error {
 
 	s.telset.Logger.Info("Server stopped")
 	return errors.Join(errs...)
+}
+
+// corsAllowedOrigins returns the CORS allowed_origins of the query HTTP server,
+// or nil when CORS is not configured.
+func corsAllowedOrigins(cfg confighttp.ServerConfig) []string {
+	if cors := cfg.CORS.Get(); cors != nil {
+		return cors.AllowedOrigins
+	}
+	return nil
 }

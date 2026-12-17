@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sync"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componentstatus"
@@ -27,13 +28,17 @@ import (
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
+// defaultShutdownTimeout bounds how long Close waits for in-flight requests.
+const defaultShutdownTimeout = 5 * time.Second
+
 // Server runs a gRPC server
 type Server struct {
-	grpcCfg    configgrpc.ServerConfig
-	grpcConn   net.Listener
-	grpcServer *grpc.Server
-	stopped    sync.WaitGroup
-	telset     telemetry.Settings
+	grpcCfg         configgrpc.ServerConfig
+	grpcConn        net.Listener
+	grpcServer      *grpc.Server
+	stopped         sync.WaitGroup
+	telset          telemetry.Settings
+	shutdownTimeout time.Duration
 }
 
 // NewServer creates and initializes Server.
@@ -73,6 +78,8 @@ func NewServer(
 		grpcCfg:    grpcCfg,
 		grpcServer: grpcServer,
 		telset:     telset,
+
+		shutdownTimeout: defaultShutdownTimeout,
 	}, nil
 }
 
@@ -137,12 +144,33 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Close stops http, GRPC servers and closes the port listener.
+// Close stops http, GRPC servers and closes the port listener. In-flight
+// requests get up to the shutdown timeout to finish before they are canceled.
+// The timeout is fixed, and well within the 30 seconds that Kubernetes allows
+// for shutdown by default.
 func (s *Server) Close() error {
-	s.grpcServer.Stop()
+	s.stopGRPCServer()
 	s.stopped.Wait()
 	s.telset.ReportStatus(componentstatus.NewEvent(componentstatus.StatusStopped))
 	return nil
+}
+
+func (s *Server) stopGRPCServer() {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.grpcServer.GracefulStop()
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(s.shutdownTimeout):
+		s.telset.Logger.Warn("timed out waiting for in-flight requests, stopping the gRPC server",
+			zap.Duration("timeout", s.shutdownTimeout))
+		// Do not wait for GracefulStop after this: it returns only when every
+		// handler has, and a handler may ignore cancellation.
+		s.grpcServer.Stop()
+	}
 }
 
 func (s *Server) GRPCAddr() string {

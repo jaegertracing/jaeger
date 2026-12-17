@@ -21,7 +21,9 @@ import (
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/adjuster"
+	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
 	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
@@ -1066,6 +1068,167 @@ func TestMaxTraceSize(t *testing.T) {
 			}
 		})
 	}
+}
+
+// chunksOfTrace returns a storage iterator that yields the trace in single-span chunks,
+// and a counter of the chunks that the consumer pulled from it.
+func chunksOfTrace(traceID pcommon.TraceID, chunkCount int) (iter.Seq2[[]ptrace.Traces, error], *int) {
+	pulledChunks := 0
+	return func(yield func([]ptrace.Traces, error) bool) {
+		for i := range chunkCount {
+			trace := ptrace.NewTraces()
+			span := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID(traceID)
+			span.SetSpanID(pcommon.SpanID([8]byte{byte(i + 1)}))
+			pulledChunks++
+			if !yield([]ptrace.Traces{trace}, nil) {
+				return
+			}
+		}
+	}, &pulledChunks
+}
+
+func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
+	const (
+		chunkCount   = 10
+		maxTraceSize = 3
+	)
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	const interceptedAttribute = "intercepted"
+	markSpansIntercepted := fakeInterceptor{
+		onResult: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+			for _, trace := range traces {
+				for _, span := range jptrace.SpanIter(trace) {
+					span.Attributes().PutBool(interceptedAttribute, true)
+				}
+			}
+			return traces, nil
+		},
+	}
+	tests := []struct {
+		name                     string
+		maxTraceSize             int
+		traceIDs                 []tracestore.GetTraceParams
+		rawTraces                bool
+		interceptors             []queryinterceptor.Interceptor
+		expectedPulledChunks     int
+		expectedSpans            int
+		expectedInterceptedSpans int
+		expectedTruncated        bool
+	}{
+		{
+			name:                 "single trace over the limit stops the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: maxTraceSize + 1,
+			expectedSpans:        maxTraceSize,
+			expectedTruncated:    true,
+		},
+		{
+			name:                 "single trace at the limit is loaded whole",
+			maxTraceSize:         chunkCount,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "several trace IDs drain the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}, {TraceID: otherTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        maxTraceSize,
+			expectedTruncated:    true,
+		},
+		{
+			name:                 "raw traces drain the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			rawTraces:            true,
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "no limit drains the reader",
+			maxTraceSize:         0,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "single trace with a query interceptor stops the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			interceptors:         []queryinterceptor.Interceptor{markSpansIntercepted},
+			expectedPulledChunks: maxTraceSize + 1,
+			expectedSpans:        maxTraceSize,
+			// Every returned span has passed through the interceptor.
+			expectedInterceptedSpans: maxTraceSize,
+			expectedTruncated:        true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chunks, pulledChunks := chunksOfTrace(testTraceID, chunkCount)
+			traceReader := &tracestoremocks.Reader{}
+			traceReader.On("GetTraces", mock.Anything, tt.traceIDs).
+				Return(chunks).Once()
+			queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+				MaxTraceSize: tt.maxTraceSize,
+				Interceptors: tt.interceptors,
+			})
+
+			gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+				TraceIDs:  tt.traceIDs,
+				RawTraces: tt.rawTraces,
+			}))
+			require.NoError(t, err)
+
+			spanCount := 0
+			interceptedSpanCount := 0
+			for _, trace := range gotTraces {
+				spanCount += trace.SpanCount()
+				for _, span := range jptrace.SpanIter(trace) {
+					if _, isIntercepted := span.Attributes().Get(interceptedAttribute); isIntercepted {
+						interceptedSpanCount++
+					}
+				}
+			}
+			assert.Equal(t, tt.expectedSpans, spanCount)
+			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
+			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
+			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
+			assert.Equal(t, tt.expectedTruncated, hasWarning)
+		})
+	}
+}
+
+func TestGetTraces_StopsArchiveReaderAtMaxTraceSize(t *testing.T) {
+	const maxTraceSize = 3
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	traceIDs := []tracestore.GetTraceParams{{TraceID: otherTraceID}, {TraceID: testTraceID}}
+
+	primaryChunks, _ := chunksOfTrace(otherTraceID, 1)
+	traceReader := &tracestoremocks.Reader{}
+	traceReader.On("GetTraces", mock.Anything, traceIDs).
+		Return(primaryChunks).Once()
+
+	archiveChunks, pulledArchiveChunks := chunksOfTrace(testTraceID, 10)
+	archiveTraceReader := &tracestoremocks.Reader{}
+	archiveTraceReader.On("GetTraces", mock.Anything, traceIDs[1:]).
+		Return(archiveChunks).Once()
+
+	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+		MaxTraceSize:       maxTraceSize,
+		ArchiveTraceReader: archiveTraceReader,
+	})
+	gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+		TraceIDs: traceIDs,
+	}))
+	require.NoError(t, err)
+	require.Len(t, gotTraces, 2)
+	assert.Equal(t, maxTraceSize, gotTraces[1].SpanCount())
+	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
 }
 
 func TestQueryServiceGetServicesReturnsEmptySlice(t *testing.T) {

@@ -32,7 +32,7 @@ var errServiceUnavailable = errors.New("sampling strategies URL is temporarily u
 type samplingProvider struct {
 	logger *zap.Logger
 
-	storedStrategies atomic.Value // holds *storedStrategies
+	storedStrategies atomic.Pointer[storedStrategies]
 
 	cancelFunc context.CancelFunc
 
@@ -77,6 +77,10 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 		h.logger.Info("No sampling strategies found, using defaults")
 	default:
 		h.parseStrategies(strategies)
+	if strategies == nil {
+		h.logger.Info("No sampling strategies found or URL is unavailable, using defaults")
+	} else if err := h.parseStrategies(strategies); err != nil {
+		return nil, fmt.Errorf("failed to parse sampling strategies: %w", err)
 	}
 	if options.ReloadInterval > 0 {
 		go h.autoUpdateStrategies(ctx, loadFn)
@@ -86,7 +90,7 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 
 // GetSamplingStrategy implements StrategyStore#GetSamplingStrategy.
 func (h *samplingProvider) GetSamplingStrategy(_ context.Context, serviceName string) (*api_v2.SamplingStrategyResponse, error) {
-	storedStrategies := h.storedStrategies.Load().(*storedStrategies)
+	storedStrategies := h.storedStrategies.Load()
 	serviceStrategies := storedStrategies.serviceStrategies
 	if strategy, ok := serviceStrategies[serviceName]; ok {
 		return strategy, nil
@@ -187,11 +191,16 @@ func (h *samplingProvider) reloadSamplingStrategy(loadFn strategyLoader, lastVal
 }
 
 func (h *samplingProvider) updateSamplingStrategy(dataBytes []byte) error {
-	var strategies strategies
+	var strategies *strategies
 	if err := json.Unmarshal(dataBytes, &strategies); err != nil {
 		return fmt.Errorf("failed to unmarshal sampling strategies: %w", err)
 	}
-	h.parseStrategies(&strategies)
+	if strategies == nil {
+		return errors.New("sampling strategies are null")
+	}
+	if err := h.parseStrategies(strategies); err != nil {
+		return fmt.Errorf("failed to parse sampling strategies: %w", err)
+	}
 	h.logger.Info("Updated sampling strategies:" + string(dataBytes))
 	return nil
 }
@@ -210,14 +219,25 @@ func loadStrategies(loadFn strategyLoader) (*strategies, error) {
 	return strategies, nil
 }
 
-func (h *samplingProvider) parseStrategies(strategies *strategies) {
+func (h *samplingProvider) parseStrategies(strategies *strategies) error {
 	newStore := defaultStrategies(h.options.DefaultSamplingProbability)
 	if strategies.DefaultStrategy != nil {
-		newStore.defaultStrategy = h.parseServiceStrategies(strategies.DefaultStrategy)
+		defaultStrategy, err := h.parseServiceStrategies(strategies.DefaultStrategy)
+		if err != nil {
+			return fmt.Errorf("default_strategy: %w", err)
+		}
+		newStore.defaultStrategy = defaultStrategy
 	}
 
-	for _, s := range strategies.ServiceStrategies {
-		newStore.serviceStrategies[s.Service] = h.parseServiceStrategies(s)
+	for i, s := range strategies.ServiceStrategies {
+		if s == nil {
+			return fmt.Errorf("service_strategies[%d]: null service strategy", i)
+		}
+		serviceStrategy, err := h.parseServiceStrategies(s)
+		if err != nil {
+			return fmt.Errorf("service_strategies[%d]: %w", i, err)
+		}
+		newStore.serviceStrategies[s.Service] = serviceStrategy
 
 		// Config for this service may not have per-operation strategies,
 		// but if the default strategy has them they should still apply.
@@ -247,6 +267,7 @@ func (h *samplingProvider) parseStrategies(strategies *strategies) {
 		)
 	}
 	h.storedStrategies.Store(newStore)
+	return nil
 }
 
 // mergePerOperationSamplingStrategies merges two operation strategies a and b, where a takes precedence over b.
@@ -266,10 +287,10 @@ func mergePerOperationSamplingStrategies(
 	return a
 }
 
-func (h *samplingProvider) parseServiceStrategies(strategy *serviceStrategy) *api_v2.SamplingStrategyResponse {
+func (h *samplingProvider) parseServiceStrategies(strategy *serviceStrategy) (*api_v2.SamplingStrategyResponse, error) {
 	resp := h.parseStrategy(&strategy.strategy)
 	if len(strategy.OperationStrategies) == 0 {
-		return resp
+		return resp, nil
 	}
 	opS := &api_v2.PerOperationSamplingStrategies{
 		DefaultSamplingProbability: h.options.DefaultSamplingProbability,
@@ -277,7 +298,10 @@ func (h *samplingProvider) parseServiceStrategies(strategy *serviceStrategy) *ap
 	if resp.StrategyType == api_v2.SamplingStrategyType_PROBABILISTIC {
 		opS.DefaultSamplingProbability = resp.ProbabilisticSampling.SamplingRate
 	}
-	for _, operationStrategy := range strategy.OperationStrategies {
+	for i, operationStrategy := range strategy.OperationStrategies {
+		if operationStrategy == nil {
+			return nil, fmt.Errorf("operation_strategies[%d]: null operation strategy", i)
+		}
 		s, ok := h.parseOperationStrategy(operationStrategy, opS)
 		if !ok {
 			continue
@@ -290,7 +314,7 @@ func (h *samplingProvider) parseServiceStrategies(strategy *serviceStrategy) *ap
 			})
 	}
 	resp.OperationSampling = opS
-	return resp
+	return resp, nil
 }
 
 func (h *samplingProvider) parseOperationStrategy(

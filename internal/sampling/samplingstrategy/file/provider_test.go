@@ -559,6 +559,46 @@ func TestReloadServiceUnavailablePreservesStrategies(t *testing.T) {
 	assert.InDelta(t, 0.9, probabilityOf(t, provider, "foo"), 0)
 }
 
+func TestReloadLiteralNullPreservesStrategies(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "bare", body: "null"},
+		{name: "trailing newline", body: "null\n"},
+		{name: "surrounding spaces", body: " null "},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			srv := newSwitchableServer(t, strategiesJSON(0.8))
+			ss, err := NewProvider(Options{
+				DefaultSamplingProbability: DefaultSamplingProbability,
+				StrategiesFile:             srv.url,
+				ReloadInterval:             time.Hour,
+			}, zap.NewNop())
+			require.NoError(t, err)
+			provider := ss.(*samplingProvider)
+			defer provider.Close()
+			loader := provider.samplingStrategyLoader(srv.url)
+			assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
+
+			// a source returning "null" with a 200 must not wipe the last
+			// good strategies
+			srv.body.Store(&test.body)
+			last := provider.reloadSamplingStrategy(loader, strategiesJSON(0.8))
+			assert.Equal(t, strategiesJSON(0.8), last)
+			assert.InDelta(t, 0.8, probabilityOf(t, provider, "foo"), 0)
+
+			// a later successful reload still applies new strategies
+			v09 := strategiesJSON(0.9)
+			srv.body.Store(&v09)
+			last = provider.reloadSamplingStrategy(loader, last)
+			assert.Equal(t, v09, last)
+			assert.InDelta(t, 0.9, probabilityOf(t, provider, "foo"), 0)
+		})
+	}
+}
+
 func TestServiceNoPerOperationStrategies(t *testing.T) {
 	// given setup of strategy provider with no specific per operation sampling strategies
 	// and option "sampling.strategies.bugfix-5270=true"
@@ -607,4 +647,170 @@ func TestSamplingStrategyLoader(t *testing.T) {
 	content, err := loader()
 	require.NoError(t, err)
 	assert.Equal(t, "bad-content", string(content))
+}
+
+func TestParseStrategiesNullEntries(t *testing.T) {
+	tests := []struct {
+		name        string
+		strategies  string
+		errContains string
+	}{
+		{
+			name:        "null service strategy",
+			strategies:  `{"service_strategies":[null]}`,
+			errContains: "service_strategies[0]: null service strategy",
+		},
+		{
+			name:        "null operation strategy",
+			strategies:  `{"service_strategies":[{"service":"example-service","operation_strategies":[null]}]}`,
+			errContains: "service_strategies[0]: operation_strategies[0]: null operation strategy",
+		},
+		{
+			name:        "null operation strategy in default strategy",
+			strategies:  `{"default_strategy":{"operation_strategies":[null]}}`,
+			errContains: "default_strategy: operation_strategies[0]: null operation strategy",
+		},
+		{
+			name:        "null operation strategy after valid entry",
+			strategies:  `{"service_strategies":[{"service":"example-service","operation_strategies":[{"operation":"op","type":"probabilistic","param":0.5},null]}]}`,
+			errContains: "service_strategies[0]: operation_strategies[1]: null operation strategy",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var s strategies
+			require.NoError(t, json.Unmarshal([]byte(tt.strategies), &s))
+
+			h := &samplingProvider{
+				logger:  zap.NewNop(),
+				options: Options{DefaultSamplingProbability: DefaultSamplingProbability},
+			}
+			initial := defaultStrategies(DefaultSamplingProbability)
+			h.storedStrategies.Store(initial)
+
+			var err error
+			require.NotPanics(t, func() {
+				err = h.parseStrategies(&s)
+			})
+			require.ErrorContains(t, err, tt.errContains)
+			assert.Same(t, initial, h.storedStrategies.Load(),
+				"invalid strategies must not replace the stored strategies")
+		})
+	}
+}
+
+func TestParseStrategiesValid(t *testing.T) {
+	var s strategies
+	require.NoError(t, json.Unmarshal([]byte(`
+		{
+			"service_strategies": [
+				{
+					"service": "example-service",
+					"type": "probabilistic",
+					"param": 0.5,
+					"operation_strategies": [
+						{"operation": "example-operation", "type": "probabilistic", "param": 0.25}
+					]
+				}
+			]
+		}`), &s))
+
+	h := &samplingProvider{
+		logger:  zap.NewNop(),
+		options: Options{DefaultSamplingProbability: DefaultSamplingProbability},
+	}
+	require.NoError(t, h.parseStrategies(&s))
+
+	stored, err := h.GetSamplingStrategy(context.Background(), "example-service")
+	require.NoError(t, err)
+	assert.InDelta(t, 0.5, stored.ProbabilisticSampling.SamplingRate, 0)
+	require.NotNil(t, stored.OperationSampling)
+	require.Len(t, stored.OperationSampling.PerOperationStrategies, 1)
+	assert.Equal(t, "example-operation", stored.OperationSampling.PerOperationStrategies[0].Operation)
+	assert.InDelta(t, 0.25, stored.OperationSampling.PerOperationStrategies[0].ProbabilisticSampling.SamplingRate, 0)
+}
+
+func TestNewProviderRejectsNullStrategies(t *testing.T) {
+	strategiesFile := filepath.Join(t.TempDir(), "strategies.json")
+	require.NoError(t, os.WriteFile(strategiesFile, []byte(`{"service_strategies":[null]}`), 0o644))
+
+	var provider any
+	var err error
+	require.NotPanics(t, func() {
+		provider, err = NewProvider(Options{
+			StrategiesFile:             strategiesFile,
+			DefaultSamplingProbability: DefaultSamplingProbability,
+		}, zap.NewNop())
+	})
+	require.ErrorContains(t, err, "service_strategies[0]: null service strategy")
+	assert.Nil(t, provider)
+}
+
+func TestReloadNullStrategiesPreservesLastGood(t *testing.T) {
+	strategiesFile := filepath.Join(t.TempDir(), "strategies.json")
+	initial := strategiesJSON(0.8)
+	require.NoError(t, os.WriteFile(strategiesFile, []byte(initial), 0o644))
+
+	zapCore, logs := observer.New(zap.InfoLevel)
+	ss, err := NewProvider(Options{
+		StrategiesFile:             strategiesFile,
+		DefaultSamplingProbability: DefaultSamplingProbability,
+	}, zap.New(zapCore))
+	require.NoError(t, err)
+	provider := ss.(*samplingProvider)
+	defer provider.Close()
+
+	loader := provider.samplingStrategyLoader(strategiesFile)
+	lastValue := initial
+
+	s, err := provider.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.8), *s)
+
+	// A null service strategy is rejected and the last good strategies stay active.
+	require.NoError(t, os.WriteFile(strategiesFile, []byte(`{"service_strategies":[null]}`), 0o644))
+	assert.Equal(t, lastValue, provider.reloadSamplingStrategy(loader, lastValue))
+	assert.Len(t, logs.FilterMessage("failed to update sampling strategies").All(), 1)
+
+	s, err = provider.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.8), *s)
+
+	// A null operation strategy is rejected as well.
+	require.NoError(t, os.WriteFile(strategiesFile, []byte(`{"service_strategies":[{"service":"foo","operation_strategies":[null]}]}`), 0o644))
+	assert.Equal(t, lastValue, provider.reloadSamplingStrategy(loader, lastValue))
+	assert.Len(t, logs.FilterMessage("failed to update sampling strategies").All(), 2)
+
+	s, err = provider.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.8), *s)
+
+	// A subsequent valid reload is applied.
+	updated := strategiesJSON(0.9)
+	require.NoError(t, os.WriteFile(strategiesFile, []byte(updated), 0o644))
+	assert.Equal(t, updated, provider.reloadSamplingStrategy(loader, lastValue))
+
+	s, err = provider.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.9), *s)
+}
+
+func TestUpdateSamplingStrategyRejectsNull(t *testing.T) {
+	h := &samplingProvider{
+		logger:  zap.NewNop(),
+		options: Options{DefaultSamplingProbability: DefaultSamplingProbability},
+	}
+	h.storedStrategies.Store(defaultStrategies(DefaultSamplingProbability))
+
+	// A top-level null document is rejected.
+	require.EqualError(t, h.updateSamplingStrategy([]byte("null")), "sampling strategies are null")
+
+	// A null entry in the strategies collection is rejected with context.
+	require.EqualError(t, h.updateSamplingStrategy([]byte(`{"service_strategies":[null]}`)),
+		"failed to parse sampling strategies: service_strategies[0]: null service strategy")
+
+	// The previously stored strategies are still served after both failures.
+	s, err := h.GetSamplingStrategy(context.Background(), "foo")
+	require.NoError(t, err)
+	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, DefaultSamplingProbability), *s)
 }

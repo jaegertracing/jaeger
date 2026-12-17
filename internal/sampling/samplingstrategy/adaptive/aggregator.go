@@ -73,10 +73,12 @@ func (a *aggregator) runAggregationLoop() {
 		select {
 		case <-ticker.C:
 			a.Lock()
-			a.saveThroughput()
+			throughput := a.currentThroughput
 			a.currentThroughput = make(serviceOperationThroughput)
-			a.postAggregator.runCalculation()
 			a.Unlock()
+
+			a.saveThroughput(throughput)
+			a.postAggregator.runCalculation()
 		case <-a.stop:
 			ticker.Stop()
 			return
@@ -84,17 +86,17 @@ func (a *aggregator) runAggregationLoop() {
 	}
 }
 
-func (a *aggregator) saveThroughput() {
+func (a *aggregator) saveThroughput(throughput serviceOperationThroughput) {
 	totalOperations := 0
 	var throughputSlice []*model.Throughput
-	for _, opThroughput := range a.currentThroughput {
+	for _, opThroughput := range throughput {
 		totalOperations += len(opThroughput)
-		for _, throughput := range opThroughput {
-			throughputSlice = append(throughputSlice, throughput)
+		for _, record := range opThroughput {
+			throughputSlice = append(throughputSlice, record)
 		}
 	}
 	a.operationsCounter.Inc(int64(totalOperations))
-	a.servicesCounter.Inc(int64(len(a.currentThroughput)))
+	a.servicesCounter.Inc(int64(len(throughput)))
 	a.storage.InsertThroughput(throughputSlice)
 }
 

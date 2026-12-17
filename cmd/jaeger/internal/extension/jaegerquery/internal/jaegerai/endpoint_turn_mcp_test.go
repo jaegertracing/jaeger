@@ -154,7 +154,7 @@ func identityFixture(t *testing.T) (f turnMCPFixture, forwarded []headerforwardi
 		seen.bearer, _ = bearertoken.GetBearerToken(ctx)
 		for _, c := range headerforwarding.CapturedFromContext(ctx) {
 			if c.Header.HTTPName == "X-User" {
-				seen.user = c.Value
+				seen.user = strings.Join(c.Values, ",")
 			}
 		}
 		calls <- seen
@@ -173,7 +173,7 @@ func identityFixture(t *testing.T) (f turnMCPFixture, forwarded []headerforwardi
 func announcedHeaders(t *testing.T, forwarded []headerforwarding.ForwardedHeader, grant turnGrant, bearer, user string) []acp.HttpHeader {
 	t.Helper()
 	ctx := bearertoken.ContextWithBearerToken(t.Context(), bearer)
-	ctx = headerforwarding.ContextWithCaptured(ctx, []headerforwarding.CapturedHeader{{Header: &forwarded[0], Value: user}})
+	ctx = headerforwarding.ContextWithCaptured(ctx, []headerforwarding.CapturedHeader{{Header: &forwarded[0], Values: []string{user}}})
 	return turnServerHeaders(ctx, grant)
 }
 
