@@ -1113,6 +1113,15 @@ func TestHandler_RefusesUnusableFilter(t *testing.T) {
 				return err
 			},
 		},
+		{
+			name:   "FindSpans",
+			method: "FindSpans",
+			call: func(h *Handler) error {
+				return h.FindSpans(&storage.FindSpansRequest{
+					Query: &storage.SpanQueryParameters{Filter: query.Filter},
+				}, &spanStream{})
+			},
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -1127,6 +1136,133 @@ func TestHandler_RefusesUnusableFilter(t *testing.T) {
 			reader.AssertNotCalled(t, test.method, mock.Anything, mock.Anything)
 		})
 	}
+}
+
+func TestHandler_FindSpansRefusesNonPortablePattern(t *testing.T) {
+	reader := new(tracestoremocks.Reader)
+	handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+	wireFilter, err := expressionproto.CallToProto(&expression.Call{
+		Op: expression.OpRegex,
+		Args: []expression.Expression{
+			&expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldKind},
+			&expression.StringValue{Value: `\bserver\b`},
+		},
+	})
+	require.NoError(t, err)
+
+	err = handler.FindSpans(&storage.FindSpansRequest{
+		Query: &storage.SpanQueryParameters{Filter: wireFilter},
+	}, &spanStream{})
+
+	require.Error(t, err)
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	assert.Contains(t, err.Error(), "word boundaries")
+	reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
+}
+
+func TestHandler_FindSpansLegacyPaginationFingerprint(t *testing.T) {
+	spanNameRef := &expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldName}
+	untypedFilter := &expression.Call{
+		Op:   expression.OpEq,
+		Args: []expression.Expression{spanNameRef, &expression.AnyValue{Value: "GET"}},
+	}
+	typedFilter := &expression.Call{
+		Op:   expression.OpEq,
+		Args: []expression.Expression{spanNameRef, &expression.StringValue{Value: "GET"}},
+	}
+	otherFilter := &expression.Call{
+		Op:   expression.OpEq,
+		Args: []expression.Expression{spanNameRef, &expression.StringValue{Value: "POST"}},
+	}
+
+	rawFP, err := (tracestore.SpanQueryParams{Filter: untypedFilter}).Fingerprint()
+	require.NoError(t, err)
+	oldServerToken, err := tracestore.NewPageToken(rawFP, []byte("cursor-1"))
+	require.NoError(t, err)
+
+	otherFP, err := (tracestore.SpanQueryParams{Filter: otherFilter}).Fingerprint()
+	require.NoError(t, err)
+	foreignToken, err := tracestore.NewPageToken(otherFP, []byte("cursor-2"))
+	require.NoError(t, err)
+
+	wireUntyped, err := expressionproto.CallToProto(untypedFilter)
+	require.NoError(t, err)
+	wireTyped, err := expressionproto.CallToProto(typedFilter)
+	require.NoError(t, err)
+
+	t.Run("old server token with unfinalized filter falls back cleanly", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, nil, nil)
+
+		finQuery := tracestore.SpanQueryParams{
+			Filter:     typedFilter,
+			Pagination: tracestore.Pagination{PageToken: oldServerToken},
+		}
+		rawQuery := tracestore.SpanQueryParams{
+			Filter:     untypedFilter,
+			Pagination: tracestore.Pagination{PageToken: oldServerToken},
+		}
+		reader.On("FindSpans", mock.Anything, finQuery).Return(spanSequence(nil, tracestore.ErrPaginationInvalid)).Once()
+		reader.On("FindSpans", mock.Anything, rawQuery).Return(spanSequence([]tracestore.PageChunk[ptrace.Traces]{{Results: makeTestTrace()}}, nil)).Once()
+
+		stream := &spanStream{}
+		err := handler.FindSpans(&storage.FindSpansRequest{
+			Query: &storage.SpanQueryParameters{
+				Filter:     wireUntyped,
+				Pagination: &storage.Pagination{PageToken: string(oldServerToken)},
+			},
+		}, stream)
+		require.NoError(t, err)
+		require.Len(t, stream.sent, 1)
+		reader.AssertExpectations(t)
+	})
+
+	t.Run("foreign token still fails with InvalidArgument", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, nil, nil)
+		reader.On("FindSpans", mock.Anything, mock.Anything).Return(spanSequence(nil, tracestore.ErrPaginationInvalid)).Twice()
+
+		err := handler.FindSpans(&storage.FindSpansRequest{
+			Query: &storage.SpanQueryParameters{
+				Filter:     wireUntyped,
+				Pagination: &storage.Pagination{PageToken: string(foreignToken)},
+			},
+		}, &spanStream{})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		reader.AssertExpectations(t)
+	})
+
+	t.Run("finalized filter does not retry on invalid token", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, nil, nil)
+		reader.On("FindSpans", mock.Anything, mock.Anything).Return(spanSequence(nil, tracestore.ErrPaginationInvalid)).Once()
+
+		err := handler.FindSpans(&storage.FindSpansRequest{
+			Query: &storage.SpanQueryParameters{
+				Filter:     wireTyped,
+				Pagination: &storage.Pagination{PageToken: string(foreignToken)},
+			},
+		}, &spanStream{})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		reader.AssertExpectations(t)
+	})
+
+	t.Run("nil filter does not retry on invalid token", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, nil, nil)
+		reader.On("FindSpans", mock.Anything, mock.Anything).Return(spanSequence(nil, tracestore.ErrPaginationInvalid)).Once()
+
+		err := handler.FindSpans(&storage.FindSpansRequest{
+			Query: &storage.SpanQueryParameters{
+				Pagination: &storage.Pagination{PageToken: string(foreignToken)},
+			},
+		}, &spanStream{})
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		reader.AssertExpectations(t)
+	})
 }
 
 func TestHandler_SearchDepthValidation(t *testing.T) {
@@ -1231,7 +1367,13 @@ func TestHandler_FindSpansPreservesQuery(t *testing.T) {
 	query := tracestore.SpanQueryParams{
 		StartTimeMin: time.Unix(10, 0).UTC(),
 		StartTimeMax: time.Unix(20, 0).UTC(),
-		Filter:       &expression.Call{Op: "custom", Args: []expression.Expression{}},
+		Filter: &expression.Call{
+			Op: expression.OpEq,
+			Args: []expression.Expression{
+				&expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"},
+				&expression.StringValue{Value: "high"},
+			},
+		},
 		OrderBy: []tracestore.SpanSortOrder{
 			{Expression: &expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"}},
 			tracestore.OrderBySpanField("custom", "custom"),

@@ -2134,6 +2134,28 @@ func TestSpanReader_buildTagRegexEscapedQuery(t *testing.T) {
 	})
 }
 
+func TestSpanReader_buildTagQuery_SpanKindAlias(t *testing.T) {
+	reader := NewSpanReader(SpanReaderParams{
+		Logger:            zap.NewNop(),
+		TagDotReplacement: "@",
+	})
+
+	aliasSource, err := reader.buildTagQuery("span@kind", "server").Source()
+	require.NoError(t, err)
+	aliasJSON, err := json.Marshal(aliasSource)
+	require.NoError(t, err)
+	assert.NotContains(t, string(aliasJSON), `"tag.span@kind"`)
+	assert.Contains(t, string(aliasJSON), `"process.tag.span@kind"`)
+	assert.Contains(t, string(aliasJSON), `"path":"tags"`)
+	assert.Contains(t, string(aliasJSON), `"path":"process.tags"`)
+
+	canonicalSource, err := reader.buildTagQuery("span.kind", "server").Source()
+	require.NoError(t, err)
+	canonicalJSON, err := json.Marshal(canonicalSource)
+	require.NoError(t, err)
+	assert.Contains(t, string(canonicalJSON), `"tag.span@kind"`)
+}
+
 func TestSpanReader_GetEmptyIndex(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		mockSearchService(r).Return(&esclient.SearchResponse{}, nil)

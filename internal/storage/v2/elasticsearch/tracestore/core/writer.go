@@ -209,10 +209,10 @@ func (s *SpanWriter) attributeRejections(err error, itemIDToSpan map[string]*dbm
 }
 
 func (s *SpanWriter) convertNestedTagsToFieldTags(span *dbmodel.Span) {
-	processNestedTags, processFieldTags := s.splitElevatedTags(span.Process.Tags)
+	processNestedTags, processFieldTags := s.splitElevatedTags(span.Process.Tags, false)
 	span.Process.Tags = processNestedTags
 	span.Process.Tag = processFieldTags
-	nestedTags, fieldTags := s.splitElevatedTags(span.Tags)
+	nestedTags, fieldTags := s.splitElevatedTags(span.Tags, true)
 	span.Tags = nestedTags
 	span.Tag = fieldTags
 }
@@ -294,18 +294,40 @@ func canElevate(kv dbmodel.KeyValue) bool {
 	}
 }
 
-func (s *SpanWriter) splitElevatedTags(keyValues []dbmodel.KeyValue) ([]dbmodel.KeyValue, map[string]any) {
+func (s *SpanWriter) elevatedTagKey(key string) string {
+	return strings.ReplaceAll(key, ".", s.tagDotReplacement)
+}
+
+func (s *SpanWriter) shouldElevateTag(kv dbmodel.KeyValue, reserveSpanKind bool, reservedSpanKindField string) (string, bool) {
+	if (!s.allTagsAsFields && !s.tagKeysAsFields[kv.Key]) || !canElevate(kv) {
+		return "", false
+	}
+	encodedKey := s.elevatedTagKey(kv.Key)
+	// Noncanonical keys whose dot-replaced form equals the elevated span.kind field
+	// (e.g. "span@kind" when dot replacement is "@") must stay in nested tags so they
+	// cannot populate the reserved tag.span@kind field searched by span.kind filters.
+	if reserveSpanKind && kv.Key != model.SpanKindKey && encodedKey == reservedSpanKindField {
+		return "", false
+	}
+	return encodedKey, true
+}
+
+func (s *SpanWriter) splitElevatedTags(keyValues []dbmodel.KeyValue, reserveSpanKind bool) ([]dbmodel.KeyValue, map[string]any) {
 	if !s.allTagsAsFields && len(s.tagKeysAsFields) == 0 {
 		return keyValues, nil
+	}
+	var reservedSpanKindField string
+	if reserveSpanKind {
+		reservedSpanKindField = s.elevatedTagKey(model.SpanKindKey)
 	}
 	var tagsMap map[string]any
 	var kvs []dbmodel.KeyValue
 	for _, kv := range keyValues {
-		if canElevate(kv) && (s.allTagsAsFields || s.tagKeysAsFields[kv.Key]) {
+		if encodedKey, ok := s.shouldElevateTag(kv, reserveSpanKind, reservedSpanKindField); ok {
 			if tagsMap == nil {
 				tagsMap = map[string]any{}
 			}
-			tagsMap[strings.ReplaceAll(kv.Key, ".", s.tagDotReplacement)] = kv.Value
+			tagsMap[encodedKey] = kv.Value
 		} else {
 			kvs = append(kvs, kv)
 		}

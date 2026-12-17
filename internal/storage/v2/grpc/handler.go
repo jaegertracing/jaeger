@@ -4,6 +4,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -148,16 +149,50 @@ func (h *Handler) FindSpans(req *storage.FindSpansRequest, srv storage.TraceRead
 	if err != nil {
 		return err
 	}
+	var legacyQuery *tracestore.SpanQueryParams
+	if query.Filter != nil {
+		finalized, err := tracestore.FinalizeFilter(query.Filter)
+		if err != nil {
+			return status.Error(codes.InvalidArgument, err.Error())
+		}
+		if query.Pagination.PageToken != "" {
+			raw := query
+			legacyQuery = &raw
+		}
+		query.Filter = finalized
+	}
+	sent, err := h.streamSpans(srv, query)
+	if !sent && errors.Is(err, tracestore.ErrPaginationInvalid) && hasDifferentFingerprint(query, legacyQuery) {
+		_, err = h.streamSpans(srv, *legacyQuery)
+	}
+	if err != nil {
+		return readerStatus(err)
+	}
+	return nil
+}
+
+func (h *Handler) streamSpans(srv storage.TraceReader_FindSpansServer, query tracestore.SpanQueryParams) (bool, error) {
+	sent := false
 	for chunk, err := range h.traceReader.FindSpans(srv.Context(), query) {
 		if err != nil {
-			return readerStatus(err)
+			return sent, err
 		}
 		data := jptrace.TracesData(chunk.Results)
 		if err := srv.Send(&storage.FindSpansResponse{Spans: &data, NextPageToken: string(chunk.NextPageToken)}); err != nil {
-			return err
+			return sent, err
 		}
+		sent = true
 	}
-	return nil
+	return sent, nil
+}
+
+func hasDifferentFingerprint(finalized tracestore.SpanQueryParams, legacy *tracestore.SpanQueryParams) bool {
+	if legacy == nil {
+		return false
+	}
+	finFP, finErr := finalized.Fingerprint()
+	rawFP, rawErr := legacy.Fingerprint()
+	return finErr == nil && rawErr == nil && !bytes.Equal(finFP, rawFP)
 }
 
 func toSpanQueryParams(wire *storage.SpanQueryParameters) (tracestore.SpanQueryParams, error) {

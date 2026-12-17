@@ -21,6 +21,7 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 	"WithoutSpanAttributeOrdering": Capabilities.WithoutSpanAttributeOrdering,
 	"WithoutNativeFilters":         Capabilities.WithoutNativeFilters,
 	"WithoutNonFiniteDoubles":      Capabilities.WithoutNonFiniteDoubles,
+	"WithoutSpanKindCollision":     Capabilities.WithoutSpanKindCollision,
 }
 
 // outcomeModifiers is every exported method that sets a typed field instead of adding to the
