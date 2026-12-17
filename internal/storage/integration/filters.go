@@ -112,9 +112,47 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_get"},
 		},
 		{
-			caption:  "the span kind",
+			caption:  "the consumer span kind",
 			filter:   p.Span().Kind.Eq("consumer"),
 			expected: []string{"worker"},
+		},
+		{
+			caption: "the unspecified span kind",
+			filter:  p.Span().Kind.Eq("unspecified"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "membership containing the unspecified span kind",
+			filter:  p.Span().Kind.In("unspecified", "server"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "a pattern matching the unspecified span kind",
+			filter:  p.Span().Kind.Matches("unspec.*"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption:  "the span kind is not consumer",
+			filter:   p.Span().Kind.Ne("consumer"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption:  "the span kind is not in a list",
+			filter:   p.Span().Kind.NotIn("consumer", "server"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption: "the span kind exists",
+			filter:  p.Span().Kind.Exists(),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search", "worker",
+			},
 		},
 		{
 			caption:  "the span status",
@@ -608,6 +646,70 @@ func (s *StorageIntegration) RunFilterRewriteTest(t *testing.T) {
 		viaFilter := s.findTracesByQuery(t, filter, expected)
 		require.NotEmpty(t, viaLegacy, "the legacy query must match a trace, or the two agreeing says nothing")
 		CompareTraceSlices(t, viaLegacy, viaFilter)
+	})
+}
+
+// RunSpanKindAttributeCollisionTest verifies that a user-supplied span.kind attribute does not
+// override or collide with the span's OTLP kind on write, filter, or decode.
+func (s *StorageIntegration) RunSpanKindAttributeCollisionTest(t *testing.T) {
+	t.Run("SpanKindAttributeCollision", func(t *testing.T) {
+		defer s.cleanUp(t)
+
+		const serviceName = "span-kind-collision"
+		now := time.Now().Truncate(time.Microsecond)
+		makeTrace := func(traceByte byte, name string, kind ptrace.SpanKind) ptrace.Traces {
+			td := ptrace.NewTraces()
+			rs := td.ResourceSpans().AppendEmpty()
+			rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, serviceName)
+			span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID(pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, traceByte}))
+			span.SetSpanID(pcommon.SpanID([8]byte{0, 0, 0, 0, 0, 0, 0, traceByte}))
+			span.SetName(name)
+			span.SetKind(kind)
+			span.Attributes().PutStr("span.kind", "client")
+			span.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+			span.SetEndTimestamp(pcommon.NewTimestampFromTime(now.Add(10 * time.Millisecond)))
+			return td
+		}
+
+		serverTrace := makeTrace(1, "server-op", ptrace.SpanKindServer)
+		unspecifiedTrace := makeTrace(2, "unspecified-op", ptrace.SpanKindUnspecified)
+		s.writeTrace(t, serverTrace)
+		s.writeTrace(t, unspecifiedTrace)
+
+		start := now.Add(-time.Minute)
+		end := now.Add(time.Minute)
+		var p builder.Predicate
+		scope := p.Resource().Service.Eq(serviceName)
+
+		// Wait until both spans are searchable before asserting the negative client query.
+		s.findTracesByQuery(t, filterQuery(t, scope, start, end), []ptrace.Traces{serverTrace, unspecifiedTrace})
+
+		serverActual := s.findTracesByQuery(t,
+			filterQuery(t, p.And(scope, p.Span().Kind.Eq("server")), start, end),
+			[]ptrace.Traces{serverTrace},
+		)
+		require.Len(t, serverActual, 1)
+		gotServer := serverActual[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		require.Equal(t, ptrace.SpanKindServer, gotServer.Kind())
+		_, hasAttr := gotServer.Attributes().Get("span.kind")
+		require.False(t, hasAttr)
+
+		unspecifiedActual := s.findTracesByQuery(t,
+			filterQuery(t, p.And(scope, p.Span().Kind.Eq("unspecified")), start, end),
+			[]ptrace.Traces{unspecifiedTrace},
+		)
+		require.Len(t, unspecifiedActual, 1)
+		gotUnspecified := unspecifiedActual[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		require.Equal(t, ptrace.SpanKindUnspecified, gotUnspecified.Kind())
+		_, hasAttr = gotUnspecified.Attributes().Get("span.kind")
+		require.False(t, hasAttr)
+
+		clientActual, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+			s.TraceReader.FindTraces(context.Background(), *filterQuery(t, p.And(scope, p.Span().Kind.Eq("client")), start, end)),
+		))
+		require.NoError(t, err)
+		require.Empty(t, clientActual)
 	})
 }
 

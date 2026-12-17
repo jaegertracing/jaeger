@@ -23,6 +23,7 @@ func TestOpenSearchStorage(t *testing.T) {
 	}
 	s.e2eInitialize(t, "opensearch")
 	s.RunSpanStoreTests(t)
+	s.RunSpanKindAttributeCollisionTest(t)
 }
 
 // TestOpenSearchStorage_TwoPhase writes the corpus with one Jaeger process, stops it, and reads it

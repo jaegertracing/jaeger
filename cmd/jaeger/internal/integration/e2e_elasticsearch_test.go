@@ -24,6 +24,7 @@ func TestElasticsearchStorage(t *testing.T) {
 	}
 	s.e2eInitialize(t, "elasticsearch")
 	s.RunSpanStoreTests(t)
+	s.RunSpanKindAttributeCollisionTest(t)
 }
 
 func TestElasticsearchStorage_ManualRollover(t *testing.T) {
