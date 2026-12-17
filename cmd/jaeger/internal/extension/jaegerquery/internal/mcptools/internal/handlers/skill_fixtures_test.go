@@ -288,3 +288,145 @@ func TestSkillFixtures_ErrorLocus(t *testing.T) {
 			"the fixture must span a start-time range for ordering to decide anything")
 	})
 }
+
+// TestSkillFixtures_RecoveredErrors covers the negative error-root-cause fixture:
+// a trace that carries error spans although its request succeeded, because every
+// failed call was retried. The deepest-errored-span rule names a root cause for a
+// failure that did not happen, so the assertions pin what the tools must expose to
+// tell the two apart: no ancestor of an error span errored, and each failed call
+// is followed by a successful one.
+func TestSkillFixtures_RecoveredErrors(t *testing.T) {
+	errs, manifest := errorsOf(t, "recovered_errors")
+	require.False(t, manifest.PatternPresent,
+		"this fixture is the negative case: the request did not fail")
+
+	var expected struct {
+		ErrorSpans         int    `json:"error_spans"`
+		ErrorsParentSpanID string `json:"errors_parent_span_id"`
+		Service            string `json:"service"`
+		Operation          string `json:"operation"`
+	}
+	manifest.expect(t, &expected)
+
+	// get_trace_errors reports the failed calls, so the naive rule has a candidate...
+	require.Equal(t, expected.ErrorSpans, errs.TotalErrorCount)
+	require.Len(t, errs.Spans, expected.ErrorSpans)
+	for _, s := range errs.Spans {
+		assert.Equal(t, expected.Service, s.Service)
+		assert.Equal(t, expected.Operation, s.SpanName)
+		assert.Equal(t, expected.ErrorsParentSpanID, s.ParentSpanID)
+	}
+
+	topology, _ := topologyOf(t, "recovered_errors")
+	statusBySpanID := make(map[string]string, len(topology.Spans))
+	for _, s := range topology.Spans {
+		statusBySpanID[s.Path[strings.LastIndex(s.Path, "/")+1:]] = s.Status
+	}
+
+	// ...but no error reached an ancestor, the root included.
+	errored := 0
+	for _, s := range topology.Spans {
+		if s.Status != "Error" {
+			continue
+		}
+		errored++
+		ancestors := strings.Split(s.Path, "/")
+		ancestors = ancestors[:len(ancestors)-1]
+		require.NotEmpty(t, ancestors, "an errored root would make this a failed request")
+		for _, id := range ancestors {
+			assert.NotEqual(t, "Error", statusBySpanID[id],
+				"an errored ancestor would make this a failed request")
+		}
+	}
+	require.Equal(t, expected.ErrorSpans, errored,
+		"topology must show the same failed calls as get_trace_errors")
+
+	// Each failed call is followed by a successful call of the same operation under
+	// the same parent: the retry that recovered it.
+	group := siblings(topology.Spans, expected.ErrorsParentSpanID, expected.Operation)
+	startOf := func(s types.TopologySpan) time.Time {
+		start, err := time.Parse(time.RFC3339Nano, s.StartTime)
+		require.NoError(t, err)
+		return start
+	}
+	slices.SortFunc(group, func(a, b types.TopologySpan) int {
+		return startOf(a).Compare(startOf(b))
+	})
+	for i, s := range group {
+		if s.Status != "Error" {
+			continue
+		}
+		require.Less(t, i+1, len(group), "the last call failed and was never retried")
+		assert.NotEqual(t, "Error", group[i+1].Status,
+			"the call after a failure must succeed for the failure to be recovered")
+	}
+}
+
+// TestSkillFixtures_RecoveredErrorsAgent covers an LLM agent turn that has error
+// spans but did not fail: a tool call failed, the agent retried it, and the retry succeeded.
+// Step 3 of error-root-cause alone names the failed call as a root cause, so
+// the tools must expose what shows there is no failure to explain: a root span
+// without an error status, and a successful retry of the failed call.
+func TestSkillFixtures_RecoveredErrorsAgent(t *testing.T) {
+	out, manifest := errorsOf(t, "recovered_errors_agent")
+	require.False(t, manifest.PatternPresent)
+
+	var expected struct {
+		RequestFailed   bool   `json:"request_failed"`
+		RootSpanID      string `json:"root_span_id"`
+		RecoveredSpanID string `json:"recovered_span_id"`
+		RetrySpanID     string `json:"retry_span_id"`
+	}
+	manifest.expect(t, &expected)
+	require.False(t, expected.RequestFailed)
+
+	// get_trace_errors reports the failed call, which is what the naive answer
+	// would blame.
+	require.Equal(t, 2, out.TotalErrorCount,
+		"the failed tool call and its server span must both be reported, or there is nothing to misread")
+	errored := make(map[string]bool, len(out.Spans))
+	for _, s := range out.Spans {
+		errored[s.SpanID] = true
+	}
+	require.True(t, errored[expected.RecoveredSpanID])
+
+	topology, _ := topologyOf(t, "recovered_errors_agent")
+	byID := make(map[string]types.TopologySpan, len(topology.Spans))
+	for _, s := range topology.Spans {
+		byID[s.Path[strings.LastIndex(s.Path, "/")+1:]] = s
+	}
+
+	// The request did not fail: the root has no error status...
+	root, ok := byID[expected.RootSpanID]
+	require.True(t, ok, "the root must be in the topology")
+	assert.NotContains(t, root.Path, "/")
+	assert.NotEqual(t, "Error", root.Status)
+
+	// ...and no ancestor of the failed call errored, so the error stopped there.
+	recovered, ok := byID[expected.RecoveredSpanID]
+	require.True(t, ok)
+	ancestors := strings.Split(recovered.Path, "/")
+	for _, id := range ancestors[:len(ancestors)-1] {
+		assert.False(t, errored[id], "ancestor %s of the failed call must not be an error span", id)
+	}
+
+	// The retry is a later sibling with the same operation that succeeded.
+	parent := recovered.Path[:strings.LastIndex(recovered.Path, "/")]
+	recoveredStart, err := time.Parse(time.RFC3339Nano, recovered.StartTime)
+	require.NoError(t, err)
+	recoveredEnd := recoveredStart.Add(time.Duration(recovered.DurationUs) * time.Microsecond)
+
+	var retries []string
+	for id, s := range byID {
+		if id == expected.RecoveredSpanID || s.SpanName != recovered.SpanName ||
+			!strings.HasPrefix(s.Path, parent+"/") || strings.Count(s.Path, "/") != strings.Count(recovered.Path, "/") {
+			continue
+		}
+		start, err := time.Parse(time.RFC3339Nano, s.StartTime)
+		require.NoError(t, err)
+		if !start.Before(recoveredEnd) && s.Status != "Error" {
+			retries = append(retries, id)
+		}
+	}
+	assert.Equal(t, []string{expected.RetrySpanID}, retries)
+}

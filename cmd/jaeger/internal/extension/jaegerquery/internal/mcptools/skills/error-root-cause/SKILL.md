@@ -21,7 +21,13 @@ originating failure, not just the symptoms.
 
 1. Use `get_trace_errors` to list all error spans with their status messages.
 2. Use `get_trace_topology` to see the full span tree and identify
-   parent-child relationships among the error spans.
+   parent-child relationships among the error spans. Then check that the
+   request failed at all. If no ancestor of any error span, the root
+   included, has an error status, and every failed call is followed by a
+   successful call of the same operation under the same parent, the failures
+   were retried and the request succeeded. Report the errors as recovered:
+   which calls failed, and that their retries succeeded. There is no root
+   cause to find, so stop here.
 3. Walk from each error span toward the leaves of the tree. The deepest error
    span with no errored children is the *candidate* root cause.
 4. Before accepting that candidate, look at its children even though none of

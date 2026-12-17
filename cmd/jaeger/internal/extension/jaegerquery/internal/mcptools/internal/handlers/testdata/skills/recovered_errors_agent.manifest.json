@@ -1,0 +1,43 @@
+{
+  "fixture": "recovered-errors-agent",
+  "skill": "error-root-cause",
+  "pattern_present": false,
+  "label_derived_from": "construction",
+  "skill_rule_reaches_expected_answer": false,
+  "source": {
+    "system": "synthetic",
+    "shape_observed_in": "An LLM agent pipeline instrumented with the OpenTelemetry GenAI conventions, run against Jaeger v2.23.0: a tool call returned HTTP 500, the agent retried it, and the turn completed.",
+    "constructed": "2026-12-10"
+  },
+  "trace_id": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+  "expected": {
+    "request_failed": false,
+    "root_span_id": "1a2b3c4d5e6f7081",
+    "recovered_span_id": "5e6f708192a3b4c5",
+    "retry_span_id": "708192a3b4c5d6e7",
+    "locus_span_id": null
+  },
+  "naive_answer": {
+    "deepest_errored_span_id": "6f708192a3b4c5d6",
+    "service": "tool-runner",
+    "operation": "POST /tools/lookup_user_history",
+    "why_it_is_wrong": "Step 3 selects the deepest error span with no errored children. But no ancestor of it failed: the agent retried the tool call, the retry succeeded, and the root span returned HTTP 200. There is no failure to explain, only a recovered error."
+  },
+  "structure": [
+    "ok  agent-api/POST /chat                             0-320ms  HTTP 200",
+    "  ok  agent-api/invoke_agent triage-agent             2-318ms",
+    "    ok  agent-api/chat gpt-4o-mini                    5-95ms",
+    "      ok  llm-gateway/chat gpt-4o-mini                7-93ms",
+    "    ERR agent-api/execute_tool lookup_user_history    100-150ms  <- failed call",
+    "      ERR tool-runner/POST /tools/lookup_user_history 102-148ms  <- naive answer",
+    "    ok  agent-api/execute_tool lookup_user_history    160-210ms  <- retry succeeds",
+    "      ok  tool-runner/POST /tools/lookup_user_history 162-208ms",
+    "    ok  agent-api/chat gpt-4o-mini                    220-315ms",
+    "      ok  llm-gateway/chat gpt-4o-mini                222-313ms"
+  ],
+  "notes": [
+    "Agent workloads retry tool and model calls as a matter of course, so a trace with error spans under a successful root is the common case for traces the AI assistant is asked about.",
+    "The retry is a later sibling with the same operation under the same parent, which is what lets a procedure tell a recovered error from a failure.",
+    "Constructed, not captured: 10 spans across 3 services, timestamps pinned to a fixed epoch."
+  ]
+}

@@ -136,10 +136,32 @@ def parallel_routes(g, items):
     return None
 
 
+# --- negative for error-root-cause: failed GetDriver calls, each retried --
+def recovered_getdriver(g, items):
+    by_id = {s["spanId"]: s for _, s, _ in items}
+    for (pid, svc, name), grp in g.items():
+        if name != "GetDriver" or not any(is_err(s) for s in grp):
+            continue
+        # The request must not have failed: no ancestor of the group errored.
+        p, ok = pid, True
+        while p:
+            if is_err(by_id.get(p, {})):
+                ok = False
+                break
+            p = by_id.get(p, {}).get("parentSpanId", "")
+        grp_sorted = sorted(grp, key=lambda x: int(x["startTimeUnixNano"]))
+        retried = all(i + 1 < len(grp_sorted) and not is_err(grp_sorted[i + 1])
+                      for i, s in enumerate(grp_sorted) if is_err(s))
+        if ok and retried:
+            return (pid, svc, name, grp)
+    return None
+
+
 report = {}
 for label, pred, fname in (
     ("n-plus-one-positive", serial_getdriver, "n_plus_one_positive.json"),
     ("n-plus-one-near-miss", parallel_routes, "n_plus_one_near_miss.json"),
+    ("recovered-errors", recovered_getdriver, "recovered_errors.json"),
 ):
     tid, items, hit = pick(pred)
     if not hit:
