@@ -854,10 +854,9 @@ func TestCreateTraceReader_RequestMetrics(t *testing.T) {
 	cfg.Addresses = []string{srv.Listener.Addr().String()}
 	metricsFactory := metricstest.NewFactory(0)
 	t.Cleanup(metricsFactory.Stop)
-	factory, err := NewFactory(context.Background(), cfg, telemetry.Settings{
-		Logger:  zap.NewNop(),
-		Metrics: metricsFactory,
-	})
+	telset := telemetry.NoopSettings()
+	telset.Metrics = metricsFactory
+	factory, err := NewFactory(context.Background(), cfg, telset)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, factory.Close()) })
 	reader, err := factory.CreateTraceReader()
