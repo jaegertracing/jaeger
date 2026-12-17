@@ -1097,13 +1097,13 @@ func TestServerGRPC_HeaderForwarding(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // TestServerGRPC_RecoversFromPanic checks that a panic while serving one call,
@@ -1182,13 +1182,13 @@ func TestInitRouter_HeaderForwarding(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // A header named in header_forwarding reaches the agent on each turn's WebSocket
