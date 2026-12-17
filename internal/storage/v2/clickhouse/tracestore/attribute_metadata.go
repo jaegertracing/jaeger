@@ -90,8 +90,10 @@ func (r *Reader) getAttributeMetadata(ctx context.Context, attributes pcommon.Ma
 			continue
 		}
 		if cached, ok := r.attrMetaCache.Get(key).(attrTypes); ok {
+			r.metrics.attributeMetadataCache.Hits.Inc(1)
 			metadata[key] = cached
 		} else {
+			r.metrics.attributeMetadataCache.Misses.Inc(1)
 			val.CopyTo(uncachedAttrs.PutEmpty(key))
 		}
 	}

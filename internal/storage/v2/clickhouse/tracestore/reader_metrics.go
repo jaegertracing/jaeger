@@ -54,10 +54,19 @@ func (l attributeComparisonLabels) tags() map[string]string {
 	}
 }
 
+// attributeMetadataCacheMetrics counts the lookups of the attribute metadata cache. A key that
+// misses is added to the attribute_metadata statement that follows, and a key that the table
+// does not hold is never cached, so it misses on every lookup.
+type attributeMetadataCacheMetrics struct {
+	Hits   metrics.Counter `metric:"attribute_metadata_cache_requests" tags:"result=hit"`
+	Misses metrics.Counter `metric:"attribute_metadata_cache_requests" tags:"result=miss"`
+}
+
 // readerMetrics holds the metrics of the reader that the shared decorator does not report.
 type readerMetrics struct {
 	// byStatementName holds the metrics of each statement by its name.
-	byStatementName map[string]*statementMetrics
+	byStatementName        map[string]*statementMetrics
+	attributeMetadataCache attributeMetadataCacheMetrics
 
 	metricsFactory metrics.Factory
 	// attributeComparisonCountersLock guards attributeComparisonCounters, because concurrent
@@ -78,8 +87,11 @@ func newReaderMetrics(metricsFactory metrics.Factory) *readerMetrics {
 		}), nil)
 		byStatementName[statement.name] = histograms
 	}
+	var attributeMetadataCache attributeMetadataCacheMetrics
+	metrics.MustInit(&attributeMetadataCache, metricsFactory, nil)
 	return &readerMetrics{
 		byStatementName:             byStatementName,
+		attributeMetadataCache:      attributeMetadataCache,
 		metricsFactory:              metricsFactory,
 		attributeComparisonCounters: make(map[attributeComparisonLabels]metrics.Counter),
 	}
