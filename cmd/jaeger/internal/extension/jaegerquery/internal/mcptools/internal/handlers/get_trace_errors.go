@@ -4,11 +4,14 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
@@ -37,12 +40,26 @@ func NewGetTraceErrorsHandler(
 	return h.handle
 }
 
+type errorSpanRef struct {
+	pos       jptrace.SpanIterPos
+	span      ptrace.Span
+	startTime pcommon.Timestamp
+	spanID    string
+}
+
 // handle processes the get_trace_errors tool request.
 func (h *getTraceErrorsHandler) handle(
 	ctx context.Context,
 	_ *mcp.CallToolRequest,
 	input types.GetTraceErrorsInput,
 ) (*mcp.CallToolResult, types.GetTraceErrorsOutput, error) {
+	if input.Offset < 0 {
+		return nil, types.GetTraceErrorsOutput{}, errors.New("offset cannot be negative")
+	}
+	if input.Limit < 0 {
+		return nil, types.GetTraceErrorsOutput{}, errors.New("limit cannot be negative")
+	}
+
 	// Build query parameters (includes validation)
 	params, err := h.buildQuery(input)
 	if err != nil {
@@ -52,12 +69,9 @@ func (h *getTraceErrorsHandler) handle(
 	tracesIter := h.queryService.GetTraces(ctx, params)
 
 	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	// The Spans slice is capped inside the iteration loop below.
 	aggregatedIter := jptrace.AggregateTraces(tracesIter)
 
-	// Collect spans with error status
-	var errorSpans []types.SpanDetail
-	totalErrors := 0
+	var allErrors []errorSpanRef
 	traceFound := false
 
 	for trace, err := range aggregatedIter {
@@ -67,16 +81,15 @@ func (h *getTraceErrorsHandler) handle(
 
 		traceFound = true
 
-		// Iterate through all spans in the trace
+		// Collect lightweight span references; full SpanDetail is built only for the returned page.
 		for pos, span := range jptrace.SpanIter(trace) {
-			// Check if span has error status
 			if span.Status().Code() == ptrace.StatusCodeError {
-				totalErrors++
-				// Only build and collect detail up to the limit
-				if h.maxSpanDetailsPerRequest == 0 || len(errorSpans) < h.maxSpanDetailsPerRequest {
-					detail := buildSpanDetail(pos, span)
-					errorSpans = append(errorSpans, detail)
-				}
+				allErrors = append(allErrors, errorSpanRef{
+					pos:       pos,
+					span:      span,
+					startTime: span.StartTimestamp(),
+					spanID:    span.SpanID().String(),
+				})
 			}
 		}
 	}
@@ -85,9 +98,37 @@ func (h *getTraceErrorsHandler) handle(
 		return nil, types.GetTraceErrorsOutput{}, errors.New("trace not found")
 	}
 
+	// Sort error spans deterministically by start time, then by SpanID
+	slices.SortFunc(allErrors, func(a, b errorSpanRef) int {
+		if a.startTime != b.startTime {
+			return cmp.Compare(a.startTime, b.startTime)
+		}
+		return cmp.Compare(a.spanID, b.spanID)
+	})
+
+	totalErrors := len(allErrors)
+	limit := h.maxSpanDetailsPerRequest
+	if input.Limit > 0 && (limit == 0 || input.Limit < limit) {
+		limit = input.Limit
+	}
+
+	var errorSpans []types.SpanDetail
+	if input.Offset < totalErrors {
+		end := totalErrors
+		if limit > 0 && limit < totalErrors-input.Offset {
+			end = input.Offset + limit
+		}
+		errorSpans = make([]types.SpanDetail, 0, end-input.Offset)
+		for _, ref := range allErrors[input.Offset:end] {
+			errorSpans = append(errorSpans, buildSpanDetail(ref.pos, ref.span))
+		}
+	}
+
 	output := types.GetTraceErrorsOutput{
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
+		Offset:          input.Offset,
+		Truncated:       input.Offset+len(errorSpans) < totalErrors,
 		Spans:           errorSpans,
 	}
 
