@@ -1,0 +1,43 @@
+{
+  "fixture": "recovered-errors",
+  "skill": "error-root-cause",
+  "pattern_present": false,
+  "label_derived_from": "capture",
+  "skill_rule_reaches_expected_answer": false,
+  "source": {
+    "system": "HotROD",
+    "hotrod_binary": "example-hotrod from the jaeger-2.23.0-linux-amd64 release archive",
+    "jaeger_binary": "jaeger from the jaeger-2.23.0-linux-amd64 release archive",
+    "endpoint": "GET /dispatch, driven by the curl loop under Regenerating",
+    "captured": "2026-12-10"
+  },
+  "trace_id": "6efdf7b44fddbba148ec9fdbdc52612e",
+  "expected": {
+    "request_failed": false,
+    "error_spans": 3,
+    "errors_parent_span_id": "6e0ca8ce1058f753",
+    "service": "redis-manual",
+    "operation": "GetDriver",
+    "recovered_by": "retry"
+  },
+  "naive_answer": {
+    "problem": "names a root cause for a failure that did not happen",
+    "deepest_errored_span_id": "6b6d9712d40c030f",
+    "service": "redis-manual",
+    "operation": "GetDriver",
+    "why_it_is_wrong": "Three GetDriver calls carry STATUS_CODE_ERROR with 'redis timeout', and none has errored children, so the step 3 rule selects them. But the request succeeded: the root returned HTTP 200 and has no error status, driver/FindNearest reports rpc.response.status_code OK, and each failed GetDriver is followed by a successful GetDriver for the same driver ID."
+  },
+  "structure": [
+    "ok  frontend/GET /dispatch                         HTTP 200",
+    "  ok  frontend/driver.DriverService/FindNearest     rpc OK",
+    "    ok  driver/driver.DriverService/FindNearest     rpc OK, 3 'Retrying GetDriver after error' events",
+    "      ERR redis-manual/GetDriver T788453C",
+    "      ok  redis-manual/GetDriver T788453C   <- retry succeeded",
+    "      ... 10 more GetDriver calls: two more ERR (T767762C, T701446C), each followed by a successful retry"
+  ],
+  "notes": [
+    "The negative case for error-root-cause: the trace contains error spans, but the request they belong to did not fail. HotROD's Redis client fails every fifth GetDriver call and the driver service retries it, so most HotROD dispatches look like this.",
+    "Trimmed from a 40-span trace to the GetDriver group, its parent and their ancestry back to the root: 16 spans, 3 services. regenerate.py emits it as recovered_errors.json.",
+    "A whole-trace capture would also carry the route fan-out and the customer lookup; they are removed because neither bears on whether the request failed."
+  ]
+}

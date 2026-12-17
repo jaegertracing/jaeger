@@ -15,6 +15,8 @@ bytes.
 | `n_plus_one_near_miss.json` | `detect-n-plus-one` | absent | 11 *overlapping* `HTTP GET` siblings — a fan-out, not an N+1 |
 | `error_timeout_masked.json` | `error-root-cause` | present | locus is `frontend/POST`, which carries no error status |
 | `sibling_errors.json` | `error-root-cause` | present | locus is `payment/Charge`, the earlier of two failed siblings |
+| `recovered_errors.json` | `error-root-cause` | absent | three `GetDriver` timeouts, each retried successfully; the request returned 200 |
+| `recovered_errors_agent.json` | `error-root-cause` | absent | an LLM agent's tool call failed and its retry succeeded; the turn returned 200 |
 | `n_plus_one_full_concurrent.json` | `detect-n-plus-one` | absent | whole 40-span trace; the route group overlaps |
 | `n_plus_one_full_serial.json` | `detect-n-plus-one` | present | the same trace at `-W 1`; the route group is serial |
 
@@ -25,9 +27,10 @@ pattern is present, and the answer a skill should reach. Two rules govern the se
 
 **Every fixture is adversarial: the naive answer and the correct answer must diverge.** A
 trace where any reasonable procedure succeeds measures nothing. So the N+1 pair is two
-repeated sibling groups that differ only in timing, and both error fixtures are cases the
+repeated sibling groups that differ only in timing, and the error fixtures are cases the
 "deepest errored span with no errored children" rule gets wrong on its own — one because the
-failing span carries no error status, the other because two candidates tie.
+failing span carries no error status, one because two candidates tie, and two because the
+errors were retried and the request never failed.
 
 **Every expected answer is derived mechanically, never judged.** A manifest records how:
 
@@ -41,7 +44,7 @@ own procedure is insufficient and the fixture exists to prove it.
 
 ## Trimmed and untrimmed fixtures
 
-Four fixtures are trimmed to the span set that carries the pattern; two are whole traces.
+Six fixtures hold only the span set that carries the pattern; two are whole traces.
 Both exist on purpose.
 
 Trimming is not only about keeping a diff readable. A whole HotROD trace contains *both*
