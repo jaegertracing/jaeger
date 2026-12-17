@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
@@ -100,16 +101,10 @@ func (r *Reader) getAttributeMetadata(ctx context.Context, attributes pcommon.Ma
 		return metadata, nil
 	}
 
-	rows, err := r.conn.Query(ctx, query, args...)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query attribute metadata: %w", err)
-	}
-	defer rows.Close()
-
-	for rows.Next() {
+	err := r.runStatement(ctx, statementAttributeMetadata, query, args, func(rows driver.Rows) error {
 		var attrMeta dbmodel.AttributeMetadata
 		if err := rows.ScanStruct(&attrMeta); err != nil {
-			return nil, fmt.Errorf("failed to scan row: %w", err)
+			return fmt.Errorf("failed to scan row: %w", err)
 		}
 
 		levels := metadata[attrMeta.AttributeKey]
@@ -125,12 +120,13 @@ func (r *Reader) getAttributeMetadata(ctx context.Context, attributes pcommon.Ma
 		case "link":
 			levels.link = append(levels.link, metadataValueType(attrMeta.Type))
 		default:
-			return nil, fmt.Errorf("unknown attribute level %q", attrMeta.Level)
+			return fmt.Errorf("unknown attribute level %q", attrMeta.Level)
 		}
 		metadata[attrMeta.AttributeKey] = levels
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("error iterating attribute metadata rows: %w", err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	for key := range uncachedAttrs.All() {

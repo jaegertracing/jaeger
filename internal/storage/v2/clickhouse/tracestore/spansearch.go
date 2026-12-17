@@ -162,12 +162,18 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	if err != nil {
 		return none, fmt.Errorf("failed to build query: %w", err)
 	}
-	rows, err := r.conn.Query(ctx, q, args...)
-	if err != nil {
-		return none, fmt.Errorf("failed to query spans: %w", err)
-	}
-	// One row beyond the page tells whether another page exists.
-	found, err := readSpanRows(rows)
+	// One row beyond the page tells whether another page exists. The statement's LIMIT bounds
+	// the result, so the rows are read to the end and the iteration and close errors are
+	// checked on every page.
+	var found []*dbmodel.SpanRow
+	err = r.runStatement(ctx, statementSpans, q, args, func(rows driver.Rows) error {
+		row, err := dbmodel.ScanRow(rows)
+		if err != nil {
+			return fmt.Errorf("failed to scan span row: %w", err)
+		}
+		found = append(found, row)
+		return nil
+	})
 	if err != nil {
 		return none, err
 	}
@@ -255,23 +261,4 @@ func (q *sqlBuilder) appendContinuation(args []any, sort []sortTerm, key []any) 
 	args = q.appendContinuation(args, sort[1:], key[1:])
 	q.WriteString("))")
 	return args
-}
-
-// readSpanRows scans every row of the result set into a span row. The statement's LIMIT bounds
-// the result, so the rows are read to the end and the iteration and close errors are checked
-// on every page.
-func readSpanRows(rows driver.Rows) ([]*dbmodel.SpanRow, error) {
-	var found []*dbmodel.SpanRow
-	err := readRows(rows, "span", func(rows driver.Rows) error {
-		row, err := dbmodel.ScanRow(rows)
-		if err != nil {
-			return fmt.Errorf("failed to scan span row: %w", err)
-		}
-		found = append(found, row)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return found, nil
 }

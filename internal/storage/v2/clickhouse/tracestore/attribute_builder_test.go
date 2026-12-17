@@ -14,6 +14,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 // testHoistedColumns hoists the string span attribute "model", the string span attribute
@@ -76,7 +77,7 @@ func newHoistedColumnReader() *Reader {
 	}
 	config := testReaderConfig
 	config.HoistedColumns = testHoistedColumns
-	return NewReader(driver, NestedLayout{}, config)
+	return NewReader(driver, NestedLayout{}, config, telemetry.NoopSettings())
 }
 
 // nestedSelectSpans and nestedSelectSpansByTraceID are the statements that read spans from
