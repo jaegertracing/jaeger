@@ -113,24 +113,30 @@ func computeCriticalPath(
 	}
 }
 
-// ComputeCriticalPathFromTraces computes the critical path for a given trace
+// ComputeCriticalPathFromTraces computes the critical path for a given trace.
+// A trace may hold several independent root spans (an incomplete trace, or
+// several requests sharing one trace ID), so every root's tree contributes its
+// own critical path and all sections are returned together.
 func ComputeCriticalPathFromTraces(traces ptrace.Traces) ([]Section, error) {
 	// Create a map of CPSpan objects to avoid modifying the original trace
 	spanMap := CreateCPSpanMap(traces)
 
-	// Find the root span (the one with no parent). The trace is walked in order so
-	// that the choice is deterministic, and the map is consulted so that a later
-	// duplicate of a non-root span cannot be taken for the root.
-	var rootSpanID pcommon.SpanID
-	found := false
+	// Find every root span (the ones with no parent). The trace is walked in order
+	// so that the choice is deterministic, and the map is consulted so that a later
+	// duplicate of a non-root span cannot be taken for a root.
+	rootSpanIDs := make([]pcommon.SpanID, 0, 1)
+	seenRoots := make(map[pcommon.SpanID]struct{}, 1)
 	for _, span := range jptrace.SpanIter(traces) {
-		if spanMap[span.SpanID()].ParentSpanID.IsEmpty() {
-			rootSpanID = span.SpanID()
-			found = true
-			break
+		spanID := span.SpanID()
+		if _, ok := seenRoots[spanID]; ok {
+			continue
+		}
+		if spanMap[spanID].ParentSpanID.IsEmpty() {
+			seenRoots[spanID] = struct{}{}
+			rootSpanIDs = append(rootSpanIDs, spanID)
 		}
 	}
-	if !found {
+	if len(rootSpanIDs) == 0 {
 		return nil, errors.New("no root span found in trace")
 	}
 	if len(spanMap) == 0 {
@@ -140,7 +146,10 @@ func ComputeCriticalPathFromTraces(traces ptrace.Traces) ([]Section, error) {
 	sanitizedSpanMap := removeOverflowingChildren(spanMap)
 	// An empty critical path is a valid result (e.g. a single zero-duration root
 	// span), so start from a non-nil slice and never treat emptiness as an error.
-	criticalPath := computeCriticalPath(sanitizedSpanMap, rootSpanID, []Section{}, nil)
+	criticalPath := []Section{}
+	for _, rootSpanID := range rootSpanIDs {
+		criticalPath = computeCriticalPath(sanitizedSpanMap, rootSpanID, criticalPath, nil)
+	}
 
 	return criticalPath, nil
 }
