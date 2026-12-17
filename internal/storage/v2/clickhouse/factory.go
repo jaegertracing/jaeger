@@ -14,6 +14,7 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"go.uber.org/zap"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/metrics"
@@ -303,6 +304,12 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
+	// The line is logged here and not in NewFactory, because a factory built for a metric
+	// backend creates no trace reader, so nothing searches the columns that its line would
+	// list. The line is logged for an empty list as well, so that an operator who configured
+	// hoisted attributes and sees an empty list knows that the configuration did not reach the
+	// factory.
+	f.telset.Logger.Info("hoisted columns that the trace reader searches", zap.Objects("hoisted_columns", f.hoistedColumns))
 	reader := chtracestore.NewReader(f.conn, f.attributeLayout, chtracestore.ReaderConfig{
 		HoistedColumns:                f.hoistedColumns,
 		DefaultSearchDepth:            f.config.DefaultSearchDepth,

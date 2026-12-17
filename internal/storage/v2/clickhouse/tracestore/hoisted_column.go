@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.uber.org/zap/zapcore"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 )
@@ -42,6 +43,19 @@ type HoistedColumn struct {
 	// factory checks at startup that the storage table has it. The index answers fulltext
 	// and narrows phrase.
 	HasTextIndex bool
+}
+
+// MarshalLogObject writes the attribute that the column copies (its level, key and stored
+// type), the name of the column, and whether the configuration declares a text index on it.
+// text_index does not report the state of the table: an index that stays in the table after
+// its text_index section is removed is logged as false.
+func (c HoistedColumn) MarshalLogObject(encoder zapcore.ObjectEncoder) error {
+	encoder.AddString("level", string(c.Level))
+	encoder.AddString("key", c.Key)
+	encoder.AddString("type", string(attributeTypeOf(c.Type)))
+	encoder.AddString("column", c.Name)
+	encoder.AddBool("text_index", c.HasTextIndex)
+	return nil
 }
 
 // TextIndexExpression returns the expression that the text index is defined on. ClickHouse
