@@ -599,8 +599,11 @@ func TestDialWsAdapterForwardsCapturedHeaders(t *testing.T) {
 	token := headerforwarding.ForwardedHeader{HTTPName: "X-Identity-Token"}
 	caller := headerforwarding.ForwardedHeader{HTTPName: "X-Caller"}
 	ctx := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
-		{Header: &token, Value: "tok-123"},
-		{Header: &caller, Value: "alice"},
+		{Header: &token, Values: []string{"tok-123"}},
+		{
+			Header: &caller,
+			Values: []string{"mallory", "alice"},
+		},
 	})
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
@@ -611,5 +614,5 @@ func TestDialWsAdapterForwardsCapturedHeaders(t *testing.T) {
 	received := <-gotHeaders
 	assert.Equal(t, "s3cret", received.Get("X-Secret-Key"))
 	assert.Equal(t, "tok-123", received.Get("X-Identity-Token"))
-	assert.Equal(t, "alice", received.Get("X-Caller"))
+	assert.Equal(t, []string{"mallory", "alice"}, received.Values("X-Caller"))
 }

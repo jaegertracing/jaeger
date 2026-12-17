@@ -2309,7 +2309,7 @@ func TestSpanReader_ForwardsCapturedHeaders(t *testing.T) {
 						HTTPName: headerName,
 						Role:     headerforwarding.RoleUsername,
 					},
-					Value: "alice",
+					Values: []string{"alice"},
 				},
 			}),
 			expectedHeaderValue: "alice",
