@@ -119,6 +119,36 @@ func TestUnaryServerInterceptor_NoMetadata(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+func TestUnaryServerInterceptor_IgnoresEmptyHeader(t *testing.T) {
+	md := metadata.Pairs("x-grpc-user", "", "x-email", "alice@example.com")
+	ctx := metadata.NewIncomingContext(context.Background(), md)
+
+	interceptor := headerforwarding.NewUnaryServerInterceptor(testHeaders)
+	var gotMap map[string]string
+	_, err := interceptor(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+		gotMap = capturedToMap(headerforwarding.CapturedFromContext(ctx))
+		return nil, nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"x-email": "alice@example.com"}, gotMap)
+}
+
+func TestUnaryClientInterceptor_DoesNotForwardEmptyHeader(t *testing.T) {
+	ctx := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: &testHeaders[0], Value: ""},
+		{Header: &testHeaders[1], Value: "alice@example.com"},
+	})
+
+	var gotMD metadata.MD
+	err := headerforwarding.NewUnaryClientInterceptor()(ctx, "method", nil, nil, nil, func(ctx context.Context, _ string, _, _ any, _ *grpc.ClientConn, _ ...grpc.CallOption) error {
+		gotMD, _ = metadata.FromOutgoingContext(ctx)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Empty(t, gotMD.Get("x-forwarded-user"))
+	assert.Equal(t, []string{"alice@example.com"}, gotMD.Get("x-email"))
+}
+
 func TestStreamServerInterceptor_ExtractsFromMetadata(t *testing.T) {
 	md := metadata.New(map[string]string{"x-grpc-user": "alice"})
 	ctx := metadata.NewIncomingContext(context.Background(), md)
