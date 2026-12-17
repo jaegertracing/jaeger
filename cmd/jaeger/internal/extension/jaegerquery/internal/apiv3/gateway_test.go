@@ -27,6 +27,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/mocks"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -77,6 +78,14 @@ func asFailedSeq2[T any](err error) iter.Seq2[T, error] {
 		var zero T
 		yield(zero, err)
 	}
+}
+
+func asAggregatedTraces(traces ...ptrace.Traces) []jptrace.AggregatedTrace {
+	out := make([]jptrace.AggregatedTrace, len(traces))
+	for i, t := range traces {
+		out[i] = jptrace.AggregatedTrace{Traces: t}
+	}
+	return out
 }
 
 type testGateway struct {
@@ -199,14 +208,14 @@ func (gw *testGateway) runGatewayGetTrace(t *testing.T) {
 	query := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}
 	gw.qs.
 		On("GetTraces", matchContext, query).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 	gw.verifyGetTraces(t, "/api/v3/traces/1", traceID)
 }
 
 func (gw *testGateway) runGatewayFindTraces(t *testing.T) {
 	q, qp := mockHTTPFindQueries()
 	gw.qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 	gw.verifyGetTraces(t, "/api/v3/traces?"+q.Encode(), traceID)
 }
 

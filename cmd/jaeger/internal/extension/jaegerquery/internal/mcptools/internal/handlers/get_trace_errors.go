@@ -69,47 +69,37 @@ func (h *getTraceErrorsHandler) handle(
 
 	tracesIter := h.queryService.GetTraces(ctx, params)
 
-	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
-	// Pass 1: collect all error candidates.
+	// Pass 1: collect all error candidates across all loaded trace chunks.
 	var candidates []errorCandidate
-	var parentOf map[string]string
+	var loadedTraces []ptrace.Traces
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for batch, err := range tracesIter {
 		if err != nil {
 			return nil, types.GetTraceErrorsOutput{}, err
 		}
 
-		traceFound = true
-		traceHasErrors := false
-		for pos, span := range jptrace.SpanIter(trace) {
-			if err := ctx.Err(); err != nil {
-				return nil, types.GetTraceErrorsOutput{}, err
+		for _, agg := range batch {
+			if agg.Traces.SpanCount() == 0 {
+				continue
 			}
-			if span.Status().Code() == ptrace.StatusCodeError {
-				traceHasErrors = true
-				candidates = append(candidates, errorCandidate{
-					pos:    pos,
-					span:   span,
-					spanID: span.SpanID().String(),
-				})
-			}
-		}
-		if !traceHasErrors {
-			continue
-		}
+			traceFound = true
+			truncated = truncated || agg.Truncated
+			loadedTraces = append(loadedTraces, agg.Traces)
 
-		if parentOf == nil {
-			parentOf = make(map[string]string)
-		}
-		for _, span := range jptrace.SpanIter(trace) {
-			parentID := ""
-			if !span.ParentSpanID().IsEmpty() {
-				parentID = span.ParentSpanID().String()
+			for pos, span := range jptrace.SpanIter(agg.Traces) {
+				if err := ctx.Err(); err != nil {
+					return nil, types.GetTraceErrorsOutput{}, err
+				}
+				if span.Status().Code() == ptrace.StatusCodeError {
+					candidates = append(candidates, errorCandidate{
+						pos:    pos,
+						span:   span,
+						spanID: span.SpanID().String(),
+					})
+				}
 			}
-			parentOf[span.SpanID().String()] = parentID
 		}
 	}
 
@@ -119,6 +109,20 @@ func (h *getTraceErrorsHandler) handle(
 
 	// TotalErrorCount is the full count before any limit is applied.
 	totalErrors := len(candidates)
+
+	var parentOf map[string]string
+	if totalErrors > 0 {
+		parentOf = make(map[string]string)
+		for _, trace := range loadedTraces {
+			for _, span := range jptrace.SpanIter(trace) {
+				parentID := ""
+				if !span.ParentSpanID().IsEmpty() {
+					parentID = span.ParentSpanID().String()
+				}
+				parentOf[span.SpanID().String()] = parentID
+			}
+		}
+	}
 
 	// Pass 2: identify propagated errors and compute depth using the full span tree.
 	markErroredDescendants(candidates, parentOf)
@@ -141,6 +145,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Spans:           errorSpans,
+		Truncated:       truncated,
 	}
 
 	return nil, output, nil

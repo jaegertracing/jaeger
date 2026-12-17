@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -45,16 +46,16 @@ type linkConfig struct {
 // mockQueryService is a unified mock implementation for GetTraces, FindTraceSummaries and
 // FindSpans.
 type mockQueryService struct {
-	getTracesFunc          func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	getTracesFunc          func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]
 	findTraceSummariesFunc func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error]
 	findSpansFunc          func(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error]
 }
 
-func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 	if m.getTracesFunc != nil {
 		return m.getTracesFunc(ctx, params)
 	}
-	return func(_ func([]ptrace.Traces, error) bool) {}
+	return func(_ func([]jptrace.AggregatedTrace, error) bool) {}
 }
 
 func (m *mockQueryService) FindTraceSummaries(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error] {
@@ -79,10 +80,23 @@ func (m *mockQueryService) FindSpans(ctx context.Context, query querysvc.SpanQue
 
 // newMockYieldingTraces creates a mock that yields the given traces for GetTraces calls
 func newMockYieldingTraces(traces ...ptrace.Traces) *mockQueryService {
+	return newMockYieldingAggregatedTraces(false, traces...)
+}
+
+// newMockYieldingTruncatedTraces creates a mock that yields the given traces marked as truncated
+func newMockYieldingTruncatedTraces(traces ...ptrace.Traces) *mockQueryService {
+	return newMockYieldingAggregatedTraces(true, traces...)
+}
+
+func newMockYieldingAggregatedTraces(truncated bool, traces ...ptrace.Traces) *mockQueryService {
 	return &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				yield(traces, nil)
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+				agg := make([]jptrace.AggregatedTrace, len(traces))
+				for i, t := range traces {
+					agg[i] = jptrace.AggregatedTrace{Traces: t, Truncated: truncated}
+				}
+				yield(agg, nil)
 			}
 		},
 	}
@@ -91,8 +105,8 @@ func newMockYieldingTraces(traces ...ptrace.Traces) *mockQueryService {
 // newMockYieldingError creates a mock that yields an error for GetTraces calls
 func newMockYieldingError(err error) *mockQueryService {
 	return &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 				yield(nil, err)
 			}
 		},
@@ -102,8 +116,8 @@ func newMockYieldingError(err error) *mockQueryService {
 // newMockYieldingEmpty creates a mock that yields no traces for GetTraces calls
 func newMockYieldingEmpty() *mockQueryService {
 	return &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(_ func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(_ func([]jptrace.AggregatedTrace, error) bool) {
 				// Don't yield anything
 			}
 		},

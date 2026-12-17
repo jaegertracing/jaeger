@@ -20,6 +20,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
 // Helper types and functions are defined in test_helpers.go
@@ -253,10 +254,10 @@ func TestGetSpanDetailsHandler_Handle_PartialResults(t *testing.T) {
 	})
 
 	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 				// Yield first batch successfully
-				if !yield([]ptrace.Traces{testTrace1}, nil) {
+				if !yield([]jptrace.AggregatedTrace{{Traces: testTrace1}}, nil) {
 					return // Stop if consumer doesn't want more
 				}
 				// Yield error - for singular lookups this should abort
@@ -294,11 +295,11 @@ func TestGetSpanDetailsHandler_Handle_MultipleIterations(t *testing.T) {
 	})
 
 	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 				// Yield multiple batches successfully - they should be merged
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace1}}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace2}}, nil)
 			}
 		},
 	}
@@ -695,4 +696,26 @@ func TestParseSpanID(t *testing.T) {
 		_, err := parseSpanID("0000000000000000")
 		require.EqualError(t, err, "span ID must not be all zero")
 	})
+}
+
+func TestGetSpanDetailsHandler_Handle_Truncated(t *testing.T) {
+	traceID := testTraceID
+	spanID1 := "span001"
+	spanID2 := "span002"
+	testTrace := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: spanID1, operation: "/api/test1"},
+	})
+
+	mock := newMockYieldingTruncatedTraces(ptrace.NewTraces(), testTrace)
+	handler := &getSpanDetailsHandler{queryService: mock, maxSpanDetailsPerRequest: 50}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetSpanDetailsInput{
+		TraceID: traceID,
+		SpanIDs: []string{spanIDToHex(spanID1), spanIDToHex(spanID2)},
+	})
+
+	require.NoError(t, err)
+	assert.True(t, output.Truncated)
+	require.Len(t, output.Spans, 1)
+	assert.Contains(t, output.Error, "spans not found")
 }

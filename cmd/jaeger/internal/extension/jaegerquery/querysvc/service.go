@@ -153,21 +153,21 @@ func NewQueryService(
 // The iterator is single-use: once consumed, it cannot be used again.
 //
 // Returned iterator behavior:
-//   - When RawTraces is false (default), each returned ptrace.Traces object contains
-//     a complete, aggregated trace. If the underlying storage returns a trace split
-//     across multiple consecutive ptrace.Traces chunks (per tracestore.Reader contract),
-//     they will be aggregated into a single ptrace.Traces object.
+//   - When RawTraces is false (default), each returned jptrace.AggregatedTrace object contains
+//     a complete, aggregated trace and reports whether it was truncated by MaxTraceSize. If the
+//     underlying storage returns a trace split across multiple consecutive ptrace.Traces chunks
+//     (per tracestore.Reader contract), they will be aggregated into a single trace.
 //   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
-//     without aggregation or adjustment. A single trace may be split across multiple
-//     consecutive ptrace.Traces objects.
+//     without aggregation or adjustment (with Truncated always false). A single trace may be
+//     split across multiple consecutive objects.
 //   - Archive reader traces (if any) are processed the same way and yielded after
 //     all primary reader traces.
 func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
-) iter.Seq2[[]ptrace.Traces, error] {
+) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
-	return func(yield func([]ptrace.Traces, error) bool) {
+	return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
 			getTracesIter, yield, params.RawTraces,
 			canStopReaderAtMaxTraceSize(params.TraceIDs),
@@ -246,18 +246,18 @@ func (qs QueryService) FindSpans(
 // The iterator is single-use: once consumed, it cannot be used again.
 //
 // Returned iterator behavior:
-//   - When RawTraces is false (default), each returned ptrace.Traces object contains
-//     a complete, aggregated trace. If the underlying storage returns a trace split
-//     across multiple consecutive ptrace.Traces chunks (per tracestore.Reader contract),
-//     they will be aggregated into a single ptrace.Traces object.
+//   - When RawTraces is false (default), each returned jptrace.AggregatedTrace object contains
+//     a complete, aggregated trace and reports whether it was truncated by MaxTraceSize. If the
+//     underlying storage returns a trace split across multiple consecutive ptrace.Traces chunks
+//     (per tracestore.Reader contract), they will be aggregated into a single trace.
 //   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
-//     without aggregation or adjustment. A single trace may be split across multiple
-//     consecutive ptrace.Traces objects.
+//     without aggregation or adjustment (with Truncated always false). A single trace may be
+//     split across multiple consecutive objects.
 func (qs QueryService) FindTraces(
 	ctx context.Context,
 	query TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
+) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+	return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 		// The FindTraces response has no field for a continuation token (RFC 0014 §4).
 		if query.Pagination != nil {
 			yield(nil, tracestore.ErrPaginationUnsupportedByFindTraces)
@@ -606,23 +606,23 @@ func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, loo
 
 func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
-	yield func([]ptrace.Traces, error) bool,
+	yield func([]jptrace.AggregatedTrace, error) bool,
 	rawTraces bool,
 	stopWhenTruncated bool,
 ) (map[pcommon.TraceID]struct{}, bool) {
 	foundTraceIDs := make(map[pcommon.TraceID]struct{})
 	proceed := true
 
-	processTraces := func(traces []ptrace.Traces, err error) bool {
+	processTraces := func(traces []jptrace.AggregatedTrace, err error) bool {
 		if err != nil {
 			proceed = yield(nil, err)
 			return proceed
 		}
 		for _, trace := range traces {
 			if !rawTraces {
-				qs.adjuster.Adjust(trace)
+				qs.adjuster.Adjust(trace.Traces)
 			}
-			jptrace.SpanIter(trace)(func(_ jptrace.SpanIterPos, span ptrace.Span) bool {
+			jptrace.SpanIter(trace.Traces)(func(_ jptrace.SpanIterPos, span ptrace.Span) bool {
 				foundTraceIDs[span.TraceID()] = struct{}{}
 				return true
 			})
@@ -632,14 +632,23 @@ func (qs QueryService) receiveTraces(
 	}
 
 	if rawTraces {
-		seq(processTraces)
+		seq(func(traces []ptrace.Traces, err error) bool {
+			if err != nil {
+				return processTraces(nil, err)
+			}
+			wrapped := make([]jptrace.AggregatedTrace, len(traces))
+			for i, t := range traces {
+				wrapped[i] = jptrace.AggregatedTrace{Traces: t}
+			}
+			return processTraces(wrapped, nil)
+		})
 	} else {
 		aggregate := jptrace.AggregateTracesWithLimit
 		if stopWhenTruncated {
 			aggregate = jptrace.AggregateSingleTraceWithLimit
 		}
-		aggregate(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
-			return processTraces([]ptrace.Traces{trace}, err)
+		aggregate(seq, qs.options.MaxTraceSize)(func(trace jptrace.AggregatedTrace, err error) bool {
+			return processTraces([]jptrace.AggregatedTrace{trace}, err)
 		})
 	}
 
