@@ -486,10 +486,10 @@ func TestGetTraceTopologyHandler_Handle_MultipleIterations(t *testing.T) {
 	})
 
 	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace1}}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace2}}, nil)
 			}
 		},
 	}
@@ -1001,4 +1001,24 @@ func withStartOrder(td ptrace.Traces, spanIDs ...string) ptrace.Traces {
 		}
 	}
 	return td
+}
+
+func TestGetTraceTopologyHandler_Handle_Truncated(t *testing.T) {
+	traceID := testTraceID
+	testTrace := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "root001", operation: "/api/root"},
+	})
+
+	mock := newMockYieldingTruncatedTraces(ptrace.NewTraces(), testTrace)
+	handler := &getTraceTopologyHandler{queryService: mock}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceTopologyInput{
+		TraceID: traceID,
+		Depth:   0,
+	})
+
+	require.NoError(t, err)
+	assert.True(t, output.Truncated)
+	assert.Equal(t, 1, output.TotalSpanCount)
+	assert.Len(t, output.Spans, 1)
 }

@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"time"
 
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -17,6 +19,7 @@ import (
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
@@ -86,7 +89,7 @@ func (g *GRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QuerySer
 		RawTraces: r.RawTraces,
 	}
 	getTracesIter := g.queryService.GetTraces(stream.Context(), query)
-	traces, err := v1adapter.V1TracesFromSeq2(getTracesIter)
+	traces, err := v1adapter.V1TracesFromSeq2(tracesOnly(getTracesIter))
 	if err != nil {
 		g.logger.Error("failed to fetch spans from the backend", zap.Error(err))
 		return status.Errorf(codes.Internal, "failed to fetch spans from the backend: %v", err)
@@ -156,7 +159,7 @@ func (g *GRPCHandler) FindTraces(r *api_v2.FindTracesRequest, stream api_v2.Quer
 		RawTraces:     query.RawTraces,
 	}
 	findTracesIter := g.queryService.FindTraces(stream.Context(), queryParams)
-	traces, err := v1adapter.V1TracesFromSeq2(findTracesIter)
+	traces, err := v1adapter.V1TracesFromSeq2(tracesOnly(findTracesIter))
 	if err != nil {
 		if tracestore.IsRefusal(err) {
 			return status.Error(tracestore.RefusalCode(err), err.Error())
@@ -170,6 +173,23 @@ func (g *GRPCHandler) FindTraces(r *api_v2.FindTracesRequest, stream api_v2.Quer
 		}
 	}
 	return nil
+}
+
+func tracesOnly(seq iter.Seq2[[]jptrace.AggregatedTrace, error]) iter.Seq2[[]ptrace.Traces, error] {
+	return func(yield func([]ptrace.Traces, error) bool) {
+		for batch, err := range seq {
+			var traces []ptrace.Traces
+			if err == nil {
+				traces = make([]ptrace.Traces, len(batch))
+				for i, t := range batch {
+					traces[i] = t.Traces
+				}
+			}
+			if !yield(traces, err) {
+				return
+			}
+		}
+	}
 }
 
 func (g *GRPCHandler) sendSpanChunks(spans []*model.Span, sendFn func(*api_v2.SpansResponseChunk) error) error {
