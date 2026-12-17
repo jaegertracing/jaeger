@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
 	"go.opentelemetry.io/otel/metric/noop"
+	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	_ "go.uber.org/automaxprocs"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapgrpc"
@@ -76,10 +77,11 @@ func main() {
 			version.NewInfoMetrics(metricsFactory)
 
 			baseTelset := telemetry.Settings{
-				Logger:        svc.Logger,
-				Metrics:       baseFactory,
-				Host:          svc.Admin.Host(),
-				MeterProvider: noop.NewMeterProvider(),
+				Logger:         svc.Logger,
+				Metrics:        baseFactory,
+				Host:           svc.Admin.Host(),
+				MeterProvider:  noop.NewMeterProvider(),
+				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 
 			tm := tenancy.NewManager(&cfg.Tenancy)
