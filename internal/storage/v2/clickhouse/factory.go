@@ -309,7 +309,7 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
-	})
+	}, f.telset)
 	return tracestoremetrics.NewReaderDecorator(reader, f.telset.Metrics), nil
 }
 
