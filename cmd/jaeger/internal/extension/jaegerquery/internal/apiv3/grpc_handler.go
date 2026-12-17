@@ -365,10 +365,7 @@ func sendTraceChunks(trace ptrace.Traces, sendFn func(*jptrace.TracesData) error
 			var dstScope ptrace.ScopeSpans
 			for _, span := range ss.Spans().All() {
 				spanSize := enc.SpanSize(span) + framing
-				if resourceSize+scopeSize+spanSize > maxTraceMessageSize {
-					return status.Error(codes.ResourceExhausted, "single span with resource and scope exceeds gRPC message limit")
-				}
-				if size+pendingResource+pendingScope+spanSize > maxTraceMessageSize {
+				if size > 0 && size+pendingResource+pendingScope+spanSize > maxTraceMessageSize {
 					if err := send(chunk); err != nil {
 						return err
 					}
@@ -390,6 +387,11 @@ func sendTraceChunks(trace ptrace.Traces, sendFn func(*jptrace.TracesData) error
 				}
 				span.CopyTo(dstScope.Spans().AppendEmpty())
 				size += spanSize
+				// A span on its own may still fit if its length prefixes
+				// are shorter than the space reserved above.
+				if size > maxTraceMessageSize && enc.TracesSize(chunk) > maxTraceMessageSize {
+					return status.Error(codes.ResourceExhausted, "single span with resource and scope exceeds gRPC message limit")
+				}
 			}
 		}
 	}

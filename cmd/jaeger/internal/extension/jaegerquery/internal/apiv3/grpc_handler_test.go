@@ -1277,6 +1277,33 @@ func TestLargeTraceStream(t *testing.T) {
 	}
 }
 
+func TestTraceChunksAtMessageLimit(t *testing.T) {
+	td := makeTestTrace()
+	rs := td.ResourceSpans().At(0)
+	spans := rs.ScopeSpans().At(0).Spans()
+	// Fill a single-span message exactly, keeping the span and scope small
+	// enough that their length prefixes use fewer than four bytes.
+	var enc ptrace.ProtoMarshaler
+	rs.SetSchemaUrl(strings.Repeat("x", maxTraceMessageSize))
+	overhead := enc.TracesSize(td) - maxTraceMessageSize
+	rs.SetSchemaUrl(rs.SchemaUrl()[:maxTraceMessageSize-overhead])
+	require.Equal(t, maxTraceMessageSize, enc.TracesSize(td))
+	spans.At(0).CopyTo(spans.AppendEmpty())
+	spans.At(1).SetSpanID([8]byte{3})
+
+	var calls int
+	err := sendTraceChunks(td, func(msg *jptrace.TracesData) error {
+		require.Equal(t, maxTraceMessageSize, msg.Size())
+		require.Equal(t, 1, msg.ToTraces().SpanCount())
+		got := msg.ToTraces().ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		assert.Equal(t, spans.At(calls).SpanID(), got.SpanID())
+		calls++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
 func TestTraceChunkErrors(t *testing.T) {
 	td := makeTestTrace()
 	spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
