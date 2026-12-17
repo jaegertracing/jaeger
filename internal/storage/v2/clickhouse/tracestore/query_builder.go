@@ -57,6 +57,9 @@ type sqlBuilder struct {
 	// event or link to x, and a reference at that level reads x and does not search the array
 	// again (RFC 0005 §5.5).
 	quantifiedLevel expression.Level
+	// attributeComparisons lists the comparisons that appendComparison wrote, in order. The
+	// reader reports them after the statement is built; the builder itself reports nothing.
+	attributeComparisons []attributeComparison
 }
 
 // arrayColumnToSearch returns the array column, events or links, that a condition on the
@@ -177,13 +180,13 @@ func (r *Reader) buildFindTracesQuery(traceIDs []tracestore.FoundTraceID) (strin
 func (r *Reader) buildFindTraceIDsQuery(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
-) (string, []any, error) {
+) (*sqlBuilder, []any, error) {
 	limit := query.SearchDepth
 	if limit == 0 {
 		limit = r.config.DefaultSearchDepth
 	}
 	if limit > r.config.MaxSearchDepth {
-		return "", nil, fmt.Errorf("search depth %d exceeds maximum allowed %d", limit, r.config.MaxSearchDepth)
+		return nil, nil, fmt.Errorf("search depth %d exceeds maximum allowed %d", limit, r.config.MaxSearchDepth)
 	}
 
 	// Build the inner subquery that finds distinct trace IDs from spans.
@@ -210,11 +213,11 @@ func (r *Reader) buildFindTraceIDsQuery(
 		// rather than combined. A remote-storage client reaches this reader without that
 		// check, so it is repeated rather than letting the legacy fields be dropped silently.
 		if err := query.EnsureFilterStandsAlone(); err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		var err error
 		if args, err = r.appendFilter(ctx, inner, args, query.Filter); err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 		appendTimeRange()
 	} else {
@@ -238,19 +241,19 @@ func (r *Reader) buildFindTraceIDsQuery(
 
 		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
 		if err != nil {
-			return "", nil, fmt.Errorf("failed to get attribute metadata: %w", err)
+			return nil, nil, fmt.Errorf("failed to get attribute metadata: %w", err)
 		}
 
 		args, err = inner.buildAttributeConditions(args, query.Attributes, attributeMetadata)
 		if err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 	}
 
 	inner.appendClause("LIMIT ?")
 	args = append(args, limit)
 
-	return inner.String(), args, nil
+	return inner, args, nil
 }
 
 // appendFilter lowers a structured filter as one more AND clause of a WHERE that already has a
@@ -321,7 +324,7 @@ func (q *sqlBuilder) buildSimpleAttributeCondition(args []any, key string, value
 			q.appendNewlineAndIndent(2)
 			q.WriteString("OR")
 		}
-		args = q.attrBuilder.appendComparison(q, 2, args, level, expression.OpEq, tav)
+		args = q.attrBuilder.appendComparison(q, 2, args, level, expression.OpEq, expression.OpEq, tav)
 	}
 	return args
 }
@@ -414,7 +417,7 @@ func (q *sqlBuilder) buildStringAttributeCondition(
 			}
 			generatedCondition = true
 
-			args = q.attrBuilder.appendComparison(q, 2, args, level, expression.OpEq, tav)
+			args = q.attrBuilder.appendComparison(q, 2, args, level, expression.OpEq, expression.OpEq, tav)
 		}
 	}
 

@@ -38,7 +38,8 @@ type HoistedColumn struct {
 	Codec string
 	// Layout is the layout of the typed group that the column copies from.
 	Layout AttributeLayout
-	// HasTextIndex says that the table has a text index on the column, which answers fulltext
+	// HasTextIndex says that the configuration declares a text index on the column; the
+	// factory checks at startup that the storage table has it. The index answers fulltext
 	// and narrows phrase.
 	HasTextIndex bool
 }

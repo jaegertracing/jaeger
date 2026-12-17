@@ -166,7 +166,7 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	// the result, so the rows are read to the end and the iteration and close errors are
 	// checked on every page.
 	var found []*dbmodel.SpanRow
-	err = r.runStatement(ctx, statementSpans, q, args, func(rows driver.Rows) error {
+	err = r.runStatement(ctx, statementSpans, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		row, err := dbmodel.ScanRow(rows)
 		if err != nil {
 			return fmt.Errorf("failed to scan span row: %w", err)
@@ -198,14 +198,15 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 
 // buildFindSpansQuery selects the span rows the query matches, after the cursor's key when
 // there is one, ordered by the sort terms. It fetches one row beyond the page, which tells
-// whether another page exists.
+// whether another page exists. It returns the builder, which holds the statement and its
+// attribute comparisons.
 func (r *Reader) buildFindSpansQuery(
 	ctx context.Context,
 	query tracestore.SpanQueryParams,
 	sort []sortTerm,
 	after spanCursor,
 	pageSize uint32,
-) (string, []any, error) {
+) (*sqlBuilder, []any, error) {
 	q := r.newSQLBuilder()
 	q.appendSelectSpans()
 	q.appendClause("WHERE 1=1")
@@ -213,7 +214,7 @@ func (r *Reader) buildFindSpansQuery(
 	if query.Filter != nil {
 		var err error
 		if args, err = r.appendFilter(ctx, q, args, query.Filter); err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 	}
 	if after != nil {
@@ -223,7 +224,7 @@ func (r *Reader) buildFindSpansQuery(
 	q.appendOrderBy(sort)
 	q.appendClause("LIMIT ?")
 	args = append(args, uint64(pageSize)+1)
-	return q.String(), args, nil
+	return q, args, nil
 }
 
 // appendOrderBy writes the ORDER BY clause of the sort terms, each column in its direction.

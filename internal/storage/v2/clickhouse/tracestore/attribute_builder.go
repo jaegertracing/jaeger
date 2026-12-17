@@ -54,11 +54,16 @@ func newAttributeBuilder(layout AttributeLayout, columns []HoistedColumn) attrib
 // event or a link attribute has one value per event or link and can be compared only
 // inside a lambda. For the level that a some operator quantifies over, the condition reads
 // the event or the link of the enclosing lambda.
+//
+// Each branch adds to q.attributeComparisons what it wrote, so that the report of where a
+// comparison looks for the value cannot differ from the SQL. The comparison is reported
+// under filterOperator, and its condition is written with op.
 func (b attributeBuilder) appendComparison(
 	q *sqlBuilder,
 	indent int,
 	args []any,
 	level expression.Level,
+	filterOperator expression.Operator,
 	op expression.Operator,
 	tav typedAttributeValue,
 ) []any {
@@ -68,7 +73,15 @@ func (b attributeBuilder) appendComparison(
 		key:       tav.key,
 		valueType: tav.valueType,
 	}
+	comparison := attributeComparison{
+		attributeComparisonLabels: attributeComparisonLabels{
+			operator: filterOperator,
+			level:    level,
+		},
+		key: tav.key,
+	}
 	if column, ok := b.columnBySource[source]; ok {
+		comparison.storage = attributeStorageHoistedColumn
 		// The column is NULL on a span without the attribute, and a comparison with NULL is
 		// NULL, which stays NULL under NOT and would drop the span. The IS NOT NULL test
 		// makes the condition false there, as the condition of the layout is false there.
@@ -82,13 +95,21 @@ func (b attributeBuilder) appendComparison(
 			// hold every word, and the phrase condition tests the order of the words only there.
 			q.WriteString(attributeComparisonSQL(expression.OpFulltext, columnSQL) + " AND ")
 			args = append(args, tav.value)
+			comparison.onTextIndex = true
 		}
 		q.WriteString(attributeComparisonSQL(op, columnSQL) + ")")
+		if op == expression.OpFulltext && column.HasTextIndex {
+			// The fulltext condition reads the expression that the text index is defined on.
+			comparison.onTextIndex = true
+		}
+		q.attributeComparisons = append(q.attributeComparisons, comparison)
 		return append(args, tav.value)
 	}
 	var elementCondition sqlBuilder
 	args = b.layout.appendComparison(&elementCondition, args, level, op, tav)
 	q.WriteString(q.levelConditionSQL(level, elementCondition.String()))
+	comparison.storage = attributeStorageAttributeGroup
+	q.attributeComparisons = append(q.attributeComparisons, comparison)
 	return args
 }
 
