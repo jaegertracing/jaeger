@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
 	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -873,6 +874,35 @@ func TestCreateTraceReader_RequestMetrics(t *testing.T) {
 		},
 		Value: 1,
 	})
+}
+
+func TestCreateWriters_WriteMetrics(t *testing.T) {
+	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(srv.Close)
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+	metricsFactory := metricstest.NewFactory(0)
+	t.Cleanup(metricsFactory.Stop)
+	factory, err := NewFactory(context.Background(), cfg, telemetry.Settings{
+		Logger:  zap.NewNop(),
+		Metrics: metricsFactory,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, factory.Close()) })
+	traceWriter, err := factory.CreateTraceWriter()
+	require.NoError(t, err)
+	dependencyWriter, err := factory.CreateDependencyWriter()
+	require.NoError(t, err)
+
+	require.NoError(t, traceWriter.WriteTraces(context.Background(), ptrace.NewTraces()))
+	// The test server describes no columns for an insert, so a batch that holds a row fails
+	// on append. The batch of dependencies always holds one row and is counted as an error.
+	err = dependencyWriter.WriteDependencies(context.Background(), time.Now(), nil)
+	require.ErrorContains(t, err, "failed to append to batch")
+
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, map[string]string{"table": "spans"}, false)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, map[string]string{"table": "dependencies"}, true)
 }
 
 func TestNewFactory_InvalidAttributeLayout(t *testing.T) {
