@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	oteltrace "go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/internal/cache"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
@@ -71,6 +72,7 @@ type Reader struct {
 	attrMetaCache cache.Cache
 	attrBuilder   attributeBuilder
 	metrics       *readerMetrics
+	logger        *zap.Logger
 	tracer        oteltrace.Tracer
 }
 
@@ -81,7 +83,9 @@ type Reader struct {
 // to enable instrumentation on the connection without risk of recursively generating traces.
 //
 // The reader starts a span for each statement it runs, and reports the rows and bytes that
-// ClickHouse read for the statement to the metrics of telset.
+// ClickHouse read for the statement to the metrics of telset. For a search it also reports
+// where each attribute comparison looks for the value: in a counter, on the span of the
+// statement, and in a debug line of the logger.
 func NewReader(conn driver.Conn, layout AttributeLayout, cfg ReaderConfig, telset telemetry.Settings) *Reader {
 	attrMetaCache := cache.NewLRUWithOptions(cfg.AttributeMetadataCacheMaxSize, &cache.Options{
 		TTL: cfg.AttributeMetadataCacheTTL,
@@ -92,12 +96,13 @@ func NewReader(conn driver.Conn, layout AttributeLayout, cfg ReaderConfig, telse
 		attrMetaCache: attrMetaCache,
 		attrBuilder:   newAttributeBuilder(layout, cfg.HoistedColumns),
 		metrics:       newReaderMetrics(telset.Metrics),
+		logger:        telset.Logger,
 		tracer:        telset.TracerProvider.Tracer(tracerName),
 	}
 }
 
-// runStatement keeps the bind values off the span of the statement, because they are what the
-// caller searched for. The span carries the statement text with its placeholders, and the span
+// runStatement keeps the values that the caller searched for off the span of the statement.
+// The span carries the statement text with its placeholders, and the span
 // of a failed statement carries a fixed description and the code of a ClickHouse exception in
 // place of the error text, which can quote a bind value.
 func (r *Reader) runStatement(
@@ -105,6 +110,7 @@ func (r *Reader) runStatement(
 	statement statement,
 	query string,
 	args []any,
+	comparisons []attributeComparison,
 	scan func(driver.Rows) error,
 ) error {
 	ctx, span := r.tracer.Start(ctx, statement.name, oteltrace.WithSpanKind(oteltrace.SpanKindClient))
@@ -113,9 +119,10 @@ func (r *Reader) runStatement(
 	// Only a span that records gets the statement text, because cutting a long text copies it.
 	if span.IsRecording() {
 		span.SetAttributes(
-			attribute.Key(otelsemconv.DBQueryTextKey).String(truncatedQueryText(query)),
+			attribute.Key(otelsemconv.DBQueryTextKey).String(truncatedText(query, maxQueryTextBytes)),
 		)
 	}
+	r.reportAttributeComparisons(span, comparisons)
 	progress := &statementProgress{}
 	ctx = clickhouse.Context(ctx, clickhouse.WithProgress(progress.addPacket))
 
@@ -149,19 +156,35 @@ func (r *Reader) runStatement(
 	return err
 }
 
-// truncatedQueryText returns the text of a statement cut to maxQueryTextBytes. The cut
-// never splits a character, so that a text in valid UTF-8 stays valid in the span attribute.
-// The cut text is a copy, because a substring shares the memory of the whole statement text
-// and would keep it alive until the span is exported.
-func truncatedQueryText(query string) string {
-	if len(query) <= maxQueryTextBytes {
-		return query
+// truncatedText returns text cut to maxBytes. The cut never splits a character, so that a
+// text in valid UTF-8 stays valid in the span attribute that carries it. The cut text is a
+// copy, because a substring shares the memory of the whole text and would keep it alive until
+// the span is exported.
+func truncatedText(text string, maxBytes int) string {
+	if len(text) <= maxBytes {
+		return text
 	}
-	end := maxQueryTextBytes
-	for end > 0 && !utf8.RuneStart(query[end]) {
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(text[end]) {
 		end--
 	}
-	return strings.Clone(query[:end])
+	return strings.Clone(text[:end])
+}
+
+// reportAttributeComparisons counts the attribute comparisons of one statement, and lists
+// the first maxListedComparisons of them with their keys on the span of the statement and in
+// a debug log line.
+func (r *Reader) reportAttributeComparisons(span oteltrace.Span, comparisons []attributeComparison) {
+	if len(comparisons) == 0 {
+		return
+	}
+	r.metrics.countAttributeComparisons(comparisons)
+	if !span.IsRecording() && !r.logger.Core().Enabled(zap.DebugLevel) {
+		return
+	}
+	entries := listedAttributeComparisons(comparisons)
+	span.SetAttributes(attribute.StringSlice(attributeComparisonsAttribute, entries))
+	r.logger.Debug("attribute comparisons of a search", zap.Strings("comparisons", entries))
 }
 
 func (r *Reader) newSQLBuilder() *sqlBuilder {
@@ -198,7 +221,7 @@ func (r *Reader) GetTraces(
 	return func(yield func([]ptrace.Traces, error) bool) {
 		for _, traceID := range traceIDs {
 			query, args := r.buildGetTracesQuery(traceID)
-			if err := r.runStatement(ctx, statementTrace, query, args, yieldSpanRow(yield)); err != nil {
+			if err := r.runStatement(ctx, statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
 				if !errors.Is(err, errStopReading) {
 					yield(nil, err)
 				}
@@ -210,7 +233,7 @@ func (r *Reader) GetTraces(
 
 func (r *Reader) GetServices(ctx context.Context) ([]string, error) {
 	var services []string
-	err := r.runStatement(ctx, statementServices, sql.SelectServices, nil, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statementServices, sql.SelectServices, nil, nil, func(rows driver.Rows) error {
 		var service dbmodel.Service
 		if err := rows.ScanStruct(&service); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
@@ -233,7 +256,7 @@ func (r *Reader) GetOperations(
 		selectOperations, args = sql.SelectOperationsByKind, []any{query.ServiceName, query.SpanKind}
 	}
 	var operations []tracestore.Operation
-	err := r.runStatement(ctx, statementOperations, selectOperations, args, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statementOperations, selectOperations, args, nil, func(rows driver.Rows) error {
 		var operation dbmodel.Operation
 		if err := rows.ScanStruct(&operation); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
@@ -266,7 +289,7 @@ func (r *Reader) FindTraces(
 			return
 		}
 		q, args := r.buildFindTracesQuery(traceIDs)
-		err = r.runStatement(ctx, statementTraceSpans, q, args, yieldSpanRow(yield))
+		err = r.runStatement(ctx, statementTraceSpans, q, args, nil, yieldSpanRow(yield))
 		if err != nil && !errors.Is(err, errStopReading) {
 			yield(nil, err)
 		}
@@ -320,7 +343,7 @@ func (r *Reader) queryCandidateTraceIDs(ctx context.Context, query tracestore.Tr
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
 	var traceIDs []tracestore.FoundTraceID
-	err = r.runStatement(ctx, statementTraceIDs, q, args, func(rows driver.Rows) error {
+	err = r.runStatement(ctx, statementTraceIDs, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		var hex string
 		if err := rows.Scan(&hex); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
@@ -344,7 +367,7 @@ func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.Fo
 		ids = append(ids, trace.TraceID.String())
 		positions[trace.TraceID] = i
 	}
-	err := r.runStatement(ctx, statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, nil, func(rows driver.Rows) error {
 		trace, err := readRowIntoTraceID(rows)
 		if err != nil {
 			return err

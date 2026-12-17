@@ -653,9 +653,9 @@ func TestBuildFindTraceIDsQuery_WithFilter(t *testing.T) {
 		StartTimeMin: time.Unix(0, 0),
 		StartTimeMax: time.Unix(100, 0),
 	}
-	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	q, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
 	require.NoError(t, err)
-	clickhousetest.VerifyQuerySnapshot(t, sqlText)
+	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{"cart", time.Unix(0, 0), time.Unix(100, 0), testReaderConfig.DefaultSearchDepth}, args)
 }
 
@@ -689,9 +689,9 @@ func TestBuildFindTraceIDsQuery_WithNestedFilter(t *testing.T) {
 		StartTimeMin: time.Unix(0, 0),
 		StartTimeMax: time.Unix(100, 0),
 	}
-	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	q, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
 	require.NoError(t, err)
-	clickhousetest.VerifyQuerySnapshot(t, sqlText)
+	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{"checkout", "http.status_code", int64(500), int64(time.Second), time.Unix(0, 0), time.Unix(100, 0), testReaderConfig.DefaultSearchDepth}, args)
 }
 

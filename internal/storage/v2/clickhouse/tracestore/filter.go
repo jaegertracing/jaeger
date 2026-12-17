@@ -282,7 +282,7 @@ func (q *sqlBuilder) buildComparisonCondition(
 			return q.buildAttributeOrderedComparison(indent, args, metadata, predicate.Op, *ref, predicate.Args[1])
 		}
 		constants := []expression.Expression{predicate.Args[1]}
-		return q.buildAttributeMembership(indent, args, metadata, *ref, constants, predicate.Op == expression.OpNe)
+		return q.buildAttributeMembership(indent, args, metadata, predicate.Op, *ref, constants)
 	default:
 		return nil, fmt.Errorf("%w: %q compares a field or attribute against a constant",
 			tracestore.ErrFilterInvalid, predicate.Op)
@@ -393,7 +393,7 @@ func (q *sqlBuilder) buildAttributeOrderedComparison(
 	if err != nil {
 		return nil, err
 	}
-	return q.appendAttributeCandidates(indent, args, op, candidates), nil
+	return q.appendAttributeCandidates(indent, args, op, op, candidates), nil
 }
 
 // untypedOrderedValue reads the text of an untyped constant as valueType, for an ordered
@@ -451,10 +451,12 @@ func typedAttributeCandidates(
 
 // appendAttributeCandidates ORs one condition per candidate, wrapped in parentheses so the
 // disjunction survives nesting. Each condition compares the attribute with the value of its
-// candidate by op. Without a candidate the condition is false.
+// candidate by op, and is reported under filterOperator. Without a candidate the condition
+// is false.
 func (q *sqlBuilder) appendAttributeCandidates(
 	indent int,
 	args []any,
+	filterOperator expression.Operator,
 	op expression.Operator,
 	candidates []attributeCandidate,
 ) []any {
@@ -469,7 +471,7 @@ func (q *sqlBuilder) appendAttributeCandidates(
 			q.appendNewlineAndIndent(indent + 1)
 			q.WriteString("OR")
 		}
-		args = q.attrBuilder.appendComparison(q, indent+1, args, c.level, op, c.tav)
+		args = q.attrBuilder.appendComparison(q, indent+1, args, c.level, filterOperator, op, c.tav)
 	}
 	q.appendNewlineAndIndent(indent)
 	q.WriteString(")")
@@ -607,6 +609,7 @@ func (q *sqlBuilder) appendNegatedAttributeCandidates(
 	indent int,
 	args []any,
 	metadata attributeMetadata,
+	filterOperator expression.Operator,
 	key string,
 	levels []expression.Level,
 	candidates []attributeCandidate,
@@ -616,7 +619,7 @@ func (q *sqlBuilder) appendNegatedAttributeCandidates(
 	args = q.appendAttributeExists(indent+1, args, metadata, key, levels)
 	q.appendNewlineAndIndent(indent + 1)
 	q.WriteString("AND NOT")
-	args = q.appendAttributeCandidates(indent+1, args, expression.OpEq, candidates)
+	args = q.appendAttributeCandidates(indent+1, args, filterOperator, expression.OpEq, candidates)
 	q.appendNewlineAndIndent(indent)
 	q.WriteString(")")
 	return args
@@ -711,7 +714,7 @@ func (q *sqlBuilder) buildRegexCondition(indent int, args []any, _ attributeMeta
 			return nil, err
 		}
 		candidates := typedAttributeCandidates(ref.Key, levels, pcommon.ValueTypeStr, sentPattern)
-		return q.appendAttributeCandidates(indent, args, expression.OpRegex, candidates), nil
+		return q.appendAttributeCandidates(indent, args, expression.OpRegex, expression.OpRegex, candidates), nil
 	default:
 		return nil, fmt.Errorf("%w: %q matches a field or an attribute against a pattern",
 			tracestore.ErrFilterInvalid, predicate.Op)
@@ -768,7 +771,7 @@ func (q *sqlBuilder) buildTextSearchCondition(indent int, args []any, _ attribut
 		lowercaseWords = append(lowercaseWords, lowerASCII(word))
 	}
 	candidates := typedAttributeCandidates(ref.Key, levels, pcommon.ValueTypeStr, lowercaseWords)
-	return q.appendAttributeCandidates(indent, args, predicate.Op, candidates), nil
+	return q.appendAttributeCandidates(indent, args, predicate.Op, predicate.Op, candidates), nil
 }
 
 // lowerASCII lowercases the ASCII letters of word and leaves every other character as it is,
@@ -819,22 +822,22 @@ func (q *sqlBuilder) buildMembershipCondition(
 			}
 			constants = append(constants, constant)
 		}
-		return q.buildAttributeMembership(indent, args, metadata, *ref, constants, predicate.Op == expression.OpNotIn)
+		return q.buildAttributeMembership(indent, args, metadata, predicate.Op, *ref, constants)
 	default:
 		return nil, fmt.Errorf("%w: %q tests a field or attribute against a list", tracestore.ErrFilterInvalid, predicate.Op)
 	}
 }
 
 // buildAttributeMembership lowers the test that the attribute equals one of the constants,
-// which is the eq operator for one constant and the in operator for a list. When isNegated is
-// set it lowers the ne or the not_in operator.
+// which is the eq operator for one constant and the in operator for a list. When
+// filterOperator is ne or not_in it lowers the negated test.
 func (q *sqlBuilder) buildAttributeMembership(
 	indent int,
 	args []any,
 	metadata attributeMetadata,
+	filterOperator expression.Operator,
 	ref expression.AttributeRef,
 	constants []expression.Expression,
-	isNegated bool,
 ) ([]any, error) {
 	levels, err := attributeLevelsToSearch(ref.Level)
 	if err != nil {
@@ -855,10 +858,10 @@ func (q *sqlBuilder) buildAttributeMembership(
 		}
 		candidates = append(candidates, constantCandidates...)
 	}
-	if isNegated {
-		return q.appendNegatedAttributeCandidates(indent, args, metadata, ref.Key, levels, candidates), nil
+	if filterOperator == expression.OpNe || filterOperator == expression.OpNotIn {
+		return q.appendNegatedAttributeCandidates(indent, args, metadata, filterOperator, ref.Key, levels, candidates), nil
 	}
-	return q.appendAttributeCandidates(indent, args, expression.OpEq, candidates), nil
+	return q.appendAttributeCandidates(indent, args, filterOperator, expression.OpEq, candidates), nil
 }
 
 // buildFieldMembership lowers in and not_in on a built-in field onto its column, with each
