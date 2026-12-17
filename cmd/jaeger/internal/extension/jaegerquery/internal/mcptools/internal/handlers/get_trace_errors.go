@@ -51,31 +51,35 @@ func (h *getTraceErrorsHandler) handle(
 
 	tracesIter := h.queryService.GetTraces(ctx, params)
 
-	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	// The Spans slice is capped inside the iteration loop below.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
-	// Collect spans with error status
+	// Collect spans with error status across all loaded spans so TotalErrorCount reflects
+	// every loaded error span. The Spans slice is capped inside the iteration loop below.
 	var errorSpans []types.SpanDetail
 	totalErrors := 0
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for batch, err := range tracesIter {
 		if err != nil {
 			return nil, types.GetTraceErrorsOutput{}, err
 		}
 
-		traceFound = true
+		for _, agg := range batch {
+			if agg.Traces.SpanCount() == 0 {
+				continue
+			}
+			traceFound = true
+			truncated = truncated || agg.Truncated
 
-		// Iterate through all spans in the trace
-		for pos, span := range jptrace.SpanIter(trace) {
-			// Check if span has error status
-			if span.Status().Code() == ptrace.StatusCodeError {
-				totalErrors++
-				// Only build and collect detail up to the limit
-				if h.maxSpanDetailsPerRequest == 0 || len(errorSpans) < h.maxSpanDetailsPerRequest {
-					detail := buildSpanDetail(pos, span)
-					errorSpans = append(errorSpans, detail)
+			// Iterate through all spans in the trace
+			for pos, span := range jptrace.SpanIter(agg.Traces) {
+				// Check if span has error status
+				if span.Status().Code() == ptrace.StatusCodeError {
+					totalErrors++
+					// Only build and collect detail up to the limit
+					if h.maxSpanDetailsPerRequest == 0 || len(errorSpans) < h.maxSpanDetailsPerRequest {
+						detail := buildSpanDetail(pos, span)
+						errorSpans = append(errorSpans, detail)
+					}
 				}
 			}
 		}
@@ -89,6 +93,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Spans:           errorSpans,
+		Truncated:       truncated,
 	}
 
 	return nil, output, nil

@@ -18,6 +18,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -292,13 +293,17 @@ func firstSpanAttr(t *testing.T, batch []ptrace.Traces, key string) string {
 	return v.Str()
 }
 
-func collectTraces(it iter.Seq2[[]ptrace.Traces, error]) ([][]ptrace.Traces, error) {
+func collectTraces(it iter.Seq2[[]jptrace.AggregatedTrace, error]) ([][]ptrace.Traces, error) {
 	var out [][]ptrace.Traces
 	for batch, err := range it {
 		if err != nil {
 			return out, err
 		}
-		out = append(out, batch)
+		traces := make([]ptrace.Traces, len(batch))
+		for i, agg := range batch {
+			traces[i] = agg.Traces
+		}
+		out = append(out, traces)
 	}
 	return out, nil
 }
@@ -791,7 +796,7 @@ func TestGetTraces_ContinuesAfterError(t *testing.T) {
 			errs++
 			continue
 		}
-		assert.Equal(t, "REDACTED", firstSpanAttr(t, batch, "secret"))
+		assert.Equal(t, "REDACTED", firstSpanAttr(t, []ptrace.Traces{batch[0].Traces}, "secret"))
 		batches++
 	}
 	assert.Equal(t, 1, errs)
@@ -802,7 +807,7 @@ func TestGetTraces_ContinuesAfterError(t *testing.T) {
 // that keeps ranging after the error must never receive a later batch, and OnTraceResult must not run
 // again. This guards the redaction/authorization use case, where emitting a later batch after a
 // failed sanitize would leak data.
-func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]ptrace.Traces, error]) {
+func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]jptrace.AggregatedTrace, error]) {
 	sentinel := errors.New("sanitize failed")
 	next := &multiBatchReader{
 		fakeReader: &fakeReader{},
@@ -831,13 +836,13 @@ func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]p
 }
 
 func TestFindTraces_ResultErrorStopsIteration(t *testing.T) {
-	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
+	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 		return qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{}))
 	})
 }
 
 func TestGetTraces_ResultErrorStopsIteration(t *testing.T) {
-	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
+	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 		return qs.GetTraces(t.Context(), GetTraceParams{
 			TraceIDs:  []tracestore.GetTraceParams{{}},
 			RawTraces: true,

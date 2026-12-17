@@ -18,6 +18,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
 func TestGetTraceErrorsHandler_Handle_NonFiniteAttributes(t *testing.T) {
@@ -275,11 +276,11 @@ func TestGetTraceErrorsHandler_Handle_MultipleIterations(t *testing.T) {
 	})
 
 	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 				// Yield multiple batches successfully - they should be merged
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace1}}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace2}}, nil)
 			}
 		},
 	}
@@ -456,4 +457,27 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	assert.Equal(t, 5, output.TotalErrorCount)
 	// Returned Spans are capped at exactly the limit (5 errors, limit=3 → exactly 3 spans).
 	assert.Len(t, output.Spans, 3)
+	assert.False(t, output.Truncated)
+}
+
+func TestGetTraceErrorsHandler_Handle_Truncated(t *testing.T) {
+	traceID := testTraceID
+	testTrace := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
+	})
+
+	mock := newMockYieldingTruncatedTraces(ptrace.NewTraces(), testTrace)
+	handler := &getTraceErrorsHandler{
+		queryService:             mock,
+		maxSpanDetailsPerRequest: 10,
+	}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+		TraceID: traceID,
+	})
+
+	require.NoError(t, err)
+	assert.True(t, output.Truncated)
+	assert.Equal(t, 1, output.TotalErrorCount)
+	assert.Len(t, output.Spans, 1)
 }
