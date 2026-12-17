@@ -21,6 +21,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/metricstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/tracestoremetrics"
 	chdepstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/depstore"
 	chmetricstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -296,13 +297,14 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
-	return chtracestore.NewReader(f.conn, f.attributeLayout, chtracestore.ReaderConfig{
+	reader := chtracestore.NewReader(f.conn, f.attributeLayout, chtracestore.ReaderConfig{
 		HoistedColumns:                f.hoistedColumns,
 		DefaultSearchDepth:            f.config.DefaultSearchDepth,
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
-	}), nil
+	})
+	return tracestoremetrics.NewReaderDecorator(reader, f.telset.Metrics), nil
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
