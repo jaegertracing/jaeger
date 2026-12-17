@@ -13,6 +13,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/closers"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
@@ -30,8 +31,11 @@ type RegisterParams struct {
 	HTTPEndpoint string
 	TLSEnabled   bool
 	QueryService *querysvc.QueryService
-	Tenancy      *tenancy.Manager
-	Telemetry    telemetry.Settings
+	// MetricsQueryService backs the get_service_metrics MCP tool. Nil means no
+	// metrics storage is configured, and the tool is not registered.
+	MetricsQueryService metricstore.Reader
+	Tenancy             *tenancy.Manager
+	Telemetry           telemetry.Settings
 	// TrustedOrigins are the query server's CORS allowed_origins, which the chat
 	// endpoint's cross-origin check accepts in addition to its own origin.
 	TrustedOrigins []string
@@ -111,6 +115,7 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 		}
 		mcpParams.CustomSkillsFS = customSkills
 		mcpParams.StreamableHTTP = mcp.StreamableHTTP
+		mcpParams.MetricsQueryService = p.MetricsQueryService
 
 		mcpHandler = mcptools.NewHandler(telset, p.QueryService, p.Tenancy, mcpParams)
 		// The shared endpoint and the gateway's turn-scoped /api/ai/mcp/<id>/ patterns

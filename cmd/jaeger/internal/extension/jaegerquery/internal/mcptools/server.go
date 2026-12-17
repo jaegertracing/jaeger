@@ -9,18 +9,32 @@ package mcptools
 
 import (
 	"embed"
+	"fmt"
 	"io/fs"
+	"maps"
+	"reflect"
+	"slices"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/handlers"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
-const findSpansToolName = "find_spans"
+const (
+	findSpansToolName         = "find_spans"
+	getServiceMetricsToolName = "get_service_metrics"
+)
+
+// maxMetricsDataPoints bounds the data points one get_service_metrics call may
+// return, summed over all series. It is fixed: there is no setting for it.
+const maxMetricsDataPoints = 1000
 
 //go:embed INSTRUCTIONS.md
 var serverInstructions string
@@ -164,6 +178,36 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Annotations: toolAnnotations,
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
 
+	if s.params.MetricsQueryService != nil {
+		// error not possible: the input is a struct of plain JSON types
+		metricsInputSchema, _ := jsonschema.For[types.GetServiceMetricsInput](&jsonschema.ForOptions{
+			TypeSchemas: map[reflect.Type]*jsonschema.Schema{
+				reflect.TypeFor[types.MetricType](): {
+					Type: "string",
+					Enum: []any{
+						string(types.MetricTypeLatency),
+						string(types.MetricTypeCallRate),
+						string(types.MetricTypeErrorRate),
+					},
+				},
+				reflect.TypeFor[types.SpanKind](): {
+					Type: "string",
+					Enum: spanKindEnum(),
+				},
+			},
+		})
+		mcp.AddTool(s.mcpServer, &mcp.Tool{
+			Name: getServiceMetricsToolName,
+			Description: "Get RED metrics (latency percentile, call rate, error rate) for services " +
+				"as time series from Service Performance Monitoring. " +
+				"Each series is per-bucket data points over the query window. " +
+				fmt.Sprintf("A call may return at most %d data points across all series; "+
+					"use a larger step for a longer window.", maxMetricsDataPoints),
+			InputSchema: metricsInputSchema,
+			Annotations: toolAnnotations,
+		}, handlers.NewGetServiceMetricsHandler(s.params.MetricsQueryService, maxMetricsDataPoints))
+	}
+
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_service_dependencies",
 		Description: "Get the service dependency graph showing caller-callee pairs. " +
@@ -180,4 +224,14 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"Start with SKILL.md which will guide you to more specific sub-skills.",
 		Annotations: toolAnnotations,
 	}, handlers.NewReadSkillHandler(s.skillsFS, s.params.CustomSkillsFS, s.params.MaxReadFileSize))
+}
+
+// spanKindEnum lists the span kind names the span_kinds parameter accepts, in
+// the proto enum order.
+func spanKindEnum() []any {
+	var names []any
+	for _, v := range slices.Sorted(maps.Keys(metrics.SpanKind_name)) {
+		names = append(names, jptrace.ProtoSpanKindToString(metrics.SpanKind_name[v]))
+	}
+	return names
 }

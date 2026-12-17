@@ -656,9 +656,10 @@ func TestServerAddMetricsStorage(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 			server := newServer(tt.config, telemetrySettings)
-			_, err := server.createMetricReader(fakeStorageExt{})
+			reader, err := server.createMetricReader(fakeStorageExt{})
 			if tt.expectedErr == "" {
 				require.NoError(t, err)
+				assert.Nil(t, reader)
 			} else {
 				require.ErrorContains(t, err, tt.expectedErr)
 			}

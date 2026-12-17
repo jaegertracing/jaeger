@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
 
@@ -126,7 +125,7 @@ func (p *queryParser) parseMetricsQueryParams(r *http.Request) (bqp metricstore.
 	if err != nil {
 		return bqp, err
 	}
-	bqp.SpanKinds, err = parseSpanKinds(r, spanKindParam, defaultMetricsSpanKinds)
+	bqp.SpanKinds, err = parseSpanKinds(r, spanKindParam, metricstore.DefaultSpanKinds())
 	if err != nil {
 		return bqp, err
 	}
@@ -135,7 +134,7 @@ func (p *queryParser) parseMetricsQueryParams(r *http.Request) (bqp metricstore.
 		return bqp, err
 	}
 	parser := newDurationUnitsParser(time.Millisecond)
-	lookback, err := parsePositiveDuration(r, lookbackParam, parser, defaultMetricsQueryLookbackDuration)
+	lookback, err := parsePositiveDuration(r, lookbackParam, parser, metricstore.DefaultLookback)
 	if err != nil {
 		return bqp, err
 	}
@@ -143,7 +142,7 @@ func (p *queryParser) parseMetricsQueryParams(r *http.Request) (bqp metricstore.
 	if err != nil {
 		return bqp, err
 	}
-	ratePer, err := parsePositiveDuration(r, rateParam, parser, defaultMetricsQueryRateDuration)
+	ratePer, err := parsePositiveDuration(r, rateParam, parser, metricstore.DefaultRatePer)
 	if err != nil {
 		return bqp, err
 	}
@@ -262,21 +261,9 @@ func parseSpanKinds(r *http.Request, paramName string, defaultSpanKinds []string
 	if !ok {
 		return defaultSpanKinds, nil
 	}
-	otelSpanKinds, err := mapSpanKindsToOpenTelemetry(jaegerSpanKinds)
+	otelSpanKinds, err := metricstore.MapSpanKindsToOpenTelemetry(jaegerSpanKinds)
 	if err != nil {
 		return defaultSpanKinds, newParseError(err, paramName)
-	}
-	return otelSpanKinds, nil
-}
-
-func mapSpanKindsToOpenTelemetry(spanKinds []string) ([]string, error) {
-	otelSpanKinds := make([]string, len(spanKinds))
-	for i, spanKind := range spanKinds {
-		v := jptrace.StringToProtoSpanKind(spanKind)
-		if v == "" {
-			return otelSpanKinds, fmt.Errorf("unsupported span kind: '%s'", spanKind)
-		}
-		otelSpanKinds[i] = v
 	}
 	return otelSpanKinds, nil
 }

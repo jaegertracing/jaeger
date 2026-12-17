@@ -20,7 +20,6 @@ import (
 var _ metricstore.Reader = (*Reader)(nil)
 
 const (
-	defaultLookback    = time.Hour
 	defaultStepSeconds = uint64(60)
 )
 
@@ -37,7 +36,7 @@ func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.Latencies
 	start, end := queryWindow(base)
 	step := stepSeconds(base)
 	kinds := convertSpanKinds(base.SpanKinds)
-	return r.queryMetrics(ctx, metricsQuery{
+	family, err := r.queryMetrics(ctx, metricsQuery{
 		baseName:  "service_latencies",
 		opName:    "service_operation_latencies",
 		baseDesc:  fmt.Sprintf("%.2fth quantile latency, grouped by service", params.Quantile),
@@ -45,6 +44,11 @@ func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.Latencies
 		opQuery:   sql.SelectLatenciesByOperation,
 		args:      []any{step, params.Quantile, start, end, base.ServiceNames, kinds},
 	}, base)
+	if err != nil {
+		return family, err
+	}
+	family.Unit = metricstore.UnitMilliseconds
+	return family, nil
 }
 
 func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQueryParameters) (*metrics.MetricFamily, error) {
@@ -181,7 +185,7 @@ func queryWindow(p metricstore.BaseQueryParameters) (start, end time.Time) {
 	if p.EndTime != nil {
 		end = p.EndTime.UTC()
 	}
-	lookback := defaultLookback
+	lookback := metricstore.DefaultLookback
 	if p.Lookback != nil {
 		lookback = *p.Lookback
 	}

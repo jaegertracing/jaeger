@@ -20,7 +20,6 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/internal/metrics"
-	"github.com/jaegertracing/jaeger/internal/storage/metricstore/disabled"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -244,7 +243,7 @@ func (s *server) initArchiveStorage(f tracestore.Factory) (tracestore.Reader, tr
 func (s *server) createMetricReader(storageExt jaegerstorage.Extension) (metricstore.Reader, error) {
 	if s.config.Storage.Metrics == "" {
 		s.telset.Logger.Info("Metric storage not configured")
-		return disabled.NewMetricsReader()
+		return nil, nil
 	}
 
 	msf, err := storageExt.MetricStorageFactory(s.config.Storage.Metrics)

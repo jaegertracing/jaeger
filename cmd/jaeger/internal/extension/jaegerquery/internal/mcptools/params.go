@@ -6,6 +6,7 @@ package mcptools
 import (
 	"io/fs"
 
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -27,10 +28,11 @@ const (
 	MaxReadFileSizeLimit          = 10 * 1024 * 1024
 )
 
-// ServerParams holds what NewHandler needs beyond its dependencies: the tool
-// limits and server identity, which DefaultServerParams supplies and the query
-// server then overlays with the operator-set parts of ai.mcp (the tunables, the
-// custom skills directory, and the transport options).
+// ServerParams holds the rest of what NewHandler needs: the tool limits and
+// server identity, which DefaultServerParams supplies and the query server then
+// overlays with the operator-set parts of ai.mcp (the tunables, the custom
+// skills directory, and the transport options), and the metrics reader, set
+// only when metrics storage is configured.
 type ServerParams struct {
 	ServerName               string
 	ServerVersion            string
@@ -43,6 +45,9 @@ type ServerParams struct {
 	// the built-in skills. Nil means none is configured, and only the built-ins
 	// are served.
 	CustomSkillsFS fs.FS
+	// MetricsQueryService backs the get_service_metrics tool. Nil means no
+	// metrics storage is configured, and the tool is not registered.
+	MetricsQueryService metricstore.Reader
 	// StreamableHTTP holds the options of the MCP Streamable HTTP transport the
 	// endpoint is served over. They shape how requests are accepted and answered
 	// on the wire and leave the tools untouched.

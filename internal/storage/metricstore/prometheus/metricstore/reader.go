@@ -43,6 +43,7 @@ type (
 
 		metricsTranslator dbmodel.Translator
 		latencyMetricName string
+		latencyUnit       string
 		callsMetricName   string
 		operationLabel    string // name of the attribute that contains span name / operation
 
@@ -138,6 +139,7 @@ func NewMetricsReader(cfg config.Configuration, logger *zap.Logger, tracer trace
 		metricsTranslator: dbmodel.New(operationLabel),
 		callsMetricName:   buildFullCallsMetricName(cfg),
 		latencyMetricName: buildFullLatencyMetricName(cfg),
+		latencyUnit:       cfg.LatencyUnit,
 		operationLabel:    operationLabel,
 
 		dimensions:      dimensions,
@@ -182,7 +184,12 @@ func (m MetricsReader) GetLatencies(ctx context.Context, requestParams *metricst
 			)
 		},
 	}
-	return m.executeQuery(ctx, metricsParams)
+	family, err := m.executeQuery(ctx, metricsParams)
+	if err != nil {
+		return family, err
+	}
+	family.Unit = m.latencyUnit
+	return family, nil
 }
 
 func buildFullLatencyMetricName(cfg config.Configuration) string {
@@ -198,7 +205,7 @@ func buildFullLatencyMetricName(cfg config.Configuration) string {
 
 	// The long names are automatically appended to the metric name by OTEL's prometheus exporters and are defined in:
 	//   https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/pkg/translator/prometheus#metric-name
-	shortToLongName := map[string]string{"ms": "milliseconds", "s": "seconds"}
+	shortToLongName := map[string]string{metricstore.UnitMilliseconds: "milliseconds", metricstore.UnitSeconds: "seconds"}
 	lname, ok := shortToLongName[cfg.LatencyUnit]
 	if !ok {
 		panic("programming error: unknown latency unit: " + cfg.LatencyUnit)

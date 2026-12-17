@@ -30,7 +30,12 @@ type Configuration struct {
 	TokenFilePath            string `mapstructure:"token_file_path"`
 	TokenOverrideFromContext bool   `mapstructure:"token_override_from_context"`
 
-	MetricNamespace   string `mapstructure:"metric_namespace"`
+	MetricNamespace string `mapstructure:"metric_namespace"`
+	// LatencyUnit is the unit of the span metrics latency histogram stored in
+	// Prometheus, "ms" (default) or "s". The reader reports it as the unit of the
+	// latency values it returns, whatever NormalizeDuration is. With
+	// NormalizeDuration it also selects the metric name suffix. Set it to "s"
+	// when the span metrics are recorded in seconds.
 	LatencyUnit       string `mapstructure:"latency_unit"`
 	NormalizeCalls    bool   `mapstructure:"normalize_calls"`
 	NormalizeDuration bool   `mapstructure:"normalize_duration"`
@@ -51,7 +56,7 @@ func (c *Configuration) Validate() error {
 	if _, err := govalidator.ValidateStruct(c); err != nil {
 		return err
 	}
-	if u := c.LatencyUnit; u != "" && u != "ms" && u != "s" {
+	if u := c.LatencyUnit; u != "" && u != metricstore.UnitMilliseconds && u != metricstore.UnitSeconds {
 		return fmt.Errorf(`latency_unit must be "ms" or "s", not %q`, u)
 	}
 	seen := make(map[string]struct{}, len(c.ExtraDimensions))

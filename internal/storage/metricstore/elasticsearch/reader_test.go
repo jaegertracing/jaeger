@@ -562,6 +562,7 @@ func TestGetLatencies(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 				assertMetricFamily(t, metricFamily, tc)
+				assert.Equal(t, "ms", metricFamily.Unit)
 			}
 
 			spans := exporter.GetSpans()

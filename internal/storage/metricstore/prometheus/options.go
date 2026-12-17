@@ -7,6 +7,7 @@ import (
 	"time"
 
 	config "github.com/jaegertracing/jaeger/internal/config/promcfg"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
 
 const (
@@ -15,7 +16,7 @@ const (
 
 	// the default configuration here matches the default namespace in the span metrics connector
 	defaultMetricNamespace   = "traces_span_metrics"
-	defaultLatencyUnit       = "ms"
+	defaultLatencyUnit       = metricstore.UnitMilliseconds
 	defaultNormalizeCalls    = false
 	defaultNormalizeDuration = false
 )
