@@ -68,6 +68,7 @@ func TestRegisterTools(t *testing.T) {
 		assert.Regexp(t, toolNamePattern, tool.Name)
 		assert.NotEmpty(t, tool.Description, tool.Name)
 		assert.NotNil(t, tool.InputSchema, tool.Name)
+		require.NotNil(t, tool.OutputSchema, tool.Name)
 		require.NotNil(t, tool.Annotations, tool.Name)
 		assert.True(t, tool.Annotations.ReadOnlyHint, tool.Name)
 		require.NotNil(t, tool.Annotations.OpenWorldHint, tool.Name)
