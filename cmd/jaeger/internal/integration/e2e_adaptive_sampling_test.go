@@ -145,8 +145,11 @@ type adaptiveSamplingStrategy struct {
 func fetchAdaptiveSamplingRate(t *testing.T) (adaptiveSamplingStrategy, error) {
 	t.Helper()
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
 	url := fmt.Sprintf("http://localhost:%d/api/sampling?service=%s", ports.CollectorV2SamplingHTTP, adaptiveSamplingService)
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, http.NoBody)
 	if err != nil {
 		return adaptiveSamplingStrategy{}, err
 	}
