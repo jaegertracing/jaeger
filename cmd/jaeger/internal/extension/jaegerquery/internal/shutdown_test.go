@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health/grpc_health_v1"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
@@ -119,6 +120,21 @@ func (bs *blockingServer) startHTTPRequest(t *testing.T) <-chan error {
 	return result
 }
 
+func (bs *blockingServer) checkGRPCHealth() error {
+	conn, err := grpc.NewClient(bs.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, err = grpc_health_v1.NewHealthClient(conn).Check(ctx, &grpc_health_v1.HealthCheckRequest{
+		Service: "jaeger.api_v2.QueryService",
+	})
+	return err
+}
+
 func (bs *blockingServer) startGRPCRequest(t *testing.T) <-chan error {
 	t.Helper()
 	conn, err := grpc.NewClient(bs.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -187,6 +203,7 @@ func TestServerShutdownDrainsInFlightRequests(t *testing.T) {
 // still draining.
 func TestServerShutdownQuiescesGRPCWhileHTTPDrains(t *testing.T) {
 	bs := newBlockingServer(t)
+	require.NoError(t, bs.checkGRPCHealth())
 	httpResult := bs.startHTTPRequest(t)
 	bs.waitForRequest(t)
 
@@ -195,10 +212,19 @@ func TestServerShutdownQuiescesGRPCWhileHTTPDrains(t *testing.T) {
 		shutdown <- bs.Shutdown(context.Background())
 	}()
 
-	// Let Shutdown start draining HTTP before attempting a new gRPC request.
-	time.Sleep(100 * time.Millisecond)
-	rpcResult := bs.startGRPCRequest(t)
+	// Wait for gRPC to stop accepting new RPCs while the HTTP request is still
+	// held open.
+	deadline := time.Now().Add(2 * time.Second)
+	quiesced := false
+	for time.Now().Before(deadline) {
+		if err := bs.checkGRPCHealth(); err != nil {
+			quiesced = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
+	rpcResult := bs.startGRPCRequest(t)
 	var rpcErr error
 	rpcRejected := false
 	select {
@@ -207,14 +233,25 @@ func TestServerShutdownQuiescesGRPCWhileHTTPDrains(t *testing.T) {
 	case <-time.After(time.Second):
 	}
 
+	// The HTTP request cannot finish until released, so gRPC must have
+	// quiesced during the HTTP drain if it is already rejecting new RPCs.
+	httpDone := false
+	select {
+	case err := <-httpResult:
+		httpDone = true
+		require.NoError(t, err, "in-flight HTTP request failed while gRPC was quiescing")
+	default:
+	}
+
 	bs.releaseAll()
-	require.NoError(t, <-httpResult)
+	if !httpDone {
+		require.NoError(t, <-httpResult)
+	}
 	require.NoError(t, <-shutdown)
 
-	if !rpcRejected {
-		require.NoError(t, <-rpcResult)
-		t.Fatal("new gRPC request was accepted while HTTP was draining")
-	}
+	require.True(t, quiesced, "gRPC did not stop accepting new RPCs while HTTP was draining")
+	require.False(t, httpDone, "HTTP request completed before it was released")
+	require.True(t, rpcRejected, "new gRPC request was accepted while HTTP was draining")
 	require.Error(t, rpcErr, "new gRPC request should be rejected once shutdown starts")
 }
 
