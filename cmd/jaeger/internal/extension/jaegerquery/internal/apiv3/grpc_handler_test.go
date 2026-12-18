@@ -11,6 +11,7 @@ import (
 	"iter"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -1216,4 +1217,111 @@ func TestFindSpansGRPCMissingOrderExpression(t *testing.T) {
 	assert.Equal(t, errorInfoDomain, info.GetDomain())
 	assert.Equal(t, tracestore.SpanOrderInvalidReason, info.GetReason())
 	tsc.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
+}
+
+func TestLargeTraceStream(t *testing.T) {
+	for _, method := range []string{"GetTraces", "FindTraces"} {
+		for _, raw := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/raw=%t", method, raw), func(t *testing.T) {
+				tsc := newTestServerClient(t)
+				td := makeTestTrace()
+				rs := td.ResourceSpans().At(0)
+				rs.SetSchemaUrl("resource")
+				ss := rs.ScopeSpans().At(0)
+				ss.SetSchemaUrl("scope")
+				ss.Scope().SetName("library")
+				for i := range 5 {
+					if i > 0 {
+						ss.Spans().At(0).CopyTo(ss.Spans().AppendEmpty())
+					}
+					span := ss.Spans().At(i)
+					span.SetSpanID([8]byte{byte(i + 1)})
+					span.Attributes().PutStr("payload", strings.Repeat("x", 1<<20))
+				}
+				tsc.reader.On(method, matchContext, mock.Anything).
+					Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+						yield([]ptrace.Traces{td}, nil)
+					})).Once()
+
+				var stream interface {
+					Recv() (*jptrace.TracesData, error)
+				}
+				var err error
+				if method == "GetTraces" {
+					stream, err = tsc.client.GetTrace(t.Context(), &api_v3.GetTraceRequest{TraceId: "1", RawTraces: raw})
+				} else {
+					stream, err = tsc.client.FindTraces(t.Context(), &api_v3.FindTracesRequest{
+						Query: &api_v3.TraceQueryParameters{ServiceName: "myservice", StartTimeMin: time.Now().Add(-time.Hour), StartTimeMax: time.Now(), RawTraces: raw},
+					})
+				}
+				require.NoError(t, err)
+				var ids []byte
+				for {
+					msg, err := stream.Recv()
+					if errors.Is(err, io.EOF) {
+						break
+					}
+					require.NoError(t, err)
+					require.LessOrEqual(t, msg.Size(), 4<<20)
+					resource := msg.ToTraces().ResourceSpans().At(0)
+					assert.Equal(t, "resource", resource.SchemaUrl())
+					scope := resource.ScopeSpans().At(0)
+					assert.Equal(t, "scope", scope.SchemaUrl())
+					assert.Equal(t, "library", scope.Scope().Name())
+					for _, span := range scope.Spans().All() {
+						ids = append(ids, span.SpanID()[0])
+					}
+				}
+				assert.Equal(t, []byte{1, 2, 3, 4, 5}, ids)
+			})
+		}
+	}
+}
+
+func TestTraceChunksAtMessageLimit(t *testing.T) {
+	td := makeTestTrace()
+	rs := td.ResourceSpans().At(0)
+	spans := rs.ScopeSpans().At(0).Spans()
+	// Fill a single-span message exactly, keeping the span and scope small
+	// enough that their length prefixes use fewer than four bytes.
+	var enc ptrace.ProtoMarshaler
+	rs.SetSchemaUrl(strings.Repeat("x", maxTraceMessageSize))
+	overhead := enc.TracesSize(td) - maxTraceMessageSize
+	rs.SetSchemaUrl(rs.SchemaUrl()[:maxTraceMessageSize-overhead])
+	require.Equal(t, maxTraceMessageSize, enc.TracesSize(td))
+	spans.At(0).CopyTo(spans.AppendEmpty())
+	spans.At(1).SetSpanID([8]byte{3})
+
+	var calls int
+	err := sendTraceChunks(td, func(msg *jptrace.TracesData) error {
+		require.Equal(t, maxTraceMessageSize, msg.Size())
+		require.Equal(t, 1, msg.ToTraces().SpanCount())
+		got := msg.ToTraces().ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		assert.Equal(t, spans.At(calls).SpanID(), got.SpanID())
+		calls++
+		return nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, 2, calls)
+}
+
+func TestTraceChunkErrors(t *testing.T) {
+	td := makeTestTrace()
+	spans := td.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	spans.At(0).SetName(strings.Repeat("x", maxTraceMessageSize))
+	calls := 0
+	send := func(*jptrace.TracesData) error {
+		calls++
+		return errors.New("stream closed")
+	}
+	err := sendTraceChunks(td, send)
+	require.Equal(t, codes.ResourceExhausted, status.Code(err))
+	require.Zero(t, calls)
+
+	spans.At(0).SetName(strings.Repeat("x", maxTraceMessageSize/2))
+	spans.At(0).CopyTo(spans.AppendEmpty())
+	err = sendTraceChunks(td, send)
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.ErrorContains(t, err, "stream closed")
+	require.Equal(t, 1, calls)
 }
