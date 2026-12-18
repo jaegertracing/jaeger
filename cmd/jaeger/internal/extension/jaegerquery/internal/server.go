@@ -455,13 +455,21 @@ func (s *Server) GRPCAddr() string {
 func (s *Server) Shutdown(ctx context.Context) error {
 	var errs []error
 
+	// Start draining gRPC before waiting on HTTP so both servers stop accepting
+	// new work immediately and share the same shutdown deadline.
+	s.telset.Logger.Info("Stopping gRPC server")
+	grpcStopped := make(chan struct{})
+	go func() {
+		defer close(grpcStopped)
+		s.grpcServer.GracefulStop()
+	}()
+
 	s.telset.Logger.Info("Shutting down HTTP server")
 	if err := s.httpServer.Shutdown(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("failed to gracefully shut down HTTP server: %w", err))
 	}
 
-	s.telset.Logger.Info("Stopping gRPC server")
-	if err := s.stopGRPCServer(ctx); err != nil {
+	if err := s.waitForGRPCStop(ctx, grpcStopped); err != nil {
 		errs = append(errs, fmt.Errorf("failed to gracefully stop gRPC server: %w", err))
 	}
 
@@ -471,17 +479,10 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// stopGRPCServer asks gRPC to stop accepting new RPCs and waits for in-flight
-// RPCs to finish. GracefulStop has no context support, so if ctx expires first
-// it stops the server forcefully rather than waiting for a handler that may
-// ignore cancellation.
-func (s *Server) stopGRPCServer(ctx context.Context) error {
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		s.grpcServer.GracefulStop()
-	}()
-
+// waitForGRPCStop waits for an in-progress GracefulStop to finish. GracefulStop
+// has no context support, so if ctx expires first it stops the server forcefully
+// rather than waiting for a handler that may ignore cancellation.
+func (s *Server) waitForGRPCStop(ctx context.Context, stopped <-chan struct{}) error {
 	select {
 	case <-stopped:
 		return nil

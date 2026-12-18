@@ -182,6 +182,42 @@ func TestServerShutdownDrainsInFlightRequests(t *testing.T) {
 	})
 }
 
+// TestServerShutdownQuiescesGRPCWhileHTTPDrains verifies that gRPC stops
+// accepting new RPCs as soon as shutdown begins, even while an HTTP request is
+// still draining.
+func TestServerShutdownQuiescesGRPCWhileHTTPDrains(t *testing.T) {
+	bs := newBlockingServer(t)
+	httpResult := bs.startHTTPRequest(t)
+	bs.waitForRequest(t)
+
+	shutdown := make(chan error, 1)
+	go func() {
+		shutdown <- bs.Shutdown(context.Background())
+	}()
+
+	// Let Shutdown start draining HTTP before attempting a new gRPC request.
+	time.Sleep(100 * time.Millisecond)
+	rpcResult := bs.startGRPCRequest(t)
+
+	var rpcErr error
+	rpcRejected := false
+	select {
+	case rpcErr = <-rpcResult:
+		rpcRejected = true
+	case <-time.After(time.Second):
+	}
+
+	bs.releaseAll()
+	require.NoError(t, <-httpResult)
+	require.NoError(t, <-shutdown)
+
+	if !rpcRejected {
+		require.NoError(t, <-rpcResult)
+		t.Fatal("new gRPC request was accepted while HTTP was draining")
+	}
+	require.Error(t, rpcErr, "new gRPC request should be rejected once shutdown starts")
+}
+
 // TestServerShutdownForceClosesWhenContextExpires verifies that Shutdown
 // stops waiting once the context expires and forcefully closes the servers.
 func TestServerShutdownForceClosesWhenContextExpires(t *testing.T) {
