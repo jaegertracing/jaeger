@@ -161,6 +161,7 @@ func runElasticsearchTest(t *testing.T, allTagsAsFields bool, writeMode escfg.Wr
 	s.initializeES(t, allTagsAsFields)
 	s.RunAll(t)
 	t.Run("ArchiveTrace", s.testArchiveTrace)
+	s.RunSpanKindAttributeCollisionTest(t)
 }
 
 func TestElasticsearchStorage(t *testing.T) {
