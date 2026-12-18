@@ -293,11 +293,10 @@ func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryPara
 	}
 }
 
-// FindTraceIDs without Pagination returns the most recently written matching
-// traces up to SearchDepth, as FindTraces does. With Pagination it sorts the
-// matching traces by traceKey, returns the page that follows the query's
-// token, at most PageSize traces, and carries the next page's token if more
-// traces match.
+// FindTraceIDs sorts matching traces by traceKey. Without Pagination, it
+// returns up to SearchDepth traces, as FindTraces does. With Pagination, it
+// returns up to PageSize traces after the query's token and provides the
+// next token if more traces match.
 func (st *Store) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
 	m, tenantErr := st.tenantFor(ctx)
 	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
