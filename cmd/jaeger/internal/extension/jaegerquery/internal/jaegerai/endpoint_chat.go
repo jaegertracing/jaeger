@@ -284,7 +284,9 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				zap.String("session_id", string(existingSessionID)),
 				zap.Error(err),
 			)
-			h.sessions.delete(req.ThreadID)
+			// Drop only the mapping this turn found; a concurrent turn on the
+			// same thread may already have stored a newer session.
+			h.sessions.deleteIfMatch(req.ThreadID, existingSessionID)
 		}
 	}
 
@@ -347,14 +349,18 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Meta:      injectTraceContextIntoMeta(ctx, nil),
 	})
 	if err != nil {
-		if req.ThreadID != "" {
-			h.sessions.delete(req.ThreadID)
-		}
+		// Drop only the mapping this turn used, so a delayed failure cannot
+		// discard a newer session that another turn of the thread stored.
+		h.sessions.deleteIfMatch(req.ThreadID, sessionID)
 		// The agent, not Jaeger, refused or failed the turn. Saying so names the
 		// layer, because the agent's own error text rarely does.
 		run.failRun(fmt.Sprintf("The agent failed the turn (ACP session/prompt): %v", err))
 		return
 	}
+
+	// Refresh the idle timer now that the turn is over: a prompt that runs
+	// longer than the TTL must not expire the mapping it just used.
+	h.sessions.touch(req.ThreadID, sessionID)
 
 	run.finishRun(string(promptResp.StopReason))
 }
