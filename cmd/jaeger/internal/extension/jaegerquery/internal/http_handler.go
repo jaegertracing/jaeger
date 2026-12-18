@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -168,6 +169,11 @@ func (aH *APIHandler) deepDependencies(w http.ResponseWriter, r *http.Request) {
 func (aH *APIHandler) latencies(w http.ResponseWriter, r *http.Request) {
 	q, err := strconv.ParseFloat(r.URL.Query().Get(quantileParam), 64)
 	if err != nil {
+		aH.handleError(w, newParseError(err, quantileParam), http.StatusBadRequest)
+		return
+	}
+	if math.IsNaN(q) || math.IsInf(q, 0) || q < 0 || q > 1 {
+		err := fmt.Errorf("quantile must be between 0 and 1, got %v", q)
 		aH.handleError(w, newParseError(err, quantileParam), http.StatusBadRequest)
 		return
 	}
