@@ -1361,6 +1361,78 @@ func TestGetDependencies_DependencyGraphGateDisabled(t *testing.T) {
 	assert.Empty(t, links)
 }
 
+func TestGetDependencies_DelimiterCollision(t *testing.T) {
+	now := time.Now()
+	expected := []model.DependencyLink{
+		{Parent: "a&&&b", Child: "c", CallCount: 1},
+		{Parent: "a", Child: "b&&&c", CallCount: 1},
+	}
+
+	buildCollisionTrace := func(
+		traceID pcommon.TraceID,
+		parentSpanID, childSpanID pcommon.SpanID,
+		parentService, childService string,
+		ts time.Time,
+	) ptrace.Traces {
+		td := ptrace.NewTraces()
+
+		rsParent := td.ResourceSpans().AppendEmpty()
+		rsParent.Resource().Attributes().PutStr(conventions.ServiceNameKey, parentService)
+		pSpan := rsParent.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		pSpan.SetTraceID(traceID)
+		pSpan.SetSpanID(parentSpanID)
+		pSpan.SetName("op-parent")
+		pSpan.SetStartTimestamp(pcommon.NewTimestampFromTime(ts))
+		pSpan.SetEndTimestamp(pcommon.NewTimestampFromTime(ts.Add(time.Second)))
+
+		rsChild := td.ResourceSpans().AppendEmpty()
+		rsChild.Resource().Attributes().PutStr(conventions.ServiceNameKey, childService)
+		cSpan := rsChild.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		cSpan.SetTraceID(traceID)
+		cSpan.SetSpanID(childSpanID)
+		cSpan.SetParentSpanID(parentSpanID)
+		cSpan.SetName("op-child")
+		cSpan.SetStartTimestamp(pcommon.NewTimestampFromTime(ts))
+		cSpan.SetEndTimestamp(pcommon.NewTimestampFromTime(ts.Add(time.Second)))
+
+		return td
+	}
+
+	for _, gateEnabled := range []bool{false, true} {
+		name := "serviceHopsDisabled"
+		if gateEnabled {
+			name = "serviceHopsEnabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			testutils.SetFeatureGate(t, servicehops.DependencyGraphGate, gateEnabled)
+			store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
+			require.NoError(t, err)
+
+			t1 := buildCollisionTrace(
+				fromString(t, "00000000000000010000000000000000"),
+				spanIdFromString(t, "0000000000000001"),
+				spanIdFromString(t, "0000000000000002"),
+				"a&&&b", "c", now,
+			)
+			t2 := buildCollisionTrace(
+				fromString(t, "00000000000000020000000000000000"),
+				spanIdFromString(t, "0000000000000003"),
+				spanIdFromString(t, "0000000000000004"),
+				"a", "b&&&c", now,
+			)
+			require.NoError(t, store.WriteTraces(context.Background(), t1))
+			require.NoError(t, store.WriteTraces(context.Background(), t2))
+
+			links, err := store.GetDependencies(context.Background(), depstore.QueryParameters{
+				StartTime: now.Add(-time.Minute),
+				EndTime:   now.Add(time.Minute),
+			})
+			require.NoError(t, err)
+			assert.ElementsMatch(t, expected, links)
+		})
+	}
+}
+
 func TestGetDependencies_TimeRangeFiltering(t *testing.T) {
 	newTraceWithRPC := func(t *testing.T, traceIDStr string, parentStart, parentEnd, childStart, childEnd time.Time) ptrace.Traces {
 		td := ptrace.NewTraces()

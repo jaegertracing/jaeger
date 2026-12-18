@@ -175,3 +175,53 @@ func TestDependencyReaderDependencyGraphGateDisabled(t *testing.T) {
 		}, links)
 	})
 }
+
+func TestDependencyReader_DelimiterCollision(t *testing.T) {
+	now := time.Now()
+	expected := []model.DependencyLink{
+		{Parent: "a&&&b", Child: "c", CallCount: 1},
+		{Parent: "a", Child: "b&&&c", CallCount: 1},
+	}
+
+	writeTrace := func(t *testing.T, sw spanstore.Writer, traceLow uint64, parentService, childService string) {
+		t.Helper()
+		traceID := model.TraceID{High: 1, Low: traceLow}
+		parent := model.Span{
+			TraceID:       traceID,
+			SpanID:        model.SpanID(traceLow*10 + 1),
+			OperationName: "parent",
+			Process:       &model.Process{ServiceName: parentService},
+			StartTime:     now,
+			Duration:      time.Millisecond,
+		}
+		child := model.Span{
+			TraceID:       traceID,
+			SpanID:        model.SpanID(traceLow*10 + 2),
+			OperationName: "child",
+			Process:       &model.Process{ServiceName: childService},
+			References:    []model.SpanRef{model.NewChildOfRef(traceID, parent.SpanID)},
+			StartTime:     now,
+			Duration:      time.Millisecond,
+		}
+		require.NoError(t, sw.WriteSpan(context.Background(), &parent))
+		require.NoError(t, sw.WriteSpan(context.Background(), &child))
+	}
+
+	for _, gateEnabled := range []bool{false, true} {
+		name := "serviceHopsDisabled"
+		if gateEnabled {
+			name = "serviceHopsEnabled"
+		}
+		t.Run(name, func(t *testing.T) {
+			testutils.SetFeatureGate(t, servicehops.DependencyGraphGate, gateEnabled)
+			runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+				writeTrace(t, sw, 1, "a&&&b", "c")
+				writeTrace(t, sw, 2, "a", "b&&&c")
+
+				links, err := dr.GetDependencies(context.Background(), now.Add(time.Minute), 2*time.Minute)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, expected, links)
+			})
+		})
+	}
+}
