@@ -110,10 +110,14 @@ type MCPConfig struct {
 	// ServerName is the name the MCP server advertises to clients. Empty (the
 	// default) is "jaeger".
 	ServerName string `mapstructure:"server_name" valid:"optional"`
-	// MaxSpanDetailsPerRequest bounds how many spans one get_span_details,
-	// get_trace_errors, or get_trace_topology call may request. Zero (the
-	// default) is 20. Raised to at most 100.
+	// MaxSpanDetailsPerRequest bounds how many spans one get_span_details or
+	// get_trace_errors call may request. Zero (the default) is 20. Raised to at
+	// most 100.
 	MaxSpanDetailsPerRequest int `mapstructure:"max_span_details_per_request" valid:"optional"`
+	// MaxTopologySpans caps the max_spans an agent may ask get_trace_topology
+	// for; a larger request is reduced to it. Zero (the default) is 1000. Raised
+	// to at most 10000.
+	MaxTopologySpans int `mapstructure:"max_topology_spans" valid:"optional"`
 	// MaxSearchResults bounds how much one search may return: the number of
 	// traces find_traces searches, and the number of spans find_spans returns.
 	// Zero (the default) is 100. Raised to at most 1000.
@@ -144,6 +148,9 @@ func (c *MCPConfig) applyTo(cfg *mcptools.ServerParams) {
 		// lossless; the field is an int only so a wrapped value cannot slip past it.
 		cfg.MaxSearchResults = uint32(c.MaxSearchResults) //nolint:gosec // G115: Validate caps the value at MaxSearchResultsLimit
 	}
+	if c.MaxTopologySpans != 0 {
+		cfg.MaxTopologySpans = c.MaxTopologySpans
+	}
 	if c.MaxReadFileSize != 0 {
 		cfg.MaxReadFileSize = c.MaxReadFileSize
 	}
@@ -160,6 +167,10 @@ func (c *MCPConfig) Validate() error {
 	if c.MaxSearchResults < 0 || c.MaxSearchResults > mcptools.MaxSearchResultsLimit {
 		return fmt.Errorf("ai.mcp.max_search_results must be between 1 and %d, or 0 to keep the default of %d",
 			mcptools.MaxSearchResultsLimit, mcptools.DefaultMaxSearchResults)
+	}
+	if c.MaxTopologySpans < 0 || c.MaxTopologySpans > mcptools.MaxTopologySpansLimit {
+		return fmt.Errorf("ai.mcp.max_topology_spans must be between 1 and %d, or 0 to keep the default of %d",
+			mcptools.MaxTopologySpansLimit, mcptools.DefaultMaxTopologySpans)
 	}
 	if c.MaxReadFileSize < 0 || c.MaxReadFileSize > mcptools.MaxReadFileSizeLimit {
 		return fmt.Errorf("ai.mcp.max_read_file_size must be between 1 and %d, or 0 to keep the default of %d",
