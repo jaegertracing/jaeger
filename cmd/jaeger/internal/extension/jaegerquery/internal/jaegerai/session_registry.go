@@ -273,9 +273,16 @@ func (r *sessionRegistry) sweepLocked(now time.Time) {
 	}
 	r.lastSweep = now
 	for key, entry := range r.sessions {
-		if now.Sub(entry.lastActive) > r.ttl {
-			delete(r.sessions, key)
+		if now.Sub(entry.lastActive) <= r.ttl {
+			continue
 		}
+		// A turn is running on this conversation, so the entry is in use: its
+		// own success touch refreshes it, and sweeping it here would drop the
+		// mapping a long turn is about to keep.
+		if _, busy := r.locks[key]; busy {
+			continue
+		}
+		delete(r.sessions, key)
 	}
 }
 

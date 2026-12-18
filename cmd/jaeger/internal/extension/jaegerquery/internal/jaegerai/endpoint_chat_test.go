@@ -1644,3 +1644,32 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	assert.True(t, ok, "the other caller's mapping must survive")
 	assert.Equal(t, acp.SessionId("sess-b"), sid)
 }
+
+// A turn that runs longer than the idle TTL must keep its conversation's
+// session: the sweep skips a conversation with a turn in flight, and the
+// success touch refreshes it when the turn ends.
+func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
+	agent := resumeCapableAgent()
+	sessions := newSessionRegistry(time.Minute)
+	clock := newFakeClock()
+	sessions.now = clock.now
+	sessions.lastSweep = clock.now()
+
+	agent.promptGate = func() {
+		// The turn outlives the TTL and another conversation arrives, so its
+		// traffic runs a sweep while this turn is still in flight.
+		clock.advance(2 * time.Minute)
+		sessions.set("", "other-thread", acp.SessionId("sess-other"))
+	}
+
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	rr := postChatWithContext(t, handler, context.Background(), "long-thread", "run-1", "hello")
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	sid, ok := sessions.get("", "long-thread")
+	require.True(t, ok, "a turn that outlives the TTL must keep its conversation's mapping")
+	assert.Equal(t, acp.SessionId("sess-test"), sid)
+}

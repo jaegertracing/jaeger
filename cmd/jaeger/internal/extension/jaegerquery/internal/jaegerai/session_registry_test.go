@@ -18,22 +18,36 @@ import (
 )
 
 // fakeClock is a hand-driven clock so expiry tests never depend on how long the
-// test goroutine takes to reach the next line.
+// test goroutine takes to reach the next line. It is safe for concurrent use,
+// because a prompt gate may advance it while a handler reads it.
 type fakeClock struct {
-	t time.Time
+	mu sync.Mutex
+	t  time.Time
 }
 
-func (c *fakeClock) now() time.Time { return c.t }
+func newFakeClock() *fakeClock {
+	return &fakeClock{t: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)}
+}
 
-func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+func (c *fakeClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
 
 // newClockControlledRegistry returns a registry whose expiry is driven by the
 // returned clock instead of wall-clock time.
 func newClockControlledRegistry(ttl time.Duration) (*sessionRegistry, *fakeClock) {
-	clock := &fakeClock{t: time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)}
+	clock := newFakeClock()
 	reg := newSessionRegistry(ttl)
 	reg.now = clock.now
-	reg.lastSweep = clock.t
+	reg.lastSweep = clock.now()
 	return reg, clock
 }
 
@@ -171,17 +185,44 @@ func TestSessionRegistry_GetSweepsOtherThreads(t *testing.T) {
 func TestSessionRegistry_SweepIsThrottled(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
+	// Widen the interval so the throttle is observable in a unit test: with the
+	// production interval the entry cannot expire before the next sweep is due.
+	reg.sweepEvery = 10 * ttl
 
-	reg.set("", "abandoned", acp.SessionId("sess-1"))
-	clock.advance(2 * ttl)
+	reg.set("", "expired", acp.SessionId("sess-1"))
+	clock.advance(ttl + time.Millisecond)
 
-	// First set after the sweep interval sweeps.
+	// Inside the sweep interval nothing is swept, even though the entry is idle.
 	reg.set("", "fresh", acp.SessionId("sess-2"))
-	assert.Equal(t, 1, reg.count())
+	assert.Equal(t, 2, reg.count(), "the sweep must not run inside its interval")
 
-	// A second set inside the same interval does not sweep again.
+	// Past the interval, the next set sweeps the expired entry.
+	clock.advance(10 * ttl)
 	reg.set("", "fresh-2", acp.SessionId("sess-3"))
-	assert.Equal(t, 2, reg.count())
+	assert.Equal(t, 1, reg.count(), "past the interval the sweep removes the expired entry")
+}
+
+// A conversation with a turn in flight must not be swept by traffic on other
+// threads: its own success touch refreshes it when the turn ends.
+func TestSessionRegistry_SweepSparesAnActiveConversation(t *testing.T) {
+	ttl := time.Minute
+	reg, clock := newClockControlledRegistry(ttl)
+
+	reg.set("", "busy", acp.SessionId("sess-busy"))
+	unlock := reg.lockTurn("", "busy")
+
+	clock.advance(2 * ttl)
+	reg.set("", "other", acp.SessionId("sess-other"))
+	assert.Equal(t, 2, reg.count(), "a conversation with a turn in flight must not be swept")
+
+	// Once the turn is over, ordinary traffic sweeps it.
+	unlock()
+	clock.advance(ttl/2 + time.Millisecond)
+	reg.set("", "third", acp.SessionId("sess-3"))
+	assert.Equal(t, 2, reg.count(), "the idle conversation is swept once no turn holds it")
+	if _, ok := reg.get("", "busy"); ok {
+		t.Fatal("an idle conversation must be swept once no turn holds it")
+	}
 }
 
 func TestSessionRegistry_TouchKeepsSessionAlive(t *testing.T) {
