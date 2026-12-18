@@ -1,5 +1,6 @@
 {
   "nested": {
+    "ignore_unmapped": true,
     "path": "logs.fields",
     "query": {
       "bool": {
