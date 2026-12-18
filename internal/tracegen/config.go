@@ -37,7 +37,7 @@ func (c *Config) Flags(fs *flag.FlagSet) {
 	fs.IntVar(&c.Workers, "workers", 1, "Number of workers (goroutines) to run")
 	fs.IntVar(&c.Traces, "traces", 1, "Number of traces to generate in each worker (ignored if duration is provided)")
 	fs.IntVar(&c.ChildSpans, "spans", 1, "Number of child spans to generate for each trace")
-	fs.IntVar(&c.Attributes, "attrs", 11, "Number of attributes to generate for each child span")
+	fs.IntVar(&c.Attributes, "attrs", 11, "Number of attributes to generate for each child span (at most attr-keys)")
 	fs.IntVar(&c.AttrKeys, "attr-keys", 97, "Number of distinct attributes keys to use")
 	fs.IntVar(&c.AttrValues, "attr-values", 1000, "Number of distinct values to allow for each attribute")
 	fs.BoolVar(&c.Debug, "debug", false, "Whether to set DEBUG flag on the spans to force sampling")
