@@ -5,12 +5,15 @@ package tracegen
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -61,6 +64,60 @@ func Test_SimulateTraces(t *testing.T) {
 			expectedOutput := fmt.Sprintf(`{"level":"info","msg":"Worker %d generated %d traces"}`, workerID, numTraces) + "\n"
 			worker.simulateTraces()
 			assert.Equal(t, expectedOutput, buf.String())
+		})
+	}
+}
+
+func Test_SimulateTraces_AttrValuesPerKey(t *testing.T) {
+	tests := []struct {
+		name       string
+		attrKeys   int
+		attrValues int
+	}{
+		{name: "equal counts", attrKeys: 10, attrValues: 10},
+		{name: "keys divide values", attrKeys: 10, attrValues: 100},
+		{name: "coprime counts", attrKeys: 7, attrValues: 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			recorder := tracetest.NewSpanRecorder()
+			tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+			wg := sync.WaitGroup{}
+			wg.Add(1)
+			var running uint32 = 1
+			logger, _ := testutils.NewLogger()
+			worker := &worker{
+				logger:  logger,
+				tracers: []trace.Tracer{tp.Tracer("test")},
+				wg:      &wg,
+				running: &running,
+				Config: Config{
+					Traces:     1,
+					ChildSpans: tt.attrKeys * tt.attrValues,
+					Attributes: 1,
+					AttrKeys:   tt.attrKeys,
+					AttrValues: tt.attrValues,
+				},
+			}
+			worker.simulateTraces()
+
+			valuesPerKey := make(map[string]map[string]struct{})
+			for _, span := range recorder.Ended() {
+				for _, attr := range span.Attributes() {
+					key := string(attr.Key)
+					if !strings.HasPrefix(key, "attr_") {
+						continue
+					}
+					if valuesPerKey[key] == nil {
+						valuesPerKey[key] = make(map[string]struct{})
+					}
+					valuesPerKey[key][attr.Value.AsString()] = struct{}{}
+				}
+			}
+			require.Len(t, valuesPerKey, tt.attrKeys)
+			for key, values := range valuesPerKey {
+				assert.Len(t, values, tt.attrValues, "distinct values of %s", key)
+			}
 		})
 	}
 }

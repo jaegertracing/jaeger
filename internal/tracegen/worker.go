@@ -88,7 +88,11 @@ func (w *worker) simulateChildSpans(ctx context.Context, start time.Time, tracer
 			val := fmt.Sprintf("val_%02d", w.attrValNo)
 			attrs = append(attrs, attribute.String(key, val))
 			w.attrKeyNo = (w.attrKeyNo + 1) % w.AttrKeys
-			w.attrValNo = (w.attrValNo + 1) % w.AttrValues
+			// Move to the next value only after every key has used the current one,
+			// so that each key cycles through all AttrValues values.
+			if w.attrKeyNo == 0 {
+				w.attrValNo = (w.attrValNo + 1) % w.AttrValues
+			}
 		}
 		opts := []trace.SpanStartOption{
 			trace.WithSpanKind(trace.SpanKindClient),
