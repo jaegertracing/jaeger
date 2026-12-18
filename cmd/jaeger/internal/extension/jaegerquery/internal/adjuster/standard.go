@@ -11,10 +11,12 @@ import (
 // before returning the data to the API clients.
 func StandardAdjusters(maxClockSkewAdjust time.Duration) []Adjuster {
 	return []Adjuster{
-		DeduplicateClientServerSpanIDs(),
 		SortCollections(),
-		// DeduplicateSpans depends on SortCollections running first
+		// DeduplicateSpans depends on SortCollections running first.
+		// It must also run before DeduplicateClientServerSpanIDs: the latter gives each
+		// copy of a shared-ID server span a different new ID, which hides the duplicate.
 		DeduplicateSpans(),
+		DeduplicateClientServerSpanIDs(),
 		CorrectClockSkew(maxClockSkewAdjust),
 		NormalizeIPAttributes(),
 		MoveLibraryAttributes(),
