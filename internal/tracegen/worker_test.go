@@ -71,12 +71,15 @@ func Test_SimulateTraces(t *testing.T) {
 func Test_SimulateTraces_AttrValuesPerKey(t *testing.T) {
 	tests := []struct {
 		name       string
+		attributes int
 		attrKeys   int
 		attrValues int
 	}{
-		{name: "equal counts", attrKeys: 10, attrValues: 10},
-		{name: "keys divide values", attrKeys: 10, attrValues: 100},
-		{name: "coprime counts", attrKeys: 7, attrValues: 5},
+		{name: "equal counts", attributes: 1, attrKeys: 10, attrValues: 10},
+		{name: "keys divide values", attributes: 1, attrKeys: 10, attrValues: 100},
+		{name: "coprime counts", attributes: 1, attrKeys: 7, attrValues: 5},
+		{name: "fewer attributes than keys", attributes: 5, attrKeys: 10, attrValues: 100},
+		{name: "more attributes than keys", attributes: 20, attrKeys: 10, attrValues: 100},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -94,7 +97,7 @@ func Test_SimulateTraces_AttrValuesPerKey(t *testing.T) {
 				Config: Config{
 					Traces:     1,
 					ChildSpans: tt.attrKeys * tt.attrValues,
-					Attributes: 1,
+					Attributes: tt.attributes,
 					AttrKeys:   tt.attrKeys,
 					AttrValues: tt.attrValues,
 				},

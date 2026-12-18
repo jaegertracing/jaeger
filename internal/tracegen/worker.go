@@ -83,7 +83,9 @@ func (w *worker) simulateOneTrace(tracer trace.Tracer) {
 func (w *worker) simulateChildSpans(ctx context.Context, start time.Time, tracer trace.Tracer) {
 	for c := 0; c < w.ChildSpans; c++ {
 		var attrs []attribute.KeyValue
-		for a := 0; a < w.Attributes; a++ {
+		// A span cannot carry more distinct keys than AttrKeys: the SDK keeps only the
+		// last value of a repeated key, so generating more would only discard values.
+		for a := 0; a < min(w.Attributes, w.AttrKeys); a++ {
 			key := fmt.Sprintf("attr_%02d", w.attrKeyNo)
 			val := fmt.Sprintf("val_%02d", w.attrValNo)
 			attrs = append(attrs, attribute.String(key, val))
