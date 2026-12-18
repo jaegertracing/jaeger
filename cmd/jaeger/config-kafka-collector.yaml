@@ -51,7 +51,10 @@ exporters:
     sending_queue:
       batch:
         enabled: true
-        sizer: items
-        min_size: 8192
-        max_size: 0
+        # The producer rejects a message over max_message_bytes, 1000000 by default, and
+        # a rejected batch is dropped. Sizes are measured on the protobuf form, and the
+        # otlp_json encoding is several times larger, so max_size stays well below it.
+        sizer: bytes
+        min_size: 131072
+        max_size: 262144
         flush_timeout: 200ms

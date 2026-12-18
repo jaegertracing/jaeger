@@ -63,7 +63,14 @@ per second. This capacity is a request count, not a span or memory limit, so
 size it for the workload and available memory.
 
 `max_size: 0` leaves the maximum batch size unlimited, matching the former
-processor's default. Acknowledgment occurs on enqueue; this configuration does
+processor's default. Do not leave it unlimited when the destination limits the
+message size: a batch over the limit is rejected as a whole and dropped. A gRPC
+server accepts 4 MiB by default, which applies to remote storage and to OTLP
+exporters, and the Kafka producer accepts 1000000 bytes by default. The shipped
+examples for these destinations therefore use `sizer: bytes` with a `max_size`
+below the limit. A single span over `max_size` is still dropped.
+
+Acknowledgment occurs on enqueue; this configuration does
 not promise durable storage before returning success. The synchronous Kafka and
 dead-letter examples instead keep `wait_for_result: true`, retries, and their
 byte-sized queue and batch limits.
