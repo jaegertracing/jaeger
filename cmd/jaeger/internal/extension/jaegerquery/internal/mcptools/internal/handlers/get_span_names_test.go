@@ -11,10 +11,14 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 )
 
 // mockGetOperationsQueryService mocks the GetOperations method for testing
@@ -198,13 +202,13 @@ func TestGetSpanNamesHandler_Handle(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mock := &mockGetOperationsQueryService{
+			qsMock := &mockGetOperationsQueryService{
 				getOperationsFunc: func(_ context.Context, _ tracestore.OperationQueryParams) ([]tracestore.Operation, error) {
 					return tt.mockOps, tt.mockErr
 				},
 			}
 
-			handler := &getSpanNamesHandler{queryService: mock}
+			handler := &getSpanNamesHandler{queryService: qsMock}
 
 			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, tt.input)
 
@@ -219,6 +223,8 @@ func TestGetSpanNamesHandler_Handle(t *testing.T) {
 	}
 }
 
+// The span kind reaches storage normalized by the query service, the layer that every API
+// shares, so the MCP tool gets the same answer for SERVER as the HTTP and gRPC APIs do.
 func TestGetSpanNamesHandler_SpanKindNormalization(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -259,15 +265,14 @@ func TestGetSpanNamesHandler_SpanKindNormalization(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var capturedQuery tracestore.OperationQueryParams
-			mock := &mockGetOperationsQueryService{
-				getOperationsFunc: func(_ context.Context, query tracestore.OperationQueryParams) ([]tracestore.Operation, error) {
-					capturedQuery = query
-					return []tracestore.Operation{}, nil
-				},
-			}
+			reader := &tracestoremocks.Reader{}
+			reader.On("GetOperations", mock.Anything, tracestore.OperationQueryParams{
+				ServiceName: "test-service",
+				SpanKind:    tt.expectedSpanKind,
+			}).Return([]tracestore.Operation{}, nil).Once()
+			qs := querysvc.NewQueryService(reader, &depstoremocks.Reader{}, querysvc.QueryServiceOptions{})
 
-			handler := &getSpanNamesHandler{queryService: mock}
+			handler := &getSpanNamesHandler{queryService: qs}
 			input := types.GetSpanNamesInput{
 				ServiceName: "test-service",
 				SpanKind:    tt.inputSpanKind,
@@ -275,9 +280,23 @@ func TestGetSpanNamesHandler_SpanKindNormalization(t *testing.T) {
 
 			_, _, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
 			require.NoError(t, err)
-			assert.Equal(t, tt.expectedSpanKind, capturedQuery.SpanKind)
+			reader.AssertExpectations(t)
 		})
 	}
+}
+
+func TestGetSpanNamesHandler_RejectsUnknownSpanKind(t *testing.T) {
+	reader := &tracestoremocks.Reader{}
+	qs := querysvc.NewQueryService(reader, &depstoremocks.Reader{}, querysvc.QueryServiceOptions{})
+	handler := &getSpanNamesHandler{queryService: qs}
+
+	_, _, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetSpanNamesInput{
+		ServiceName: "test-service",
+		SpanKind:    "bogus",
+	})
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+	require.ErrorContains(t, err, `invalid span kind "bogus"`)
+	reader.AssertNotCalled(t, "GetOperations", mock.Anything, mock.Anything)
 }
 
 func TestNewGetSpanNamesHandler(t *testing.T) {
@@ -288,13 +307,13 @@ func TestNewGetSpanNamesHandler(t *testing.T) {
 
 func TestGetSpanNamesOutput_EmptyArrayJSON(t *testing.T) {
 	// Test that empty span_names is serialized as [] not null in JSON
-	mock := &mockGetOperationsQueryService{
+	qsMock := &mockGetOperationsQueryService{
 		getOperationsFunc: func(_ context.Context, _ tracestore.OperationQueryParams) ([]tracestore.Operation, error) {
 			return []tracestore.Operation{}, nil
 		},
 	}
 
-	handler := &getSpanNamesHandler{queryService: mock}
+	handler := &getSpanNamesHandler{queryService: qsMock}
 	input := types.GetSpanNamesInput{ServiceName: "test-service"}
 
 	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)

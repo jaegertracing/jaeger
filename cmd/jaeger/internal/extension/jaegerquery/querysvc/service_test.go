@@ -394,6 +394,37 @@ func TestGetOperations(t *testing.T) {
 	assert.Equal(t, expected, actualOperations)
 }
 
+func TestGetOperations_NormalizesSpanKind(t *testing.T) {
+	tqs := initializeTestService()
+	expected := []tracestore.Operation{{Name: "get", SpanKind: "server"}}
+	tqs.traceReader.On(
+		"GetOperations",
+		mock.Anything,
+		tracestore.OperationQueryParams{ServiceName: "trifle", SpanKind: "server"},
+	).Return(expected, nil).Once()
+
+	actualOperations, err := tqs.queryService.GetOperations(
+		context.Background(),
+		tracestore.OperationQueryParams{ServiceName: "trifle", SpanKind: " SERVER "},
+	)
+	require.NoError(t, err)
+	assert.Equal(t, expected, actualOperations)
+	tqs.traceReader.AssertExpectations(t)
+}
+
+func TestGetOperations_RejectsUnknownSpanKind(t *testing.T) {
+	tqs := initializeTestService()
+
+	_, err := tqs.queryService.GetOperations(
+		context.Background(),
+		tracestore.OperationQueryParams{ServiceName: "trifle", SpanKind: "bogus"},
+	)
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+	require.ErrorContains(t, err, `"bogus"`)
+	require.ErrorContains(t, err, "internal, server, client, producer, consumer")
+	tqs.traceReader.AssertNotCalled(t, "GetOperations", mock.Anything, mock.Anything)
+}
+
 func TestFindSpans_Success(t *testing.T) {
 	tqs := initializeBareTestQueryService()
 

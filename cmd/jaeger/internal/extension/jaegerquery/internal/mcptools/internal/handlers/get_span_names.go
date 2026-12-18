@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -59,14 +58,11 @@ func (h *getSpanNamesHandler) handle(
 		limit = defaultSpanNameLimit
 	}
 
-	// Build query parameters
-	// Normalize span kind to lowercase because storage backends store span kinds
-	// in lowercase (e.g., "server") but the MCP schema documents uppercase examples
-	// (e.g., "SERVER"). Without normalization, uppercase input silently returns
-	// empty results instead of matching stored operations.
+	// The query service normalizes and validates the span kind, so the uppercase
+	// values that the MCP schema documents (e.g. "SERVER") match stored operations.
 	query := tracestore.OperationQueryParams{
 		ServiceName: input.ServiceName,
-		SpanKind:    strings.ToLower(strings.TrimSpace(input.SpanKind)),
+		SpanKind:    input.SpanKind,
 	}
 
 	// Get operations from storage

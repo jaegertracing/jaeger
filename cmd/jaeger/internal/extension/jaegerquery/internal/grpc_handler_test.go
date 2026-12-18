@@ -547,6 +547,18 @@ func TestGetOperationsFailureGRPC(t *testing.T) {
 	})
 }
 
+func TestGetOperationsRejectsUnknownSpanKindGRPC(t *testing.T) {
+	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
+		_, err := client.GetOperations(context.Background(), &api_v2.GetOperationsRequest{
+			Service:  "trifle",
+			SpanKind: "bogus",
+		})
+
+		assertGRPCError(t, err, codes.InvalidArgument, `invalid span kind "bogus"`)
+		server.traceReader.AssertNotCalled(t, "GetOperations", mock.Anything, mock.Anything)
+	})
+}
+
 // test from GRPCHandler and not grpcClient as Generated Go client panics with `nil` request
 func TestGetOperationsNilRequestOnHandlerGRPC(t *testing.T) {
 	grpcHandler := &GRPCHandler{}
