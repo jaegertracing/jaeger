@@ -100,6 +100,37 @@ func TestNewHandler_CallTool(t *testing.T) {
 	assert.Contains(t, text.Text, "svc-b")
 }
 
+// TestNewHandler_ReadSkillResultIsTextOnly checks that read_skill declares no
+// output schema and returns the skill body as text with no structured result. A
+// client that receives a structured result may pass only that to its model, and
+// the skill body would be lost.
+func TestNewHandler_ReadSkillResultIsTextOnly(t *testing.T) {
+	svc := newQueryServiceWithCapabilities(tracestore.SearchCapabilities{})
+	handler := NewHandler(telemetry.NoopSettings(), svc, tenancy.NewManager(&tenancy.Options{}), DefaultServerParams())
+	session := connectTestClient(t, handler)
+
+	listed, err := session.ListTools(context.Background(), &mcp.ListToolsParams{})
+	require.NoError(t, err)
+	idx := slices.IndexFunc(listed.Tools, func(tool *mcp.Tool) bool { return tool.Name == "read_skill" })
+	require.NotEqual(t, -1, idx)
+	assert.Nil(t, listed.Tools[idx].OutputSchema)
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "read_skill",
+		Arguments: map[string]any{"path": entryPointSkill},
+	})
+	require.NoError(t, err)
+	require.False(t, result.IsError)
+	assert.Nil(t, result.StructuredContent)
+
+	want, err := skillsEmbedFS.ReadFile("skills/" + entryPointSkill)
+	require.NoError(t, err)
+	require.Len(t, result.Content, 1)
+	text, ok := result.Content[0].(*mcp.TextContent)
+	require.True(t, ok)
+	assert.Equal(t, string(want), text.Text)
+}
+
 // TestNewHandler_ToolPanicFailsOnlyThatCall drives a panicking tool through the
 // full HTTP stack. The SDK runs tool handlers on goroutines of its own, so an
 // unrecovered panic there would terminate the test binary. With recovery in place
