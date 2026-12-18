@@ -34,9 +34,10 @@ func setStatistics(nodes []Node, forest spanForest, timingSpanOf []int) {
 		}
 	}
 
-	// waitingIntervalsOf[n] holds the intervals during which nodes[n] waits
-	// for a child node, each clipped to the interval of nodes[n].
-	waitingIntervalsOf := make([][]interval, len(nodes))
+	// Pass 1: set Duration and HasError, and count valid waiting intervals per parent
+	// so we can allocate a single backing slice instead of len(nodes) slices.
+	waitCounts := make([]int, len(nodes))
+	totalWaits := 0
 	for i := range nodes {
 		node := &nodes[i]
 		timingSpan := spans[timingSpanOf[i]]
@@ -57,18 +58,43 @@ func setStatistics(nodes []Node, forest spanForest, timingSpanOf []int) {
 		if timingSpan.kind == ptrace.SpanKindConsumer {
 			continue
 		}
-		parentInterval := intervalOf[node.Parent]
-		waitingInterval := interval{
-			start: max(intervalOf[i].start, parentInterval.start),
-			end:   min(intervalOf[i].end, parentInterval.end),
-		}
-		if waitingInterval.start < waitingInterval.end {
-			waitingIntervalsOf[node.Parent] = append(waitingIntervalsOf[node.Parent], waitingInterval)
+		if _, ok := clipInterval(intervalOf[i], intervalOf[node.Parent]); ok {
+			waitCounts[node.Parent]++
+			totalWaits++
 		}
 	}
+
+	offsets := make([]int, len(nodes)+1)
+	for i, c := range waitCounts {
+		offsets[i+1] = offsets[i] + c
+	}
+	flatIntervals := make([]interval, totalWaits)
+	cursor := make([]int, len(nodes))
+	copy(cursor, offsets[:len(nodes)])
+
+	// Pass 2: populate flatIntervals in a single contiguous backing array.
 	for i := range nodes {
-		nodes[i].SelfTime = nodes[i].Duration - unionDuration(waitingIntervalsOf[i])
+		node := &nodes[i]
+		if node.Parent == NoParent || spans[timingSpanOf[i]].kind == ptrace.SpanKindConsumer {
+			continue
+		}
+		if waitingInterval, ok := clipInterval(intervalOf[i], intervalOf[node.Parent]); ok {
+			flatIntervals[cursor[node.Parent]] = waitingInterval
+			cursor[node.Parent]++
+		}
 	}
+
+	for i := range nodes {
+		nodes[i].SelfTime = nodes[i].Duration - unionDuration(flatIntervals[offsets[i]:offsets[i+1]])
+	}
+}
+
+func clipInterval(child, parent interval) (interval, bool) {
+	clipped := interval{
+		start: max(child.start, parent.start),
+		end:   min(child.end, parent.end),
+	}
+	return clipped, clipped.start < clipped.end
 }
 
 func (i interval) duration() time.Duration {
