@@ -4,46 +4,62 @@
 package criticalpath
 
 import (
+	"cmp"
+	"slices"
+
 	"go.opentelemetry.io/collector/pdata/pcommon"
 )
 
-// findLastFinishingChildSpan returns the span that finished last among the child spans.
-// If returningChildStartTime is provided, it returns the child span that finishes
-// just before the specified returningChildStartTime.
-func findLastFinishingChildSpan(
-	spanMap map[pcommon.SpanID]CPSpan,
-	currentSpan CPSpan,
-	returningChildStartTime *uint64,
-) *CPSpan {
-	var lastFinishingChildSpan *CPSpan
-	var maxEndTime uint64 = 0
+type orderedChild struct {
+	span     CPSpan
+	position int
+}
 
-	for _, childID := range currentSpan.ChildSpanIDs {
-		childSpan, ok := spanMap[childID]
-		if !ok {
-			continue
-		}
+// childrenByFinishTime keeps the children of a span sorted so the one that finished last
+// comes first. Children that finish at the same time stay in their ChildSpanIDs order.
+type childrenByFinishTime struct {
+	children []orderedChild
+	index    int
+}
 
-		childEndTime := childSpan.StartTime + childSpan.Duration
-
-		if returningChildStartTime != nil {
-			// Find the child span that finished immediately before this span started.
-			if childSpan.StartTime < *returningChildStartTime && childEndTime <= *returningChildStartTime {
-				if childEndTime > maxEndTime {
-					maxEndTime = childEndTime
-					childSpanCopy := childSpan
-					lastFinishingChildSpan = &childSpanCopy
-				}
-			}
-		} else {
-			// Find the child that finishes last
-			if childEndTime > maxEndTime {
-				maxEndTime = childEndTime
-				childSpanCopy := childSpan
-				lastFinishingChildSpan = &childSpanCopy
-			}
+func newChildrenByFinishTime(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) childrenByFinishTime {
+	children := make([]orderedChild, 0, len(parent.ChildSpanIDs))
+	for position, id := range parent.ChildSpanIDs {
+		if child, ok := spanMap[id]; ok {
+			children = append(children, orderedChild{span: child, position: position})
 		}
 	}
+	slices.SortFunc(children, func(a, b orderedChild) int {
+		if order := cmp.Compare(b.span.StartTime+b.span.Duration, a.span.StartTime+a.span.Duration); order != 0 {
+			return order
+		}
+		// The original scan chooses the first child when finish times are equal.
+		return cmp.Compare(a.position, b.position)
+	})
+	return childrenByFinishTime{children: children}
+}
 
-	return lastFinishingChildSpan
+// lastFinishingBefore gives back the child that finished last before
+// returningChildStartTime. If the time is nil, it gives back the child that
+// finished last overall. It returns nil when there is nothing left to pick.
+//
+// Each call has to pass the same time or an earlier one than the call before it,
+// and only the first call can pass nil. Children that get returned or skipped are
+// dropped and never looked at again, so a later time would give the wrong answer.
+// computeCriticalPath already works this way, since the start time it passes only
+// moves backward as it walks the trace.
+func (c *childrenByFinishTime) lastFinishingBefore(returningChildStartTime *uint64) *CPSpan {
+	for c.index < len(c.children) {
+		child := &c.children[c.index].span
+		c.index++
+		if childFinishesBefore(*child, returningChildStartTime) {
+			return child
+		}
+	}
+	return nil
+}
+
+func childFinishesBefore(child CPSpan, boundary *uint64) bool {
+	endTime := child.StartTime + child.Duration
+	return endTime > 0 && (boundary == nil || (child.StartTime < *boundary && endTime <= *boundary))
 }
