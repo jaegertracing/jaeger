@@ -39,7 +39,7 @@ Each stage is encapsulated in a reusable "stage" workflow:
 This avoids duplication: both the sequential and parallel paths call the same stage workflows.
 
 #### Stage 1: Fast Gate (Linters only)
-- **ci-lint-checks.yaml** - Go linting, DCO checks, generated files validation, shell script linting
+- **ci-lint-checks.yaml** - Go linting, DCO checks, generated files validation, shell script linting, api_v3 OpenAPI fixture validation
 
 `ci-lint-checks.yaml` also fails a pull request whose `jaeger` binary grows by more than 2%. When an
 upstream upgrade links in code that the pull request has no way to avoid, no change to the branch can
