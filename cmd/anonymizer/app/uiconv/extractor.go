@@ -11,19 +11,26 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/uimodel"
+	uijson "github.com/jaegertracing/jaeger/internal/uimodel/converter/v1/json"
 )
 
 // extractor reads the spans from reader, filters by traceID, and stores as JSON into uiFile.
 type extractor struct {
 	uiFile  *os.File
-	traceID string
+	traceID model.TraceID
 	reader  *spanReader
 	logger  *zap.Logger
 }
 
 // newExtractor creates extractor.
 func newExtractor(uiFile string, traceID string, reader *spanReader, logger *zap.Logger) (*extractor, error) {
+	parsedTraceID, err := model.TraceIDFromString(traceID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid trace ID %q: %w", traceID, err)
+	}
+
 	f, err := os.OpenFile(uiFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.ModePerm)
 	if err != nil {
 		return nil, fmt.Errorf("cannot create output file: %w", err)
@@ -32,7 +39,7 @@ func newExtractor(uiFile string, traceID string, reader *spanReader, logger *zap
 
 	return &extractor{
 		uiFile:  f,
-		traceID: traceID,
+		traceID: parsedTraceID,
 		reader:  reader,
 		logger:  logger,
 	}, nil
@@ -40,7 +47,8 @@ func newExtractor(uiFile string, traceID string, reader *spanReader, logger *zap
 
 // Run executes the extraction.
 func (e *extractor) Run() error {
-	e.logger.Info("Parsing captured file for trace", zap.String("trace_id", e.traceID))
+	traceID := uijson.FormatTraceID(e.traceID)
+	e.logger.Info("Parsing captured file for trace", zap.String("trace_id", string(traceID)))
 
 	var (
 		spans []uimodel.Span
@@ -48,7 +56,8 @@ func (e *extractor) Run() error {
 		err   error
 	)
 	for span, err = e.reader.NextSpan(); err == nil; span, err = e.reader.NextSpan() {
-		if string(span.TraceID) == e.traceID {
+		spanTraceID, parseErr := model.TraceIDFromString(string(span.TraceID))
+		if parseErr == nil && spanTraceID == e.traceID {
 			spans = append(spans, *span)
 		}
 	}
@@ -56,7 +65,7 @@ func (e *extractor) Run() error {
 		return fmt.Errorf("failed when scanning the file: %w", err)
 	}
 	trace := uimodel.Trace{
-		TraceID:   uimodel.TraceID(e.traceID),
+		TraceID:   traceID,
 		Spans:     spans,
 		Processes: make(map[uimodel.ProcessID]uimodel.Process),
 	}
@@ -64,6 +73,14 @@ func (e *extractor) Run() error {
 	// but I don't think it affects the UI.
 	for i := range spans {
 		span := &spans[i]
+		span.TraceID = traceID
+		for j := range span.References {
+			ref := &span.References[j]
+			refTraceID, parseErr := model.TraceIDFromString(string(ref.TraceID))
+			if parseErr == nil {
+				ref.TraceID = uijson.FormatTraceID(refTraceID)
+			}
+		}
 		pid := uimodel.ProcessID(fmt.Sprintf("p%d", i))
 		trace.Processes[pid] = *span.Process
 		span.Process = nil
