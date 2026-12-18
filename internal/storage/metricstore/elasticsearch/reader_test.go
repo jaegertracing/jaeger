@@ -1280,3 +1280,93 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 	snapshottest.AssertByVersion(t, "testdata/get_call_rates", getCallRates)
 	snapshottest.AssertByVersion(t, "testdata/get_error_rates", getErrorRates)
 }
+
+func TestBucketsToLatenciesPercentileMatching(t *testing.T) {
+	quantile := 0.07
+	percentileValue := quantile * 100
+	tests := []struct {
+		name            string
+		key             string
+		percentileValue float64
+		wantNaN         bool
+		missingAgg      bool
+	}{
+		// Runtime multiplication of this float64 quantile rounds to 7.000000000000001.
+		{name: "float error from quantile times 100", key: "7.0", percentileValue: percentileValue},
+		// Elasticsearch and OpenSearch key the response by the unrounded rank, so the
+		// key itself carries the float error. The old "%.1f" lookup would miss this.
+		{name: "response key carries float error", key: "7.000000000000001", percentileValue: percentileValue},
+		// A key one part in 1e10 away from the requested rank is a different percentile.
+		{name: "nearby key is not a match", key: "95.0000000001", percentileValue: 95, wantNaN: true},
+		{name: "invalid percentile key", key: "not-a-number", percentileValue: 95, wantNaN: true},
+		{name: "missing percentile aggregation", percentileValue: 95, wantNaN: true, missingAgg: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			bucket := esclient.HistogramBucket{
+				Key:      1749894900000,
+				DocCount: 1,
+			}
+			if !tt.missingAgg {
+				bucket.Aggregations = esclient.Aggregations{
+					percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
+				}
+			}
+			buckets := []esclient.HistogramBucket{bucket}
+			result := bucketsToLatencies(buckets, tt.percentileValue)
+			require.Len(t, result, 1)
+			if tt.wantNaN {
+				assert.True(t, math.IsNaN(result[0].Value), "expected NaN for key %s", tt.key)
+			} else {
+				assert.InDelta(t, 42500.0, result[0].Value, 1e-9, "expected value for key %s", tt.key)
+			}
+		})
+	}
+}
+
+func TestBucketsToLatenciesChoosesClosestPercentile(t *testing.T) {
+	buckets := []esclient.HistogramBucket{
+		{
+			Key:      1749894900000,
+			DocCount: 1,
+			Aggregations: esclient.Aggregations{
+				percentilesAggName: json.RawMessage(`{"values": {"7.00000000000007": 70.0, "7.00000000000008": 80.0, "7.00000000000009": 90.0}}`),
+			},
+		},
+	}
+
+	for range 100 {
+		result := bucketsToLatencies(buckets, 7.000000000000079)
+		require.Len(t, result, 1)
+		assert.InDelta(t, 80.0, result[0].Value, 1e-9)
+	}
+}
+
+func TestBucketsToLatenciesHighPrecisionPercentile(t *testing.T) {
+	tests := []struct {
+		name            string
+		key             string
+		percentileValue float64
+	}{
+		{name: "single decimal key", key: "95.0", percentileValue: 95},
+		{name: "two decimal key", key: "99.91", percentileValue: 99.91},
+		{name: "four nines", key: "99.99", percentileValue: 99.99},
+		{name: "99.95", key: "99.95", percentileValue: 99.95},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			buckets := []esclient.HistogramBucket{
+				{
+					Key:      1749894900000,
+					DocCount: 1,
+					Aggregations: esclient.Aggregations{
+						percentilesAggName: json.RawMessage(`{"values": {"` + tt.key + `": 42500.0}}`),
+					},
+				},
+			}
+			result := bucketsToLatencies(buckets, tt.percentileValue)
+			require.Len(t, result, 1)
+			assert.InDelta(t, 42500.0, result[0].Value, 1e-9, "expected value for key %s", tt.key)
+		})
+	}
+}
