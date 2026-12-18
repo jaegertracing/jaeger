@@ -308,11 +308,15 @@ func TestGetTraces_Success(t *testing.T) {
 			traces, err := jiter.FlattenWithErrors(getTracesIter)
 
 			require.NoError(t, err)
-			assert.Equal(t, []string{"trace"}, endedSpanNames(spans))
+			expectedSpans := []string{"trace"}
 			expectedQueries := 2
 			if !tt.params.Start.IsZero() || !tt.params.End.IsZero() {
 				expectedQueries = 1
 			}
+			if expectedQueries == 2 {
+				expectedSpans = []string{"trace_bounds", "trace"}
+			}
+			assert.Equal(t, expectedSpans, endedSpanNames(spans))
 			require.Len(t, conn.RecordedQueries, expectedQueries)
 			clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
 			requireTracesEqual(t, tt.data, traces)
@@ -585,7 +589,7 @@ func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
 				},
 			}
 
-			reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 			getTracesIter := reader.GetTraces(context.Background(), tracestore.GetTraceParams{
 				TraceID: tt.traceID,
 			})
