@@ -220,6 +220,18 @@ func (r *Reader) GetTraces(
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
 		for _, traceID := range traceIDs {
+			if traceID.Start.IsZero() && traceID.End.IsZero() {
+				// The caller gave no time range, so bound the query by the time range of
+				// the trace itself, looked up from trace_id_timestamps like FindTraces does.
+				bounded, err := r.attachTraceBounds(ctx, []tracestore.FoundTraceID{{TraceID: traceID.TraceID}})
+				if err != nil {
+					yield(nil, fmt.Errorf("failed to query trace timestamps: %w", err))
+					return
+				}
+				// An ID without a row in trace_id_timestamps keeps zero bounds and the
+				// query stays unbounded, matching the pre-change behavior.
+				traceID.Start, traceID.End = bounded[0].Start, bounded[0].End
+			}
 			query, args := r.buildGetTracesQuery(traceID)
 			if err := r.runStatement(ctx, statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
 				if !errors.Is(err, errStopReading) {
