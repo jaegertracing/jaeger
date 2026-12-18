@@ -217,6 +217,26 @@ func TestSyncBulkWriter_DropPoison_TransientStillErrors(t *testing.T) {
 	assert.Contains(t, err.Error(), "1 of 1 bulk items rejected")
 }
 
+func TestSyncBulkWriter_DropPoison_NonDocumentErrorsRetry(t *testing.T) {
+	// Only a document-level rejection is poison. A blocked index (403, e.g. the
+	// read-only block ES applies at the flood-stage disk watermark), a missing
+	// index or alias (404), a timeout (408) or any 5xx clears without changing
+	// the document, so dropping it would lose a write that a retry can store.
+	for _, status := range []int{401, 403, 404, 408, 501, 507} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			_, url := bulkServer(t, func(w http.ResponseWriter) {
+				fmt.Fprintf(w, `{"errors":true,"items":[{"index":{"_index":"idx","status":%d,"error":{"reason":"not poison"}}}]}`, status)
+			})
+			core, logs := observer.New(zap.WarnLevel)
+			w := newSyncWriterDropPoison(t, url, metrics.NullFactory, zap.New(core))
+
+			err := w.WriteBatch(context.Background(), []BulkItem{{Index: "idx", Body: map[string]any{"a": 1}}})
+			require.Error(t, err, "a status the document does not cause is retried, never dropped")
+			assert.Zero(t, logs.FilterMessageSnippet("dropping poison-pill").Len())
+		})
+	}
+}
+
 func TestSyncBulkWriter_DropPoison_MixedRetries(t *testing.T) {
 	_, url := bulkServer(t, func(w http.ResponseWriter) {
 		w.Write([]byte(`{"errors":true,"items":[` +

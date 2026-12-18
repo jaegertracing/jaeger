@@ -43,8 +43,9 @@ const (
 )
 
 // PoisonHandling selects what a synchronous writer does with a document the backend
-// rejects *terminally* — a "poison pill" (mapping conflict, malformed field, other
-// 4xx) that will fail identically on every retry. It has no effect in async mode.
+// rejects *terminally* — a "poison pill" (400 for a mapping conflict or malformed
+// field, 413 for an oversized document) that will fail identically on every retry.
+// It has no effect in async mode.
 type PoisonHandling string
 
 const (
@@ -54,8 +55,8 @@ const (
 	PoisonFail PoisonHandling = "fail"
 	// PoisonDrop discards a terminally-rejected document — logging and counting it —
 	// so the batch completes and the Kafka offset advances. Transient failures
-	// (429 / 5xx / transport) still fail the batch and are retried. Use this when
-	// dropping a rare malformed span is preferable to stalling a partition.
+	// (any other status, or a transport error) still fail the batch and are retried.
+	// Use this when dropping a rare malformed span is preferable to stalling a partition.
 	PoisonDrop PoisonHandling = "drop"
 )
 

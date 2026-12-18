@@ -345,8 +345,8 @@ type bulkOutcome struct {
 func (o bulkOutcome) failed() int { return len(o.terminal) + o.transient }
 
 // classify splits the rejected items into terminal (a poison pill — a status the
-// backend will reject identically on replay, e.g. a 4xx mapping/validation error),
-// transient (429 / 5xx / a malformed item result — worth retrying), and conflicts
+// backend will reject identically on replay: 400 or 413, see isPoisonStatus),
+// transient (any other status, or a malformed item result — worth retrying), and conflicts
 // (409 — already durable, see below), and returns a bounded, human-readable sample of
 // the failures' reasons (at most maxReportedFailures entries, each payload truncated
 // to maxErrorPayloadBytes) so the error stays small even when an entire large batch is
@@ -377,7 +377,7 @@ func (r bulkResponse) classify() bulkOutcome {
 			out.conflicts++
 			continue
 		}
-		if isTransientStatus(state.Status) {
+		if !isPoisonStatus(state.Status) {
 			out.transient++
 		} else {
 			// Collect the full terminal set (not the bounded sample): a dead-letter
@@ -397,24 +397,16 @@ func (r bulkResponse) classify() bulkOutcome {
 	return out
 }
 
-// isTransientStatus reports whether a rejected item's status is worth retrying:
-// backpressure (429), server-side/gateway errors (5xx), and the zero value used for
-// a malformed item result (retry rather than risk dropping a real write). Any other
-// failing status is terminal — a 4xx the backend rejects identically on replay
-// (mapping conflict, malformed field, oversized field). 409 never reaches here:
-// classify takes it as an already-durable conflict before consulting this.
-func isTransientStatus(status int) bool {
-	switch status {
-	case 0, // malformed/unparsed item — conservatively retry rather than drop
-		http.StatusTooManyRequests,     // 429
-		http.StatusInternalServerError, // 500
-		http.StatusBadGateway,          // 502
-		http.StatusServiceUnavailable,  // 503
-		http.StatusGatewayTimeout:      // 504
-		return true
-	default:
-		return false
-	}
+// isPoisonStatus reports whether a rejected item's status means the document itself
+// is bad, so the backend rejects it identically on replay: 400 (mapping conflict,
+// malformed field) or 413 (oversized document). Every other failing status is
+// transient and retried, because it clears without changing the document: a blocked
+// index (403, e.g. the read-only block at the flood-stage disk watermark), a missing
+// index or alias (404), a timeout (408), backpressure (429), any 5xx, and the zero
+// value of a malformed item result. 409 never reaches here: classify takes it as an
+// already-durable conflict before consulting this.
+func isPoisonStatus(status int) bool {
+	return status == http.StatusBadRequest || status == http.StatusRequestEntityTooLarge
 }
 
 // itemResult returns a bulk item's single action result and whether the item is a
