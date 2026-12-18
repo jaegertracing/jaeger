@@ -36,11 +36,12 @@ func TestAggregator(t *testing.T) {
 		// calculation loop saves probabilities back once this host is leader. Both
 		// read through the store, so both need stubbing or the mock panics.
 		mockStorage.On("GetThroughput", mock.Anything, mock.Anything).Return(nil, nil)
+		mockStorage.On("GetLatestProbabilities").Return(nil, nil)
 		mockStorage.On("InsertProbabilitiesAndQPS", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 		mockEP := &epmocks.ElectionParticipant{}
 		mockEP.On("Start").Return(nil)
 		mockEP.On("Close").Return(nil)
-		mockEP.On("IsLeader").Return(true)
+		mockEP.On("Leadership").Return(true, uint64(1))
 		testOpts := Options{
 			TargetSamplesPerSecond: 1.0,
 			CalculationInterval:    1 * time.Second,
@@ -382,7 +383,7 @@ func TestRecordThroughputDoesNotBlockDuringStorageIO(t *testing.T) {
 			}
 
 			mockEP := &epmocks.ElectionParticipant{}
-			mockEP.On("IsLeader").Return(true)
+			mockEP.On("Leadership").Return(true, uint64(1))
 
 			opts := Options{
 				TargetSamplesPerSecond: 1.0,
