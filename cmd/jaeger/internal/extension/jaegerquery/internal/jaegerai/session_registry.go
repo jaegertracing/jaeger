@@ -126,11 +126,12 @@ func callerIdentity(ctx context.Context) string {
 		byName[c.Header.HTTPName] = append(byName[c.Header.HTTPName], c.Values...)
 	}
 	for _, name := range slices.Sorted(maps.Keys(byName)) {
-		hasher.Write([]byte(name))
-		hasher.Write([]byte{0})
+		// hash.Hash.Write never returns an error.
+		_, _ = hasher.Write([]byte(name))
+		_, _ = hasher.Write([]byte{0})
 		for _, value := range byName[name] {
-			hasher.Write([]byte(value))
-			hasher.Write([]byte{0})
+			_, _ = hasher.Write([]byte(value))
+			_, _ = hasher.Write([]byte{0})
 		}
 		wrote = true
 	}

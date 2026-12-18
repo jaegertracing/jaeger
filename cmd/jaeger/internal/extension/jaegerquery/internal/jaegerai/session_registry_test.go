@@ -290,9 +290,7 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			unlock := reg.lockTurn("caller-a", "thread-1")
 			defer unlock()
 			mu.Lock()
@@ -305,7 +303,7 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 			mu.Lock()
 			inCritical--
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 	assert.Equal(t, 1, peak, "two turns of one conversation must never overlap")
@@ -372,7 +370,10 @@ func TestCallerIdentity(t *testing.T) {
 	})
 	require.NotEmpty(t, callerIdentity(alice))
 	assert.NotEqual(t, callerIdentity(alice), callerIdentity(bob), "different callers must key differently")
-	assert.Equal(t, callerIdentity(alice), callerIdentity(alice), "the key is stable across requests")
+	aliceAgain := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: header, Values: []string{"alice"}},
+	})
+	assert.Equal(t, callerIdentity(alice), callerIdentity(aliceAgain), "the key is stable across requests")
 	assert.NotContains(t, callerIdentity(alice), "alice", "the key never carries the header value")
 
 	// A bearer token alongside a captured header does not change the key: the

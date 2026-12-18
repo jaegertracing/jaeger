@@ -1528,7 +1528,7 @@ func callerContext(user string) context.Context {
 
 // postChatWithContext sends one chat turn on the given context, so a test can
 // present a different authenticated caller on each request.
-func postChatWithContext(t *testing.T, handler *chatEndpoint, ctx context.Context, threadID, runID, prompt string) *httptest.ResponseRecorder {
+func postChatWithContext(ctx context.Context, t *testing.T, handler *chatEndpoint, threadID, runID, prompt string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(ChatRequest{
 		ThreadID: threadID,
@@ -1536,6 +1536,10 @@ func postChatWithContext(t *testing.T, handler *chatEndpoint, ctx context.Contex
 		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: prompt}},
 	})
 	require.NoError(t, err)
+	return postChatBodyWithContext(handler, ctx, body)
+}
+
+func postChatBodyWithContext(handler *chatEndpoint, ctx context.Context, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -1566,14 +1570,14 @@ func TestChatEndpointScopesSessionReuseToCaller(t *testing.T) {
 	alice := callerContext("alice")
 	bob := callerContext("bob")
 
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, alice, "thread-shared", "run-1", "alice turn 1").Code)
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, bob, "thread-shared", "run-2", "bob turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(alice, t, handler, "thread-shared", "run-1", "alice turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(bob, t, handler, "thread-shared", "run-2", "bob turn 1").Code)
 
 	assert.Equal(t, 2, agent.newSessionCalls, "another caller must not resume this thread's session")
 	assert.Equal(t, 0, agent.resumeSessionCalls, "another caller must not resume this thread's session")
 
 	// The original caller still gets its own warm session back.
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, alice, "thread-shared", "run-3", "alice turn 2").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(alice, t, handler, "thread-shared", "run-3", "alice turn 2").Code)
 	assert.Equal(t, 2, agent.newSessionCalls)
 	assert.Equal(t, 1, agent.resumeSessionCalls, "the same caller resumes its own thread")
 }
@@ -1605,14 +1609,12 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	var wg sync.WaitGroup
 	codes := make([]int, len(bodies))
 	for i, body := range bodies {
-		wg.Add(1)
-		go func(i int, body []byte) {
-			defer wg.Done()
+		wg.Go(func() {
 			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
 			rr := httptest.NewRecorder()
 			handler.ServeHTTP(rr, req)
 			codes[i] = rr.Code
-		}(i, body)
+		})
 	}
 	wg.Wait()
 
@@ -1636,7 +1638,7 @@ func TestChatEndpointClosesOwnedSessionWhenPromptFails(t *testing.T) {
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
 
-	rr := postChatWithContext(t, handler, ctx, "thread-close", "run-1", "hello")
+	rr := postChatWithContext(ctx, t, handler, "thread-close", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	closed := agent.capturedCloseRequest()
@@ -1660,7 +1662,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
 
-	rr := postChatWithContext(t, handler, ctx, "thread-shared", "run-1", "hello")
+	rr := postChatWithContext(ctx, t, handler, "thread-shared", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	closed := agent.capturedCloseRequest()
@@ -1696,7 +1698,7 @@ func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
-	rr := postChatWithContext(t, handler, ctx, "long-thread", "run-1", "hello")
+	rr := postChatWithContext(ctx, t, handler, "long-thread", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
 	sid, ok := sessions.get(callerIdentity(ctx), "long-thread")
@@ -1713,8 +1715,8 @@ func TestChatEndpointDoesNotReuseWhenDisabled(t *testing.T) {
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
 	ctx := callerContext("alice")
 
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-off", "run-1", "turn 1").Code)
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-off", "run-2", "turn 2").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-off", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-off", "run-2", "turn 2").Code)
 
 	assert.Equal(t, 2, agent.newSessionCalls, "reuse must stay off unless configured")
 	assert.Equal(t, 0, agent.resumeSessionCalls)
@@ -1732,8 +1734,8 @@ func TestChatEndpointDoesNotReuseWithoutIdentity(t *testing.T) {
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, context.Background(), "thread-anon", "run-1", "turn 1").Code)
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, context.Background(), "thread-anon", "run-2", "turn 2").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(context.Background(), t, handler, "thread-anon", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(context.Background(), t, handler, "thread-anon", "run-2", "turn 2").Code)
 
 	assert.Equal(t, 2, agent.newSessionCalls, "an unidentified caller must not reuse a session")
 	assert.Equal(t, 0, agent.resumeSessionCalls)
@@ -1760,8 +1762,8 @@ func TestChatEndpointDoesNotReuseWithAuthOnly(t *testing.T) {
 	// A caller holding a valid credential, as ai.auth would have admitted.
 	ctx := bearertoken.ContextWithBearerToken(context.Background(), "service-token")
 
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-auth", "run-1", "turn 1").Code)
-	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-auth", "run-2", "turn 2").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-auth", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-auth", "run-2", "turn 2").Code)
 
 	assert.Equal(t, 2, agent.newSessionCalls, "ai.auth alone must not enable reuse")
 	assert.Equal(t, 0, agent.resumeSessionCalls)
@@ -1789,17 +1791,29 @@ func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
 
+	slowBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-a",
+		RunID:    "run-a",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "slow turn"}},
+	})
+	require.NoError(t, err)
+	otherBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-b",
+		RunID:    "run-b",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "other thread"}},
+	})
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		assert.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-a", "run-a", "slow turn").Code)
-	}()
+	first := make(chan int, 1)
+	wg.Go(func() {
+		first <- postChatBodyWithContext(handler, ctx, slowBody).Code
+	})
 	<-started
 
 	second := make(chan int, 1)
 	go func() {
-		second <- postChatWithContext(t, handler, ctx, "thread-b", "run-b", "other thread").Code
+		second <- postChatBodyWithContext(handler, ctx, otherBody).Code
 	}()
 	select {
 	case code := <-second:
@@ -1810,10 +1824,11 @@ func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
 
 	close(release)
 	wg.Wait()
+	assert.Equal(t, http.StatusOK, <-first)
 }
 
-// A turn whose request is cancelled while it waits does not strand the lock: the
-// waiter is released when the holder finishes, then fails on its own dead context.
+// A cancelled waiter must release the conversation lock when its holder finishes.
+
 func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 	agent := resumeCapableAgent()
 	started := make(chan struct{})
@@ -1833,20 +1848,31 @@ func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
+	firstBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "first"}},
+	})
+	require.NoError(t, err)
+	secondBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "second"}},
+	})
+	require.NoError(t, err)
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		assert.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-c", "run-1", "first").Code)
-	}()
+	first := make(chan int, 1)
+	wg.Go(func() {
+		first <- postChatBodyWithContext(handler, ctx, firstBody).Code
+	})
 	<-started
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	code := make(chan int, 1)
 	go func() {
-		code <- postChatWithContext(t, handler, cancelled, "thread-c", "run-2", "second").Code
+		code <- postChatBodyWithContext(handler, cancelled, secondBody).Code
 	}()
 
 	// The waiter is blocked while the first turn runs.
@@ -1858,6 +1884,7 @@ func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 
 	close(release)
 	wg.Wait()
+	assert.Equal(t, http.StatusOK, <-first)
 	select {
 	case c := <-code:
 		assert.NotEqual(t, http.StatusOK, c, "a cancelled turn must not complete")
