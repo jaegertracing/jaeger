@@ -165,18 +165,20 @@ func TestGetCriticalPathHandler_Handle_TraceNotFound(t *testing.T) {
 }
 
 func TestGetCriticalPathHandler_Handle_InvalidTrace(t *testing.T) {
-	// Create a trace with no root span (all spans have parents)
+	// Create a trace with no root span: two spans that are each other's parent
 	traces := ptrace.NewTraces()
 	rs := traces.ResourceSpans().AppendEmpty()
 	rs.Resource().Attributes().PutStr("service.name", "test-service")
 	ss := rs.ScopeSpans().AppendEmpty()
 
-	span := ss.Spans().AppendEmpty()
-	span.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 1})
-	span.SetParentSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 99}) // parent not in trace
-	span.SetTraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
-	span.SetStartTimestamp(pcommon.Timestamp(1000))
-	span.SetEndTimestamp(pcommon.Timestamp(2000))
+	for _, ids := range [][2]byte{{1, 2}, {2, 1}} {
+		span := ss.Spans().AppendEmpty()
+		span.SetSpanID([8]byte{7: ids[0]})
+		span.SetParentSpanID([8]byte{7: ids[1]})
+		span.SetTraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
+		span.SetStartTimestamp(pcommon.Timestamp(1000))
+		span.SetEndTimestamp(pcommon.Timestamp(2000))
+	}
 
 	mockQS := &mockGetCriticalPathQueryService{
 		traces: []ptrace.Traces{traces},
@@ -192,6 +194,33 @@ func TestGetCriticalPathHandler_Handle_InvalidTrace(t *testing.T) {
 	_, _, err := handler.handle(context.Background(), nil, input)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to compute critical path")
+}
+
+func TestGetCriticalPathHandler_Handle_MissingRoot(t *testing.T) {
+	// The trace's root span is missing: the only span's parent is not in the trace
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "test-service")
+	span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetSpanID([8]byte{7: 1})
+	span.SetParentSpanID([8]byte{7: 99})
+	span.SetTraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
+	span.SetName("orphan")
+	span.SetStartTimestamp(pcommon.Timestamp(1000))
+	span.SetEndTimestamp(pcommon.Timestamp(2000))
+
+	handler := &getCriticalPathHandler{
+		queryService: &mockGetCriticalPathQueryService{traces: []ptrace.Traces{traces}},
+	}
+
+	_, output, err := handler.handle(context.Background(), nil, types.GetCriticalPathInput{
+		TraceID: "00000000000000000000000000000001",
+	})
+	require.NoError(t, err)
+	require.Len(t, output.Segments, 1)
+	assert.Equal(t, "0000000000000001", output.Segments[0].SpanID)
+	assert.Equal(t, "orphan", output.Segments[0].SpanName)
+	assert.Equal(t, uint64(1), output.CriticalPathDurationUs)
 }
 
 func TestGetCriticalPathHandler_Handle_MultipleServices(t *testing.T) {
