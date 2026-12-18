@@ -88,6 +88,30 @@ func timeRangeIndices(indexName, indexDateLayout string, startTime time.Time, en
 	return result
 }
 
+// periodIndices returns the indices covering the time range, newest first, with
+// one index for each period between startTime and endTime.
+func periodIndices(indexName, indexDateLayout string, startTime, endTime time.Time, period config.RolloverPeriod) []string {
+	if endTime.Before(startTime) {
+		return []string{IndexWithDate(indexName, indexDateLayout, startTime)}
+	}
+	result := []string{IndexWithDate(indexName, indexDateLayout, endTime)}
+	for t := period.Start(endTime); t.After(startTime); {
+		t = period.Add(t, -1)
+		index := IndexWithDate(indexName, indexDateLayout, maxTime(t, startTime))
+		if result[len(result)-1] != index {
+			result = append(result, index)
+		}
+	}
+	return result
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
 // IndexWithDate returns index name with date
 func IndexWithDate(indexPrefix, indexDateLayout string, date time.Time) string {
 	spanDate := date.UTC().Format(indexDateLayout)
