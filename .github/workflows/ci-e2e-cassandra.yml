@@ -45,6 +45,10 @@ jobs:
 
     - uses: ./.github/actions/setup-go
 
+    - uses: ./.github/actions/restore-e2e-go-cache
+      if: vars.JAEGER_E2E_GO_CACHE == 'true' && matrix.storage_test == 'e2e' && matrix.version.major == '5.x' && matrix.create-schema == 'auto'
+      continue-on-error: true
+
     - name: Run cassandra integration tests
       id: test-execution
       run: bash scripts/e2e/cassandra.sh ${{ matrix.version.major }} ${{ matrix.version.schema }} ${{ matrix.storage_test }}
@@ -61,5 +65,4 @@ jobs:
       uses: ./.github/actions/upload-codecov
       with:
         flag: cassandra-${{ matrix.version.major }}-${{ matrix.storage_test }}-${{ matrix.create-schema }}
-
 

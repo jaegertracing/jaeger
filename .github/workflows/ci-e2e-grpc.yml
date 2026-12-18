@@ -31,6 +31,11 @@ jobs:
 
     - uses: ./.github/actions/setup-go
 
+    - uses: ./.github/actions/restore-e2e-go-cache
+      id: coverage-cache
+      if: vars.JAEGER_E2E_GO_CACHE == 'true' && matrix.storage_test == 'e2e'
+      continue-on-error: true
+
     - name: Run gRPC storage integration tests
       run: |
         case ${{ matrix.storage_test }} in
@@ -52,3 +57,15 @@ jobs:
       uses: ./.github/actions/upload-codecov
       with:
         flag: grpc_${{ matrix.storage_test }}
+
+    # Save from one successful main-branch e2e job, not from PRs or every matrix cell.
+    - name: Save storage e2e Go coverage build cache
+      if: >-
+        github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        steps.coverage-cache.outcome == 'success' && steps.coverage-cache.outputs.key != '' &&
+        steps.coverage-cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.coverage-cache.outputs.path }}
+        key: ${{ steps.coverage-cache.outputs.key }}
