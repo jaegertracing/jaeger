@@ -48,3 +48,7 @@ The bounds are per call, not per client: they bound what one call returns, and
 do not cap what a client can ask for across many requests. They apply after the
 data is loaded, so a tool whose cap is small, such as `get_trace_topology`, may
 still read the whole trace before trimming its answer.
+
+`find_traces` reports the limit it applied in `limit`, and sets `truncated` when more traces matched than it returned.
+
+To tell whether a page was cut, `find_traces` asks the storage for one trace more than its limit. A storage with its own maximum search depth, such as ClickHouse `max_search_depth`, must therefore allow one more than `max_search_results`.
