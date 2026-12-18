@@ -10,6 +10,7 @@ import (
 
 	"github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
@@ -146,7 +147,7 @@ func TestCalcCallRateSteadyTraffic(t *testing.T) {
 				Step:    new(step),
 				RatePer: new(tt.ratePer),
 			}
-			result := calcCallRate(buildInput(tt.points), params)
+			result := calcCallRate(buildInput(tt.points), params, false)
 			pts := result.Metrics[0].MetricPoints
 			last := pts[len(pts)-1].GetGaugeValue().GetDoubleValue()
 			assert.InDelta(t, 1.0, last, 0.001)
@@ -154,63 +155,35 @@ func TestCalcCallRateSteadyTraffic(t *testing.T) {
 	}
 }
 
-// TestProcessErrorRates tests the ProcessErrorRates function for error rate calculation.
 func TestProcessErrorRates(t *testing.T) {
 	now := time.Now()
 	params := metricstore.BaseQueryParameters{
 		Step:    new(time.Minute),
 		RatePer: new(time.Minute),
 	}
-	timeRange := TimeRange{startTimeMillis: now.Add(-time.Minute).UnixMilli()}
-
-	tests := []struct {
-		name         string
-		errorMetrics *metrics.MetricFamily
-		callMetrics  *metrics.MetricFamily
-		expected     float64
-		isNaN        bool
-	}{
-		{
-			name: "should calculate error rates correctly",
-			errorMetrics: createMetricFamily("service_error_rate", []*metrics.Metric{
-				createMetric([]*metrics.MetricPoint{
-					createMetricPoint(now, 5.0),
-				}),
-			}),
-			callMetrics: createMetricFamily("service_call_rate", []*metrics.Metric{
-				createMetric([]*metrics.MetricPoint{
-					createMetricPoint(now, 10.0),
-				}),
-			}),
-			expected: 0.0, // No rate during this time
-			isNaN:    false,
-		},
-		{
-			name: "should handle division by zero",
-			errorMetrics: createMetricFamily("service_error_rate", []*metrics.Metric{
-				createMetric([]*metrics.MetricPoint{
-					createMetricPoint(now, 5.0),
-				}),
-			}),
-			callMetrics: createMetricFamily("service_call_rate", []*metrics.Metric{
-				createMetric([]*metrics.MetricPoint{
-					createMetricPoint(now, 0.0),
-				}),
-			}),
-			expected: 0.0,
-			isNaN:    false,
-		},
+	timeRange := TimeRange{startTimeMillis: now.UnixMilli()}
+	cumulativePoints := func(count float64) []*metrics.MetricPoint {
+		return []*metrics.MetricPoint{
+			createMetricPoint(now.Add(-time.Minute), 0),
+			createMetricPoint(now, count),
+		}
 	}
-
-	for _, tt := range tests {
+	for _, tt := range []struct {
+		name     string
+		calls    float64
+		expected float64
+	}{
+		{name: "calculates error fraction", calls: 10, expected: 0.5},
+		{name: "handles zero calls", calls: 0, expected: 0},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			result := CalculateErrorRates(tt.errorMetrics, tt.callMetrics, params, timeRange)
+			rawErrors := createMetricFamily("service_error_rate", []*metrics.Metric{createMetric(cumulativePoints(5))})
+			rawCalls := createMetricFamily("service_call_rate", []*metrics.Metric{createMetric(cumulativePoints(tt.calls))})
+			result := CalculateErrorRates(rawErrors, rawCalls, params, timeRange)
+			require.Len(t, result.Metrics, 1)
+			require.Len(t, result.Metrics[0].MetricPoints, 1)
 			value := result.Metrics[0].MetricPoints[0].GetGaugeValue().GetDoubleValue()
-			if tt.isNaN {
-				assert.True(t, math.IsNaN(value))
-			} else {
-				assert.InDelta(t, tt.expected, value, 0.1)
-			}
+			assert.InDelta(t, tt.expected, value, 1e-9)
 		})
 	}
 }
