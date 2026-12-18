@@ -68,6 +68,22 @@ type Config struct {
 	// extension (which served :16687); point Cursor/IDE MCP clients at the query
 	// port instead. Independent of AgentURL.
 	MCP configoptional.Optional[MCPConfig] `mapstructure:"mcp"`
+	// SessionReuse lets a chat conversation keep its ACP session between turns
+	// instead of starting a fresh session on every turn. Off by default: with it
+	// off, each turn is a new session and the earlier turns are replayed to the
+	// agent as prompt blocks, which also works with an agent that cannot resume.
+	//
+	// Turning it on is not enough on its own. The gateway reuses a session only for
+	// a caller whose identity it can derive from a header_forwarding capture, which
+	// is the one source here that names a principal. ai.auth alone does not count:
+	// it admits a request without naming who sent it. The propagated bearer token
+	// does not count either, because its hash follows the credential rather than the
+	// principal. A captured header is an identity only when a proxy in front of the
+	// query server sets it and strips any copy the client sent; the gateway cannot
+	// verify that, so reuse is an opt-in the operator makes by configuring both
+	// header_forwarding and this field. Without a derived identity every turn is a
+	// fresh session with replay, exactly as when this field is off.
+	SessionReuse bool `mapstructure:"session_reuse" valid:"optional"`
 	// MaxRequestBodySize limits the chat-handler request body. Must be positive.
 	MaxRequestBodySize int64 `mapstructure:"max_request_body_size" valid:"optional"`
 	// HealthCheckInterval controls how often the AI health checker contacts

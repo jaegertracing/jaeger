@@ -14,7 +14,6 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 
-	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 )
 
@@ -96,14 +95,23 @@ func newSessionRegistry(ttl time.Duration) *sessionRegistry {
 	}
 }
 
-// callerIdentity returns a stable, non-reversible key for the caller the query
-// server's middleware authenticated on this request. It reads the same two
-// sources the gateway already uses to act as the caller: the header_forwarding
-// captures and the propagated bearer token. With neither configured — the
-// default single-user deployment — it returns "", and every caller shares one
-// identity, which is the behaviour before reuse existed.
+// callerIdentity returns a stable, non-reversible key for the principal behind
+// this chat request, derived only from the header_forwarding captures. That is
+// the one source here that names a principal: a captured header identifies
+// whoever the proxy in front of the query server says sent the request.
 //
-// The key is a hash so the registry never holds a credential.
+// Two sources deliberately do not count. ai.auth admits a request without naming
+// who sent it. The propagated bearer token is a credential rather than a
+// principal, so its hash would follow the token: every holder of one shared token
+// would be the same caller, and a rotated token would look like a new one.
+//
+// A captured header is an identity only when a proxy sets it and strips any copy
+// the client sent; the gateway cannot check that, which is why reuse is an
+// operator opt-in (Config.SessionReuse) rather than something this function
+// decides. When no header is captured it returns "", and the endpoint reuses
+// nothing.
+//
+// The key is a hash so the registry never holds the header values themselves.
 func callerIdentity(ctx context.Context) string {
 	hasher := sha256.New()
 	wrote := false
@@ -123,14 +131,6 @@ func callerIdentity(ctx context.Context) string {
 			hasher.Write([]byte(value))
 			hasher.Write([]byte{0})
 		}
-		wrote = true
-	}
-
-	if token, ok := bearertoken.GetBearerToken(ctx); ok && token != "" {
-		hasher.Write([]byte("authorization"))
-		hasher.Write([]byte{0})
-		hasher.Write([]byte(token))
-		hasher.Write([]byte{0})
 		wrote = true
 	}
 

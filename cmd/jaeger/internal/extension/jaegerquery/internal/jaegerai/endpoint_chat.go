@@ -47,6 +47,11 @@ type chatEndpoint struct {
 	// callerIdentity derives the authenticated caller from the request context.
 	// Always non-nil; tests replace it to act as different callers.
 	callerIdentity func(context.Context) string
+	// sessionReuse keeps a conversation's ACP session between turns. NewHandler
+	// sets it from Config.SessionReuse; it only takes effect for a caller whose
+	// identity the gateway can derive, so an unidentified caller always gets a
+	// fresh session with replay.
+	sessionReuse bool
 	// mcpBaseURL is the scheme+authority announced for the turn-scoped MCP
 	// endpoint. NewHandler sets it only when that endpoint is actually mounted and
 	// a reachable address is known, so empty means announce nothing.
@@ -214,14 +219,23 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 
-	// One turn at a time per conversation. Two requests on the same thread would
-	// otherwise drive the same ACP session at once: the second one's resume can
-	// replace the MCP configuration the first is still using, and two concurrent
-	// initialisations can leave one of the new sessions unreferenced. The lock is
-	// held from before the session is selected until the prompt returns.
+	// Reuse needs both the operator's opt-in and a caller the gateway can name.
+	// Without a name there is no conversation to scope the session to, so every
+	// turn is a fresh session with replay, as it is when reuse is off.
 	caller := h.callerIdentity(ctx)
-	unlockTurn := h.sessions.lockTurn(caller, req.ThreadID)
-	defer unlockTurn()
+	reuse := h.sessionReuse && caller != "" && req.ThreadID != ""
+
+	if reuse {
+		// One turn at a time per conversation. Two requests on the same thread would
+		// otherwise drive the same ACP session at once: the second one's resume can
+		// replace the MCP configuration the first is still using, and two concurrent
+		// initialisations can leave one of the new sessions unreferenced. The lock is
+		// held from before the session is selected until the prompt returns, and a
+		// waiter is released when the holder finishes, not when its own request is
+		// cancelled.
+		unlockTurn := h.sessions.lockTurn(caller, req.ThreadID)
+		defer unlockTurn()
+	}
 
 	acpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -284,7 +298,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	canResume := init.AgentCapabilities.SessionCapabilities.Resume != nil
 	canClose := init.AgentCapabilities.SessionCapabilities.Close != nil
 
-	if existingSessionID, ok := h.sessions.get(caller, req.ThreadID); ok && canResume {
+	if existingSessionID, ok := h.sessions.get(caller, req.ThreadID); reuse && ok && canResume {
 		resumeReq := acp.ResumeSessionRequest{
 			Cwd:        "/",
 			SessionId:  existingSessionID,
@@ -322,7 +336,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		sessionID = sess.SessionId
 
-		if req.ThreadID != "" && canResume {
+		if reuse && canResume {
 			h.sessions.set(caller, req.ThreadID, sessionID)
 		} else if canClose {
 			defer closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
@@ -368,7 +382,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// discard a newer session that another turn of the thread stored. When
 		// this turn still owns the session, close it here: this is the only
 		// point that holds both the mapping and the connection it lives on.
-		if h.sessions.deleteIfMatch(caller, req.ThreadID, sessionID) {
+		if reuse && h.sessions.deleteIfMatch(caller, req.ThreadID, sessionID) {
 			closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
 		}
 		// The agent, not Jaeger, refused or failed the turn. Saying so names the
@@ -379,7 +393,9 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Refresh the idle timer now that the turn is over: a prompt that runs
 	// longer than the TTL must not expire the mapping it just used.
-	h.sessions.touch(caller, req.ThreadID, sessionID)
+	if reuse {
+		h.sessions.touch(caller, req.ThreadID, sessionID)
+	}
 
 	run.finishRun(string(promptResp.StopReason))
 }

@@ -140,6 +140,7 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 			MCPBaseURL:         aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
 			AuthMiddleware:     authWrap,
 			TrustedOrigins:     p.TrustedOrigins,
+			SessionReuse:       aiCfg.SessionReuse,
 		})
 		aiGateway.RegisterRoutes(r)
 	}

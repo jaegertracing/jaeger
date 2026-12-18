@@ -1289,6 +1289,8 @@ func TestChatEndpointMultiTurnSessionReuse(t *testing.T) {
 	defer cleanup()
 
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
 
 	// Turn 1
 	body1, err := json.Marshal(ChatRequest{
@@ -1300,7 +1302,7 @@ func TestChatEndpointMultiTurnSessionReuse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1))
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
 	rr1 := httptest.NewRecorder()
 	handler.ServeHTTP(rr1, req1)
 
@@ -1324,7 +1326,7 @@ func TestChatEndpointMultiTurnSessionReuse(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
 	rr2 := httptest.NewRecorder()
 	handler.ServeHTTP(rr2, req2)
 
@@ -1351,6 +1353,8 @@ func TestChatEndpointMultiTurnReplayFallbackWithoutResumeCapability(t *testing.T
 	defer cleanup()
 
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
 
 	// Turn 1
 	body1, err := json.Marshal(ChatRequest{
@@ -1362,7 +1366,7 @@ func TestChatEndpointMultiTurnReplayFallbackWithoutResumeCapability(t *testing.T
 	})
 	require.NoError(t, err)
 
-	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1))
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
 	rr1 := httptest.NewRecorder()
 	handler.ServeHTTP(rr1, req1)
 	require.Equal(t, http.StatusOK, rr1.Code)
@@ -1380,7 +1384,7 @@ func TestChatEndpointMultiTurnReplayFallbackWithoutResumeCapability(t *testing.T
 	})
 	require.NoError(t, err)
 
-	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
 	rr2 := httptest.NewRecorder()
 	handler.ServeHTTP(rr2, req2)
 	require.Equal(t, http.StatusOK, rr2.Code)
@@ -1407,6 +1411,8 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	defer cleanup()
 
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
 
 	// Turn 1
 	body1, err := json.Marshal(ChatRequest{
@@ -1418,7 +1424,7 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	})
 	require.NoError(t, err)
 
-	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1))
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
 	rr1 := httptest.NewRecorder()
 	handler.ServeHTTP(rr1, req1)
 	require.Equal(t, http.StatusOK, rr1.Code)
@@ -1438,7 +1444,7 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	})
 	require.NoError(t, err)
 
-	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
 	rr2 := httptest.NewRecorder()
 	handler.ServeHTTP(rr2, req2)
 	require.Equal(t, http.StatusOK, rr2.Code)
@@ -1447,6 +1453,13 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	assert.Equal(t, 2, agent.newSessionCalls, "fell back to new session when resume failed")
 	require.NotNil(t, agent.promptReq)
 	require.Len(t, agent.promptReq.Prompt, 3, "fallback must include replay history")
+
+	// The replacement session takes the thread's mapping over; the dead one does
+	// not linger beside it.
+	assert.Equal(t, 1, handler.sessions.count())
+	sid, ok := handler.sessions.get(callerIdentity(callerCtx), "thread-fail")
+	require.True(t, ok)
+	assert.Equal(t, acp.SessionId("sess-test"), sid)
 	assert.Equal(t, acp.TextBlock("[User]:\nfirst turn"), agent.promptReq.Prompt[0])
 	assert.Equal(t, acp.TextBlock("[Assistant]:\nfirst reply"), agent.promptReq.Prompt[1])
 	assert.Equal(t, acp.TextBlock("second turn"), agent.promptReq.Prompt[2])
@@ -1477,8 +1490,10 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 	defer cleanup()
 
 	sessions := newSessionRegistry(0)
-	sessions.set("", "thread-abc", "sess-stale")
+	callerCtx := callerContext("alice")
+	sessions.set(callerIdentity(callerCtx), "thread-abc", "sess-stale")
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
 
 	body, err := json.Marshal(ChatRequest{
 		ThreadID: "thread-abc",
@@ -1488,7 +1503,7 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(callerCtx)
 	rr := httptest.NewRecorder()
 
 	handler.ServeHTTP(rr, req)
@@ -1497,10 +1512,18 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 	assert.Equal(t, 1, agent.resumeSessionCalls, "the registered session must be resumed before prompting")
 	assert.Equal(t, 0, agent.newSessionCalls, "a successfully resumed session must not be recreated")
 	assert.Equal(t, 0, sessions.count(), "a failed turn must evict the thread's session from the registry")
-	if _, ok := sessions.get("", "thread-abc"); ok {
+	if _, ok := sessions.get(callerIdentity(callerCtx), "thread-abc"); ok {
 		t.Fatal("thread-abc must no longer map to the failed session")
 	}
 	require.Contains(t, eventTypes(parseSSEEvents(t, rr.Body.String())), "RUN_ERROR")
+}
+
+// callerContext presents a chat request as a caller named by a header_forwarding
+// capture, which is the only source the gateway derives a principal from.
+func callerContext(user string) context.Context {
+	return headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User"}, Values: []string{user}},
+	})
 }
 
 // postChatWithContext sends one chat turn on the given context, so a test can
@@ -1538,9 +1561,10 @@ func TestChatEndpointScopesSessionReuseToCaller(t *testing.T) {
 	defer cleanup()
 
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
 
-	alice := bearertoken.ContextWithBearerToken(context.Background(), "token-alice")
-	bob := bearertoken.ContextWithBearerToken(context.Background(), "token-bob")
+	alice := callerContext("alice")
+	bob := callerContext("bob")
 
 	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, alice, "thread-shared", "run-1", "alice turn 1").Code)
 	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, bob, "thread-shared", "run-2", "bob turn 1").Code)
@@ -1564,7 +1588,8 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	defer cleanup()
 
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
-	ctx := bearertoken.ContextWithBearerToken(context.Background(), "token-alice")
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
 
 	bodies := make([][]byte, 2)
 	for i := range bodies {
@@ -1608,7 +1633,8 @@ func TestChatEndpointClosesOwnedSessionWhenPromptFails(t *testing.T) {
 
 	sessions := newSessionRegistry(0)
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
-	ctx := bearertoken.ContextWithBearerToken(context.Background(), "token-alice")
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
 
 	rr := postChatWithContext(t, handler, ctx, "thread-close", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -1628,9 +1654,11 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	defer cleanup()
 
 	sessions := newSessionRegistry(0)
-	sessions.set("caller-b", "thread-shared", acp.SessionId("sess-b"))
+	bobCtx := callerContext("bob")
+	sessions.set(callerIdentity(bobCtx), "thread-shared", acp.SessionId("sess-b"))
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
-	ctx := bearertoken.ContextWithBearerToken(context.Background(), "token-alice")
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
 
 	rr := postChatWithContext(t, handler, ctx, "thread-shared", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
@@ -1640,7 +1668,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	assert.Equal(t, acp.SessionId("sess-test"), closed.SessionId,
 		"only the session this turn created may be closed, never the other caller's")
 
-	sid, ok := sessions.get("caller-b", "thread-shared")
+	sid, ok := sessions.get(callerIdentity(bobCtx), "thread-shared")
 	assert.True(t, ok, "the other caller's mapping must survive")
 	assert.Equal(t, acp.SessionId("sess-b"), sid)
 }
@@ -1666,10 +1694,179 @@ func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
 	defer cleanup()
 
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
-	rr := postChatWithContext(t, handler, context.Background(), "long-thread", "run-1", "hello")
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	rr := postChatWithContext(t, handler, ctx, "long-thread", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	sid, ok := sessions.get("", "long-thread")
+	sid, ok := sessions.get(callerIdentity(ctx), "long-thread")
 	require.True(t, ok, "a turn that outlives the TTL must keep its conversation's mapping")
 	assert.Equal(t, acp.SessionId("sess-test"), sid)
+}
+
+// Reuse is off unless the operator turns it on, even for an identified caller.
+func TestChatEndpointDoesNotReuseWhenDisabled(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	ctx := callerContext("alice")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-off", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-off", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "reuse must stay off unless configured")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	require.NotNil(t, agent.capturedCloseRequest(), "a turn that keeps no session closes the one it made")
+	assert.Equal(t, 0, handler.sessions.count())
+}
+
+// Reuse is configured but the caller is unidentified, so there is no conversation
+// to scope a session to: fresh session with replay, every turn.
+func TestChatEndpointDoesNotReuseWithoutIdentity(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, context.Background(), "thread-anon", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, context.Background(), "thread-anon", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "an unidentified caller must not reuse a session")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	assert.Equal(t, 0, handler.sessions.count())
+}
+
+// ai.auth admits a request without naming who sent it, so it cannot enable reuse
+// on its own even when the operator asked for reuse.
+func TestChatEndpointDoesNotReuseWithAuthOnly(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	passthrough := func(next http.Handler) http.Handler { return next }
+	h := NewHandler(HandlerParams{
+		Logger:             zap.NewNop(),
+		AgentURL:           wsURL,
+		MaxRequestBodySize: 1 << 20,
+		AuthMiddleware:     passthrough,
+		SessionReuse:       true,
+	})
+	handler := h.chat
+
+	// A caller holding a valid credential, as ai.auth would have admitted.
+	ctx := bearertoken.ContextWithBearerToken(context.Background(), "service-token")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-auth", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-auth", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "ai.auth alone must not enable reuse")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+}
+
+// The conversation lock is per conversation: two different threads must not wait
+// on each other.
+func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
+	agent := resumeCapableAgent()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	agent.promptGate = func() {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		assert.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-a", "run-a", "slow turn").Code)
+	}()
+	<-started
+
+	second := make(chan int, 1)
+	go func() {
+		second <- postChatWithContext(t, handler, ctx, "thread-b", "run-b", "other thread").Code
+	}()
+	select {
+	case code := <-second:
+		assert.Equal(t, http.StatusOK, code, "a turn on another thread must not wait for the first")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a turn on another thread waited for the first conversation")
+	}
+
+	close(release)
+	wg.Wait()
+}
+
+// A turn whose request is cancelled while it waits does not strand the lock: the
+// waiter is released when the holder finishes, then fails on its own dead context.
+func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
+	agent := resumeCapableAgent()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	agent.promptGate = func() {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		assert.Equal(t, http.StatusOK, postChatWithContext(t, handler, ctx, "thread-c", "run-1", "first").Code)
+	}()
+	<-started
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	code := make(chan int, 1)
+	go func() {
+		code <- postChatWithContext(t, handler, cancelled, "thread-c", "run-2", "second").Code
+	}()
+
+	// The waiter is blocked while the first turn runs.
+	select {
+	case <-code:
+		t.Fatal("the second turn ran while the first still held the conversation")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(release)
+	wg.Wait()
+	select {
+	case c := <-code:
+		assert.NotEqual(t, http.StatusOK, c, "a cancelled turn must not complete")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancelled turn never returned")
+	}
+
+	handler.sessions.mu.RLock()
+	locks := len(handler.sessions.locks)
+	handler.sessions.mu.RUnlock()
+	assert.Equal(t, 0, locks, "no conversation lock may be left behind")
 }

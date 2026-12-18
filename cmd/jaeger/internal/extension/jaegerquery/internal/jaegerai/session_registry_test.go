@@ -355,17 +355,13 @@ func TestSessionRegistry_LockTurnReleasesEntries(t *testing.T) {
 }
 
 func TestCallerIdentity(t *testing.T) {
-	// No middleware configured: one shared identity, as before reuse existed.
+	// Nothing captured: no principal, so nothing to reuse a session for.
 	assert.Empty(t, callerIdentity(context.Background()))
 
-	tokenA := bearertoken.ContextWithBearerToken(context.Background(), "token-a")
-	tokenB := bearertoken.ContextWithBearerToken(context.Background(), "token-b")
-	assert.NotEmpty(t, callerIdentity(tokenA))
-	assert.NotEqual(t, callerIdentity(tokenA), callerIdentity(tokenB), "different callers must key differently")
-	assert.Equal(t, callerIdentity(tokenA), callerIdentity(tokenA), "the key is stable across requests")
-
-	// The key never carries the credential itself.
-	assert.NotContains(t, callerIdentity(tokenA), "token-a")
+	// A bearer token is a credential, not a principal: on its own it identifies
+	// nobody, so two holders of different tokens are both unidentified.
+	assert.Empty(t, callerIdentity(bearertoken.ContextWithBearerToken(context.Background(), "token-a")))
+	assert.Empty(t, callerIdentity(bearertoken.ContextWithBearerToken(context.Background(), "token-b")))
 
 	header := &headerforwarding.ForwardedHeader{HTTPName: "X-User"}
 	alice := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
@@ -375,13 +371,15 @@ func TestCallerIdentity(t *testing.T) {
 		{Header: header, Values: []string{"bob"}},
 	})
 	require.NotEmpty(t, callerIdentity(alice))
-	assert.NotEqual(t, callerIdentity(alice), callerIdentity(bob))
-	assert.NotEqual(t, callerIdentity(alice), callerIdentity(tokenA))
+	assert.NotEqual(t, callerIdentity(alice), callerIdentity(bob), "different callers must key differently")
+	assert.Equal(t, callerIdentity(alice), callerIdentity(alice), "the key is stable across requests")
+	assert.NotContains(t, callerIdentity(alice), "alice", "the key never carries the header value")
 
-	// Both sources at once are combined, not one dropped.
-	both := headerforwarding.ContextWithCaptured(tokenA, []headerforwarding.CapturedHeader{
-		{Header: header, Values: []string{"alice"}},
-	})
-	assert.NotEqual(t, callerIdentity(both), callerIdentity(tokenA))
-	assert.NotEqual(t, callerIdentity(both), callerIdentity(alice))
+	// A bearer token alongside a captured header does not change the key: the
+	// principal is the header, and the token may be rotated at any time.
+	withToken := headerforwarding.ContextWithCaptured(
+		bearertoken.ContextWithBearerToken(context.Background(), "token-a"),
+		[]headerforwarding.CapturedHeader{{Header: header, Values: []string{"alice"}}},
+	)
+	assert.Equal(t, callerIdentity(alice), callerIdentity(withToken))
 }
