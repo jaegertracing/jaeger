@@ -212,19 +212,14 @@ func (m MetricsReader) GetCallRates(ctx context.Context, requestParams *metricst
 		BaseQueryParameters: requestParams.BaseQueryParameters,
 		metricName:          "service_call_rate",
 		metricDesc:          "calls/sec, grouped by service",
-		buildPromQuery: func(p promQueryParams) string {
-			return fmt.Sprintf(
-				// Note: p.extraSelector can be ""; trailing commas are okay within a timeseries selection.
-				`sum(rate(%s{service_name =~ %q, %s}[%s])) by (%s)`,
-				m.callsMetricName,
-				p.serviceFilter,
-				p.extraSelector,
-				p.rate,
-				p.groupBy,
-			)
-		},
+		buildPromQuery:      m.callRateQuery,
 	}
 	return m.executeQuery(ctx, metricsParams)
+}
+
+func (m MetricsReader) callRateQuery(p promQueryParams) string {
+	return fmt.Sprintf(`sum(rate(%s{service_name =~ %q, %s}[%s])) by (%s)`,
+		m.callsMetricName, p.serviceFilter, p.extraSelector, p.rate, p.groupBy)
 }
 
 func buildFullCallsMetricName(cfg config.Configuration) string {
@@ -247,46 +242,19 @@ func (m MetricsReader) GetErrorRates(ctx context.Context, requestParams *metrics
 		metricName:          "service_error_rate",
 		metricDesc:          "error rate, computed as a fraction of errors/sec over calls/sec, grouped by service",
 		buildPromQuery: func(p promQueryParams) string {
-			return fmt.Sprintf(
-				// Note: p.extraSelector can be ""; trailing commas are okay within a timeseries selection.
-				// extraSelector is injected into both numerator and denominator so the filter applies uniformly.
-				`sum(rate(%s{service_name =~ %q, status_code = "STATUS_CODE_ERROR", %s}[%s])) by (%s) / sum(rate(%s{service_name =~ %q, %s}[%s])) by (%s)`,
-				m.callsMetricName, p.serviceFilter, p.extraSelector, p.rate, p.groupBy,
-				m.callsMetricName, p.serviceFilter, p.extraSelector, p.rate, p.groupBy,
-			)
+			errors := fmt.Sprintf(`sum(rate(%s{service_name =~ %q, status_code = "STATUS_CODE_ERROR", %s}[%s])) by (%s)`,
+				m.callsMetricName, p.serviceFilter, p.extraSelector, p.rate, p.groupBy)
+			calls := m.callRateQuery(p)
+			// The ratio has no sample until a group has an error counter. At each step,
+			// "or" keeps the measured ratio where present. Otherwise, 0 * calls supplies
+			// zero with the same group labels, but only where a call-rate sample exists.
+			return errors + " / " + calls + " or 0 * " + calls
 		},
 	}
 	errorMetrics, err := m.executeQuery(ctx, metricsParams)
 	if err != nil {
 		return nil, fmt.Errorf("failed getting error metrics: %w", err)
 	}
-	// Non-zero error rates are available.
-	if len(errorMetrics.Metrics) > 0 {
-		return errorMetrics, nil
-	}
-
-	// Check for the presence of call rate metrics to differentiate the absence of error rate from
-	// the absence of call rate metrics altogether.
-	callMetrics, err := m.GetCallRates(ctx, &metricstore.CallRateQueryParameters{BaseQueryParameters: requestParams.BaseQueryParameters})
-	if err != nil {
-		return nil, fmt.Errorf("failed getting call metrics: %w", err)
-	}
-	// No call rate metrics are available, and by association, means no error rate metrics are available.
-	if len(callMetrics.Metrics) == 0 {
-		return errorMetrics, nil
-	}
-
-	// Non-zero call rate metrics are available, which implies that there are just no errors, so we report a zero error rate.
-	zeroErrorMetrics := make([]*metrics.Metric, 0, len(callMetrics.Metrics))
-	for _, cm := range callMetrics.Metrics {
-		zm := *cm
-		for i := 0; i < len(zm.MetricPoints); i++ {
-			zm.MetricPoints[i].Value = &metrics.MetricPoint_GaugeValue{GaugeValue: &metrics.GaugeValue{Value: &metrics.GaugeValue_DoubleValue{DoubleValue: 0.0}}}
-		}
-		zeroErrorMetrics = append(zeroErrorMetrics, &zm)
-	}
-
-	errorMetrics.Metrics = zeroErrorMetrics
 	return errorMetrics, nil
 }
 
