@@ -1536,10 +1536,10 @@ func postChatWithContext(ctx context.Context, t *testing.T, handler *chatEndpoin
 		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: prompt}},
 	})
 	require.NoError(t, err)
-	return postChatBodyWithContext(handler, ctx, body)
+	return postChatBodyWithContext(ctx, handler, body)
 }
 
-func postChatBodyWithContext(handler *chatEndpoint, ctx context.Context, body []byte) *httptest.ResponseRecorder {
+func postChatBodyWithContext(ctx context.Context, handler *chatEndpoint, body []byte) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
 	rr := httptest.NewRecorder()
 	handler.ServeHTTP(rr, req)
@@ -1807,13 +1807,13 @@ func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
 	var wg sync.WaitGroup
 	first := make(chan int, 1)
 	wg.Go(func() {
-		first <- postChatBodyWithContext(handler, ctx, slowBody).Code
+		first <- postChatBodyWithContext(ctx, handler, slowBody).Code
 	})
 	<-started
 
 	second := make(chan int, 1)
 	go func() {
-		second <- postChatBodyWithContext(handler, ctx, otherBody).Code
+		second <- postChatBodyWithContext(ctx, handler, otherBody).Code
 	}()
 	select {
 	case code := <-second:
@@ -1864,7 +1864,7 @@ func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 	var wg sync.WaitGroup
 	first := make(chan int, 1)
 	wg.Go(func() {
-		first <- postChatBodyWithContext(handler, ctx, firstBody).Code
+		first <- postChatBodyWithContext(ctx, handler, firstBody).Code
 	})
 	<-started
 
@@ -1872,7 +1872,7 @@ func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 	cancel()
 	code := make(chan int, 1)
 	go func() {
-		code <- postChatBodyWithContext(handler, cancelled, secondBody).Code
+		code <- postChatBodyWithContext(cancelled, handler, secondBody).Code
 	}()
 
 	// The waiter is blocked while the first turn runs.
