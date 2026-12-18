@@ -4,10 +4,18 @@
 package jaegerai
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/coder/acp-go-sdk"
+
+	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
+	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 )
 
 const (
@@ -20,22 +28,45 @@ const (
 	minSweepInterval = time.Second
 )
 
+// sessionKey identifies one conversation: the caller the query server's
+// middleware authenticated, plus the AG-UI threadId the browser chose. The
+// threadId alone is client-supplied, so keying on it by itself would let one
+// caller resume another caller's conversation.
+type sessionKey struct {
+	caller   string
+	threadID string
+}
+
 type sessionEntry struct {
 	sessionID  acp.SessionId
 	lastActive time.Time
 }
 
-// sessionRegistry maps an AG-UI threadId to its active ACP sessionId.
-// This allows subsequent chat turns on the same thread to resume the
-// warm ACP session rather than creating a fresh session on every request.
+// turnLock serialises the turns of one conversation. refs counts the turns that
+// hold or wait for it, so the registry can drop the lock once nobody needs it.
+type turnLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// sessionRegistry maps a conversation (caller + AG-UI threadId) to its active
+// ACP sessionId, so a later turn on the same thread can resume the warm ACP
+// session instead of creating a fresh one, and it serialises those turns so two
+// requests on one thread never drive the same session at once.
 //
 // Like turnRegistry, the registry is in-memory and tied to the process
-// lifetime. It evicts sessions after an idle TTL. Eviction does not wait for
-// the abandoned thread to be looked up again: every get and set also sweeps
-// the expired entries of every other thread, at most once per sweepEvery.
+// lifetime. It evicts sessions after an idle TTL. Eviction does not wait for the
+// abandoned thread to be looked up again: every get and set also sweeps the
+// expired entries of every other thread, at most once per sweepEvery.
+//
+// The registry holds no ACP connection, so a sweep can drop a mapping but cannot
+// send session/close to the sidecar; the sidecar's own idle handling retires the
+// session. The paths that still hold a connection (a failed prompt) close it
+// explicitly.
 type sessionRegistry struct {
 	mu         sync.RWMutex
-	sessions   map[string]sessionEntry
+	sessions   map[sessionKey]sessionEntry
+	locks      map[sessionKey]*turnLock
 	ttl        time.Duration
 	sweepEvery time.Duration
 	// now is time.Now in production. Tests replace it to control expiry
@@ -56,7 +87,8 @@ func newSessionRegistry(ttl time.Duration) *sessionRegistry {
 	}
 	now := time.Now
 	return &sessionRegistry{
-		sessions:   make(map[string]sessionEntry),
+		sessions:   make(map[sessionKey]sessionEntry),
+		locks:      make(map[sessionKey]*turnLock),
 		ttl:        ttl,
 		sweepEvery: sweepEvery,
 		now:        now,
@@ -64,88 +96,173 @@ func newSessionRegistry(ttl time.Duration) *sessionRegistry {
 	}
 }
 
-// get returns the active ACP session id for threadID, refreshing its idle TTL.
-// Returns "", false if threadID is empty, not found, or expired.
-func (r *sessionRegistry) get(threadID string) (acp.SessionId, bool) {
+// callerIdentity returns a stable, non-reversible key for the caller the query
+// server's middleware authenticated on this request. It reads the same two
+// sources the gateway already uses to act as the caller: the header_forwarding
+// captures and the propagated bearer token. With neither configured — the
+// default single-user deployment — it returns "", and every caller shares one
+// identity, which is the behaviour before reuse existed.
+//
+// The key is a hash so the registry never holds a credential.
+func callerIdentity(ctx context.Context) string {
+	hasher := sha256.New()
+	wrote := false
+
+	captured := headerforwarding.CapturedFromContext(ctx)
+	byName := make(map[string][]string, len(captured))
+	for _, c := range captured {
+		if c.Header == nil {
+			continue
+		}
+		byName[c.Header.HTTPName] = append(byName[c.Header.HTTPName], c.Values...)
+	}
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		hasher.Write([]byte(name))
+		hasher.Write([]byte{0})
+		for _, value := range byName[name] {
+			hasher.Write([]byte(value))
+			hasher.Write([]byte{0})
+		}
+		wrote = true
+	}
+
+	if token, ok := bearertoken.GetBearerToken(ctx); ok && token != "" {
+		hasher.Write([]byte("authorization"))
+		hasher.Write([]byte{0})
+		hasher.Write([]byte(token))
+		hasher.Write([]byte{0})
+		wrote = true
+	}
+
+	if !wrote {
+		return ""
+	}
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// lockTurn blocks until no other turn of the same conversation is running, and
+// returns the function that releases it. Turns without a threadId are not
+// serialised: they never share a session.
+func (r *sessionRegistry) lockTurn(caller, threadID string) func() {
+	if threadID == "" {
+		return func() {}
+	}
+	key := sessionKey{caller: caller, threadID: threadID}
+
+	r.mu.Lock()
+	lock, ok := r.locks[key]
+	if !ok {
+		lock = &turnLock{}
+		r.locks[key] = lock
+	}
+	lock.refs++
+	r.mu.Unlock()
+
+	lock.mu.Lock()
+
+	return func() {
+		lock.mu.Unlock()
+		r.mu.Lock()
+		lock.refs--
+		if lock.refs == 0 {
+			delete(r.locks, key)
+		}
+		r.mu.Unlock()
+	}
+}
+
+// get returns the active ACP session id for the conversation, refreshing its
+// idle TTL. Returns "", false if the threadId is empty, not found, or expired.
+func (r *sessionRegistry) get(caller, threadID string) (acp.SessionId, bool) {
 	if threadID == "" {
 		return "", false
 	}
+	key := sessionKey{caller: caller, threadID: threadID}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	now := r.now()
 	r.sweepLocked(now)
 
-	entry, ok := r.sessions[threadID]
+	entry, ok := r.sessions[key]
 	if !ok {
 		return "", false
 	}
 	if now.Sub(entry.lastActive) > r.ttl {
-		delete(r.sessions, threadID)
+		delete(r.sessions, key)
 		return "", false
 	}
 	entry.lastActive = now
-	r.sessions[threadID] = entry
+	r.sessions[key] = entry
 	return entry.sessionID, true
 }
 
-// set records the session id for threadID with the current timestamp.
-func (r *sessionRegistry) set(threadID string, sessionID acp.SessionId) {
+// set records the session id for the conversation with the current timestamp.
+func (r *sessionRegistry) set(caller, threadID string, sessionID acp.SessionId) {
 	if threadID == "" || sessionID == "" {
 		return
 	}
+	key := sessionKey{caller: caller, threadID: threadID}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
 	r.sweepLocked(now)
-	r.sessions[threadID] = sessionEntry{
+	r.sessions[key] = sessionEntry{
 		sessionID:  sessionID,
 		lastActive: now,
 	}
 }
 
-// touch refreshes the idle timer of threadID after a turn on it completes, so a
-// prompt that runs longer than the TTL cannot expire the mapping it is using.
-// It does nothing when threadID now maps to a different session, which is what
+// touch refreshes the idle timer of a conversation after a turn on it completes,
+// so a prompt that runs longer than the TTL cannot expire the mapping it is
+// using. It does nothing when the thread now maps to a different session, which
 // keeps a delayed turn from extending another turn's session.
-func (r *sessionRegistry) touch(threadID string, sessionID acp.SessionId) {
+func (r *sessionRegistry) touch(caller, threadID string, sessionID acp.SessionId) {
 	if threadID == "" || sessionID == "" {
 		return
 	}
+	key := sessionKey{caller: caller, threadID: threadID}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok := r.sessions[threadID]
+	entry, ok := r.sessions[key]
 	if !ok || entry.sessionID != sessionID {
 		return
 	}
 	entry.lastActive = r.now()
-	r.sessions[threadID] = entry
+	r.sessions[key] = entry
 }
 
-// delete removes the session entry for threadID.
-func (r *sessionRegistry) delete(threadID string) {
+// delete removes the session entry for the conversation.
+func (r *sessionRegistry) delete(caller, threadID string) {
 	if threadID == "" {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.sessions, threadID)
+	delete(r.sessions, sessionKey{caller: caller, threadID: threadID})
 }
 
-// deleteIfMatch removes the session entry for threadID only when it still maps
-// to sessionID. A failed turn uses it so a delayed failure cannot drop a newer
-// mapping that another turn of the same thread has already stored.
-func (r *sessionRegistry) deleteIfMatch(threadID string, sessionID acp.SessionId) {
+// deleteIfMatch removes the session entry only when it still maps to sessionID,
+// and reports whether it removed anything. A failed turn uses it so a delayed
+// failure cannot drop a newer mapping that another turn has already stored, and
+// so only the turn that still owns the session closes it.
+func (r *sessionRegistry) deleteIfMatch(caller, threadID string, sessionID acp.SessionId) bool {
 	if threadID == "" || sessionID == "" {
-		return
+		return false
 	}
+	key := sessionKey{caller: caller, threadID: threadID}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry, ok := r.sessions[threadID]
+	entry, ok := r.sessions[key]
 	if !ok || entry.sessionID != sessionID {
-		return
+		return false
 	}
-	delete(r.sessions, threadID)
+	delete(r.sessions, key)
+	return true
 }
 
 // sweepLocked drops every entry that has been idle for longer than the TTL. It
@@ -155,14 +272,14 @@ func (r *sessionRegistry) sweepLocked(now time.Time) {
 		return
 	}
 	r.lastSweep = now
-	for threadID, entry := range r.sessions {
+	for key, entry := range r.sessions {
 		if now.Sub(entry.lastActive) > r.ttl {
-			delete(r.sessions, threadID)
+			delete(r.sessions, key)
 		}
 	}
 }
 
-// count returns the active number of tracked thread sessions.
+// count returns the number of tracked conversations.
 func (r *sessionRegistry) count() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

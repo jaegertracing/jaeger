@@ -40,9 +40,13 @@ type chatEndpoint struct {
 	// turn-scoped MCP endpoint can resolve an active turn. Always non-nil (set by
 	// the constructor).
 	turns *turnRegistry
-	// sessions tracks active ACP sessions per AG-UI threadId, enabling session reuse
-	// across multi-turn conversations.
+	// sessions tracks active ACP sessions per conversation (caller + AG-UI
+	// threadId), enabling session reuse across multi-turn conversations, and
+	// serialises the turns of one conversation.
 	sessions *sessionRegistry
+	// callerIdentity derives the authenticated caller from the request context.
+	// Always non-nil; tests replace it to act as different callers.
+	callerIdentity func(context.Context) string
 	// mcpBaseURL is the scheme+authority announced for the turn-scoped MCP
 	// endpoint. NewHandler sets it only when that endpoint is actually mounted and
 	// a reachable address is known, so empty means announce nothing.
@@ -138,6 +142,7 @@ func newChatEndpointWithSessions(logger *zap.Logger, turns *turnRegistry, sessio
 		basePath:           normalizeBasePath(basePath),
 		maxRequestBodySize: maxRequestBodySize,
 		crossOrigin:        http.NewCrossOriginProtection(),
+		callerIdentity:     callerIdentity,
 	}
 }
 
@@ -208,6 +213,16 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawUITools := encodeUIToolsAsRaw(req.Tools)
 
 	ctx := r.Context()
+
+	// One turn at a time per conversation. Two requests on the same thread would
+	// otherwise drive the same ACP session at once: the second one's resume can
+	// replace the MCP configuration the first is still using, and two concurrent
+	// initialisations can leave one of the new sessions unreferenced. The lock is
+	// held from before the session is selected until the prompt returns.
+	caller := h.callerIdentity(ctx)
+	unlockTurn := h.sessions.lockTurn(caller, req.ThreadID)
+	defer unlockTurn()
+
 	acpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -269,7 +284,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	canResume := init.AgentCapabilities.SessionCapabilities.Resume != nil
 	canClose := init.AgentCapabilities.SessionCapabilities.Close != nil
 
-	if existingSessionID, ok := h.sessions.get(req.ThreadID); ok && canResume {
+	if existingSessionID, ok := h.sessions.get(caller, req.ThreadID); ok && canResume {
 		resumeReq := acp.ResumeSessionRequest{
 			Cwd:        "/",
 			SessionId:  existingSessionID,
@@ -286,7 +301,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			)
 			// Drop only the mapping this turn found; a concurrent turn on the
 			// same thread may already have stored a newer session.
-			h.sessions.deleteIfMatch(req.ThreadID, existingSessionID)
+			h.sessions.deleteIfMatch(caller, req.ThreadID, existingSessionID)
 		}
 	}
 
@@ -308,7 +323,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		sessionID = sess.SessionId
 
 		if req.ThreadID != "" && canResume {
-			h.sessions.set(req.ThreadID, sessionID)
+			h.sessions.set(caller, req.ThreadID, sessionID)
 		} else if canClose {
 			defer closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
 		}
@@ -350,8 +365,12 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		// Drop only the mapping this turn used, so a delayed failure cannot
-		// discard a newer session that another turn of the thread stored.
-		h.sessions.deleteIfMatch(req.ThreadID, sessionID)
+		// discard a newer session that another turn of the thread stored. When
+		// this turn still owns the session, close it here: this is the only
+		// point that holds both the mapping and the connection it lives on.
+		if h.sessions.deleteIfMatch(caller, req.ThreadID, sessionID) {
+			closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
+		}
 		// The agent, not Jaeger, refused or failed the turn. Saying so names the
 		// layer, because the agent's own error text rarely does.
 		run.failRun(fmt.Sprintf("The agent failed the turn (ACP session/prompt): %v", err))
@@ -360,7 +379,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// Refresh the idle timer now that the turn is over: a prompt that runs
 	// longer than the TTL must not expire the mapping it just used.
-	h.sessions.touch(req.ThreadID, sessionID)
+	h.sessions.touch(caller, req.ThreadID, sessionID)
 
 	run.finishRun(string(promptResp.StopReason))
 }

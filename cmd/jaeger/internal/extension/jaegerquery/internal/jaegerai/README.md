@@ -119,8 +119,12 @@ sequenceDiagram
     CHAT->>TURNS: register(run, UI tools) → route id + token
     CHAT->>AGENT: WS connect, Initialize
     AGENT-->>CHAT: InitializeResponse (mcpCapabilities.http)
-    CHAT->>AGENT: NewSession {mcpServers: [turn-scoped URL + token header]}
-    AGENT-->>CHAT: NewSessionResponse {sessionId}
+    alt conversation has a stored session and the agent can resume
+        CHAT->>AGENT: ResumeSession {sessionId, mcpServers: [turn-scoped URL + token header]}
+    else otherwise
+        CHAT->>AGENT: NewSession {mcpServers: [turn-scoped URL + token header]}
+        AGENT-->>CHAT: NewSessionResponse {sessionId}
+    end
     CHAT->>SC: startRun → RUN_STARTED
     CHAT->>AGENT: Prompt (blocks, _meta: traceparent)
 
@@ -147,7 +151,10 @@ sequenceDiagram
 
     AGENT-->>CHAT: PromptResponse {stopReason}
     CHAT->>SC: finishRun → TEXT_MESSAGE_END, RUN_FINISHED
-    CHAT->>AGENT: CloseSession, WS close
+    opt turn created a session the gateway does not keep
+        CHAT->>AGENT: CloseSession
+    end
+    CHAT->>AGENT: WS close
     CHAT->>TURNS: unregister turn
 ```
 
@@ -158,16 +165,48 @@ sequenceDiagram
 2. It serializes the request's UI-tool declarations and registers them with a
    new turn. The turn registry gives the agent a unique MCP route and holds
    the browser SSE stream for that turn.
-3. It creates a standard ACP client connection, runs `Initialize`, then
-   `NewSession`. When the agent advertises HTTP MCP support and
-   `ai.mcp.base_url` is available, the session announces the turn-scoped MCP
-   URL.
+3. It creates a standard ACP client connection and runs `Initialize`. When the
+   conversation already has a stored session and the agent advertises the
+   resume capability, it resumes that session; otherwise it runs `NewSession`.
+   When the agent advertises HTTP MCP support and `ai.mcp.base_url` is
+   available, the session announces the turn-scoped MCP URL.
 4. It emits `RUN_STARTED` and sends `Prompt`, with the request's trace context
    in `_meta` so an agent that propagates it joins its spans to the request's
    trace. While the prompt runs, the agent calls tools over MCP and reports
    progress over ACP; the two legs are concurrent.
-5. When the prompt finishes, it closes the ACP session, unregisters the turn,
-   and emits `RUN_FINISHED` or `RUN_ERROR`.
+5. When the prompt finishes, it unregisters the turn and emits `RUN_FINISHED`
+   or `RUN_ERROR`. A session the gateway keeps for reuse stays open; a session
+   created for a single turn, or one whose turn failed, is closed.
+
+## Session reuse
+
+A follow-up question carries the whole AG-UI message list, but the earlier turns
+are only useful to an agent that can see them. The gateway therefore remembers
+the ACP session of a conversation and resumes it on the next turn, and falls
+back to replaying the earlier messages as prompt blocks when the agent cannot
+resume.
+
+A conversation is the authenticated caller plus the AG-UI `threadId`. The
+`threadId` is chosen by the client, so it is not an identity on its own: the
+caller part comes from the same captures the gateway already acts on, the
+`header_forwarding` headers and the propagated bearer token, and is stored as a
+hash. With neither configured, the default single-user deployment has one
+identity and behaves as before. A request whose caller does not match a stored
+entry simply does not find it and starts a fresh session.
+
+The turns of one conversation are serialised from before the session is
+selected until the prompt returns. Two turns would otherwise drive the same
+session at once: the second `ResumeSession` can replace the MCP configuration
+the first is still using, and two concurrent `NewSession` calls can leave one
+session unreferenced.
+
+A stored session expires after an idle TTL (30 minutes by default). Expiry is
+not lazy: every turn also sweeps the entries of threads nobody has touched, so an
+abandoned conversation does not stay in memory for the process lifetime. The
+registry holds no ACP connection, so the sweep drops a mapping without sending
+`session/close`; the sidecar's own idle handling retires the session. The one
+path that still holds the connection, a failed prompt, closes the session it
+created and owned.
 
 ## MCP tool routing
 

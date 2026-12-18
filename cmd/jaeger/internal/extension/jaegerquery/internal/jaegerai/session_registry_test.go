@@ -4,11 +4,17 @@
 package jaegerai
 
 import (
+	"context"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
+	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 )
 
 // fakeClock is a hand-driven clock so expiry tests never depend on how long the
@@ -36,60 +42,91 @@ func TestSessionRegistry_BasicLifecycle(t *testing.T) {
 	assert.Equal(t, 0, reg.count())
 
 	// Empty lookups
-	sid, ok := reg.get("")
+	sid, ok := reg.get("", "")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 
-	sid, ok = reg.get("non-existent")
+	sid, ok = reg.get("", "non-existent")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 
 	// Set and get
-	reg.set("thread-1", acp.SessionId("sess-1"))
+	reg.set("", "thread-1", acp.SessionId("sess-1"))
 	assert.Equal(t, 1, reg.count())
 
-	sid, ok = reg.get("thread-1")
+	sid, ok = reg.get("", "thread-1")
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-1"), sid)
 
 	// Update existing
-	reg.set("thread-1", acp.SessionId("sess-2"))
-	sid, ok = reg.get("thread-1")
+	reg.set("", "thread-1", acp.SessionId("sess-2"))
+	sid, ok = reg.get("", "thread-1")
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-2"), sid)
 
 	// Delete
-	reg.delete("thread-1")
+	reg.delete("", "thread-1")
 	assert.Equal(t, 0, reg.count())
-	sid, ok = reg.get("thread-1")
+	sid, ok = reg.get("", "thread-1")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 
 	// Empty set / delete no-ops
-	reg.set("", acp.SessionId("sess-x"))
-	reg.set("thread-x", "")
+	reg.set("", "", acp.SessionId("sess-x"))
+	reg.set("", "thread-x", "")
 	assert.Equal(t, 0, reg.count())
-	reg.delete("")
+	reg.delete("", "")
+}
+
+// One caller must never pick up another caller's session by presenting the same
+// thread id.
+func TestSessionRegistry_SessionsAreScopedToCaller(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+
+	reg.set("caller-a", "thread-1", acp.SessionId("sess-a"))
+
+	sid, ok := reg.get("caller-b", "thread-1")
+	assert.False(t, ok, "another caller must not see this thread's session")
+	assert.Empty(t, sid)
+
+	// Caller B's turn stores its own session without disturbing caller A's.
+	reg.set("caller-b", "thread-1", acp.SessionId("sess-b"))
+	assert.Equal(t, 2, reg.count())
+
+	sid, ok = reg.get("caller-a", "thread-1")
+	assert.True(t, ok)
+	assert.Equal(t, acp.SessionId("sess-a"), sid)
+
+	sid, ok = reg.get("caller-b", "thread-1")
+	assert.True(t, ok)
+	assert.Equal(t, acp.SessionId("sess-b"), sid)
+
+	// A failure in one caller's turn cannot delete the other's mapping.
+	assert.True(t, reg.deleteIfMatch("caller-b", "thread-1", acp.SessionId("sess-b")))
+	assert.False(t, reg.deleteIfMatch("caller-b", "thread-1", acp.SessionId("sess-a")))
+	sid, ok = reg.get("caller-a", "thread-1")
+	assert.True(t, ok)
+	assert.Equal(t, acp.SessionId("sess-a"), sid)
 }
 
 func TestSessionRegistry_TTLExpiration(t *testing.T) {
 	ttl := 10 * time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("thread-short", acp.SessionId("sess-short"))
-	sid, ok := reg.get("thread-short")
+	reg.set("", "thread-short", acp.SessionId("sess-short"))
+	sid, ok := reg.get("", "thread-short")
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-short"), sid)
 
 	// Still inside the TTL: the entry is served.
 	clock.advance(ttl)
-	sid, ok = reg.get("thread-short")
+	sid, ok = reg.get("", "thread-short")
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-short"), sid)
 
 	// Past the TTL with no refresh in between: the entry is gone.
 	clock.advance(ttl + time.Millisecond)
-	sid, ok = reg.get("thread-short")
+	sid, ok = reg.get("", "thread-short")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 	assert.Equal(t, 0, reg.count())
@@ -101,17 +138,17 @@ func TestSessionRegistry_SweepsAbandonedThreadsOnOtherTraffic(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("abandoned-1", acp.SessionId("sess-1"))
-	reg.set("abandoned-2", acp.SessionId("sess-2"))
+	reg.set("", "abandoned-1", acp.SessionId("sess-1"))
+	reg.set("", "abandoned-2", acp.SessionId("sess-2"))
 	assert.Equal(t, 2, reg.count())
 
 	clock.advance(2 * ttl)
 
 	// A different thread arrives; its set must sweep the idle entries.
-	reg.set("fresh", acp.SessionId("sess-3"))
+	reg.set("", "fresh", acp.SessionId("sess-3"))
 	assert.Equal(t, 1, reg.count(), "abandoned mappings are evicted without being looked up")
 
-	sid, ok := reg.get("abandoned-1")
+	sid, ok := reg.get("", "abandoned-1")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 }
@@ -120,11 +157,11 @@ func TestSessionRegistry_GetSweepsOtherThreads(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("abandoned", acp.SessionId("sess-1"))
+	reg.set("", "abandoned", acp.SessionId("sess-1"))
 	clock.advance(2 * ttl)
 
 	// A miss on an unrelated thread still evicts the expired entry.
-	sid, ok := reg.get("never-seen")
+	sid, ok := reg.get("", "never-seen")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
 	assert.Equal(t, 0, reg.count())
@@ -135,15 +172,15 @@ func TestSessionRegistry_SweepIsThrottled(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("abandoned", acp.SessionId("sess-1"))
+	reg.set("", "abandoned", acp.SessionId("sess-1"))
 	clock.advance(2 * ttl)
 
 	// First set after the sweep interval sweeps.
-	reg.set("fresh", acp.SessionId("sess-2"))
+	reg.set("", "fresh", acp.SessionId("sess-2"))
 	assert.Equal(t, 1, reg.count())
 
 	// A second set inside the same interval does not sweep again.
-	reg.set("fresh-2", acp.SessionId("sess-3"))
+	reg.set("", "fresh-2", acp.SessionId("sess-3"))
 	assert.Equal(t, 2, reg.count())
 }
 
@@ -151,14 +188,14 @@ func TestSessionRegistry_TouchKeepsSessionAlive(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("thread", acp.SessionId("sess-1"))
+	reg.set("", "thread", acp.SessionId("sess-1"))
 	clock.advance(ttl)
 
 	// A turn that ran for a whole TTL refreshes the mapping when it finishes.
-	reg.touch("thread", acp.SessionId("sess-1"))
+	reg.touch("", "thread", acp.SessionId("sess-1"))
 	clock.advance(ttl - time.Millisecond)
 
-	sid, ok := reg.get("thread")
+	sid, ok := reg.get("", "thread")
 	assert.True(t, ok, "a finished prompt must keep its session inside the TTL")
 	assert.Equal(t, acp.SessionId("sess-1"), sid)
 }
@@ -167,15 +204,15 @@ func TestSessionRegistry_TouchIgnoresForeignSession(t *testing.T) {
 	ttl := time.Minute
 	reg, clock := newClockControlledRegistry(ttl)
 
-	reg.set("thread", acp.SessionId("sess-1"))
+	reg.set("", "thread", acp.SessionId("sess-1"))
 	clock.advance(ttl)
 
 	// A delayed turn for a session that no longer owns the thread must not
 	// extend the current mapping.
-	reg.touch("thread", acp.SessionId("sess-other"))
+	reg.touch("", "thread", acp.SessionId("sess-other"))
 	clock.advance(time.Millisecond)
 
-	sid, ok := reg.get("thread")
+	sid, ok := reg.get("", "thread")
 	assert.False(t, ok, "a foreign touch must not refresh the mapping")
 	assert.Empty(t, sid)
 }
@@ -183,22 +220,127 @@ func TestSessionRegistry_TouchIgnoresForeignSession(t *testing.T) {
 func TestSessionRegistry_DeleteIfMatch(t *testing.T) {
 	reg, _ := newClockControlledRegistry(time.Minute)
 
-	reg.set("thread", acp.SessionId("sess-1"))
+	reg.set("", "thread", acp.SessionId("sess-1"))
 
 	// A delayed failure for an older session must leave the current one alone.
-	reg.deleteIfMatch("thread", acp.SessionId("sess-0"))
+	assert.False(t, reg.deleteIfMatch("", "thread", acp.SessionId("sess-0")))
 	assert.Equal(t, 1, reg.count())
 
-	sid, ok := reg.get("thread")
+	sid, ok := reg.get("", "thread")
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-1"), sid)
 
 	// The owning session's failure drops it.
-	reg.deleteIfMatch("thread", acp.SessionId("sess-1"))
+	assert.True(t, reg.deleteIfMatch("", "thread", acp.SessionId("sess-1")))
 	assert.Equal(t, 0, reg.count())
 
 	// No-ops.
-	reg.deleteIfMatch("", acp.SessionId("sess-1"))
-	reg.deleteIfMatch("thread", "")
+	assert.False(t, reg.deleteIfMatch("", "", acp.SessionId("sess-1")))
+	assert.False(t, reg.deleteIfMatch("", "thread", ""))
 	assert.Equal(t, 0, reg.count())
+}
+
+// Turns of one conversation are serialised, and turns of different
+// conversations are not.
+func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+
+	var inCritical, peak int
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			unlock := reg.lockTurn("caller-a", "thread-1")
+			defer unlock()
+			mu.Lock()
+			inCritical++
+			if inCritical > peak {
+				peak = inCritical
+			}
+			mu.Unlock()
+			time.Sleep(5 * time.Millisecond)
+			mu.Lock()
+			inCritical--
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	assert.Equal(t, 1, peak, "two turns of one conversation must never overlap")
+
+	// Different conversations run in parallel: the second lock is taken while
+	// the first is held.
+	unlockA := reg.lockTurn("caller-a", "thread-1")
+	done := make(chan struct{})
+	go func() {
+		unlockB := reg.lockTurn("caller-b", "thread-1")
+		unlockB()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a turn on another conversation was blocked")
+	}
+	unlockA()
+}
+
+// An empty thread id has no shared session to protect, so it never blocks.
+func TestSessionRegistry_LockTurnIgnoresEmptyThread(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+	unlock := reg.lockTurn("caller-a", "")
+	done := make(chan struct{})
+	go func() {
+		reg.lockTurn("caller-a", "")()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a turn without a thread id must not block")
+	}
+	unlock()
+}
+
+// The lock table is not a leak: entries disappear once nobody holds them.
+func TestSessionRegistry_LockTurnReleasesEntries(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+	unlock := reg.lockTurn("caller-a", "thread-1")
+	unlock()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	assert.Empty(t, reg.locks)
+}
+
+func TestCallerIdentity(t *testing.T) {
+	// No middleware configured: one shared identity, as before reuse existed.
+	assert.Empty(t, callerIdentity(context.Background()))
+
+	tokenA := bearertoken.ContextWithBearerToken(context.Background(), "token-a")
+	tokenB := bearertoken.ContextWithBearerToken(context.Background(), "token-b")
+	assert.NotEmpty(t, callerIdentity(tokenA))
+	assert.NotEqual(t, callerIdentity(tokenA), callerIdentity(tokenB), "different callers must key differently")
+	assert.Equal(t, callerIdentity(tokenA), callerIdentity(tokenA), "the key is stable across requests")
+
+	// The key never carries the credential itself.
+	assert.NotContains(t, callerIdentity(tokenA), "token-a")
+
+	header := &headerforwarding.ForwardedHeader{HTTPName: "X-User"}
+	alice := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: header, Values: []string{"alice"}},
+	})
+	bob := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: header, Values: []string{"bob"}},
+	})
+	require.NotEmpty(t, callerIdentity(alice))
+	assert.NotEqual(t, callerIdentity(alice), callerIdentity(bob))
+	assert.NotEqual(t, callerIdentity(alice), callerIdentity(tokenA))
+
+	// Both sources at once are combined, not one dropped.
+	both := headerforwarding.ContextWithCaptured(tokenA, []headerforwarding.CapturedHeader{
+		{Header: header, Values: []string{"alice"}},
+	})
+	assert.NotEqual(t, callerIdentity(both), callerIdentity(tokenA))
+	assert.NotEqual(t, callerIdentity(both), callerIdentity(alice))
 }
