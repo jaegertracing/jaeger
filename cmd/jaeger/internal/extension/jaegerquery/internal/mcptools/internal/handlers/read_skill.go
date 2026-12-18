@@ -33,10 +33,9 @@ type readSkillHandler struct {
 // tree by path prefix: custom/ comes from custom, everything else from
 // builtins. custom may be nil (no skills_dir configured).
 //
-// The output type is any because a typed output makes the SDK declare an output
-// schema and send the output as the structured result, and a client that is
-// given a structured result may show its model nothing else. The skill body is
-// markdown, so the text content block is the whole result.
+// The output type is any because the skill body in the text content block must
+// be the whole result of the tool. For a typed output the SDK declares an output
+// schema and sends the output as a structured result beside the text.
 func NewReadSkillHandler(
 	builtins fs.FS,
 	custom fs.FS,

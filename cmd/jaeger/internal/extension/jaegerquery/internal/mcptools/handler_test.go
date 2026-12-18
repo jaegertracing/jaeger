@@ -100,10 +100,9 @@ func TestNewHandler_CallTool(t *testing.T) {
 	assert.Contains(t, text.Text, "svc-b")
 }
 
-// TestNewHandler_ReadSkillResultIsTextOnly checks that read_skill declares no
-// output schema and returns the skill body as text with no structured result. A
-// client that receives a structured result may pass only that to its model, and
-// the skill body would be lost.
+// TestNewHandler_ReadSkillResultIsTextOnly runs through the full server and not
+// on the handler alone, because the SDK derives the output schema and the
+// structured result from the type of the handler when the tool is registered.
 func TestNewHandler_ReadSkillResultIsTextOnly(t *testing.T) {
 	svc := newQueryServiceWithCapabilities(tracestore.SearchCapabilities{})
 	handler := NewHandler(telemetry.NoopSettings(), svc, tenancy.NewManager(&tenancy.Options{}), DefaultServerParams())
