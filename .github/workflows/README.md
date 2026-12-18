@@ -59,6 +59,7 @@ Executes in parallel within the stage:
 - **ci-docker-all-in-one.yml** - All-in-one Docker image
 - **ci-docker-hotrod.yml** - HotROD demo application image
 - **ci-e2e-all.yml** - E2E test suite orchestrator (calls individual E2E workflows)
+- **ci-e2e-adaptive-sampling.yml** - Adaptive sampling processor tests
 - **ci-e2e-spm.yml** - Service Performance Monitoring tests
 - **ci-e2e-tailsampling.yml** - Tail sampling processor tests
 - **codeql.yml** - Security scanning with CodeQL
@@ -167,6 +168,7 @@ The following workflows operate independently and are **not** part of the orches
 ## E2E Test Workflows
 
 Individual E2E test workflows are called by `ci-e2e-all.yml`:
+- ci-e2e-adaptive-sampling.yml
 - ci-e2e-badger.yaml
 - ci-e2e-cassandra.yml
 - ci-e2e-clickhouse.yml
