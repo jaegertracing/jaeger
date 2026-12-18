@@ -224,6 +224,15 @@ func TestFlattenToolResultContentSkipsNonMapBlocks(t *testing.T) {
 		"with no concatenable text blocks the helper should JSON-encode the whole envelope")
 }
 
+func TestFlattenToolResultContentNeverEmpty(t *testing.T) {
+	// AG-UI rejects an empty TOOL_CALL_RESULT.content, so empty text blocks
+	// must fall through to the JSON encoding of the envelope.
+	envelope := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": ""}},
+	}
+	assert.JSONEq(t, `{"content":[{"type":"text","text":""}]}`, flattenToolResultContent(envelope))
+}
+
 func TestFlattenToolResultContentFallsBackOnMarshalError(t *testing.T) {
 	// Non-envelope inputs go straight to json.Marshal. When that fails
 	// (e.g. channels) the helper renders the value via fmt.Sprintf so the
@@ -253,6 +262,11 @@ func TestStripUIToolPrefixFallsBackOnEmptyStrip(t *testing.T) {
 	// name must not terminate the run.
 	assert.Equal(t, UIToolPrefix, stripUIToolPrefix(UIToolPrefix),
 		"a name that is exactly the prefix must NOT strip to empty — fall back to the original")
+}
+
+func TestStripUIToolPrefixFallsBackOnEmptyName(t *testing.T) {
+	assert.Equal(t, unknownToolName, stripUIToolPrefix(""),
+		"AG-UI TOOL_CALL_START rejects an empty toolCallName")
 }
 
 func TestValidateUIToolNamesAcceptsEmptyAndValidSlices(t *testing.T) {
