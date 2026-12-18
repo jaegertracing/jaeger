@@ -31,6 +31,32 @@ from jaeger_query import (
 )
 
 
+def test_a_predicate_refuses_python_truth_value():
+    """`and`, `or`, `not` and chained comparisons call bool() on a predicate, which would
+    keep one side and drop the other without an error (issue #10471)."""
+    predicate = span.duration > "1s"
+
+    with pytest.raises(TypeError, match=r"combine predicates with & and \|"):
+        bool(predicate)
+    for spell_it_out in (
+        lambda: predicate and (resource.service == "cart"),
+        lambda: not predicate,
+        lambda: "1s" < span.duration < "2s",
+    ):
+        with pytest.raises(TypeError, match=r"combine predicates with & and \|"):
+            spell_it_out()
+
+
+def test_a_range_is_two_comparisons_joined_with_and():
+    lower = span.duration > "1s"
+    upper = span.duration < "2s"
+
+    assert (lower & upper).to_dict() == {
+        "op": "and",
+        "args": [lower.to_expression(), upper.to_expression()],
+    }
+
+
 def test_an_unqualified_attribute_is_an_attr_term():
     assert (attr("http.status_code") == 500).to_dict() == {
         "op": "eq",
