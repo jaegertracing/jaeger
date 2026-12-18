@@ -158,6 +158,8 @@ func (*getCriticalPathHandler) buildOutput(
 		serviceName := serviceMap[section.SpanID]
 
 		selfTime := section.SectionEnd - section.SectionStart
+		// Independent roots may overlap in time, so this is the total span time
+		// on the critical paths, not wall-clock time; it can exceed TotalDurationUs.
 		criticalPathDuration += selfTime
 
 		segments = append(segments, types.CriticalPathSegment{
