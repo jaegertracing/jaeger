@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/featuregate"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -143,6 +144,21 @@ func TestGetTrace(t *testing.T) {
 			api_v3.GetTraceRequest{TraceId: "1"},
 		},
 		{
+			"16-character hex",
+			tracestore.GetTraceParams{TraceID: traceID},
+			api_v3.GetTraceRequest{TraceId: "0000000000000001"},
+		},
+		{
+			"32-character hex",
+			tracestore.GetTraceParams{TraceID: traceID},
+			api_v3.GetTraceRequest{TraceId: "00000000000000000000000000000001"},
+		},
+		{
+			"128-bit hex",
+			tracestore.GetTraceParams{TraceID: pcommon.TraceID{7: 1, 15: 2}},
+			api_v3.GetTraceRequest{TraceId: "10000000000000002"},
+		},
+		{
 			"TestGetTraceWithTimeWindow",
 			tracestore.GetTraceParams{
 				TraceID: traceID,
@@ -256,7 +272,7 @@ func TestGetTraceTraceIDError(t *testing.T) {
 	})
 	require.NoError(t, err)
 	recv, err := getTraceStream.Recv()
-	require.ErrorContains(t, err, "strconv.ParseUint:")
+	require.ErrorContains(t, err, `trace ID "0000000000000000000000000000000Z" is not valid hex`)
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 }
