@@ -367,6 +367,17 @@ func (hS httpServer) Close() error {
 	return errors.Join(hS.Server.Close(), hS.closers.Close())
 }
 
+// Shutdown gracefully stops the HTTP server, letting in-flight requests finish
+// until ctx is done. If ctx expires first, it force-closes the remaining
+// connections instead of waiting for handlers that may ignore cancellation.
+func (hS httpServer) Shutdown(ctx context.Context) error {
+	err := hS.Server.Shutdown(ctx)
+	if err != nil {
+		err = errors.Join(err, hS.Server.Close())
+	}
+	return errors.Join(err, hS.closers.Close())
+}
+
 // initListener initialises listeners of the server
 func (s *Server) initListener(ctx context.Context) error {
 	var err error
@@ -436,6 +447,50 @@ func (s *Server) HTTPAddr() string {
 
 func (s *Server) GRPCAddr() string {
 	return s.grpcConn.Addr().String()
+}
+
+// Shutdown gracefully stops the HTTP and gRPC servers, letting in-flight
+// requests finish until ctx is done. If ctx expires first, it force-closes the
+// remaining connections.
+func (s *Server) Shutdown(ctx context.Context) error {
+	var errs []error
+
+	s.telset.Logger.Info("Shutting down HTTP server")
+	if err := s.httpServer.Shutdown(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("failed to gracefully shut down HTTP server: %w", err))
+	}
+
+	s.telset.Logger.Info("Stopping gRPC server")
+	if err := s.stopGRPCServer(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("failed to gracefully stop gRPC server: %w", err))
+	}
+
+	s.bgFinished.Wait()
+
+	s.telset.Logger.Info("Server stopped")
+	return errors.Join(errs...)
+}
+
+// stopGRPCServer asks gRPC to stop accepting new RPCs and waits for in-flight
+// RPCs to finish. GracefulStop has no context support, so if ctx expires first
+// it stops the server forcefully rather than waiting for a handler that may
+// ignore cancellation.
+func (s *Server) stopGRPCServer(ctx context.Context) error {
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.grpcServer.GracefulStop()
+	}()
+
+	select {
+	case <-stopped:
+		return nil
+	case <-ctx.Done():
+		s.telset.Logger.Warn("Timed out waiting for in-flight gRPC requests, stopping the gRPC server",
+			zap.Error(ctx.Err()))
+		s.grpcServer.Stop()
+		return ctx.Err()
+	}
 }
 
 // Close stops HTTP, GRPC servers and closes the port listener.
