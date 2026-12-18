@@ -788,6 +788,36 @@ func TestACPClientSessionUpdateToolCallStripsUIPrefixForName(t *testing.T) {
 		"contextual tool names must have %q stripped before being sent to the frontend", UIToolPrefix)
 }
 
+func TestACPClientSessionUpdateToolCallWithFinalStatusEmitsResultAndEnd(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+
+	completed := acp.ToolCallStatusCompleted
+	err := newACPClient(c).SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{
+			ToolCall: &acp.SessionUpdateToolCall{
+				ToolCallId: "tool-1",
+				Title:      "get_services",
+				Kind:       acp.ToolKindSearch,
+				RawInput:   map[string]any{},
+				RawOutput:  map[string]any{"content": []any{map[string]any{"type": "text", "text": "frontend"}}},
+				Status:     &completed,
+			},
+		},
+	})
+	require.NoError(t, err)
+
+	events := parseSSEEvents(t, rec.Body.String())
+	types := eventTypes(events)
+	assert.Equal(t, []string{"TOOL_CALL_START", "TOOL_CALL_ARGS", "TOOL_CALL_RESULT", "TOOL_CALL_END"}, types,
+		"a tool_call that already carries its final status must close itself; otherwise RUN_FINISHED is rejected")
+
+	resultEvent := events[2]
+	assert.Equal(t, "tool-1", resultEvent["toolCallId"])
+	assert.Equal(t, "tool-msg-tool-1", resultEvent["messageId"])
+	assert.Equal(t, "tool", resultEvent["role"])
+}
+
 func TestACPClientSessionUpdateToolCallUpdateEmitsResultAndEnd(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")

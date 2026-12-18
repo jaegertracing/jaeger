@@ -276,6 +276,21 @@ func (c *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 				marshalToolArgsDelta(u.ToolCall.RawInput),
 			))
 		}
+		// A tool_call update can carry the finished call in one shot: its final
+		// status and output. Emit the result and close the call the same way a
+		// follow-up tool_call_update would, otherwise the call stays open and
+		// the AG-UI client rejects RUN_FINISHED.
+		if u.ToolCall.RawOutput != nil {
+			run.emit(aguievents.NewToolCallResultEvent(
+				toolResultMessageID(u.ToolCall.ToolCallId),
+				string(u.ToolCall.ToolCallId),
+				flattenToolResultContent(u.ToolCall.RawOutput),
+			))
+		}
+		status := valueOrUnknown(u.ToolCall.Status)
+		if status == string(acp.ToolCallStatusCompleted) || status == string(acp.ToolCallStatusFailed) {
+			run.emit(aguievents.NewToolCallEndEvent(string(u.ToolCall.ToolCallId)))
+		}
 	}
 	if u.ToolCallUpdate != nil {
 		if u.ToolCallUpdate.RawInput != nil {
