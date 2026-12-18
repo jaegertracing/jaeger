@@ -66,6 +66,17 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 	if err != nil && !errors.Is(err, errServiceUnavailable) {
 		return nil, err
 	}
+	switch {
+	case err != nil:
+		msg := "Sampling strategies URL returned 503, using defaults"
+		if options.ReloadInterval > 0 {
+			msg += " and will keep retrying"
+		}
+		h.logger.Warn(msg, zap.String("url", options.StrategiesFile))
+	case strategies == nil:
+		h.logger.Info("No sampling strategies found, using defaults")
+	default:
+		h.parseStrategies(strategies)
 	if strategies == nil {
 		h.logger.Info("No sampling strategies found or URL is unavailable, using defaults")
 	} else if err := h.parseStrategies(strategies); err != nil {

@@ -133,7 +133,7 @@ func TestStrategyStoreWithURL(t *testing.T) {
 	mockServer, _ := mockStrategyServer(t)
 	provider, err := NewProvider(Options{StrategiesFile: mockServer.URL + "/service-unavailable", DefaultSamplingProbability: DefaultSamplingProbability}, logger)
 	require.NoError(t, err)
-	assert.Contains(t, buf.String(), "No sampling strategies found or URL is unavailable, using defaults")
+	assert.Contains(t, buf.String(), "Sampling strategies URL returned 503, using defaults")
 	s, err := provider.GetSamplingStrategy(context.Background(), "foo")
 	require.NoError(t, err)
 	assert.Equal(t, makeResponse(api_v2.SamplingStrategyType_PROBABILISTIC, 0.001), *s)
@@ -485,7 +485,9 @@ func newSwitchableServer(t *testing.T, initial string) *switchableServer {
 
 func probabilityOf(t *testing.T, p *samplingProvider, service string) float64 {
 	s, err := p.GetSamplingStrategy(context.Background(), service)
-	require.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return -1
+	}
 	return s.ProbabilisticSampling.SamplingRate
 }
 
@@ -493,14 +495,16 @@ func TestStartupServiceUnavailableKeepsRetrying(t *testing.T) {
 	srv := newSwitchableServer(t, strategiesJSON(0.8))
 	srv.unavailable.Store(true)
 
+	zapCore, logs := observer.New(zap.InfoLevel)
 	ss, err := NewProvider(Options{
 		DefaultSamplingProbability: DefaultSamplingProbability,
 		StrategiesFile:             srv.url,
 		ReloadInterval:             10 * time.Millisecond,
-	}, zap.NewNop())
+	}, zap.New(zapCore))
 	require.NoError(t, err)
 	provider := ss.(*samplingProvider)
 	defer provider.Close()
+	assert.Len(t, logs.FilterMessage("Sampling strategies URL returned 503, using defaults and will keep retrying").All(), 1)
 	assert.InDelta(t, DefaultSamplingProbability, probabilityOf(t, provider, "foo"), 0)
 
 	// the reload loop must keep fetching while the URL is unavailable
@@ -511,6 +515,19 @@ func TestStartupServiceUnavailableKeepsRetrying(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return probabilityOf(t, provider, "foo") == 0.8
 	}, time.Second, time.Millisecond)
+}
+
+func TestStrategiesFileNullUsesDefaults(t *testing.T) {
+	logger, buf := testutils.NewLogger()
+	path := filepath.Join(t.TempDir(), "strategies.json")
+	require.NoError(t, os.WriteFile(path, []byte("null"), 0o600))
+	ss, err := NewProvider(Options{
+		DefaultSamplingProbability: DefaultSamplingProbability,
+		StrategiesFile:             path,
+	}, logger)
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "No sampling strategies found, using defaults")
+	assert.InDelta(t, DefaultSamplingProbability, probabilityOf(t, ss.(*samplingProvider), "foo"), 0)
 }
 
 func TestReloadServiceUnavailablePreservesStrategies(t *testing.T) {
