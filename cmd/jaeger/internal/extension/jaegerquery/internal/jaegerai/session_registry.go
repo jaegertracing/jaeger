@@ -58,10 +58,11 @@ type turnLock struct {
 // abandoned thread to be looked up again: every get and set also sweeps the
 // expired entries of every other thread, at most once per sweepEvery.
 //
-// The registry holds no ACP connection, so a sweep can drop a mapping but cannot
-// send session/close to the sidecar; the sidecar's own idle handling retires the
-// session. The paths that still hold a connection (a failed prompt) close it
-// explicitly.
+// The registry holds no ACP connection, so a sweep drops local mappings only: it
+// sends no session/close and makes no guarantee about the sidecar's resources, and
+// because it only runs when there is traffic, sidecar resources can accumulate in
+// opt-in reuse mode. The paths that still hold a connection (a failed prompt) close
+// it explicitly.
 type sessionRegistry struct {
 	mu         sync.RWMutex
 	sessions   map[sessionKey]sessionEntry

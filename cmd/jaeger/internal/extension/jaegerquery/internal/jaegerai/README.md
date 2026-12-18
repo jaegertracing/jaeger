@@ -189,9 +189,9 @@ resume capability gets anyway.
 
 `ai.session_reuse` turns on the alternative: the gateway remembers a
 conversation's ACP session and resumes it on the next turn, so an agent that can
-resume keeps its own state, tool results included, instead of reading a text
-transcript. Reuse is off unless an operator asks for it, and it only takes effect
-for a caller the gateway can name.
+resume continues in its own session instead of reading a text transcript. Reuse is
+off unless an operator asks for it, and it only takes effect for a caller the
+gateway can name.
 
 A conversation is the caller plus the AG-UI `threadId`, and the caller part comes
 only from a `header_forwarding` capture. That is the one source here that names a
@@ -215,10 +215,17 @@ A stored session expires after an idle TTL (30 minutes by default). Expiry is no
 lazy: every turn also sweeps entries of conversations nobody has touched, so an
 abandoned one does not stay in memory for the process lifetime, and a conversation
 with a turn in flight is skipped so a long turn cannot lose its mapping mid-turn.
-The registry holds no ACP connection, so the sweep drops a mapping without sending
-`session/close`; it does not reclaim the session on the sidecar, and the sidecar's
-own idle handling is what retires it. The one path that still holds the
-connection, a failed prompt, closes the session it created and owned.
+The registry holds no ACP connection. The sweep drops local mappings only: it
+sends no `session/close` and makes no guarantee about the sidecar's resources. It
+also only runs when there is traffic on the gateway, so in opt-in reuse mode
+sidecar resources can accumulate. The one path that still holds the connection, a
+failed prompt, closes the session it created and owned.
+
+### Operator contract
+
+Reuse requires a trusted proxy that sets a stable identity header and strips any
+value a client supplied for it. Cleanup on the sidecar side is not guaranteed by
+the gateway.
 
 ## MCP tool routing
 
