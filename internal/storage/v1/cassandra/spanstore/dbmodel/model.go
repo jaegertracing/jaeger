@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 )
@@ -48,9 +49,48 @@ type Span struct {
 func (s Span) Hash(w io.Writer) (err error) {
 	sCopy := s
 	sCopy.SpanHash = 0
-	enc := gob.NewEncoder(w)
-	return enc.Encode(sCopy)
+	// The bytes are the same as the output of a new gob.Encoder: the type
+	// definitions of Span, then the value.
+	e, _ := spanEncoders.Get().(*spanEncoder)
+	err = e.enc.Encode(sCopy)
+	if err == nil {
+		_, err = w.Write(spanGobTypes())
+	}
+	if err == nil {
+		_, err = w.Write(e.buf.Bytes())
+	}
+	e.buf.Reset()
+	spanEncoders.Put(e)
+	return err
 }
+
+// spanEncoder is a gob encoder that has already sent the type definitions of Span.
+type spanEncoder struct {
+	buf bytes.Buffer
+	enc *gob.Encoder
+}
+
+var spanEncoders = sync.Pool{
+	New: func() any {
+		e := &spanEncoder{}
+		e.enc = gob.NewEncoder(&e.buf)
+		_ = e.enc.Encode(Span{}) // sends the type definitions
+		e.buf.Reset()
+		return e
+	},
+}
+
+// spanGobTypes returns the type definitions of Span that a new gob.Encoder
+// sends before the first value.
+var spanGobTypes = sync.OnceValue(func() []byte {
+	var buf bytes.Buffer
+	enc := gob.NewEncoder(&buf)
+	_ = enc.Encode(Span{})
+	first := buf.Len()
+	_ = enc.Encode(Span{})
+	value := buf.Len() - first
+	return bytes.Clone(buf.Bytes()[:first-value])
+})
 
 // KeyValue is the UDT representation of a Jaeger KeyValue.
 type KeyValue struct {
