@@ -14,6 +14,7 @@ import (
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/metrics"
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
+	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/tracestoremetrics"
@@ -29,6 +30,10 @@ var (
 	_ tracestore.Factory             = (*Factory)(nil)
 	_ tracestore.SyncBulkWriteConfig = (*Factory)(nil)
 	_ depstore.Factory               = (*Factory)(nil)
+	// Adaptive sampling needs both CreateSamplingStore and CreateLock. Asserting
+	// the interface here keeps the Elasticsearch factory from silently losing
+	// either method.
+	_ storage.SamplingStoreFactory = (*Factory)(nil)
 )
 
 type Factory struct {

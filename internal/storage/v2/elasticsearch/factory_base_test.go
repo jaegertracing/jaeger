@@ -7,7 +7,9 @@ package elasticsearch
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,6 +57,103 @@ func TestElasticsearchFactoryBase(t *testing.T) {
 	_, err = f.CreateSamplingStore(1)
 	require.NoError(t, err)
 	require.NoError(t, f.Close())
+}
+
+func TestFactoryBase_CreateLock(t *testing.T) {
+	var (
+		mu     sync.Mutex
+		paths  []string
+		owners []leaseOwner
+		// stored is the lease body the most recent write carried.
+		stored leaseOwner
+		// written reports whether a lease exists, so a read before the first
+		// write answers 404 like a real cluster does.
+		written bool
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/" {
+			w.Write(mockEsServerResponse)
+			return
+		}
+		paths = append(paths, r.Method+" "+r.URL.RequestURI())
+		switch r.Method {
+		case http.MethodPut:
+			body, _ := io.ReadAll(r.Body)
+			stored = leaseOwner{}
+			_ = json.Unmarshal(body, &stored)
+			owners = append(owners, stored)
+			if strings.Contains(r.URL.RawQuery, "op_type=create") {
+				written = true
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
+			written = true
+			_, _ = w.Write([]byte(`{"result":"updated"}`))
+		case http.MethodGet:
+			if !written {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"found":false}`))
+				return
+			}
+			// Echo the owner the factory's lock wrote, so the forfeit that follows
+			// sees the lease as its own. Handlers run on their own goroutine, so no
+			// testify assertions here.
+			ownerJSON, _ := json.Marshal(stored)
+			_, _ = w.Write([]byte(`{"_seq_no":0,"_primary_term":1,"found":true,"_source":` + string(ownerJSON) + `}`))
+		case http.MethodDelete:
+			_, _ = w.Write([]byte(`{"result":"deleted"}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	cfg := escfg.Configuration{
+		Servers: []string{server.URL},
+		Indices: escfg.Indices{IndexPrefix: "prod"},
+	}
+	f, err := NewFactoryBase(context.Background(), cfg, metrics.NullFactory, zaptest.NewLogger(t), nooptrace.NewTracerProvider(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+
+	lock, err := f.CreateLock()
+	require.NoError(t, err)
+	require.NotNil(t, lock)
+
+	acquired, err := lock.Acquire("sampling_lock", time.Second)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	forfeited, err := lock.Forfeit("sampling_lock")
+	require.NoError(t, err)
+	require.True(t, forfeited)
+
+	assert.Equal(t, []string{
+		"GET /prod-jaeger-leases/_doc/sampling_lock",
+		"PUT /prod-jaeger-leases/_doc/sampling_lock?op_type=create",
+		"GET /prod-jaeger-leases/_doc/sampling_lock",
+		"DELETE /prod-jaeger-leases/_doc/sampling_lock?if_seq_no=0&if_primary_term=1",
+	}, paths)
+	require.NotEmpty(t, owners)
+
+	// Every lock the factory hands out identifies itself the same way, so two
+	// participants built from one factory do not fight over the same lease.
+	second, err := f.CreateLock()
+	require.NoError(t, err)
+	_, err = second.Acquire("other_lock", time.Second)
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, owners, 2)
+	assert.NotEmpty(t, owners[1].Owner)
+	assert.Equal(t, owners[0].Owner, owners[1].Owner)
+}
+
+// leaseOwner is the part of a lease document the test reads back.
+type leaseOwner struct {
+	Owner  string `json:"owner"`
+	Expiry int64  `json:"expiry"`
 }
 
 func TestFactoryBase_SpanBatchWriterForWriteMode(t *testing.T) {
