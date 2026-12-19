@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,8 +19,10 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
-	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 )
 
 var (
@@ -31,35 +34,30 @@ var (
 			{
 				TraceID: mockTraceID,
 				SpanID:  model.NewSpanID(1),
-				Process: &model.Process{},
+				Process: &model.Process{ServiceName: "service"},
 			},
 			{
 				TraceID: mockTraceID,
 				SpanID:  model.NewSpanID(2),
-				Process: &model.Process{},
+				Process: &model.Process{ServiceName: "service"},
 			},
 		},
 		Warnings: []string{},
 	}
 )
 
-var errUninitializedTraceID = status.Error(codes.InvalidArgument, "uninitialized TraceID is not allowed")
-
-// testGRPCHandler is a minimal implementation of api_v2.QueryServiceServer
+// testGRPCHandler is a minimal implementation of api_v3.QueryServiceServer
 // for testing purposes. It only implements GetTrace, using the embedded
 // UnimplementedQueryServiceServer for other methods.
 type testGRPCHandler struct {
-	api_v2.UnimplementedQueryServiceServer
+	api_v3.UnimplementedQueryServiceServer
 	returnTrace    *model.Trace
 	returnError    error
 	failDuringRecv bool
 }
 
 // GetTrace implements the gRPC GetTrace method by returning test data directly.
-func (g *testGRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QueryService_GetTraceServer) error {
-	if r.TraceID == (model.TraceID{}) {
-		return errUninitializedTraceID
-	}
+func (g *testGRPCHandler) GetTrace(_ *api_v3.GetTraceRequest, stream api_v3.QueryService_GetTraceServer) error {
 	if g.returnError != nil {
 		if errors.Is(g.returnError, spanstore.ErrTraceNotFound) {
 			return status.Errorf(codes.NotFound, "trace not found: %v", g.returnError)
@@ -69,32 +67,22 @@ func (g *testGRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.Quer
 	if g.returnTrace == nil {
 		return status.Errorf(codes.NotFound, "trace not found")
 	}
+	chunk := jptrace.TracesData(v1adapter.V1TraceToOtelTrace(g.returnTrace))
+	if err := stream.Send(&chunk); err != nil {
+		return err
+	}
 	if g.failDuringRecv {
-		// Send first chunk then fail
-		chunk := &api_v2.SpansResponseChunk{Spans: []model.Span{*g.returnTrace.Spans[0]}}
-		if err := stream.Send(chunk); err != nil {
-			return err
-		}
 		return status.Errorf(codes.Internal, "failed during recv")
 	}
-	return g.sendSpanChunks(g.returnTrace.Spans, stream.Send)
-}
-
-// sendSpanChunks sends spans in chunks to the client.
-func (*testGRPCHandler) sendSpanChunks(spans []*model.Span, sendFn func(*api_v2.SpansResponseChunk) error) error {
-	chunk := make([]model.Span, 0, len(spans))
-	for _, span := range spans {
-		chunk = append(chunk, *span)
-	}
-	return sendFn(&api_v2.SpansResponseChunk{Spans: chunk})
+	return nil
 }
 
 type mockQueryClient struct {
-	api_v2.QueryServiceClient
+	api_v3.QueryServiceClient
 	getTraceErr error
 }
 
-func (m *mockQueryClient) GetTrace(ctx context.Context, in *api_v2.GetTraceRequest, opts ...grpc.CallOption) (api_v2.QueryService_GetTraceClient, error) {
+func (m *mockQueryClient) GetTrace(ctx context.Context, in *api_v3.GetTraceRequest, opts ...grpc.CallOption) (api_v3.QueryService_GetTraceClient, error) {
 	if m.getTraceErr != nil {
 		return nil, m.getTraceErr
 	}
@@ -111,7 +99,7 @@ func newTestServer(t *testing.T) *testServer {
 	h := &testGRPCHandler{}
 
 	server := grpc.NewServer()
-	api_v2.RegisterQueryServiceServer(server, h)
+	api_v3.RegisterQueryServiceServer(server, h)
 
 	lis, err := net.Listen("tcp", ":0")
 	require.NoError(t, err)
@@ -176,7 +164,30 @@ func TestQueryTrace(t *testing.T) {
 
 		spans, err := q.QueryTrace(mockTraceID.String(), startTime, endTime)
 		require.NoError(t, err)
-		assert.Len(t, spans, len(mockTraceGRPC.Spans))
+		require.Len(t, spans, len(mockTraceGRPC.Spans))
+		for i, span := range spans {
+			assert.Equal(t, mockTraceGRPC.Spans[i].SpanID, span.SpanID)
+			assert.Equal(t, "service", span.Process.ServiceName)
+		}
+		assert.NotSame(t, spans[0].Process, spans[1].Process, "the anonymizer rewrites the process of each span in place")
+	})
+
+	t.Run("Trace larger than the default gRPC receive limit", func(t *testing.T) {
+		s.handler.returnTrace = &model.Trace{
+			Spans: []*model.Span{
+				{
+					TraceID: mockTraceID,
+					SpanID:  model.NewSpanID(1),
+					Process: &model.Process{ServiceName: "service"},
+					Tags:    []model.KeyValue{model.String("payload", strings.Repeat("x", 5*1024*1024))},
+				},
+			},
+		}
+		s.handler.returnError = nil
+
+		spans, err := q.QueryTrace(mockTraceID.String(), time.Time{}, time.Time{})
+		require.NoError(t, err)
+		assert.Len(t, spans, 1)
 	})
 
 	t.Run("Invalid TraceID", func(t *testing.T) {

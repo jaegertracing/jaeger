@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -16,26 +17,32 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
-	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
-	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
+	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 )
 
 // Query represents a jaeger-query's query for trace-id
 type Query struct {
-	client api_v2.QueryServiceClient
+	client api_v3.QueryServiceClient
 	conn   *grpc.ClientConn
 }
 
 // New creates a Query object
 func New(addr string) (*Query, error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(
+		addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		// A whole trace arrives as one message, and a gRPC client rejects
+		// a message above 4 MiB by default.
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(math.MaxInt32)),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect with the jaeger-query service: %w", err)
 	}
 
 	return &Query{
-		client: api_v2.NewQueryServiceClient(conn),
+		client: api_v3.NewQueryServiceClient(conn),
 		conn:   conn,
 	}, nil
 }
@@ -57,8 +64,8 @@ func (q *Query) QueryTrace(traceID string, startTime time.Time, endTime time.Tim
 		return nil, fmt.Errorf("failed to convert the provided trace id: %w", err)
 	}
 
-	request := api_v2.GetTraceRequest{
-		TraceID:   mTraceID,
+	request := api_v3.GetTraceRequest{
+		TraceId:   mTraceID.String(),
 		StartTime: startTime,
 		EndTime:   endTime,
 	}
@@ -73,7 +80,9 @@ func (q *Query) QueryTrace(traceID string, startTime time.Time, endTime time.Tim
 		if err != nil {
 			return nil, unwrapNotFoundErr(err)
 		}
-		spans = append(spans, received.Spans...)
+		for _, span := range v1adapter.V1TraceFromOtelTrace(received.ToTraces()).Spans {
+			spans = append(spans, *span)
+		}
 	}
 
 	return spans, nil

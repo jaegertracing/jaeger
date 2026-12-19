@@ -46,7 +46,7 @@ func V1TracesFromSeq2(otelSeq iter.Seq2[[]ptrace.Traces, error]) ([]*model.Trace
 			iterErr = err
 			return false
 		}
-		jaegerTraces = append(jaegerTraces, modelTraceFromOtelTrace(otelTrace))
+		jaegerTraces = append(jaegerTraces, V1TraceFromOtelTrace(otelTrace))
 		return true
 	})
 	if iterErr != nil {
@@ -94,8 +94,9 @@ func createBatchesFromModelTrace(jTrace *model.Trace) []*model.Batch {
 	return []*model.Batch{batch}
 }
 
-// modelTraceFromOtelTrace extracts spans from otel traces
-func modelTraceFromOtelTrace(otelTrace ptrace.Traces) *model.Trace {
+// V1TraceFromOtelTrace converts Otel traces (ptrace.Traces) to a v1 trace (*model.Trace).
+// Each span gets its own shallow copy of the Process of its batch.
+func V1TraceFromOtelTrace(otelTrace ptrace.Traces) *model.Trace {
 	var spans []*model.Span
 	batches := V1BatchesFromTraces(otelTrace)
 	for _, batch := range batches {
