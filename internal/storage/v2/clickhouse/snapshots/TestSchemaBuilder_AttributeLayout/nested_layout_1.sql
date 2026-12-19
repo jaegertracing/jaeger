@@ -47,6 +47,12 @@ CREATE TABLE
         scope_int_attributes Nested (key String, value Int64),
         scope_str_attributes Nested (key String, value String),
         scope_complex_attributes Nested (key String, value String),
+        -- span_hash hashes the content of the span. It is part of the sort key so that
+        -- ReplacingMergeTree collapses the rows of a retried write that carry the same
+        -- span, while two spans that share a span ID but differ in content are kept apart.
+        -- The default is unique per row, so a writer of an earlier version, which does not
+        -- send the column, never makes two of its spans collapse into one.
+        span_hash FixedString(16) DEFAULT reinterpretAsFixedString(generateUUIDv4()),
         `span_str` Nullable(String) MATERIALIZED if(has(str_attributes.key, 'gen_ai.request.model'), str_attributes.value[indexOf(str_attributes.key, 'gen_ai.request.model')], NULL) CODEC(ZSTD(1)),
         `span_int` Nullable(Int64) MATERIALIZED if(has(int_attributes.key, 'gen_ai.usage.input_tokens'), int_attributes.value[indexOf(int_attributes.key, 'gen_ai.usage.input_tokens')], NULL) CODEC(ZSTD(1)),
         `span_double` Nullable(Float64) MATERIALIZED if(has(double_attributes.key, 'ratio'), double_attributes.value[indexOf(double_attributes.key, 'ratio')], NULL) CODEC(ZSTD(1)),
@@ -56,6 +62,6 @@ CREATE TABLE
         `index` Nullable(String) MATERIALIZED if(has(resource_str_attributes.key, 'it\'s a \\key'), resource_str_attributes.value[indexOf(resource_str_attributes.key, 'it\'s a \\key')], NULL) CODEC(ZSTD(1)),
         INDEX idx_trace_id trace_id TYPE bloom_filter GRANULARITY 1,
         INDEX idx_duration duration TYPE minmax GRANULARITY 1
-    ) ENGINE = MergeTree
+    ) ENGINE = ReplacingMergeTree
 PARTITION BY toDate(start_time)
-ORDER BY (service_name, name, toDateTime(start_time))
+ORDER BY (service_name, name, toDateTime(start_time), trace_id, id, span_hash)

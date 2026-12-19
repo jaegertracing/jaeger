@@ -60,6 +60,10 @@ type ReaderConfig struct {
 	// HoistedColumns lists the hoisted columns of the spans table. A search for the attribute
 	// of one of them compares the column.
 	HoistedColumns []HoistedColumn
+	// SkipDeduplication leaves FINAL out of every query over the spans table. It is set
+	// only when an existing table uses an engine that does not support FINAL, because
+	// ReplacingMergeTree is what collapses the rows of a retried write.
+	SkipDeduplication bool
 }
 
 type Reader struct {
@@ -188,7 +192,10 @@ func (r *Reader) reportAttributeComparisons(span oteltrace.Span, comparisons []a
 }
 
 func (r *Reader) newSQLBuilder() *sqlBuilder {
-	return &sqlBuilder{attrBuilder: r.attrBuilder}
+	return &sqlBuilder{
+		attrBuilder:       r.attrBuilder,
+		skipDeduplication: r.config.SkipDeduplication,
+	}
 }
 
 func (*Reader) SearchCapabilities(context.Context) (tracestore.SearchCapabilities, error) {

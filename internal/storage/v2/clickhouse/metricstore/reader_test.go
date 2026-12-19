@@ -5,6 +5,7 @@ package metricstore
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -18,6 +19,12 @@ import (
 )
 
 func ptr[T any](v T) *T { return &v }
+
+// queryWithFinal is the statement the reader sends when the spans table
+// supports FINAL, which is the default of NewReader.
+func queryWithFinal(query string) string {
+	return fmt.Sprintf(query, sql.FinalClause(true))
+}
 
 var testQueryParams = metricstore.BaseQueryParameters{
 	ServiceNames: []string{"frontend"},
@@ -99,7 +106,7 @@ func TestMetricStore_SingleService(t *testing.T) {
 		t.Run(mt.name, func(t *testing.T) {
 			driver := &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					mt.baseQuery: {
+					queryWithFinal(mt.baseQuery): {
 						Rows: &clickhousetest.Rows[metricsRow]{
 							Data:   []metricsRow{{Timestamp: ts, ServiceName: "frontend", Value: 1.5}},
 							ScanFn: scanMetricsRowFn,
@@ -107,7 +114,7 @@ func TestMetricStore_SingleService(t *testing.T) {
 					},
 				},
 			}
-			result, err := mt.queryFn(t, NewReader(driver), testQueryParams)
+			result, err := mt.queryFn(t, NewReader(driver, false), testQueryParams)
 			require.NoError(t, err)
 			require.Equal(t, mt.baseName, result.Name)
 			require.Len(t, result.Metrics, 1)
@@ -127,7 +134,7 @@ func TestMetricStore_MultipleServicesAndBuckets(t *testing.T) {
 		t.Run(mt.name, func(t *testing.T) {
 			driver := &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					mt.baseQuery: {
+					queryWithFinal(mt.baseQuery): {
 						Rows: &clickhousetest.Rows[metricsRow]{
 							Data: []metricsRow{
 								{Timestamp: ts1, ServiceName: "frontend", Value: 10.0},
@@ -141,7 +148,7 @@ func TestMetricStore_MultipleServicesAndBuckets(t *testing.T) {
 			}
 			params := testQueryParams
 			params.ServiceNames = []string{"frontend", "backend"}
-			result, err := mt.queryFn(t, NewReader(driver), params)
+			result, err := mt.queryFn(t, NewReader(driver, false), params)
 			require.NoError(t, err)
 			require.Equal(t, mt.baseName, result.Name)
 			require.Len(t, result.Metrics, 2)
@@ -172,7 +179,7 @@ func TestMetricStore_GroupByOperation(t *testing.T) {
 		t.Run(mt.name, func(t *testing.T) {
 			driver := &clickhousetest.Driver{
 				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					mt.opQuery: {
+					queryWithFinal(mt.opQuery): {
 						Rows: &clickhousetest.Rows[metricsRow]{
 							Data: []metricsRow{
 								{Timestamp: ts1, ServiceName: "frontend", Operation: "GET /api", Value: 100.0},
@@ -186,7 +193,7 @@ func TestMetricStore_GroupByOperation(t *testing.T) {
 			}
 			params := testQueryParams
 			params.GroupByOperation = true
-			result, err := mt.queryFn(t, NewReader(driver), params)
+			result, err := mt.queryFn(t, NewReader(driver, false), params)
 			require.NoError(t, err)
 			require.Equal(t, mt.opName, result.Name)
 			require.Len(t, result.Metrics, 2)
@@ -251,10 +258,10 @@ func TestMetricStore_Errors(t *testing.T) {
 					t.Cleanup(tt.response.Reset)
 					driver := &clickhousetest.Driver{
 						QueryResponses: map[string]*clickhousetest.QueryResponse{
-							mt.baseQuery: tt.response,
+							queryWithFinal(mt.baseQuery): tt.response,
 						},
 					}
-					_, err := mt.queryFn(t, NewReader(driver), testQueryParams)
+					_, err := mt.queryFn(t, NewReader(driver, false), testQueryParams)
 					require.ErrorContains(t, err, tt.err)
 				})
 			}
@@ -318,7 +325,7 @@ func TestFiltersUnsupported(t *testing.T) {
 			params := testQueryParams
 			params.Filters = map[string]string{"deployment.environment": "prod"}
 			// A nil connection ensures no query can be sent to storage.
-			got, err := tc.queryFn(t, NewReader(nil), params)
+			got, err := tc.queryFn(t, NewReader(nil, false), params)
 			require.ErrorIs(t, err, errors.ErrUnsupported)
 			assert.Nil(t, got)
 		})
@@ -326,7 +333,7 @@ func TestFiltersUnsupported(t *testing.T) {
 }
 
 func TestGetDimensions(t *testing.T) {
-	r := NewReader(nil)
+	r := NewReader(nil, false)
 	dims, err := r.GetDimensions(t.Context())
 	require.NoError(t, err)
 	assert.Nil(t, dims)
@@ -369,4 +376,23 @@ func TestConvertSpanKinds(t *testing.T) {
 			assert.Equal(t, tt.want, convertSpanKinds(tt.kinds))
 		})
 	}
+}
+
+// TestMetricStore_SkipDeduplication checks that a spans table whose engine
+// does not support FINAL is queried without it.
+func TestMetricStore_SkipDeduplication(t *testing.T) {
+	driver := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			fmt.Sprintf(sql.SelectLatencies, ""): {
+				Rows: &clickhousetest.Rows[metricsRow]{},
+			},
+		},
+	}
+	_, err := NewReader(driver, true).GetLatencies(t.Context(), &metricstore.LatenciesQueryParameters{
+		BaseQueryParameters: testQueryParams,
+		Quantile:            0.95,
+	})
+	require.NoError(t, err)
+	require.Len(t, driver.RecordedQueries, 1)
+	assert.NotContains(t, driver.RecordedQueries[0], "FINAL")
 }

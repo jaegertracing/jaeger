@@ -4,6 +4,7 @@
 package tracestore
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -322,4 +323,35 @@ func TestBuildStringAttributeCondition_HoistedColumn(t *testing.T) {
 
 	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{int64(7)}, args)
+}
+
+// TestDeduplication checks that FINAL is in the span queries by default, and
+// left out when the spans table engine does not support it.
+func TestDeduplication(t *testing.T) {
+	tests := []struct {
+		name      string
+		skip      bool
+		wantFinal bool
+	}{
+		{name: "supported", wantFinal: true},
+		{name: "unsupported", skip: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, ReaderConfig{
+				DefaultSearchDepth: 10,
+				MaxSearchDepth:     10,
+				SkipDeduplication:  tt.skip,
+			}, telemetry.NoopSettings())
+
+			getTraces, _ := reader.buildGetTracesQuery(tracestore.GetTraceParams{})
+			assert.Equal(t, tt.wantFinal, strings.Contains(getTraces, "FINAL"))
+
+			findTraceIDs, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{
+				Attributes: pcommon.NewMap(),
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantFinal, strings.Contains(findTraceIDs.String(), "FINAL"))
+		})
+	}
 }

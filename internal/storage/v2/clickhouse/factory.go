@@ -6,6 +6,7 @@ package clickhouse
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -54,6 +55,9 @@ type schemaTemplateParams struct {
 	TTLSeconds int64
 	// MergeTree is the ENGINE clause body of the tables that hold raw rows.
 	MergeTree string
+	// ReplacingMergeTree is the ENGINE clause body of the spans table, whose rows
+	// collapse on their sort key.
+	ReplacingMergeTree string
 	// AggregatingMergeTree is the ENGINE clause body of the derived tables, whose rows
 	// collapse on their sort key.
 	AggregatingMergeTree string
@@ -119,13 +123,13 @@ func newSchemaBuilder(
 	layout chtracestore.AttributeLayout,
 	hoistedColumns []chtracestore.HoistedColumn,
 ) (*schemaBuilder, error) {
-	mergeTree, err := cfg.TableEngine.engineClause(mergeTreeFamily)
-	if err != nil {
-		return nil, err
-	}
-	aggregatingMergeTree, err := cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
-	if err != nil {
-		return nil, err
+	engineClauses := make(map[engineFamily]string, 3)
+	for _, family := range []engineFamily{mergeTreeFamily, replacingMergeTreeFamily, aggregatingMergeTreeFamily} {
+		clause, err := cfg.TableEngine.engineClause(family)
+		if err != nil {
+			return nil, err
+		}
+		engineClauses[family] = clause
 	}
 	cluster, err := cfg.TableEngine.clusterConfig()
 	if err != nil {
@@ -138,8 +142,9 @@ func newSchemaBuilder(
 	params := schemaTemplateParams{
 		layout:               layout,
 		TTLSeconds:           int64(cfg.TTL / time.Second),
-		MergeTree:            mergeTree,
-		AggregatingMergeTree: aggregatingMergeTree,
+		MergeTree:            engineClauses[mergeTreeFamily],
+		ReplacingMergeTree:   engineClauses[replacingMergeTreeFamily],
+		AggregatingMergeTree: engineClauses[aggregatingMergeTreeFamily],
 		HoistedColumns:       hoistedColumns,
 		LocalTableSuffix:     suffix,
 	}
@@ -214,6 +219,9 @@ type Factory struct {
 	// attributeLayout is the configured layout of the typed attribute groups, set with
 	// hoistedColumns.
 	attributeLayout chtracestore.AttributeLayout
+	// deduplicateSpans is set when the spans table engine supports FINAL, which is what
+	// collapses the rows of a retried write.
+	deduplicateSpans bool
 }
 
 func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Settings) (*Factory, error) {
@@ -296,11 +304,89 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
+	// CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so the engine of the
+	// spans table decides whether FINAL, and with it the collapse of retried writes, is
+	// available.
+	deduplicateSpans, spansExists, err := spansSupportFinal(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	if spansExists && !deduplicateSpans {
+		telset.Logger.Warn("the spans table does not use a ReplacingMergeTree engine: " +
+			"retried writes are stored more than once. Recreate the table with the current schema " +
+			"to make writes idempotent")
+	}
+
 	success = true
 	f.conn = conn
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
+	f.deduplicateSpans = deduplicateSpans
 	return f, nil
+}
+
+// spansFinalProbe asks the server whether the spans table accepts FINAL. It reads no
+// rows, but the query is planned against every table it reaches, including the storage
+// tables of a Distributed table on remote shards.
+const spansFinalProbe = "SELECT 1 FROM " + spansTable + " FINAL LIMIT 0"
+
+// spansFinalCheckTimeout bounds the lookup and the probe, so a shard that accepts the
+// connection but never answers cannot block startup forever.
+const spansFinalCheckTimeout = 30 * time.Second
+
+// spansSupportFinal reports whether the spans table exists and whether FINAL can be
+// used on it. FINAL is what collapses the rows of a retried write in a
+// ReplacingMergeTree, and no other engine of the schema supports it.
+//
+// The capability is probed rather than inferred from the engine of the spans table,
+// because under the Distributed layout the rows live in spans_local on the shards:
+// the coordinator need not hold that table, and a shard may run another engine. The
+// probe reaches whatever the Distributed table forwards to, and ClickHouse rejects it
+// as ILLEGAL_FINAL if any table it reaches does not support FINAL. An engine that
+// cannot be determined is an error, not silently "unsupported".
+var spansSupportFinal = func(ctx context.Context, conn driver.Conn) (supported, exists bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, spansFinalCheckTimeout)
+	defer cancel()
+	exists, err = spansTableExists(ctx, conn)
+	if err != nil || !exists {
+		return false, exists, err
+	}
+	probeErr := conn.Exec(ctx, spansFinalProbe)
+	if probeErr == nil {
+		return true, true, nil
+	}
+	var exception *clickhouse.Exception
+	if errors.As(probeErr, &exception) && exception.Code == 181 { // ILLEGAL_FINAL
+		return false, true, nil
+	}
+	return false, true, fmt.Errorf(
+		"failed to determine whether the spans table supports FINAL within %s, "+
+			"check that it is reachable and readable: %w", spansFinalCheckTimeout, probeErr)
+}
+
+// spansTableExists reports whether the public spans table exists in the current
+// database. It reads only the coordinator, which is enough to tell a missing table from
+// a probe that failed.
+func spansTableExists(ctx context.Context, conn driver.Conn) (bool, error) {
+	rows, err := conn.Query(ctx, sql.SelectTableEngines, spansTable, spansTable+localTableSuffix)
+	if err != nil {
+		return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var name, engine string
+		if err := rows.Scan(&name, &engine); err != nil {
+			return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+		}
+		if name == spansTable {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("failed to read the engine of the spans table: %w", err)
+	}
+	return found, nil
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
@@ -316,6 +402,7 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
+		SkipDeduplication:             !f.deduplicateSpans,
 	}, f.telset)
 	return tracestoremetrics.NewReaderDecorator(reader, f.telset.Metrics), nil
 }
@@ -342,7 +429,7 @@ func (f *Factory) tableWriteMetrics(table string) *spanstoremetrics.WriteMetrics
 
 func (f *Factory) CreateMetricsReader() (metricstore.Reader, error) {
 	return metricstoremetrics.NewReaderDecorator(
-		chmetricstore.NewReader(f.conn),
+		chmetricstore.NewReader(f.conn, !f.deduplicateSpans),
 		f.telset.Metrics,
 	), nil
 }

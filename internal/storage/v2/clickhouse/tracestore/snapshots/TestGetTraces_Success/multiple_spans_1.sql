@@ -68,5 +68,5 @@ SELECT
     scope_complex_attributes.key,
     scope_complex_attributes.value
 FROM
-    spans s
+    spans s FINAL
 WHERE s.trace_id = ?

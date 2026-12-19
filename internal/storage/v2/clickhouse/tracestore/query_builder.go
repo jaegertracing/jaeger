@@ -52,6 +52,8 @@ type typedAttributeValue struct {
 type sqlBuilder struct {
 	strings.Builder
 	attrBuilder attributeBuilder
+	// skipDeduplication leaves FINAL out of a query over the spans table.
+	skipDeduplication bool
 	// quantifiedLevel is the level that a some operator quantifies over, the events or the
 	// links, while the predicate of that operator is being written. A lambda then binds one
 	// event or link to x, and a reference at that level reads x and does not search the array
@@ -143,6 +145,7 @@ func (q *sqlBuilder) appendTimeRange(args []any, from, to time.Time) []any {
 // appendSelectSpans writes the statement that reads spans, up to and including its FROM clause.
 func (q *sqlBuilder) appendSelectSpans() {
 	q.WriteString(q.attrBuilder.layout.selectSpansSQL())
+	q.WriteString(sql.FinalClause(!q.skipDeduplication))
 }
 
 func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, []any) {
@@ -192,6 +195,9 @@ func (r *Reader) buildFindTraceIDsQuery(
 	// Build the inner subquery that finds distinct trace IDs from spans.
 	inner := r.newSQLBuilder()
 	inner.WriteString(sql.SearchTraceIDsBase)
+	inner.WriteString(sql.FinalClause(!inner.skipDeduplication))
+	inner.WriteString("\n")
+	inner.WriteString(sql.SearchTraceIDsWhere)
 	args := []any{}
 
 	// The time range bounds either shape, so it is appended after the predicates each shape

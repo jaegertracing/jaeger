@@ -134,6 +134,9 @@ func requireNonAttributeColumns(t *testing.T, row map[string]any, expected *dbmo
 	require.Equal(t, expected.ServiceName, row["service_name"])
 	require.Equal(t, expected.ScopeName, row["scope_name"])
 	require.Equal(t, expected.ScopeVersion, row["scope_version"])
+
+	spanHash := expected.Hash()
+	require.Equal(t, string(spanHash[:]), row["span_hash"])
 }
 
 func requireNestedGroups(t *testing.T, row map[string]any, prefix string, attributes dbmodel.Attributes) {

@@ -70,6 +70,10 @@ func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) 
 				values = w.layout.bindAttributes(values, sr.ResourceAttributes)
 				values = append(values, sr.ScopeName, sr.ScopeVersion)
 				values = w.layout.bindAttributes(values, sr.ScopeAttributes)
+				// span_hash identifies the span by content, so a retried write
+				// collapses in the ReplacingMergeTree instead of adding a row.
+				spanHash := sr.Hash()
+				values = append(values, string(spanHash[:]))
 				if err = batch.Append(values...); err != nil {
 					return fmt.Errorf("failed to append span to batch: %w", err)
 				}

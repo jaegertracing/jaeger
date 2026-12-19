@@ -1,7 +1,7 @@
 # ADR-008: ClickHouse Storage Schema
 
 * **Status**: Implemented
-* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10; text index of a hoisted attribute added 2026-12-13)
+* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10; text index of a hoisted attribute added 2026-12-13; idempotent writes added 2026-12-19)
 
 ## Context
 
@@ -226,6 +226,20 @@ Two skip indexes are defined on the `spans` table:
 `start_time` does not need a separate `minmax` index: daily partitioning provides coarse time pruning, and the third component of the primary key provides fine-grained pruning within each partition.
 
 The backend also declares a text index on the lowercased column of each [hoisted attribute](#hoisted-attributes) of type string that has a `text_index` section. ClickHouse answers a `fulltext` condition on that attribute from the index.
+
+### Idempotent Writes
+
+The `tracestore.Writer` contract says that `WriteTraces` is idempotent. A collector can receive the same batch twice: an OTLP exporter retries after an ambiguous error, when ClickHouse may already have committed the insert, and a batch that failed halfway is retried whole.
+
+`spans` is a `ReplacingMergeTree` (or `ReplicatedReplacingMergeTree`, or a `Distributed` table over one), and its sort key ends with `trace_id`, `id` and `span_hash`. `span_hash` is a 128-bit hash of the whole span row, computed by the writer. A retried span carries the same hash and therefore the same sort key as the original, so `ReplacingMergeTree` collapses the two on merge. Two spans of one trace that share a span ID — a client and a server span of one request, which OTLP allows — differ in content and therefore in hash, so they stay two rows. The hash identifies content, not `(trace_id, span_id)`, which is not unique.
+
+`FINAL` is what makes a read see the collapsed rows before a background merge has run. Every query over `spans` carries it when the table supports it. At startup the backend probes `SELECT 1 FROM spans FINAL LIMIT 0`, because `CREATE TABLE IF NOT EXISTS` does not convert a table, and plain `MergeTree` rejects `FINAL` outright. The probe reads no rows but is validated against every table the query reaches, which covers a `Distributed` table whose storage table exists only on remote shards. An existing table of the old schema keeps serving reads without deduplication, and the backend logs a warning until it is migrated (see the [backend README](../../internal/storage/v2/clickhouse/README.md#upgrading-an-existing-schema)).
+
+Insert-block deduplication was rejected as the fix. ClickHouse matches an insert block by its hash (or an `insert_deduplication_token`) against a finite window of recent blocks: it does not match the same spans in different batch boundaries, a partial-batch retry, or a retry after the window has passed, and a token reused for different content silently drops the second block. It is a retry optimization, not logical idempotency.
+
+The cost is that `FINAL` runs on search and metric queries too, where duplicates would otherwise change span counts, quantiles and rates. It is the price of a correct read before merges.
+
+The `span_hash` column has a per-row default (`generateUUIDv4`) so that a writer of an earlier version, which does not send the column, cannot make two of its spans collapse into one. Its rows are not deduplicated.
 
 ### TTL
 
