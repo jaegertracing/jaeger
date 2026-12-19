@@ -1,6 +1,6 @@
 # RFC 0021: SPM Dimension Filtering
 
-- **Status:** Partially Implemented, M1–M2 done
+- **Status:** Implemented
 - **Author:** [ChaitanyaD48](https://github.com/ChaitanyaD48)
 - **Created:** 2026-05-15
 - **Last Updated:** 2026-12-20
@@ -369,10 +369,10 @@ for the access pattern, and keeps the HTML payload lean. Rejected.
 - ✅ **M2 — UI.** Delivered in
   [jaeger-ui#4916](https://github.com/jaegertracing/jaeger-ui/pull/4916), which
   added the dropdowns to the Monitor page.
-- **M3 — Elasticsearch/OpenSearch.** Move the exact attribute matcher of the
+- ✅ **M3 — Elasticsearch/OpenSearch.** Moved the exact attribute matcher of the
   trace reader to `internal/storage/elasticsearch/query`, where the metrics
-  reader can use it without depending on the span reader. Add the
-  configuration, and apply the filters in the metrics queries.
+  reader uses it without depending on the span reader. Added the
+  configuration, and applied the filters in the metrics queries.
 
 ## 6. Test Plan
 
