@@ -1,10 +1,9 @@
 // Copyright (c) 2023 The Jaeger Authors.
 // SPDX-License-Identifier: Apache-2.0
 
-package json
+package http
 
 import (
-	"bytes"
 	"strings"
 
 	"github.com/gogo/protobuf/jsonpb"
@@ -12,9 +11,9 @@ import (
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 )
 
-// SamplingStrategyResponseToJSON defines the official way to generate
-// a JSON response from /sampling endpoints.
-func SamplingStrategyResponseToJSON(protoObj *api_v2.SamplingStrategyResponse) (string, error) {
+// samplingStrategyResponseToJSON encodes a sampling strategy as the JSON
+// that the /sampling endpoints serve.
+func samplingStrategyResponseToJSON(protoObj *api_v2.SamplingStrategyResponse) (string, error) {
 	// For backwards compatibility with Thrift-to-JSON encoding,
 	// we want the output to include "strategyType":"PROBABILISTIC" when appropriate.
 	// However, due to design oversight, the enum value for PROBABILISTIC is 0, so
@@ -35,13 +34,4 @@ func SamplingStrategyResponseToJSON(protoObj *api_v2.SamplingStrategyResponse) (
 	str = strings.ReplaceAll(str, `,"operationSampling":null`, "")
 
 	return str, nil
-}
-
-// SamplingStrategyResponseFromJSON is the official way to parse strategy in JSON.
-func SamplingStrategyResponseFromJSON(json []byte) (*api_v2.SamplingStrategyResponse, error) {
-	var obj api_v2.SamplingStrategyResponse
-	if err := jsonpb.Unmarshal(bytes.NewReader(json), &obj); err != nil {
-		return nil, err
-	}
-	return &obj, nil
 }
