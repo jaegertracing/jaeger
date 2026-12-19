@@ -40,6 +40,21 @@ type chatEndpoint struct {
 	// turn-scoped MCP endpoint can resolve an active turn. Always non-nil (set by
 	// the constructor).
 	turns *turnRegistry
+	// sessions tracks active ACP sessions per conversation (caller + AG-UI
+	// threadId), enabling session reuse across multi-turn conversations, and
+	// serialises the turns of one conversation.
+	sessions *sessionRegistry
+	// callerIdentity derives the authenticated caller from the request context.
+	// Always non-nil; tests replace it to act as different callers.
+	callerIdentity func(context.Context) string
+	// sessionReuse keeps a conversation's ACP session between turns. NewHandler
+	// sets it from Config.SessionReuse; it only takes effect for a caller whose
+	// identity the gateway can derive, so an unidentified caller always gets a
+	// fresh session with replay.
+	sessionReuse bool
+	// tenantScopeRequired is true when query-server tenancy is enabled. A missing
+	// tenant in the validated request context makes session reuse unsafe.
+	tenantScopeRequired bool
 	// mcpBaseURL is the scheme+authority announced for the turn-scoped MCP
 	// endpoint. NewHandler sets it only when that endpoint is actually mounted and
 	// a reachable address is known, so empty means announce nothing.
@@ -119,14 +134,23 @@ func turnServerHeaders(ctx context.Context, grant turnGrant) []acp.HttpHeader {
 // read it. mcpBaseURL defaults to the zero value — the announcement stays off until
 // NewHandler enables it — so tests that do not exercise MCP need no extra wiring.
 func newChatEndpoint(logger *zap.Logger, turns *turnRegistry, sidecarWSURL string, sidecarHeaders configopaque.MapList, basePath string, maxRequestBodySize int64) *chatEndpoint {
+	return newChatEndpointWithSessions(logger, turns, newSessionRegistry(0), sidecarWSURL, sidecarHeaders, basePath, maxRequestBodySize)
+}
+
+func newChatEndpointWithSessions(logger *zap.Logger, turns *turnRegistry, sessions *sessionRegistry, sidecarWSURL string, sidecarHeaders configopaque.MapList, basePath string, maxRequestBodySize int64) *chatEndpoint {
+	if sessions == nil {
+		sessions = newSessionRegistry(0)
+	}
 	return &chatEndpoint{
 		Logger:             logger,
 		turns:              turns,
+		sessions:           sessions,
 		sidecarWSURL:       sidecarWSURL,
 		sidecarHeaders:     sidecarHeaders,
 		basePath:           normalizeBasePath(basePath),
 		maxRequestBodySize: maxRequestBodySize,
 		crossOrigin:        http.NewCrossOriginProtection(),
+		callerIdentity:     callerIdentity,
 	}
 }
 
@@ -185,14 +209,11 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	latestUserIdx := latestUserMessageIndex(req.Messages)
+
 	if err := validateUIToolNames(req.Tools); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
-	}
-
-	promptBlocks := []acp.ContentBlock{acp.TextBlock(prompt)}
-	for _, ctxText := range contextTextEntries(req.Context) {
-		promptBlocks = append(promptBlocks, acp.TextBlock(ctxText))
 	}
 
 	// Preserve the original AG-UI tool declarations for the turn-scoped MCP
@@ -200,6 +221,23 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawUITools := encodeUIToolsAsRaw(req.Tools)
 
 	ctx := r.Context()
+
+	// Reuse is scoped to both the forwarded caller and the validated storage
+	// tenant. If tenancy is enabled but an auth wrapper dropped the tenant from
+	// context, the scope is unknown and this turn uses a fresh session with replay.
+	principal := h.callerIdentity(ctx)
+	sessionCaller, scopeKnown := sessionIdentity(ctx, principal, h.tenantScopeRequired)
+	reuse := h.sessionReuse && scopeKnown && req.ThreadID != ""
+
+	if reuse {
+		// A cancelled waiter leaves the queue promptly and never starts ACP work.
+		unlockTurn := h.sessions.lockTurn(ctx, sessionCaller, req.ThreadID)
+		if unlockTurn == nil {
+			return
+		}
+		defer unlockTurn()
+	}
+
 	acpCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -210,7 +248,8 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer adapter.Close()
 
-	run := newAGUIRun(ctx, w, req.ThreadID, req.RunID)
+	run := newAGUIRun(acpCtx, w, req.ThreadID, req.RunID)
+	run.cancelPrompt = cancel
 
 	// Register this turn's run and UI tools so the turn-scoped MCP endpoint can
 	// confirm the turn is active, advertise its UI tools, and dispatch their calls
@@ -253,23 +292,76 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	newSessionReq := acp.NewSessionRequest{
-		// "/" is a placeholder: the gateway advertises no fs capability in
-		// Initialize, so Cwd is never resolved against a real filesystem.
-		// ACP requires the field to be non-empty, hence this constant.
-		Cwd: "/",
-		// Point the sidecar at this turn's turn-scoped MCP endpoint, on the
-		// transports it advertised support for in Initialize.
-		McpServers: h.announceMCP(ctx, init.AgentCapabilities, grant),
-	}
-	sess, err := acpConn.NewSession(acpCtx, newSessionReq)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Error creating session: %v", err), http.StatusBadGateway)
-		return
-	}
-	span.SetAttributes(otelsemconv.GenAIConversationID(string(sess.SessionId)))
+	var (
+		sessionID acp.SessionId
+		isResumed bool
+	)
 
-	defer closeACPSession(ctx, acpConn, init.AgentCapabilities, sess.SessionId, h.Logger)
+	canResume := init.AgentCapabilities.SessionCapabilities.Resume != nil
+	canClose := init.AgentCapabilities.SessionCapabilities.Close != nil
+
+	if reuse {
+		if existingSessionID, ok := h.sessions.get(sessionCaller, req.ThreadID); ok {
+			if canResume {
+				resumeReq := acp.ResumeSessionRequest{
+					Cwd:        "/",
+					SessionId:  existingSessionID,
+					McpServers: h.announceMCP(ctx, init.AgentCapabilities, grant),
+				}
+				if _, err := acpConn.ResumeSession(acpCtx, resumeReq); err == nil {
+					sessionID = existingSessionID
+					isResumed = true
+				} else {
+					h.Logger.Debug("session/resume failed, falling back to session/new with replay",
+						zap.String("thread_id", req.ThreadID),
+						zap.String("session_id", string(existingSessionID)),
+						zap.Error(err),
+					)
+					// Drop only the mapping this turn found; a concurrent turn on the
+					// same thread may already have stored a newer session.
+					h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, existingSessionID)
+				}
+			} else {
+				// This agent cannot resume. Discard its stale mapping so a later
+				// resume-capable connection cannot skip the turns replayed here.
+				h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, existingSessionID)
+			}
+		}
+	}
+
+	if !isResumed {
+		newSessionReq := acp.NewSessionRequest{
+			// "/" is a placeholder: the gateway advertises no fs capability in
+			// Initialize, so Cwd is never resolved against a real filesystem.
+			// ACP requires the field to be non-empty, hence this constant.
+			Cwd: "/",
+			// Point the sidecar at this turn's turn-scoped MCP endpoint, on the
+			// transports it advertised support for in Initialize.
+			McpServers: h.announceMCP(ctx, init.AgentCapabilities, grant),
+		}
+		sess, err := acpConn.NewSession(acpCtx, newSessionReq)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Error creating session: %v", err), http.StatusBadGateway)
+			return
+		}
+		sessionID = sess.SessionId
+
+		if reuse && canResume {
+			h.sessions.set(sessionCaller, req.ThreadID, sessionID)
+		} else if canClose {
+			defer closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
+		}
+	}
+	span.SetAttributes(otelsemconv.GenAIConversationID(string(sessionID)))
+
+	var promptBlocks []acp.ContentBlock
+	if !isResumed && latestUserIdx > 0 {
+		promptBlocks = append(promptBlocks, historyPromptBlocks(req.Messages, latestUserIdx)...)
+	}
+	promptBlocks = append(promptBlocks, acp.TextBlock(prompt))
+	for _, ctxText := range contextTextEntries(req.Context) {
+		promptBlocks = append(promptBlocks, acp.TextBlock(ctxText))
+	}
 
 	// Set streaming headers just before Prompt: SessionUpdate callbacks
 	// start firing SSE frames from here on, and headers must be committed
@@ -291,11 +383,18 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// agentic-loop spans under this request's span, joining what would
 	// otherwise be two disconnected traces into one.
 	promptResp, err := acpConn.Prompt(acpCtx, acp.PromptRequest{
-		SessionId: sess.SessionId,
+		SessionId: sessionID,
 		Prompt:    promptBlocks,
 		Meta:      injectTraceContextIntoMeta(ctx, nil),
 	})
 	if err != nil {
+		// Drop only the mapping this turn used, so a delayed failure cannot
+		// discard a newer session that another turn of the thread stored. When
+		// this turn still owns the session, close it here: this is the only
+		// point that holds both the mapping and the connection it lives on.
+		if reuse && h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, sessionID) {
+			closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
+		}
 		// The agent, not Jaeger, refused or failed the turn. Saying so names the
 		// layer, because the agent's own error text rarely does.
 		run.failRun(fmt.Sprintf("The agent failed the turn (ACP session/prompt): %v", err))
@@ -303,4 +402,16 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	run.finishRun(string(promptResp.StopReason))
+	if reuse && run.streamWriteFailed() {
+		if h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, sessionID) {
+			closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
+		}
+		return
+	}
+
+	// Refresh the idle timer only after the complete stream was delivered. If
+	// any event write failed, the branch above evicts the session without touch.
+	if reuse {
+		h.sessions.touch(sessionCaller, req.ThreadID, sessionID)
+	}
 }

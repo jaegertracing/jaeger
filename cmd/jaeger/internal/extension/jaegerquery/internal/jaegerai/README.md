@@ -119,8 +119,12 @@ sequenceDiagram
     CHAT->>TURNS: register(run, UI tools) → route id + token
     CHAT->>AGENT: WS connect, Initialize
     AGENT-->>CHAT: InitializeResponse (mcpCapabilities.http)
-    CHAT->>AGENT: NewSession {mcpServers: [turn-scoped URL + token header]}
-    AGENT-->>CHAT: NewSessionResponse {sessionId}
+    alt conversation has a stored session and the agent can resume
+        CHAT->>AGENT: ResumeSession {sessionId, mcpServers: [turn-scoped URL + token header]}
+    else otherwise
+        CHAT->>AGENT: NewSession {mcpServers: [turn-scoped URL + token header]}
+        AGENT-->>CHAT: NewSessionResponse {sessionId}
+    end
     CHAT->>SC: startRun → RUN_STARTED
     CHAT->>AGENT: Prompt (blocks, _meta: traceparent)
 
@@ -147,7 +151,10 @@ sequenceDiagram
 
     AGENT-->>CHAT: PromptResponse {stopReason}
     CHAT->>SC: finishRun → TEXT_MESSAGE_END, RUN_FINISHED
-    CHAT->>AGENT: CloseSession, WS close
+    opt turn created a session the gateway does not keep
+        CHAT->>AGENT: CloseSession
+    end
+    CHAT->>AGENT: WS close
     CHAT->>TURNS: unregister turn
 ```
 
@@ -158,16 +165,73 @@ sequenceDiagram
 2. It serializes the request's UI-tool declarations and registers them with a
    new turn. The turn registry gives the agent a unique MCP route and holds
    the browser SSE stream for that turn.
-3. It creates a standard ACP client connection, runs `Initialize`, then
-   `NewSession`. When the agent advertises HTTP MCP support and
-   `ai.mcp.base_url` is available, the session announces the turn-scoped MCP
-   URL.
+3. It creates a standard ACP client connection and runs `Initialize`. When
+   `ai.session_reuse` is on, the caller is identified, the conversation already
+   has a stored session and the agent advertises the resume capability, it
+   resumes that session; otherwise it runs `NewSession` and replays the earlier
+   turns.
+   When the agent advertises HTTP MCP support and `ai.mcp.base_url` is
+   available, the session announces the turn-scoped MCP URL.
 4. It emits `RUN_STARTED` and sends `Prompt`, with the request's trace context
    in `_meta` so an agent that propagates it joins its spans to the request's
    trace. While the prompt runs, the agent calls tools over MCP and reports
    progress over ACP; the two legs are concurrent.
-5. When the prompt finishes, it closes the ACP session, unregisters the turn,
-   and emits `RUN_FINISHED` or `RUN_ERROR`.
+5. When the prompt finishes, it unregisters the turn and emits `RUN_FINISHED`
+   or `RUN_ERROR`. A session the gateway keeps for reuse stays open; a session
+   created for a single turn, or one whose turn failed, is closed.
+
+## Session reuse
+
+By default the gateway starts a fresh ACP session for every chat turn and replays
+the earlier turns of the conversation as prompt blocks. That needs nothing from
+the agent beyond what it already advertises, and it is what an agent without the
+resume capability gets anyway.
+
+`ai.session_reuse` turns on the alternative: the gateway remembers a
+conversation's ACP session and resumes it on the next turn, so an agent that can
+resume continues in its own session instead of reading a text transcript. Reuse is
+off unless an operator asks for it, and it only takes effect for a caller the
+gateway can name.
+
+A conversation is the caller plus the AG-UI `threadId`, and the caller part comes
+only from a `header_forwarding` capture. That is the one source here that names a
+principal. `ai.auth` does not count: it admits a request without saying who sent
+it. The propagated bearer token does not count either, because its hash follows
+the credential rather than the principal, so every holder of one shared token
+would be the same caller. A captured header is an identity only when a proxy in
+front of the query server sets it and strips any copy the client sent; the gateway
+cannot check that, which is why reuse is an opt-in rather than a default. With no
+captured header every turn is a fresh session with replay, exactly as when
+`ai.session_reuse` is off.
+
+The turns of one conversation are serialised from before the session is selected
+until the prompt returns. Two turns would otherwise drive the same session at
+once: the second `ResumeSession` can replace the MCP configuration the first is
+still using, and two concurrent `NewSession` calls can leave one session
+unreferenced. A queued waiter whose request is cancelled leaves promptly, drops
+only its own lock reference, and starts no ACP work. It does not release the
+holder's lock or cancel the holder's prompt; the active turn keeps the lock until
+its prompt returns.
+
+A session mapping is considered expired after its idle TTL (30 minutes by
+default). A lookup drops its own expired mapping. Cleanup of other abandoned
+mappings is opportunistic: registry `get` and `set` operations sweep expired
+entries no more often than the sweep interval (half the TTL, with a minimum of
+one second), and only when traffic reaches those operations. An expired mapping
+can remain until its next lookup or an eligible sweep. Sweeps skip conversations
+whose turn lock is held, so an in-flight turn keeps its mapping and can refresh
+it when it succeeds.
+
+The registry holds no ACP connection. A sweep drops a mapping only; it sends no
+`session/close` and makes no guarantee about the sidecar's resources. Because a
+sweep needs registry traffic, sidecar resources can accumulate under opt-in
+reuse. A failed prompt still closes the session the handler owns.
+
+### Operator contract
+
+Reuse requires a trusted proxy that sets a stable identity header and strips any
+value a client supplied for it. Cleanup on the sidecar side is not guaranteed by
+the gateway.
 
 ## MCP tool routing
 

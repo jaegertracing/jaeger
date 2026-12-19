@@ -69,6 +69,13 @@ type HandlerParams struct {
 	// even though they differ from the gateway's own; see chatEndpoint.trustOrigins.
 	// The query server passes its CORS allowed_origins.
 	TrustedOrigins []string
+	// SessionReuse enables keeping a conversation's ACP session between turns for a
+	// caller the gateway can identify; see Config.SessionReuse. Off keeps the
+	// fresh-session-per-turn behaviour with replay.
+	SessionReuse bool
+	// TenantScopeRequired is derived from the query server tenancy manager. When
+	// true, a missing tenant in the request context disables session reuse.
+	TenantScopeRequired bool
 }
 
 // NewHandler constructs a jaegerai.Handler, building the endpoints it will mount.
@@ -81,6 +88,8 @@ func NewHandler(p HandlerParams) *Handler {
 	turns := newTurnRegistry()
 	chat := newChatEndpoint(p.Logger, turns, p.AgentURL, p.AgentHeaders, basePath, p.MaxRequestBodySize)
 	chat.trustOrigins(p.TrustedOrigins)
+	chat.sessionReuse = p.SessionReuse
+	chat.tenantScopeRequired = p.TenantScopeRequired
 	h := &Handler{basePath: basePath, chat: chat, authMiddleware: p.AuthMiddleware}
 	if p.MCP != nil {
 		h.mcp = turnScopedEndpointBuilder{

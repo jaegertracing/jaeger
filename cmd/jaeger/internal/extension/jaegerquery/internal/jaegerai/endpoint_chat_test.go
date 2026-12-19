@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,6 +32,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -39,10 +41,14 @@ type mockACPAgent struct {
 
 	mu sync.Mutex
 
-	initializeReq   *acp.InitializeRequest
-	newSessionReq   *acp.NewSessionRequest
-	promptReq       *acp.PromptRequest
-	closeSessionReq *acp.CloseSessionRequest
+	initializeReq    *acp.InitializeRequest
+	newSessionReq    *acp.NewSessionRequest
+	promptReq        *acp.PromptRequest
+	closeSessionReq  *acp.CloseSessionRequest
+	resumeSessionReq *acp.ResumeSessionRequest
+
+	newSessionCalls    int
+	resumeSessionCalls int
 
 	// agentCapabilities is what Initialize advertises back to the gateway.
 	// Default zero value (empty caps) matches the legacy sidecar contract;
@@ -56,14 +62,23 @@ type mockACPAgent struct {
 
 	promptStopReason acp.StopReason
 
-	initializeErr   error
-	newSessionErr   error
-	promptErr       error
-	closeSessionErr error
+	initializeErr    error
+	newSessionErr    error
+	promptErr        error
+	closeSessionErr  error
+	resumeSessionErr error
 
 	// promptHook is called during Prompt before returning, allowing tests to
 	// send SessionUpdate notifications via asc.
 	promptHook func(context.Context, *acp.AgentSideConnection, acp.PromptRequest)
+
+	// promptGate runs inside Prompt, so a test can hold a turn open and observe
+	// whether another turn starts while it runs.
+	promptGate func()
+
+	// inFlightPrompts and peakPrompts record how many prompts overlapped.
+	inFlightPrompts int
+	peakPrompts     int
 
 	// asc is set by startMockACPWebSocketServer so Prompt can send SessionUpdate notifications.
 	asc *acp.AgentSideConnection
@@ -102,12 +117,41 @@ func (a *mockACPAgent) NewSession(_ context.Context, params acp.NewSessionReques
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.newSessionCalls++
 	cp := params
 	a.newSessionReq = &cp
 	return acp.NewSessionResponse{SessionId: "sess-test"}, nil
 }
 
+func (a *mockACPAgent) ResumeSession(_ context.Context, params acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.resumeSessionCalls++
+	cp := params
+	a.resumeSessionReq = &cp
+	if a.resumeSessionErr != nil {
+		return acp.ResumeSessionResponse{}, a.resumeSessionErr
+	}
+	return acp.ResumeSessionResponse{}, nil
+}
+
 func (a *mockACPAgent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.PromptResponse, error) {
+	a.mu.Lock()
+	a.inFlightPrompts++
+	if a.inFlightPrompts > a.peakPrompts {
+		a.peakPrompts = a.inFlightPrompts
+	}
+	gate := a.promptGate
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.inFlightPrompts--
+		a.mu.Unlock()
+	}()
+	if gate != nil {
+		gate()
+	}
+
 	if a.promptErr != nil {
 		return acp.PromptResponse{}, a.promptErr
 	}
@@ -139,6 +183,20 @@ func (a *mockACPAgent) capturedCloseRequest() *acp.CloseSessionRequest {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.closeSessionReq
+}
+
+func (a *mockACPAgent) capturedResumeRequest() *acp.ResumeSessionRequest {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.resumeSessionReq
+}
+
+// peakConcurrentPrompts reports the most prompts that were ever in flight at the
+// same time, which is how the serialisation tests observe overlapping turns.
+func (a *mockACPAgent) peakConcurrentPrompts() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.peakPrompts
 }
 
 func startMockACPWebSocketServer(t *testing.T, agent *mockACPAgent) (string, func()) {
@@ -731,6 +789,36 @@ func (w *failingFlusherResponseWriter) WriteHeader(statusCode int) {
 
 func (*failingFlusherResponseWriter) Flush() {}
 
+type failOnEventResponseWriter struct {
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	failEvent string
+}
+
+func (w *failOnEventResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failOnEventResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if strings.Contains(string(p), w.failEvent) {
+		return 0, errors.New("forced terminal event write failure")
+	}
+	return w.body.Write(p)
+}
+
+func (w *failOnEventResponseWriter) WriteHeader(statusCode int) {
+	w.status = statusCode
+}
+
+func (*failOnEventResponseWriter) Flush() {}
+
 func TestNewChatEndpointPassesThroughConfig(t *testing.T) {
 	h := newChatEndpoint(zap.NewNop(), newTurnRegistry(), "ws://localhost:1", nil, "/jaeger", 512)
 	require.Equal(t, int64(512), h.maxRequestBodySize, "expected configured maxRequestBodySize")
@@ -947,6 +1035,62 @@ func TestChatEndpointPromptErrorWriteFailure(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.status,
 		"Write captures status 200 when the first SSE frame attempt fails; no later WriteHeader override is allowed")
+}
+
+func TestChatEndpointWriteFailureCancelsPromptAndEvictsSession(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-stream",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "stream this turn"}},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+	handler.ServeHTTP(&failingFlusherResponseWriter{}, req)
+
+	assert.Zero(t, sessions.count(), "a failed initial stream write must evict the session")
+	require.NotNil(t, agent.capturedCloseRequest(), "the handler must close the session it owned")
+	assert.Equal(t, 1, agent.newSessionCalls)
+	assert.Zero(t, agent.resumeSessionCalls)
+}
+
+func TestChatEndpointWriteFailureOnRunFinishedClosesSession(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	var nowCalls int
+	sessions.now = func() time.Time {
+		nowCalls++
+		return time.Now()
+	}
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-finish",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "finish this turn"}},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+	w := &failOnEventResponseWriter{failEvent: "RUN_FINISHED"}
+	handler.ServeHTTP(w, req)
+
+	assert.Contains(t, w.body.String(), "RUN_STARTED", "the stream should fail only at the terminal event")
+	assert.Zero(t, sessions.count(), "failed terminal delivery must evict the session")
+	require.NotNil(t, agent.capturedCloseRequest(), "the handler must close the session it owned")
+	assert.Equal(t, 1, agent.newSessionCalls)
+	assert.Zero(t, agent.resumeSessionCalls)
+	assert.Equal(t, 2, nowCalls, "the initial lookup and insert use the clock, but failed delivery must not touch the mapping")
 }
 
 func TestChatEndpointSessionCloseFiresWhenAgentAdvertisesCapability(t *testing.T) {
@@ -1217,4 +1361,777 @@ func TestChatEndpointTrustOriginsSkipsInexactEntries(t *testing.T) {
 		"each wildcard entry is reported, once per endpoint built")
 	assert.Equal(t, 2, logs.FilterMessage("CORS origin is not trusted by the AI chat endpoint").Len(),
 		"each entry that is not a bare origin is reported, once per endpoint built")
+}
+
+func TestChatEndpointMultiTurnSessionReuse(t *testing.T) {
+	agent := &mockACPAgent{
+		agentCapabilities: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Resume: &acp.SessionResumeCapabilities{},
+				Close:  &acp.SessionCloseCapabilities{},
+			},
+		},
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
+
+	// Turn 1
+	body1, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-abc",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "turn 1 question"},
+		},
+	})
+	require.NoError(t, err)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
+	rr1 := httptest.NewRecorder()
+	handler.ServeHTTP(rr1, req1)
+
+	require.Equal(t, http.StatusOK, rr1.Code)
+	assert.Equal(t, 1, agent.newSessionCalls, "turn 1 must create a new session")
+	assert.Equal(t, 0, agent.resumeSessionCalls, "turn 1 must not call resume")
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 1)
+	assert.Equal(t, acp.TextBlock("turn 1 question"), agent.promptReq.Prompt[0])
+	assert.Nil(t, agent.capturedCloseRequest(), "session should stay open for subsequent turns on thread")
+
+	// Turn 2
+	body2, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-abc",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "turn 1 question"},
+			{Role: aguitypes.RoleAssistant, Content: "turn 1 reply"},
+			{Role: aguitypes.RoleUser, Content: "turn 2 follow-up"},
+		},
+	})
+	require.NoError(t, err)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
+	rr2 := httptest.NewRecorder()
+	handler.ServeHTTP(rr2, req2)
+
+	require.Equal(t, http.StatusOK, rr2.Code)
+	assert.Equal(t, 1, agent.newSessionCalls, "turn 2 must not create another new session")
+	assert.Equal(t, 1, agent.resumeSessionCalls, "turn 2 must resume the existing session")
+	require.NotNil(t, agent.capturedResumeRequest())
+	assert.Equal(t, acp.SessionId("sess-test"), agent.capturedResumeRequest().SessionId)
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 1, "resumed session prompt must only carry latest user message, not duplicate replay")
+	assert.Equal(t, acp.TextBlock("turn 2 follow-up"), agent.promptReq.Prompt[0])
+	assert.Nil(t, agent.capturedCloseRequest(), "session should remain open across turns")
+}
+
+func TestChatEndpointMultiTurnReplayFallbackWithoutResumeCapability(t *testing.T) {
+	agent := &mockACPAgent{
+		agentCapabilities: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Close: &acp.SessionCloseCapabilities{},
+			},
+		},
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
+
+	// Turn 1
+	body1, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-xyz",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "turn 1 question"},
+		},
+	})
+	require.NoError(t, err)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
+	rr1 := httptest.NewRecorder()
+	handler.ServeHTTP(rr1, req1)
+	require.Equal(t, http.StatusOK, rr1.Code)
+	assert.Equal(t, 1, agent.newSessionCalls)
+
+	// Turn 2
+	body2, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-xyz",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "turn 1 question"},
+			{Role: aguitypes.RoleAssistant, Content: "turn 1 answer"},
+			{Role: aguitypes.RoleUser, Content: "turn 2 question"},
+		},
+	})
+	require.NoError(t, err)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
+	rr2 := httptest.NewRecorder()
+	handler.ServeHTTP(rr2, req2)
+	require.Equal(t, http.StatusOK, rr2.Code)
+	assert.Equal(t, 2, agent.newSessionCalls, "without resume capability, each turn creates new session")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 3, "replay fallback must prepend previous turns into prompt blocks")
+	assert.Equal(t, acp.TextBlock("[User]:\nturn 1 question"), agent.promptReq.Prompt[0])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nturn 1 answer"), agent.promptReq.Prompt[1])
+	assert.Equal(t, acp.TextBlock("turn 2 question"), agent.promptReq.Prompt[2])
+}
+
+func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *testing.T) {
+	agent := &mockACPAgent{
+		agentCapabilities: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Resume: &acp.SessionResumeCapabilities{},
+				Close:  &acp.SessionCloseCapabilities{},
+			},
+		},
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	callerCtx := callerContext("alice")
+
+	// Turn 1
+	body1, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-fail",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "first turn"},
+		},
+	})
+	require.NoError(t, err)
+
+	req1 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body1)).WithContext(callerCtx)
+	rr1 := httptest.NewRecorder()
+	handler.ServeHTTP(rr1, req1)
+	require.Equal(t, http.StatusOK, rr1.Code)
+	assert.Equal(t, 1, agent.newSessionCalls)
+
+	// Make resume fail for Turn 2
+	agent.resumeSessionErr = errors.New("session expired on agent backend")
+
+	body2, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-fail",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "first turn"},
+			{Role: aguitypes.RoleAssistant, Content: "first reply"},
+			{Role: aguitypes.RoleUser, Content: "second turn"},
+		},
+	})
+	require.NoError(t, err)
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body2)).WithContext(callerCtx)
+	rr2 := httptest.NewRecorder()
+	handler.ServeHTTP(rr2, req2)
+	require.Equal(t, http.StatusOK, rr2.Code)
+
+	assert.Equal(t, 1, agent.resumeSessionCalls, "resume was attempted")
+	assert.Equal(t, 2, agent.newSessionCalls, "fell back to new session when resume failed")
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 3, "fallback must include replay history")
+
+	// The replacement session takes the thread's mapping over; the dead one does
+	// not linger beside it.
+	assert.Equal(t, 1, handler.sessions.count())
+	sid, ok := handler.sessions.get(sessionIdentityForTest(callerCtx, t, handler.tenantScopeRequired), "thread-fail")
+	require.True(t, ok)
+	assert.Equal(t, acp.SessionId("sess-test"), sid)
+	assert.Equal(t, acp.TextBlock("[User]:\nfirst turn"), agent.promptReq.Prompt[0])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nfirst reply"), agent.promptReq.Prompt[1])
+	assert.Equal(t, acp.TextBlock("second turn"), agent.promptReq.Prompt[2])
+}
+
+func TestNewChatEndpointWithSessionsDefaultsNilRegistry(t *testing.T) {
+	// Wiring paths that do not care about multi-turn reuse may pass a nil
+	// registry; the constructor must substitute a usable default rather than
+	// panic on the first sessions.get call in ServeHTTP.
+	h := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), nil, "ws://127.0.0.1:0", nil, "", 1<<20)
+	require.NotNil(t, h.sessions, "a nil session registry must be replaced with a default")
+}
+
+func TestChatEndpointInvalidatesSessionWhenResumeUnavailable(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	postTurn := func(runID string, messages []aguitypes.Message) *httptest.ResponseRecorder {
+		body, err := json.Marshal(ChatRequest{ThreadID: "thread-capability", RunID: runID, Messages: messages})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	require.Equal(t, http.StatusOK, postTurn("run-1", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+	}).Code)
+	require.Equal(t, 1, handler.sessions.count(), "a resumable first turn should store its mapping")
+
+	agent.mu.Lock()
+	agent.agentCapabilities.SessionCapabilities.Resume = nil
+	agent.mu.Unlock()
+	require.Equal(t, http.StatusOK, postTurn("run-2", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 1"},
+		{Role: aguitypes.RoleUser, Content: "middle"},
+	}).Code)
+	assert.Equal(t, 0, agent.resumeSessionCalls, "a connection without resume must not try the stored session")
+	assert.Equal(t, 2, agent.newSessionCalls, "the middle turn must start a fresh session")
+	assert.Zero(t, handler.sessions.count(), "a non-resumable fallback must invalidate the old mapping")
+
+	agent.mu.Lock()
+	agent.agentCapabilities.SessionCapabilities.Resume = &acp.SessionResumeCapabilities{}
+	agent.mu.Unlock()
+	require.Equal(t, http.StatusOK, postTurn("run-3", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 1"},
+		{Role: aguitypes.RoleUser, Content: "middle"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 2"},
+		{Role: aguitypes.RoleUser, Content: "last"},
+	}).Code)
+	assert.Equal(t, 0, agent.resumeSessionCalls, "the third turn must not resume the stale first session")
+	assert.Equal(t, 3, agent.newSessionCalls, "a later resumable connection must start fresh with replay")
+	assert.Equal(t, 1, handler.sessions.count())
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 5)
+	assert.Equal(t, acp.TextBlock("[User]:\nfirst"), agent.promptReq.Prompt[0])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nanswer 1"), agent.promptReq.Prompt[1])
+	assert.Equal(t, acp.TextBlock("[User]:\nmiddle"), agent.promptReq.Prompt[2])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nanswer 2"), agent.promptReq.Prompt[3])
+	assert.Equal(t, acp.TextBlock("last"), agent.promptReq.Prompt[4])
+}
+
+func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
+	// When the agent fails a turn on a thread with a registered session, the
+	// gateway must evict the mapping. Keeping it would pin every later turn on
+	// the thread to a session the agent may already have torn down, turning a
+	// recoverable failure into a permanent one.
+	agent := &mockACPAgent{
+		agentCapabilities: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Resume: &acp.SessionResumeCapabilities{},
+			},
+		},
+		promptErr: errors.New("prompt failed"),
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	callerCtx := callerContext("alice")
+	sessions.set(sessionIdentityForTest(callerCtx, t, false), "thread-abc", "sess-stale")
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-abc",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{
+			{Role: aguitypes.RoleUser, Content: "is the agent still there?"},
+		},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(callerCtx)
+	rr := httptest.NewRecorder()
+
+	handler.ServeHTTP(rr, req)
+
+	require.Equal(t, http.StatusOK, rr.Code)
+	assert.Equal(t, 1, agent.resumeSessionCalls, "the registered session must be resumed before prompting")
+	assert.Equal(t, 0, agent.newSessionCalls, "a successfully resumed session must not be recreated")
+	assert.Equal(t, 0, sessions.count(), "a failed turn must evict the thread's session from the registry")
+	if _, ok := sessions.get(sessionIdentityForTest(callerCtx, t, false), "thread-abc"); ok {
+		t.Fatal("thread-abc must no longer map to the failed session")
+	}
+	require.Contains(t, eventTypes(parseSSEEvents(t, rr.Body.String())), "RUN_ERROR")
+}
+
+// callerContext presents a chat request as a caller named by a header_forwarding
+// capture, which is the only source the gateway derives a principal from.
+func callerContext(user string) context.Context {
+	return headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User"}, Values: []string{user}},
+	})
+}
+
+func sessionIdentityForTest(ctx context.Context, t *testing.T, tenantRequired bool) string {
+	t.Helper()
+	identity, ok := sessionIdentity(ctx, callerIdentity(ctx), tenantRequired)
+	require.True(t, ok, "test context must provide a session identity")
+	return identity
+}
+
+// postChatWithContext sends one chat turn on the given context, so a test can
+// present a different authenticated caller on each request.
+func postChatWithContext(ctx context.Context, t *testing.T, handler *chatEndpoint, threadID, runID, prompt string) *httptest.ResponseRecorder {
+	t.Helper()
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: threadID,
+		RunID:    runID,
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: prompt}},
+	})
+	require.NoError(t, err)
+	return postChatBodyWithContext(ctx, handler, body)
+}
+
+func postChatBodyWithContext(ctx context.Context, handler *chatEndpoint, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	return rr
+}
+
+func resumeCapableAgent() *mockACPAgent {
+	return &mockACPAgent{
+		agentCapabilities: acp.AgentCapabilities{
+			SessionCapabilities: acp.SessionCapabilities{
+				Resume: &acp.SessionResumeCapabilities{},
+				Close:  &acp.SessionCloseCapabilities{},
+			},
+		},
+	}
+}
+
+// A thread id is client-supplied, so two callers can present the same one. The
+// second must not land in the first caller's conversation.
+func TestChatEndpointScopesSessionReuseToCaller(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+
+	alice := callerContext("alice")
+	bob := callerContext("bob")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(alice, t, handler, "thread-shared", "run-1", "alice turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(bob, t, handler, "thread-shared", "run-2", "bob turn 1").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "another caller must not resume this thread's session")
+	assert.Equal(t, 0, agent.resumeSessionCalls, "another caller must not resume this thread's session")
+
+	// The original caller still gets its own warm session back.
+	require.Equal(t, http.StatusOK, postChatWithContext(alice, t, handler, "thread-shared", "run-3", "alice turn 2").Code)
+	assert.Equal(t, 2, agent.newSessionCalls)
+	assert.Equal(t, 1, agent.resumeSessionCalls, "the same caller resumes its own thread")
+}
+
+// Two turns of one conversation must not drive the same ACP session at once:
+// the second resume can replace the MCP configuration the first is using, and
+// two concurrent initialisations can orphan a session.
+func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
+	agent := resumeCapableAgent()
+	agent.promptGate = func() { time.Sleep(40 * time.Millisecond) }
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	bodies := make([][]byte, 2)
+	for i := range bodies {
+		body, err := json.Marshal(ChatRequest{
+			ThreadID: "thread-serial",
+			RunID:    fmt.Sprintf("run-%d", i+1),
+			Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "turn"}},
+		})
+		require.NoError(t, err)
+		bodies[i] = body
+	}
+
+	var wg sync.WaitGroup
+	codes := make([]int, len(bodies))
+	for i, body := range bodies {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			codes[i] = rr.Code
+		})
+	}
+	wg.Wait()
+
+	for i, code := range codes {
+		assert.Equal(t, http.StatusOK, code, "turn %d", i)
+	}
+	assert.Equal(t, 1, agent.peakConcurrentPrompts(), "turns on one thread must not overlap")
+}
+
+// When a turn fails while it still owns the thread's session, it closes that
+// session: this is the only point that holds both the mapping and the
+// connection the session lives on.
+func TestChatEndpointClosesOwnedSessionWhenPromptFails(t *testing.T) {
+	agent := resumeCapableAgent()
+	agent.promptErr = errors.New("prompt failed")
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	rr := postChatWithContext(ctx, t, handler, "thread-close", "run-1", "hello")
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	closed := agent.capturedCloseRequest()
+	require.NotNil(t, closed, "the failed turn must close the session it owned")
+	assert.Equal(t, acp.SessionId("sess-test"), closed.SessionId)
+	assert.Equal(t, 0, sessions.count())
+}
+
+// A failed turn must leave another caller's session untouched: it only closes
+// the session it created and owned.
+func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
+	agent := resumeCapableAgent()
+	agent.promptErr = errors.New("prompt failed")
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	bobCtx := callerContext("bob")
+	sessions.set(sessionIdentityForTest(bobCtx, t, false), "thread-shared", acp.SessionId("sess-b"))
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	rr := postChatWithContext(ctx, t, handler, "thread-shared", "run-1", "hello")
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	closed := agent.capturedCloseRequest()
+	require.NotNil(t, closed)
+	assert.Equal(t, acp.SessionId("sess-test"), closed.SessionId,
+		"only the session this turn created may be closed, never the other caller's")
+
+	sid, ok := sessions.get(sessionIdentityForTest(bobCtx, t, false), "thread-shared")
+	assert.True(t, ok, "the other caller's mapping must survive")
+	assert.Equal(t, acp.SessionId("sess-b"), sid)
+}
+
+// A turn that runs longer than the idle TTL must keep its conversation's
+// session: the sweep skips a conversation with a turn in flight, and the
+// success touch refreshes it when the turn ends.
+func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
+	agent := resumeCapableAgent()
+	sessions := newSessionRegistry(time.Minute)
+	clock := newFakeClock()
+	sessions.now = clock.now
+	sessions.lastSweep = clock.now()
+
+	agent.promptGate = func() {
+		// The turn outlives the TTL and another conversation arrives, so its
+		// traffic runs a sweep while this turn is still in flight.
+		clock.advance(2 * time.Minute)
+		sessions.set("", "other-thread", acp.SessionId("sess-other"))
+	}
+
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	rr := postChatWithContext(ctx, t, handler, "long-thread", "run-1", "hello")
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	sid, ok := sessions.get(sessionIdentityForTest(ctx, t, false), "long-thread")
+	require.True(t, ok, "a turn that outlives the TTL must keep its conversation's mapping")
+	assert.Equal(t, acp.SessionId("sess-test"), sid)
+}
+
+// Reuse is off unless the operator turns it on, even for an identified caller.
+func TestChatEndpointScopesSessionReuseToTenant(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	handler.tenantScopeRequired = true
+	aliceTenantA := tenancy.WithTenant(callerContext("alice"), "tenant-a")
+	aliceTenantB := tenancy.WithTenant(callerContext("alice"), "tenant-b")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantA, t, handler, "thread-shared", "run-a1", "first tenant turn").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantA, t, handler, "thread-shared", "run-a2", "same tenant turn").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantB, t, handler, "thread-shared", "run-b1", "other tenant turn").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "a tenant change must start a fresh session")
+	assert.Equal(t, 1, agent.resumeSessionCalls, "only the same caller and tenant may resume")
+	assert.Equal(t, 2, handler.sessions.count(), "each tenant keeps a separately scoped mapping")
+}
+
+func TestChatEndpointDoesNotReuseWhenTenantScopeIsMissing(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	handler.tenantScopeRequired = true
+	ctx := callerContext("alice")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-unscoped", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-unscoped", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "an unidentified tenant scope must fall back to fresh sessions")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	assert.Equal(t, 0, handler.sessions.count(), "an unknown tenant scope must not be stored")
+}
+
+func TestChatEndpointDoesNotReuseWhenDisabled(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	ctx := callerContext("alice")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-off", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-off", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "reuse must stay off unless configured")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	require.NotNil(t, agent.capturedCloseRequest(), "a turn that keeps no session closes the one it made")
+	assert.Equal(t, 0, handler.sessions.count())
+}
+
+// Reuse is configured but the caller is unidentified, so there is no conversation
+// to scope a session to: fresh session with replay, every turn.
+func TestChatEndpointDoesNotReuseWithoutIdentity(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+
+	require.Equal(t, http.StatusOK, postChatWithContext(context.Background(), t, handler, "thread-anon", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(context.Background(), t, handler, "thread-anon", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "an unidentified caller must not reuse a session")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	assert.Equal(t, 0, handler.sessions.count())
+}
+
+// ai.auth admits a request without naming who sent it, so it cannot enable reuse
+// on its own even when the operator asked for reuse.
+func TestChatEndpointDoesNotReuseWithAuthOnly(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	passthrough := func(next http.Handler) http.Handler { return next }
+	h := NewHandler(HandlerParams{
+		Logger:             zap.NewNop(),
+		AgentURL:           wsURL,
+		MaxRequestBodySize: 1 << 20,
+		AuthMiddleware:     passthrough,
+		SessionReuse:       true,
+	})
+	handler := h.chat
+
+	// A caller holding a valid credential, as ai.auth would have admitted.
+	ctx := bearertoken.ContextWithBearerToken(context.Background(), "service-token")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-auth", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-auth", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "ai.auth alone must not enable reuse")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+}
+
+// The conversation lock is per conversation: two different threads must not wait
+// on each other.
+func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
+	agent := resumeCapableAgent()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	agent.promptGate = func() {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	slowBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-a",
+		RunID:    "run-a",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "slow turn"}},
+	})
+	require.NoError(t, err)
+	otherBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-b",
+		RunID:    "run-b",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "other thread"}},
+	})
+	require.NoError(t, err)
+
+	var wg sync.WaitGroup
+	first := make(chan int, 1)
+	wg.Go(func() {
+		first <- postChatBodyWithContext(ctx, handler, slowBody).Code
+	})
+	<-started
+
+	second := make(chan int, 1)
+	go func() {
+		second <- postChatBodyWithContext(ctx, handler, otherBody).Code
+	}()
+	select {
+	case code := <-second:
+		assert.Equal(t, http.StatusOK, code, "a turn on another thread must not wait for the first")
+	case <-time.After(5 * time.Second):
+		t.Fatal("a turn on another thread waited for the first conversation")
+	}
+
+	close(release)
+	wg.Wait()
+	assert.Equal(t, http.StatusOK, <-first)
+}
+
+// A request cancelled before it queues must not start a sidecar turn.
+func TestChatEndpointCancelledWaiterReturnsBeforeHolderFinishes(t *testing.T) {
+	agent := resumeCapableAgent()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	agent.promptGate = func() {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(started)
+			<-release
+		}
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	firstBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "first"}},
+	})
+	require.NoError(t, err)
+	secondBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "second"}},
+	})
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	firstResponse := make(chan *httptest.ResponseRecorder, 1)
+	wg.Go(func() {
+		firstResponse <- postChatBodyWithContext(ctx, handler, firstBody)
+	})
+	<-started
+
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	waiterResponse := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		waiterResponse <- postChatBodyWithContext(cancelledCtx, handler, secondBody)
+	}()
+	identity := sessionIdentityForTest(ctx, t, false)
+	key := sessionKey{caller: identity, threadID: "thread-c"}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		handler.sessions.mu.RLock()
+		lock := handler.sessions.locks[key]
+		refs := 0
+		if lock != nil {
+			refs = lock.refs
+		}
+		handler.sessions.mu.RUnlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			close(release)
+			t.Fatal("request did not queue behind the active conversation turn")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case rr := <-waiterResponse:
+		assert.Empty(t, rr.Body.String(), "a cancelled waiter must return before writing a response")
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled waiter remained blocked on the active turn")
+	}
+	agent.mu.Lock()
+	newSessions := agent.newSessionCalls
+	peakPrompts := agent.peakPrompts
+	agent.mu.Unlock()
+	assert.Equal(t, 1, newSessions, "the cancelled waiter must not start ACP work")
+	assert.Equal(t, 1, peakPrompts, "the cancelled waiter must not overlap the active prompt")
+
+	handler.sessions.mu.RLock()
+	lock := handler.sessions.locks[key]
+	refs := 0
+	if lock != nil {
+		refs = lock.refs
+	}
+	handler.sessions.mu.RUnlock()
+	assert.Equal(t, 1, refs, "cancellation must drop only the waiter's lock reference")
+
+	close(release)
+	wg.Wait()
+	assert.Equal(t, http.StatusOK, (<-firstResponse).Code)
+	handler.sessions.mu.RLock()
+	locks := len(handler.sessions.locks)
+	handler.sessions.mu.RUnlock()
+	assert.Zero(t, locks, "the completed holder must leave no lock entry")
+}
+
+func TestChatEndpointAlreadyCancelledRequestDoesNotStartTurn(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx, cancel := context.WithCancel(callerContext("alice"))
+	cancel()
+	rr := postChatWithContext(ctx, t, handler, "thread-c", "run-1", "already cancelled")
+	assert.Empty(t, rr.Body.String(), "an already-cancelled request must return without starting a response")
+	agent.mu.Lock()
+	newSessions := agent.newSessionCalls
+	resumes := agent.resumeSessionCalls
+	agent.mu.Unlock()
+	assert.Zero(t, newSessions, "an already-cancelled waiter must not start ACP work")
+	assert.Zero(t, resumes)
+	handler.sessions.mu.RLock()
+	locks := len(handler.sessions.locks)
+	handler.sessions.mu.RUnlock()
+	assert.Zero(t, locks, "an already-cancelled waiter must leave no lock entry")
 }

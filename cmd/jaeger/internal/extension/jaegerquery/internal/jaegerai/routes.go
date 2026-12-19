@@ -131,15 +131,17 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 		// setting, which the query server passes in RegisterParams. This is the only thing
 		// agent_url decides about MCP — which URL the sidecar is handed.
 		aiGateway := NewHandler(HandlerParams{
-			Logger:             telset.Logger,
-			AgentURL:           aiCfg.AgentURL,
-			AgentHeaders:       aiCfg.AgentHeaders,
-			BasePath:           p.BasePath,
-			MaxRequestBodySize: aiCfg.MaxRequestBodySize,
-			MCP:                mcpHandler,
-			MCPBaseURL:         aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
-			AuthMiddleware:     authWrap,
-			TrustedOrigins:     p.TrustedOrigins,
+			Logger:              telset.Logger,
+			AgentURL:            aiCfg.AgentURL,
+			AgentHeaders:        aiCfg.AgentHeaders,
+			BasePath:            p.BasePath,
+			MaxRequestBodySize:  aiCfg.MaxRequestBodySize,
+			MCP:                 mcpHandler,
+			MCPBaseURL:          aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
+			AuthMiddleware:      authWrap,
+			TrustedOrigins:      p.TrustedOrigins,
+			SessionReuse:        aiCfg.SessionReuse,
+			TenantScopeRequired: p.Tenancy != nil && p.Tenancy.Enabled,
 		})
 		aiGateway.RegisterRoutes(r)
 	}
