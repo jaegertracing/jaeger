@@ -76,11 +76,9 @@ func NewProvider(options Options, logger *zap.Logger) (samplingstrategy.Provider
 	case strategies == nil:
 		h.logger.Info("No sampling strategies found, using defaults")
 	default:
-		h.parseStrategies(strategies)
-	if strategies == nil {
-		h.logger.Info("No sampling strategies found or URL is unavailable, using defaults")
-	} else if err := h.parseStrategies(strategies); err != nil {
-		return nil, fmt.Errorf("failed to parse sampling strategies: %w", err)
+		if err := h.parseStrategies(strategies); err != nil {
+			return nil, fmt.Errorf("failed to parse sampling strategies: %w", err)
+		}
 	}
 	if options.ReloadInterval > 0 {
 		go h.autoUpdateStrategies(ctx, loadFn)
