@@ -208,18 +208,24 @@ The turns of one conversation are serialised from before the session is selected
 until the prompt returns. Two turns would otherwise drive the same session at
 once: the second `ResumeSession` can replace the MCP configuration the first is
 still using, and two concurrent `NewSession` calls can leave one session
-unreferenced. A turn waiting for that lock is released when the turn holding it
-finishes; its own cancellation does not release it early.
+unreferenced. A queued waiter whose request is cancelled leaves promptly, drops
+only its own lock reference, and starts no ACP work. It does not release the
+holder's lock or cancel the holder's prompt; the active turn keeps the lock until
+its prompt returns.
 
-A stored session expires after an idle TTL (30 minutes by default). Expiry is not
-lazy: every turn also sweeps entries of conversations nobody has touched, so an
-abandoned one does not stay in memory for the process lifetime, and a conversation
-with a turn in flight is skipped so a long turn cannot lose its mapping mid-turn.
-The registry holds no ACP connection. The sweep drops local mappings only: it
-sends no `session/close` and makes no guarantee about the sidecar's resources. It
-also only runs when there is traffic on the gateway, so in opt-in reuse mode
-sidecar resources can accumulate. The one path that still holds the connection, a
-failed prompt, closes the session it created and owned.
+A session mapping is considered expired after its idle TTL (30 minutes by
+default). A lookup drops its own expired mapping. Cleanup of other abandoned
+mappings is opportunistic: registry `get` and `set` operations sweep expired
+entries no more often than the sweep interval (half the TTL, with a minimum of
+one second), and only when traffic reaches those operations. An expired mapping
+can remain until its next lookup or an eligible sweep. Sweeps skip conversations
+whose turn lock is held, so an in-flight turn keeps its mapping and can refresh
+it when it succeeds.
+
+The registry holds no ACP connection. A sweep drops a mapping only; it sends no
+`session/close` and makes no guarantee about the sidecar's resources. Because a
+sweep needs registry traffic, sidecar resources can accumulate under opt-in
+reuse. A failed prompt still closes the session the handler owns.
 
 ### Operator contract
 
