@@ -547,6 +547,23 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 		"a search with no service name must return the traces of both services")
 }
 
+// testFindTracesWithSubSecondWindow searches the service of the two traces that start within one
+// second, in a window that begins and ends inside that second and holds only the later trace.
+func (s *StorageIntegration) testFindTracesWithSubSecondWindow(t *testing.T) {
+	s.skipIfNeeded(t)
+	expected := s.Corpus.SubSecondWindow[1:]
+	start := expected[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).StartTimestamp().AsTime()
+	query := &tracestore.TraceQueryParams{
+		ServiceName:  subSecondWindowService,
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: start.Add(-200 * time.Millisecond),
+		StartTimeMax: start.Add(200 * time.Millisecond),
+		SearchDepth:  10,
+	}
+	actual := s.findTracesByQuery(t, query, expected)
+	CompareTraceSlices(t, expected, actual)
+}
+
 func (s *StorageIntegration) findTracesByQuery(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
 	var traces []ptrace.Traces
 	found := s.waitForCondition(t, func(t *testing.T) bool {
@@ -842,6 +859,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
 	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)
 	t.Run("FindTraces", s.testFindTraces)
+	t.Run("FindTracesWithSubSecondWindow", s.testFindTracesWithSubSecondWindow)
 	t.Run("FindCompleteTraces", s.testFindCompleteTraces)
 	t.Run("FindTracesWithFilter", s.testFindTracesWithFilter)
 	t.Run("FindTraceSummaries", s.testFindTraceSummaries)

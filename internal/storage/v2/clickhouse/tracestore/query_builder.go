@@ -219,19 +219,6 @@ func (r *Reader) appendTraceSearchConditions(
 ) ([]any, error) {
 	args := []any{}
 
-	// The time range bounds either shape, so it is appended after the predicates each shape
-	// carries rather than repeated in both branches.
-	appendTimeRange := func() {
-		if !query.StartTimeMin.IsZero() {
-			q.appendAnd("s.start_time >= ?")
-			args = append(args, query.StartTimeMin)
-		}
-		if !query.StartTimeMax.IsZero() {
-			q.appendAnd("s.start_time <= ?")
-			args = append(args, query.StartTimeMax)
-		}
-	}
-
 	if query.Filter != nil {
 		// The query service refuses a query that carries both a filter and the legacy
 		// scalar fields (EnsureFilterStandsAlone), so the two shapes are alternatives here
@@ -244,7 +231,7 @@ func (r *Reader) appendTraceSearchConditions(
 		if args, err = r.appendFilter(ctx, q, args, query.Filter); err != nil {
 			return nil, err
 		}
-		appendTimeRange()
+		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 	} else {
 		if query.ServiceName != "" {
 			q.appendAnd("s.service_name = ?")
@@ -262,7 +249,7 @@ func (r *Reader) appendTraceSearchConditions(
 			q.appendAnd("s.duration <= ?")
 			args = append(args, query.DurationMax.Nanoseconds())
 		}
-		appendTimeRange()
+		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
 		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
 		if err != nil {

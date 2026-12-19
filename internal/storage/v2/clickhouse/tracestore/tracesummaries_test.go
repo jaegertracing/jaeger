@@ -174,7 +174,7 @@ func TestFindTraceSummaries_Pagination(t *testing.T) {
 	assert.Equal(t, []string{"trace_id_page", "trace_bounds", "trace_summaries"}, endedSpanNames(spans))
 	require.Len(t, conn.RecordedQueries, 3)
 	assert.Equal(t, [][]any{
-		{"service-b", now.Add(-time.Hour), now, uint64(3)},
+		{"service-b", now.Add(-time.Hour).UnixNano(), now.UnixNano(), uint64(3)},
 		{[]string{traceIDHex1, traceIDHex2}},
 		{traceIDHex1, now.Add(-time.Hour).UnixNano(), now.UnixNano(), traceIDHex2},
 	}, conn.RecordedArgs, "the page fetches one row beyond its size, and only its own traces are summarized")
@@ -190,7 +190,7 @@ func TestFindTraceSummaries_Pagination(t *testing.T) {
 	assert.Empty(t, token)
 	require.Len(t, conn.RecordedQueries, 6)
 	assert.Equal(t, []any{
-		"service-b", now.Add(-time.Hour), now,
+		"service-b", now.Add(-time.Hour).UnixNano(), now.UnixNano(),
 		latest2.UnixNano(), latest2.UnixNano(), traceIDHex2,
 		uint64(3),
 	}, conn.RecordedArgs[3], "the continuation resumes after the last trace of the first page")
@@ -217,7 +217,7 @@ func TestFindTraceSummaries_SearchDepth(t *testing.T) {
 	assert.Equal(t, []string{"trace_ids", "trace_bounds", "trace_summaries"}, endedSpanNames(spans))
 	require.Len(t, conn.RecordedQueries, 3)
 	assert.Contains(t, conn.RecordedQueries[0], sql.SearchTraceIDsBase)
-	assert.Equal(t, []any{"service-b", now.Add(-time.Hour), now, uint32(7)}, conn.RecordedArgs[0])
+	assert.Equal(t, []any{"service-b", now.Add(-time.Hour).UnixNano(), now.UnixNano(), uint32(7)}, conn.RecordedArgs[0])
 }
 
 // TestFindTraceSummaries_AttributeComparisons runs a paginated search with an attribute
@@ -353,7 +353,7 @@ func TestFindTraceSummaries_PageSizeClamp(t *testing.T) {
 			reader := NewReader(conn, NestedLayout{}, config, telemetry.NoopSettings())
 			findTraceSummaries(t, reader, traceSummaryQuery(tracestore.MaxPageSize+10, ""))
 			require.Len(t, conn.RecordedQueries, 1)
-			assert.Equal(t, []any{"service-b", now.Add(-time.Hour), now, tc.wantRowLimit}, conn.RecordedArgs[0])
+			assert.Equal(t, []any{"service-b", now.Add(-time.Hour).UnixNano(), now.UnixNano(), tc.wantRowLimit}, conn.RecordedArgs[0])
 		})
 	}
 }

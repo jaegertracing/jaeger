@@ -44,6 +44,10 @@ type Corpus struct {
 	// lookup that carries Start and End.
 	Bounded ptrace.Traces
 
+	// SubSecondWindow is two one-span traces of one service that start within the same second,
+	// for the search whose time window begins and ends inside that second.
+	SubSecondWindow []ptrace.Traces
+
 	// CrossService is two traces from different services that share a marker attribute, for the
 	// RFC 0013 search that carries no service name.
 	CrossService []ptrace.Traces
@@ -144,6 +148,7 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 		c.Duplicates = buildSyntheticTrace(t, duplicateTraceSpans, duplicateSpanFrequency, duplicateSpansService, 0xD1)
 	}
 	c.Bounded = buildBoundedTrace()
+	c.SubSecondWindow = buildSubSecondWindowTraces()
 	c.CrossService = buildCrossServiceTraces()
 	c.hasNonFinite = !skipsTest(caps, nonFiniteTest)
 	if c.hasNonFinite {
@@ -219,6 +224,31 @@ func buildBoundedTrace() ptrace.Traces {
 		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
 	}
 	return trace
+}
+
+// subSecondWindowService is the service that only the traces of buildSubSecondWindowTraces carry.
+const subSecondWindowService = "subsecond-window-service"
+
+// buildSubSecondWindowTraces are two one-span traces of one service that start 100 ms and 600 ms
+// into the same second. A search window from 400 ms to 800 ms into that second must return the
+// second trace alone, which bounds rendered at second precision do not. The offsets are whole
+// milliseconds, so that a backend that compares start times in milliseconds sees the same window.
+func buildSubSecondWindowTraces() []ptrace.Traces {
+	second := time.Now().Add(-time.Hour).Truncate(time.Second)
+	traces := make([]ptrace.Traces, 0, 2)
+	for i, offset := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond} {
+		trace := ptrace.NewTraces()
+		rs := trace.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, subSecondWindowService)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{0x5B, byte(i + 1)})
+		span.SetSpanID(pcommon.SpanID{0x5B, byte(i + 1)})
+		span.SetName("subsecond-window-operation")
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(second.Add(offset)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(second.Add(offset + time.Millisecond)))
+		traces = append(traces, trace)
+	}
+	return traces
 }
 
 // buildCrossServiceTraces are two traces of different services carrying one shared attribute, so
@@ -372,6 +402,7 @@ func (c *Corpus) All() []ptrace.Traces {
 	if c.Bounded != (ptrace.Traces{}) {
 		all = append(all, c.Bounded)
 	}
+	all = append(all, c.SubSecondWindow...)
 	all = append(all, c.CrossService...)
 	if c.hasNonFinite {
 		all = append(all, c.NonFinite)

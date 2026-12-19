@@ -1418,7 +1418,7 @@ func TestFindTraces_StagedQueries(t *testing.T) {
 	requireTracesEqual(t, multipleSpans, traces)
 	assert.Equal(t, []string{"trace_ids", "trace_bounds", "trace_spans"}, endedSpanNames(recordedSpans))
 	require.Equal(t, [][]any{
-		{"serviceA", query.StartTimeMin, query.StartTimeMax, uint32(2)},
+		{"serviceA", query.StartTimeMin.UnixNano(), query.StartTimeMax.UnixNano(), uint32(2)},
 		{[]string{traceIDHex1, traceIDHex2}},
 		{
 			traceIDHex1, start.UnixNano(), end.Add(-time.Second).UnixNano(),
