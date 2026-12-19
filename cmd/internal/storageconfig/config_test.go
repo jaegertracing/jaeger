@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/confmap"
 
-	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
+	esmetrics "github.com/jaegertracing/jaeger/internal/storage/metricstore/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
@@ -102,7 +102,7 @@ func TestConfigValidate(t *testing.T) {
 				MetricBackends: map[string]MetricBackend{
 					"invalid": {
 						Prometheus:    &PrometheusConfiguration{},
-						Elasticsearch: &escfg.Configuration{},
+						Elasticsearch: &esmetrics.Configuration{},
 					},
 				},
 			},

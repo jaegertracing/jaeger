@@ -1164,7 +1164,7 @@ func setupMetricsReaderFromServer(t *testing.T, mockServer *httptest.Server) (*M
 
 	client := clientProvider(t, &cfg, logger)
 	spanRotation := indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverFrequencyDuration("day"))
-	reader := NewMetricsReader(client, cfg, logger, tracer, spanRotation)
+	reader := NewMetricsReader(client, Configuration{Configuration: cfg}, logger, tracer, spanRotation)
 	require.NotNil(t, reader)
 
 	return reader, exporter
@@ -1254,7 +1254,7 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 		client := newMetricsClient(t, server.URL, version)
 
 		spanRotation := indices.NewAliasedRotation("jaeger-span-write", "jaeger-span-read")
-		reader := NewMetricsReader(client, metricsSnapshotConfig(server.URL, version), zap.NewNop(), noop.NewTracerProvider(), spanRotation)
+		reader := NewMetricsReader(client, Configuration{Configuration: metricsSnapshotConfig(server.URL, version)}, zap.NewNop(), noop.NewTracerProvider(), spanRotation)
 		ctx := context.Background()
 
 		rec.Reset()

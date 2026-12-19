@@ -45,13 +45,13 @@ func setupMockServer(t *testing.T, response []byte, statusCode int) *httptest.Se
 }
 
 // newTestFactoryConfig creates a default configuration for testing.
-func newTestFactoryConfig(serverURL string) config.Configuration {
-	return config.Configuration{
+func newTestFactoryConfig(serverURL string) Configuration {
+	return Configuration{Configuration: config.Configuration{
 		Servers:     []string{serverURL},
 		LogLevel:    "debug",
 		MaxDocCount: 10000,
 		MaxSpanAge:  72 * time.Hour,
-	}
+	}}
 }
 
 func TestCreateMetricsReader(t *testing.T) {
@@ -71,7 +71,7 @@ func TestNewFactory(t *testing.T) {
 	mockServer := setupMockServer(t, mockESServerResponse, http.StatusOK)
 	tests := []struct {
 		name        string
-		cfg         config.Configuration
+		cfg         Configuration
 		response    []byte
 		statusCode  int
 		expectedErr bool
@@ -83,9 +83,9 @@ func TestNewFactory(t *testing.T) {
 		},
 		{
 			name: "invalid config - no servers",
-			cfg: config.Configuration{
+			cfg: Configuration{Configuration: config.Configuration{
 				Servers: []string{},
-			},
+			}},
 			expectedErr: true,
 		},
 		{

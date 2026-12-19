@@ -17,7 +17,7 @@ import (
 )
 
 type Factory struct {
-	config   config.Configuration
+	config   Configuration
 	telset   telemetry.Settings
 	client   *esclient.Client
 	searcher esclient.Searcher
@@ -26,7 +26,7 @@ type Factory struct {
 // NewFactory creates a new Factory with the given configuration and telemetry settings.
 func NewFactory(
 	ctx context.Context,
-	cfg config.Configuration,
+	cfg Configuration,
 	telset telemetry.Settings,
 	httpAuth extensionauth.HTTPClient,
 ) (*Factory, error) {
@@ -34,7 +34,7 @@ func NewFactory(
 		return nil, err
 	}
 
-	client, err := esclient.NewClient(ctx, &cfg, telset.Logger, httpAuth)
+	client, err := esclient.NewClient(ctx, &cfg.Configuration, telset.Logger, httpAuth)
 	if err != nil {
 		return nil, err
 	}
