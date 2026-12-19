@@ -14,6 +14,7 @@ Table of Contents:
 * [Making a Change](#making-a-change)
 * [AI Usage Policy](#ai-usage-policy)
 * [Pull Request Limits for New Contributors](#pull-request-limits-for-new-contributors)
+* [Enforcement](#enforcement)
 * [License](#license)
 * [Certificate of Origin - Sign your work](#certificate-of-origin---sign-your-work)
 * [Branches](#branches)
@@ -34,6 +35,36 @@ Discussing your proposed changes ahead of time will make the contribution
 process smooth for everyone. A maintainer who agrees with the approach and is
 willing to accept a contribution applies the `help wanted` label to the issue.
 Once the issue carries that label, make your changes and open a pull request (PR).
+
+### Bug reports
+
+A bug report costs a maintainer the time to read it, to reproduce it and to
+decide whether the project wants it fixed. Reproducing a bug does not make it
+worth this time. A tool that looks for bugs finds many that no user of Jaeger
+runs into, and it finds them in minutes. A bug report must therefore follow
+these rules, whether or not AI was used to find the bug or to write the report:
+
+* A bug report must state how the bug was found: while using Jaeger in
+  production, while using Jaeger in a test or demo setup, or while looking for
+  bugs. Looking for bugs includes reading the code, scanning it with a tool,
+  fuzzing, and probing a running Jaeger. Reproducing such a bug in a running
+  Jaeger does not change how it was found.
+* A bug report must say why the bug matters: what a user of Jaeger does to run
+  into it, and what the user loses when it happens. Maintainers may close a
+  report of a bug that was found by looking for bugs and that no user is likely
+  to run into, even when the bug is real.
+* The person who files a bug report must personally check that each finding of
+  a scanner or an AI agent is real and that a user can run into it, before
+  filing it.
+* The findings of one scan or of one run of an agent must be reported in a
+  single issue, and not in one issue per finding. A maintainer decides which of
+  them the project wants fixed and opens an issue for each.
+* A security vulnerability must be reported as
+  [Reporting a Vulnerability](./SECURITY.md#reporting-a-vulnerability) says, and
+  not in a bug report.
+
+[Enforcement](#enforcement) says what maintainers do with a bug report that
+breaks these rules.
 
 ### Assigning Issues
 
@@ -169,6 +200,12 @@ If you reach your limit, please focus on addressing feedback and merging your ex
 
 * **Verify AI Output:** If you use AI tools to assist in refactoring, you are responsible for manually verifying every line. We expect contributors to be able to explain the "why" behind every change.
 * **Small over Large:** Smaller, atomic PRs are much more likely to be merged quickly than large refactors.
+
+## Enforcement
+
+If an issue or a pull request does not meet these guidelines, maintainers may
+close it without review. If a user repeatedly violates these guidelines, we may
+ban that user from the `jaegertracing` organization.
 
 ## License
 
