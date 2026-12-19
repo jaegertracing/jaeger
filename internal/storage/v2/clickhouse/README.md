@@ -118,22 +118,33 @@ storage table exists only on remote shards. A result that is neither success nor
 available.
 
 The migration needs a maintenance window at least for the final swap. The copy can run
-while the deployment is up, but the collectors must be stopped before the swap so no span is
-written to the table that is being renamed. The window is as long as the copy and the
+while the deployment is up, but the collectors must be stopped before the swap, and the copy
+must be complete as of that moment: a span written after the copy exists only in the old
+table and disappears from the public name after the swap. Either stop the collectors before
+the copy, or after stopping them repeat the count check of step 3 and, if it no longer
+matches, drop `spans_new` and copy again. The window is as long as the copy and the
 verification, not the whole retention period.
 
 1. Create the new tables with the current schema, in the same database and under the same
    names plus a suffix, or in a scratch database and then move them. The DDL is what
    `create_schema: true` renders against an empty database.
-2. Copy the rows. `span_hash` is not selected, so the per-row default gives every old row
-   its own hash and no two old spans collapse:
-   `INSERT INTO spans_new SELECT *, reinterpretAsFixedString(generateUUIDv4()) FROM spans`.
+2. Copy the rows. Name the old table's columns explicitly on both sides and leave
+   `span_hash` out, so its per-row default gives every old row its own hash and no two old
+   spans collapse:
+   `INSERT INTO spans_new (<old columns>) SELECT <old columns> FROM spans`.
+   Do not use `SELECT *`: the new table has `span_hash` before the hoisted columns, so a
+   positional copy would shift the hoisted values into the wrong columns.
 3. Verify the copy before the swap: the row count of `spans_new` must equal the row count of
    `spans`, and `SELECT count() FROM spans_new FINAL` must be at least the number of distinct
    spans you expect. Read one known trace ID from each table and compare it.
-4. Stop the collectors. Drop the materialized views, swap the tables, and start Jaeger with
-   `create_schema: true` so it recreates the views over the new table:
-   `RENAME TABLE spans TO spans_old, spans_new TO spans`.
+4. Stop the collectors and repeat the count check. Drop the materialized views, swap the
+   tables, and start Jaeger with `create_schema: true` so it recreates the views over the new
+   table. On an `Atomic` database, `EXCHANGE TABLES spans AND spans_new` swaps the names
+   atomically, after which `spans_new` holds the old table (rename it to `spans_old`
+   separately if you want to keep that name). A multi-table
+   `RENAME TABLE spans TO spans_old, spans_new TO spans` is not atomic in ClickHouse: it can
+   execute partially, so if you use it, inspect the table names afterwards and finish or
+   undo a partial swap before starting Jaeger.
 5. Restart every Jaeger query process. A query process probes the `spans` table only at
    startup, so a process that started before the swap keeps omitting `FINAL` and can return
    duplicate rows for retried spans. The metric backend is a query process too.
@@ -152,14 +163,15 @@ the migration are deduplicated.
   get the per-row default. It does not deduplicate, and its rows are never collapsed, so
   duplicate spans can reappear until the binary is upgraded again. A query process of the
   old release also does not use `FINAL`.
-* *Schema rollback* restores `spans_old`, and it must not be a plain reverse rename once
-  new spans have been written: those rows live in the table now called `spans_old` after
-  the rename and would become invisible. Stop all writers, copy the rows written since the
-  migration from the current `spans` back into the pre-migration table (matching its
-  columns explicitly), verify the counts, and only then rename the tables back and recreate
-  the views. Keep the replacement table until that recovery is verified.
+* *Schema rollback* restores the pre-migration table, and it must not be a plain reverse
+  rename once new spans have been written: the rows written since the migration live in the
+  replacement table, which a reverse rename would push aside, so they would become
+  invisible. Stop all writers, copy those rows from the replacement table back into the
+  pre-migration table (matching its columns explicitly), verify the counts, and only then
+  swap the names back (with `EXCHANGE TABLES` where possible) and recreate the views. Keep
+  the replacement table until that recovery is verified.
 
-A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled new table and retry. `RENAME TABLE a TO b, c TO d` is atomic, so a failed swap changes neither table.
+A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled new table and retry. A multi-table `RENAME` can execute partially, so after a failed swap inspect the table names and finish or undo the swap before starting Jaeger; `EXCHANGE TABLES` is atomic and avoids that.
 
 ### Attribute layout
 

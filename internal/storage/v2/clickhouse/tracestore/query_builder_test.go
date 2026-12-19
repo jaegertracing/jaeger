@@ -342,7 +342,7 @@ func TestDeduplication(t *testing.T) {
 				DefaultSearchDepth: 10,
 				MaxSearchDepth:     10,
 				SkipDeduplication:  tt.skip,
-			})
+			}, telemetry.NoopSettings())
 
 			getTraces, _ := reader.buildGetTracesQuery(tracestore.GetTraceParams{})
 			assert.Equal(t, tt.wantFinal, strings.Contains(getTraces, "FINAL"))
@@ -351,7 +351,7 @@ func TestDeduplication(t *testing.T) {
 				Attributes: pcommon.NewMap(),
 			})
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantFinal, strings.Contains(findTraceIDs, "FINAL"))
+			assert.Equal(t, tt.wantFinal, strings.Contains(findTraceIDs.String(), "FINAL"))
 		})
 	}
 }

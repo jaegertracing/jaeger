@@ -403,7 +403,8 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
 		SkipDeduplication:             !f.deduplicateSpans,
-	}), nil
+	}, f.telset)
+	return tracestoremetrics.NewReaderDecorator(reader, f.telset.Metrics), nil
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
