@@ -70,8 +70,6 @@ var (
 	// ErrUnableToFindTraceIDAggregation occurs when an aggregation query for TraceIDs fail.
 	ErrUnableToFindTraceIDAggregation = errors.New("could not find aggregation of traceIDs")
 
-	defaultMaxDuration = model.DurationAsMicroseconds(time.Hour * 24)
-
 	objectTagFieldList = []string{objectTagsField, objectProcessTagsField}
 
 	nestedTagFieldList = []string{nestedTagsField, nestedProcessTagsField, nestedLogFieldsField}
@@ -536,12 +534,11 @@ func (s *SpanReader) buildFindTraceIDsQuery(traceQuery dbmodel.TraceQueryParamet
 }
 
 func (*SpanReader) buildDurationQuery(durationMin time.Duration, durationMax time.Duration) esquery.Query {
-	minDurationMicros := model.DurationAsMicroseconds(durationMin)
-	maxDurationMicros := defaultMaxDuration
+	query := esquery.NewRangeQuery(durationField).Gte(model.DurationAsMicroseconds(durationMin))
 	if durationMax != 0 {
-		maxDurationMicros = model.DurationAsMicroseconds(durationMax)
+		query.Lte(model.DurationAsMicroseconds(durationMax))
 	}
-	return esquery.NewRangeQuery(durationField).Gte(minDurationMicros).Lte(maxDurationMicros)
+	return query
 }
 
 func (*SpanReader) buildStartTimeQuery(startTimeMin time.Time, startTimeMax time.Time) esquery.Query {
