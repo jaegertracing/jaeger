@@ -127,7 +127,7 @@ func TestAGUIRunEmitErrorSetsClosedFlagAndCancelsPrompt(t *testing.T) {
 	c.emit(aguievents.NewRunStartedEvent("thread-1", "run-1"))
 
 	assert.True(t, c.closed, "expected client to be closed on write error")
-	assert.ErrorIs(t, ctx.Err(), context.Canceled, "a failed stream must cancel the ACP prompt")
+	require.ErrorIs(t, ctx.Err(), context.Canceled, "a failed stream must cancel the ACP prompt")
 	assert.True(t, c.streamWriteFailed(), "the handler must know delivery failed")
 }
 

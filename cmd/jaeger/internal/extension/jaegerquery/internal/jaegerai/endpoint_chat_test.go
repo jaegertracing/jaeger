@@ -1458,7 +1458,7 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	// The replacement session takes the thread's mapping over; the dead one does
 	// not linger beside it.
 	assert.Equal(t, 1, handler.sessions.count())
-	sid, ok := handler.sessions.get(sessionIdentityForTest(t, callerCtx, handler.tenantScopeRequired), "thread-fail")
+	sid, ok := handler.sessions.get(sessionIdentityForTest(callerCtx, t, handler.tenantScopeRequired), "thread-fail")
 	require.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-test"), sid)
 	assert.Equal(t, acp.TextBlock("[User]:\nfirst turn"), agent.promptReq.Prompt[0])
@@ -1492,7 +1492,7 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 
 	sessions := newSessionRegistry(0)
 	callerCtx := callerContext("alice")
-	sessions.set(sessionIdentityForTest(t, callerCtx, false), "thread-abc", "sess-stale")
+	sessions.set(sessionIdentityForTest(callerCtx, t, false), "thread-abc", "sess-stale")
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 
@@ -1513,7 +1513,7 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 	assert.Equal(t, 1, agent.resumeSessionCalls, "the registered session must be resumed before prompting")
 	assert.Equal(t, 0, agent.newSessionCalls, "a successfully resumed session must not be recreated")
 	assert.Equal(t, 0, sessions.count(), "a failed turn must evict the thread's session from the registry")
-	if _, ok := sessions.get(sessionIdentityForTest(t, callerCtx, false), "thread-abc"); ok {
+	if _, ok := sessions.get(sessionIdentityForTest(callerCtx, t, false), "thread-abc"); ok {
 		t.Fatal("thread-abc must no longer map to the failed session")
 	}
 	require.Contains(t, eventTypes(parseSSEEvents(t, rr.Body.String())), "RUN_ERROR")
@@ -1527,7 +1527,7 @@ func callerContext(user string) context.Context {
 	})
 }
 
-func sessionIdentityForTest(t *testing.T, ctx context.Context, tenantRequired bool) string {
+func sessionIdentityForTest(ctx context.Context, t *testing.T, tenantRequired bool) string {
 	t.Helper()
 	identity, ok := sessionIdentity(ctx, callerIdentity(ctx), tenantRequired)
 	require.True(t, ok, "test context must provide a session identity")
@@ -1665,7 +1665,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 
 	sessions := newSessionRegistry(0)
 	bobCtx := callerContext("bob")
-	sessions.set(sessionIdentityForTest(t, bobCtx, false), "thread-shared", acp.SessionId("sess-b"))
+	sessions.set(sessionIdentityForTest(bobCtx, t, false), "thread-shared", acp.SessionId("sess-b"))
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
@@ -1678,7 +1678,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	assert.Equal(t, acp.SessionId("sess-test"), closed.SessionId,
 		"only the session this turn created may be closed, never the other caller's")
 
-	sid, ok := sessions.get(sessionIdentityForTest(t, bobCtx, false), "thread-shared")
+	sid, ok := sessions.get(sessionIdentityForTest(bobCtx, t, false), "thread-shared")
 	assert.True(t, ok, "the other caller's mapping must survive")
 	assert.Equal(t, acp.SessionId("sess-b"), sid)
 }
@@ -1709,7 +1709,7 @@ func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
 	rr := postChatWithContext(ctx, t, handler, "long-thread", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	sid, ok := sessions.get(sessionIdentityForTest(t, ctx, false), "long-thread")
+	sid, ok := sessions.get(sessionIdentityForTest(ctx, t, false), "long-thread")
 	require.True(t, ok, "a turn that outlives the TTL must keep its conversation's mapping")
 	assert.Equal(t, acp.SessionId("sess-test"), sid)
 }
@@ -1893,19 +1893,31 @@ func TestChatEndpointCancelledWaiterReturnsBeforeHolderFinishes(t *testing.T) {
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
+	firstBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "first"}},
+	})
+	require.NoError(t, err)
+	secondBody, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-c",
+		RunID:    "run-2",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "second"}},
+	})
+	require.NoError(t, err)
 	var wg sync.WaitGroup
 	firstResponse := make(chan *httptest.ResponseRecorder, 1)
 	wg.Go(func() {
-		firstResponse <- postChatWithContext(ctx, t, handler, "thread-c", "run-1", "first")
+		firstResponse <- postChatBodyWithContext(ctx, handler, firstBody)
 	})
 	<-started
 
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	waiterResponse := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		waiterResponse <- postChatWithContext(cancelledCtx, t, handler, "thread-c", "run-2", "second")
+		waiterResponse <- postChatBodyWithContext(cancelledCtx, handler, secondBody)
 	}()
-	identity := sessionIdentityForTest(t, ctx, false)
+	identity := sessionIdentityForTest(ctx, t, false)
 	key := sessionKey{caller: identity, threadID: "thread-c"}
 	deadline := time.Now().Add(2 * time.Second)
 	for {
