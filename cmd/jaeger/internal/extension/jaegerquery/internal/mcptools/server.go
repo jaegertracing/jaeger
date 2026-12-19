@@ -140,7 +140,9 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_trace_errors",
 		Description: "Get full details for all error-status spans in a trace. " +
 			"Results may be truncated to the server limit; " +
-			"compare total_error_count with the number of returned spans to detect truncation.",
+			"compare total_error_count with the number of returned spans to detect truncation. " +
+			"Spans are ordered leaf-first: errors with no errored descendants come first, deepest first, " +
+			"so a truncated subset keeps likely root causes and drops the errors they propagated into.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceErrorsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 

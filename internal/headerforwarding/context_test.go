@@ -22,11 +22,11 @@ func TestContextRoundtrip(t *testing.T) {
 
 	// Verify storage and retrieval of a single captured header.
 	ctx := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
-		{Header: &hdr, Value: "alice"},
+		{Header: &hdr, Values: []string{"alice"}},
 	})
 	got := headerforwarding.CapturedFromContext(ctx)
 	require.Len(t, got, 1)
-	assert.Equal(t, "alice", got[0].Value)
+	assert.Equal(t, []string{"alice"}, got[0].Values)
 	assert.Equal(t, &hdr, got[0].Header)
 }
 

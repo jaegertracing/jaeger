@@ -235,6 +235,8 @@ Three properties of the column matter to an operator:
 - If a span carries the same key twice in one typed group, which OTLP forbids, the column holds the first value, and a search for the second finds the span only when the attribute is not hoisted.
 - The backend creates one index on the column, and only on request: the text index of an entry that has a `text_index` section. An operator who wants granule pruning for another kind of search adds a skip index (`bloom_filter`, `minmax`, or another type that suits the values) and materializes it for existing parts.
 
+An instance that serves queries logs the line `hoisted columns that the trace reader searches` when it starts, and an instance that only writes spans does not log it. The `hoisted_columns` field of the line lists every configured column with the attribute that it copies. The `text_index` field of an entry reports whether the configuration declares the index and not whether the table has one, so an index that stays in the table after its section is removed is logged as `false` (see the removal of the index under [Text index on a hoisted attribute](#text-index-on-a-hoisted-attribute)).
+
 #### Adding a hoisted attribute to an existing table
 
 With `create_schema: true`, a table that the backend creates has the columns. `CREATE TABLE IF NOT EXISTS` never changes an existing table, so on an existing table, and always with `create_schema: false`, the operator adds each column before the entry goes into the configuration:

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/metricstest"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore/spanstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
@@ -39,12 +41,15 @@ func TestWriter_Success_NestedLayout(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
 
 	td := tracesFromSpanRows(multipleSpans)
 
 	err := w.WriteTraces(context.Background(), td)
 	require.NoError(t, err)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, false)
 
 	require.Len(t, conn.RecordedQueries, 1)
 	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries[0])
@@ -71,9 +76,12 @@ func TestWriter_Success_MapLayout(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, MapLayout{})
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewWriter(conn, MapLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
 
 	require.NoError(t, w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans)))
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, false)
 
 	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries[0])
 	require.True(t, b.SendCalled)
@@ -181,10 +189,13 @@ func TestWriter_PrepareBatchError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to prepare batch")
 	require.ErrorIs(t, err, assert.AnError)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, true)
 }
 
 func TestWriter_AppendBatchError(t *testing.T) {
@@ -196,11 +207,14 @@ func TestWriter_AppendBatchError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to append span to batch")
 	require.ErrorIs(t, err, assert.AnError)
 	require.False(t, b.SendCalled)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, true)
 }
 
 func TestWriter_SendError(t *testing.T) {
@@ -212,11 +226,14 @@ func TestWriter_SendError(t *testing.T) {
 			},
 		},
 	}
-	w := NewWriter(conn, NestedLayout{})
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to send batch")
 	require.ErrorIs(t, err, assert.AnError)
 	require.False(t, b.SendCalled)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, true)
 }
 
 func TestToTuple(t *testing.T) {

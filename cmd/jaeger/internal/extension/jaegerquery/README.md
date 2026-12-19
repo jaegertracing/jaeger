@@ -39,10 +39,9 @@ is not carried onto those calls, so an interceptor sees an anonymous caller ther
 
 The `bearer_token_propagation` and `header_forwarding` settings are a different mechanism:
 they pass selected headers through to the storage backend, for a backend that does its own
-per-user authorization, and do not authenticate anything in Jaeger. A request that carries
-a `header_forwarding` header more than once is rejected (HTTP 400, gRPC `InvalidArgument`)
-rather than forwarded with one of the values, so that a proxy which appends its identity
-header to one the client sent cannot be made to forward the client's value. A deployment
-that needs time to make its proxy overwrite the header can restore the old behavior, where
-the first value is forwarded, with
-`--feature-gates=-jaeger.query.headerForwarding.rejectDuplicates`.
+per-user authorization, and do not authenticate anything in Jaeger. When a request
+carries a `header_forwarding` header more than once, each value is forwarded as its own
+header line or gRPC metadata value, in the order received. The feature gate
+`jaeger.query.headerForwarding.forwardAllValues` controls this, and
+`--feature-gates=-jaeger.query.headerForwarding.forwardAllValues` makes the query server
+forward only the first value.
