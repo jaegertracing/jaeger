@@ -137,8 +137,8 @@ func truncate(traces ptrace.Traces, maxSpans int) {
 }
 
 // Close closes the captured and anonymized files. It is safe to call multiple times.
-// WriteTraces closes the Writer itself when it reaches MaxSpansCount, so every call
-// returns the error of the one attempt to write the files.
+// The files are written once, by the first call of Close or by WriteTraces when it reaches
+// MaxSpansCount, and every call of Close returns the error of that write.
 func (w *Writer) Close() error {
 	w.lock.Lock()
 	defer w.lock.Unlock()
@@ -173,7 +173,7 @@ func flushTraces(file *os.File, traces ptrace.Traces) error {
 		return fmt.Errorf("cannot marshal traces: %w", err)
 	}
 	if _, err := file.Write(dat); err != nil {
-		return fmt.Errorf("cannot write output file %s: %w", file.Name(), err)
+		return fmt.Errorf("cannot write output file: %w", err)
 	}
 	return nil
 }

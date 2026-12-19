@@ -159,10 +159,10 @@ func TestQueryTrace(t *testing.T) {
 
 	t.Run("chunk larger than the default gRPC receive limit", func(t *testing.T) {
 		s := newTestServer(t)
-		large := chunk("a")
-		large.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).
+		largeChunk := chunk("a")
+		largeChunk.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).
 			Attributes().PutStr("payload", strings.Repeat("x", 5*1024*1024))
-		s.handler.chunks = []ptrace.Traces{large}
+		s.handler.chunks = []ptrace.Traces{largeChunk}
 
 		traces, err := newQuery(t, s).QueryTrace(mockTraceID, time.Time{}, time.Time{})
 		require.NoError(t, err)

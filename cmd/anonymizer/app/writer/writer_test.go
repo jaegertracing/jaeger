@@ -165,12 +165,12 @@ func TestWriter_CloseIdempotent(t *testing.T) {
 
 func TestWriter_CloseReturnsWriteError(t *testing.T) {
 	tests := []struct {
-		name          string
-		maxSpansCount int
-		wantWriteErr  error
+		name               string
+		maxSpansCount      int
+		wantWriteTracesErr error
 	}{
 		{name: "closed by the caller"},
-		{name: "closed by WriteTraces at MaxSpansCount", maxSpansCount: 1, wantWriteErr: ErrMaxSpansCountReached},
+		{name: "closed by WriteTraces at MaxSpansCount", maxSpansCount: 1, wantWriteTracesErr: ErrMaxSpansCountReached},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -179,7 +179,7 @@ func TestWriter_CloseReturnsWriteError(t *testing.T) {
 			// A closed file makes the write fail.
 			require.NoError(t, w.anonymizedFile.Close())
 
-			require.ErrorIs(t, w.WriteTraces(newTraces("a")), tt.wantWriteErr)
+			require.Equal(t, tt.wantWriteTracesErr, w.WriteTraces(newTraces("a")))
 
 			require.ErrorContains(t, w.Close(), "cannot write output file")
 			require.ErrorContains(t, w.Close(), "cannot write output file")
