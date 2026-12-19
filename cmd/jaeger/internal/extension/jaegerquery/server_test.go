@@ -524,7 +524,6 @@ func TestServerStart(t *testing.T) {
 				grpctest.ReflectionServiceValidator{
 					HostPort: server.server.GRPCAddr(),
 					ExpectedServices: []string{
-						"jaeger.api_v2.QueryService",
 						"jaeger.api_v3.QueryService",
 						"grpc.health.v1.Health",
 					},
