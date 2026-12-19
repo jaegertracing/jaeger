@@ -4,13 +4,14 @@
   "ndjson": [
     {
       "index": {
-        "_id": "c6efc6cc36db95",
+        "_id": "f1a7b6b000a66035",
         "_index": "test-jaeger-service-write-000001"
       }
     },
     {
       "operationName": "test-operation",
-      "serviceName": "test-service"
+      "serviceName": "test-service",
+      "spanKind": ""
     }
   ]
 }

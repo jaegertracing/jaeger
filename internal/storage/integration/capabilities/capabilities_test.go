@@ -28,6 +28,7 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 	"WithoutNumericAttributes":              Capabilities.WithoutNumericAttributes,
 	"WithNumericAttributesEnabledAtUpgrade": Capabilities.WithNumericAttributesEnabledAtUpgrade,
+	"WithoutGetOperationsSpanKind":          Capabilities.WithoutGetOperationsSpanKind,
 }
 
 // backends is the backend declarations, so that each is checked once and called once.
