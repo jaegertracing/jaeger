@@ -528,9 +528,9 @@ func TestGetErrorRates(t *testing.T) {
 
 func TestGetErrorRatesMixedOperations(t *testing.T) {
 	const total = `sum(rate(calls{service_name =~ "checkout", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`
-	const errors = `sum(rate(calls{service_name =~ "checkout", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`
+	const errorRateQuery = `sum(rate(calls{service_name =~ "checkout", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`
 	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, errors+" / "+total+" or 0 * "+total, r.FormValue("query"))
+		assert.Equal(t, errorRateQuery+" / "+total+" or 0 * "+total, r.FormValue("query"))
 		_, err := io.WriteString(w, `{"status":"success","data":{"resultType":"matrix","result":[
 			{"metric":{"service_name":"checkout","span_name":"browse"},"values":[[1620351786,"0"]]},
 			{"metric":{"service_name":"checkout","span_name":"pay"},"values":[[1620351786,"0.25"]]}
