@@ -150,11 +150,11 @@ func (w *Writer) closeLocked() {
 
 	if w.capturedFile != nil {
 		w.flushTraces(w.capturedFile, w.captured)
-		w.capturedFile.Close()
+		_ = w.capturedFile.Close()
 	}
 	if w.anonymizedFile != nil {
 		w.flushTraces(w.anonymizedFile, w.anonymized)
-		w.anonymizedFile.Close()
+		_ = w.anonymizedFile.Close()
 	}
 	if w.anonymizer != nil {
 		w.anonymizer.Stop()
