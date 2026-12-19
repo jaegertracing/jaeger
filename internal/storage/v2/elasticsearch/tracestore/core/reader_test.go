@@ -1986,27 +1986,55 @@ func TestSpanReader_buildFindTraceIDsQuery_errorTag(t *testing.T) {
 }
 
 func TestSpanReader_buildDurationQuery(t *testing.T) {
-	expectedStr := `{ "range":
-			{ "duration": {
-				        "gte": 1000000,
-				        "lte": 2000000 }
-			}
-		}`
-	withSpanReader(t, func(r *spanReaderTest) {
-		durationMin := time.Second
-		durationMax := time.Second * 2
-		durationQuery := r.reader.buildDurationQuery(durationMin, durationMax)
-		actual, err := durationQuery.Source()
-		require.NoError(t, err)
+	tests := []struct {
+		name        string
+		durationMin time.Duration
+		durationMax time.Duration
+		expected    map[string]any
+	}{
+		{
+			name:        "both bounds set",
+			durationMin: time.Second,
+			durationMax: 2 * time.Second,
+			expected: map[string]any{
+				"gte": model.DurationAsMicroseconds(time.Second),
+				"lte": model.DurationAsMicroseconds(2 * time.Second),
+			},
+		},
+		{
+			name:        "max unset with min below 24h",
+			durationMin: time.Second,
+			durationMax: 0,
+			expected: map[string]any{
+				"gte": model.DurationAsMicroseconds(time.Second),
+			},
+		},
+		{
+			name:        "max unset with min above 24h",
+			durationMin: 25 * time.Hour,
+			durationMax: 0,
+			expected: map[string]any{
+				"gte": model.DurationAsMicroseconds(25 * time.Hour),
+			},
+		},
+	}
 
-		expected := make(map[string]any)
-		json.Unmarshal([]byte(expectedStr), &expected)
-		// We need to do this because we cannot process a json into uint64.
-		expected["range"].(map[string]any)["duration"].(map[string]any)["gte"] = model.DurationAsMicroseconds(durationMin)
-		expected["range"].(map[string]any)["duration"].(map[string]any)["lte"] = model.DurationAsMicroseconds(durationMax)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				durationQuery := r.reader.buildDurationQuery(tc.durationMin, tc.durationMax)
+				actual, err := durationQuery.Source()
+				require.NoError(t, err)
 
-		assert.EqualValues(t, expected, actual)
-	})
+				expected := map[string]any{
+					"range": map[string]any{
+						"duration": tc.expected,
+					},
+				}
+				assert.Equal(t, expected, actual)
+			})
+		})
+	}
 }
 
 func TestSpanReader_buildStartTimeQuery(t *testing.T) {
