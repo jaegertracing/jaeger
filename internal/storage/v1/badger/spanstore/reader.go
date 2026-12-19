@@ -561,15 +561,17 @@ func (r *TraceReader) scanIndexKeys(indexKeyValue []byte, plan *executionPlan) (
 // scanFunction compares the index name as well as the time range in the index key
 func scanFunction(it *badger.Iterator, indexPrefix []byte, timeBytesEnd []byte) bool {
 	if it.Valid() {
+		// Check the length before slicing: a reverse scan can move past the index keys to
+		// shorter keys, such as the sampling keys. It also rejects a longer index value
+		// that starts with indexPrefix.
+		if len(it.Item().Key()) != len(indexPrefix)+24 {
+			return false
+		}
+
 		// We can't use the indexPrefix length, because we might have the same prefixValue for non-matching cases also
 		timestampStartIndex := len(it.Item().Key()) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
 		timestamp := it.Item().Key()[timestampStartIndex : timestampStartIndex+8]
 		timestampInRange := bytes.Compare(timeBytesEnd, timestamp) <= 0
-
-		// Check length as well to prevent theoretical case where timestamp might match with wrong index key
-		if len(it.Item().Key()) != len(indexPrefix)+24 {
-			return false
-		}
 
 		return bytes.HasPrefix(it.Item().Key()[:timestampStartIndex], indexPrefix) && timestampInRange
 	}
