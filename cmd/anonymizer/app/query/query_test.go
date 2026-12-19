@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -154,6 +155,18 @@ func TestQueryTrace(t *testing.T) {
 		assert.Equal(t, mockTraceIDStr, s.handler.request.GetTraceId())
 		assert.Equal(t, startTime, s.handler.request.GetStartTime())
 		assert.Equal(t, endTime, s.handler.request.GetEndTime())
+	})
+
+	t.Run("chunk larger than the default gRPC receive limit", func(t *testing.T) {
+		s := newTestServer(t)
+		large := chunk("a")
+		large.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).
+			Attributes().PutStr("payload", strings.Repeat("x", 5*1024*1024))
+		s.handler.chunks = []ptrace.Traces{large}
+
+		traces, err := newQuery(t, s).QueryTrace(mockTraceIDStr, time.Time{}, time.Time{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a"}, spanNames(traces))
 	})
 
 	t.Run("invalid trace ID", func(t *testing.T) {
