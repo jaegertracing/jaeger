@@ -65,14 +65,14 @@ func main() {
 				logger.Error("Failed to close grpc client connection", zap.Error(err))
 			}
 
-			if err := w.WriteTraces(traces); err != nil {
-				if errors.Is(err, writer.ErrMaxSpansCountReached) {
-					logger.Info("max spans count reached")
-				} else {
-					logger.Error("error while writing traces", zap.Error(err))
-				}
+			writeErr := w.WriteTraces(traces)
+			if errors.Is(writeErr, writer.ErrMaxSpansCountReached) {
+				logger.Info("max spans count reached")
+				writeErr = nil
 			}
-			w.Close()
+			if err := errors.Join(writeErr, w.Close()); err != nil {
+				logger.Fatal("error while writing traces", zap.Error(err))
+			}
 			logger.Sugar().Infof("Wrote anonymized trace to %s; it can be uploaded to Jaeger UI", conf.AnonymizedFile)
 		},
 	}

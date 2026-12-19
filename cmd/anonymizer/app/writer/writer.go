@@ -41,6 +41,7 @@ type Writer struct {
 	anonymized     ptrace.Traces
 	spanCount      int
 	closed         bool
+	flushErr       error
 }
 
 // New creates an Writer
@@ -136,10 +137,13 @@ func truncate(traces ptrace.Traces, maxSpans int) {
 }
 
 // Close closes the captured and anonymized files. It is safe to call multiple times.
-func (w *Writer) Close() {
+// WriteTraces closes the Writer itself when it reaches MaxSpansCount, so every call
+// returns the error of the one attempt to write the files.
+func (w *Writer) Close() error {
 	w.lock.Lock()
 	defer w.lock.Unlock()
 	w.closeLocked()
+	return w.flushErr
 }
 
 func (w *Writer) closeLocked() {
@@ -149,11 +153,11 @@ func (w *Writer) closeLocked() {
 	w.closed = true
 
 	if w.capturedFile != nil {
-		w.flushTraces(w.capturedFile, w.captured)
+		w.flushErr = flushTraces(w.capturedFile, w.captured)
 		_ = w.capturedFile.Close()
 	}
 	if w.anonymizedFile != nil {
-		w.flushTraces(w.anonymizedFile, w.anonymized)
+		w.flushErr = errors.Join(w.flushErr, flushTraces(w.anonymizedFile, w.anonymized))
 		_ = w.anonymizedFile.Close()
 	}
 	if w.anonymizer != nil {
@@ -162,14 +166,14 @@ func (w *Writer) closeLocked() {
 	}
 }
 
-func (w *Writer) flushTraces(file *os.File, traces ptrace.Traces) {
+func flushTraces(file *os.File, traces ptrace.Traces) error {
 	var marshaler ptrace.JSONMarshaler
 	dat, err := marshaler.MarshalTraces(traces)
 	if err != nil {
-		w.logger.Error("cannot marshal traces", zap.Error(err))
-		return
+		return fmt.Errorf("cannot marshal traces: %w", err)
 	}
 	if _, err := file.Write(dat); err != nil {
-		w.logger.Error("cannot write output file", zap.String("file", file.Name()), zap.Error(err))
+		return fmt.Errorf("cannot write output file %s: %w", file.Name(), err)
 	}
+	return nil
 }

@@ -86,7 +86,7 @@ func TestWriter_WriteTraces(t *testing.T) {
 
 		require.NoError(t, writer.WriteTraces(newTraces("a", "b")))
 		require.NoError(t, writer.WriteTraces(newTraces("c")))
-		writer.Close()
+		require.NoError(t, writer.Close())
 
 		captured := readTraces(t, config.CapturedFile)
 		require.Equal(t, 3, captured.SpanCount())
@@ -115,7 +115,7 @@ func TestWriter_WriteTraces(t *testing.T) {
 	t.Run("write after close", func(t *testing.T) {
 		writer, err := New(newConfig(t.TempDir(), 0), zap.NewNop())
 		require.NoError(t, err)
-		writer.Close()
+		require.NoError(t, writer.Close())
 
 		err = writer.WriteTraces(newTraces("a"))
 		require.EqualError(t, err, "writer is closed")
@@ -134,7 +134,7 @@ func TestWriter_TruncatesExistingFile(t *testing.T) {
 
 	writer, err := New(config, zap.NewNop())
 	require.NoError(t, err)
-	writer.Close()
+	require.NoError(t, writer.Close())
 
 	for _, file := range []string{config.CapturedFile, config.AnonymizedFile} {
 		dat, err := os.ReadFile(file)
@@ -155,12 +155,36 @@ func TestWriter_CloseIdempotent(t *testing.T) {
 	require.NoError(t, w.WriteTraces(newTraces("a")))
 
 	// Multiple calls to Close() should not error or corrupt files
-	w.Close()
-	w.Close()
-	w.Close()
+	require.NoError(t, w.Close())
+	require.NoError(t, w.Close())
+	require.NoError(t, w.Close())
 
 	require.Equal(t, 1, readTraces(t, config.CapturedFile).SpanCount())
 	require.Equal(t, 1, readTraces(t, config.AnonymizedFile).SpanCount())
+}
+
+func TestWriter_CloseReturnsWriteError(t *testing.T) {
+	tests := []struct {
+		name          string
+		maxSpansCount int
+		wantWriteErr  error
+	}{
+		{name: "closed by the caller"},
+		{name: "closed by WriteTraces at MaxSpansCount", maxSpansCount: 1, wantWriteErr: ErrMaxSpansCountReached},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w, err := New(newConfig(t.TempDir(), tt.maxSpansCount), zap.NewNop())
+			require.NoError(t, err)
+			// A closed file makes the write fail.
+			require.NoError(t, w.anonymizedFile.Close())
+
+			require.ErrorIs(t, w.WriteTraces(newTraces("a")), tt.wantWriteErr)
+
+			require.ErrorContains(t, w.Close(), "cannot write output file")
+			require.ErrorContains(t, w.Close(), "cannot write output file")
+		})
+	}
 }
 
 func TestWriter_MaxSpansCount(t *testing.T) {
@@ -176,7 +200,7 @@ func TestWriter_MaxSpansCount(t *testing.T) {
 		}
 	}
 	// Calling Close() after loop breaks on ErrMaxSpansCountReached
-	w.Close()
+	require.NoError(t, w.Close())
 
 	// Subsequent WriteTraces should return ErrMaxSpansCountReached
 	err = w.WriteTraces(newTraces("e"))
