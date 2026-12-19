@@ -5,6 +5,8 @@ package elasticsearch
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -63,6 +65,16 @@ func (q *QueryBuilder) BuildBoolQuery(params metricstore.BaseQueryParameters, ti
 	spanKindField := objectKey(model.SpanKindKey, dotReplacement)
 	spanKindQuery := esquery.NewTermsQuery(esquery.ObjectTagsField+"."+spanKindField, buildInterfaceSlice(normalizeSpanKinds(params.SpanKinds))...)
 	boolQuery.Filter(spanKindQuery)
+
+	// The keys are sorted so that equal parameters always build the same query.
+	for _, key := range slices.Sorted(maps.Keys(params.Filters)) {
+		boolQuery.Filter(esquery.NewAttributeQuery(
+			esquery.SpanAndResourceAttributes(),
+			key,
+			objectKey(key, dotReplacement),
+			esquery.TermMatch(params.Filters[key]),
+		))
+	}
 
 	// Add additional terms queries if provided
 	for _, termQuery := range termsQueries {
