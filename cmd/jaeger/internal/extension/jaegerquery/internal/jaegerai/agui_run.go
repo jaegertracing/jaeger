@@ -38,15 +38,17 @@ var aguiRunIDSeq atomic.Uint64
 // from the chat handler, so every entry point that touches
 // state or writes a frame must acquire the lock first.
 type aguiRun struct {
-	requestCtx context.Context
-	w          http.ResponseWriter
-	sse        *aguisse.SSEWriter
-	mu         sync.Mutex
-	closed     bool
-	threadID   string
-	runID      string
-	messageID  string
-	textOpen   bool
+	requestCtx   context.Context
+	cancelPrompt context.CancelFunc
+	writeFailed  bool
+	w            http.ResponseWriter
+	sse          *aguisse.SSEWriter
+	mu           sync.Mutex
+	closed       bool
+	threadID     string
+	runID        string
+	messageID    string
+	textOpen     bool
 }
 
 func newAGUIRun(ctx context.Context, w http.ResponseWriter, threadID, runID string) *aguiRun {
@@ -71,19 +73,32 @@ func (c *aguiRun) emit(event aguievents.Event) {
 		select {
 		case <-c.requestCtx.Done():
 			c.closed = true
+			c.writeFailed = true
+			if c.cancelPrompt != nil {
+				c.cancelPrompt()
+			}
 			return
 		default:
 		}
 	}
 	if err := c.sse.WriteEvent(c.requestCtx, c.w, event); err != nil {
 		c.closed = true
+		c.writeFailed = true
+		if c.cancelPrompt != nil {
+			c.cancelPrompt()
+		}
 	}
 }
 
-// startRun emits RUN_STARTED and allocates a message id for the assistant
-// text stream. ThreadID and RunID are preserved if the caller provided them
-// via the AG-UI RunAgentInput payload; otherwise time-derived defaults fill
-// in so the frontend always sees stable identifiers per run.
+// streamWriteFailed reports whether the caller could no longer receive the
+// run. The chat handler uses this to discard a session whose turn was not
+// delivered, even if Prompt returned concurrently with the write failure.
+func (c *aguiRun) streamWriteFailed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writeFailed
+}
+
 func (c *aguiRun) startRun() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

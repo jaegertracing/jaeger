@@ -15,6 +15,7 @@ import (
 	"github.com/coder/acp-go-sdk"
 
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 const (
@@ -27,10 +28,9 @@ const (
 	minSweepInterval = time.Second
 )
 
-// sessionKey identifies one conversation: the caller the query server's
-// middleware authenticated, plus the AG-UI threadId the browser chose. The
-// threadId alone is client-supplied, so keying on it by itself would let one
-// caller resume another caller's conversation.
+// sessionKey identifies one conversation by its opaque principal+tenant identity
+// and the AG-UI threadId the browser chose. The threadId alone is client-supplied,
+// so keying on it by itself would let one caller resume another caller's session.
 type sessionKey struct {
 	caller   string
 	threadID string
@@ -41,28 +41,27 @@ type sessionEntry struct {
 	lastActive time.Time
 }
 
-// turnLock serialises the turns of one conversation. refs counts the turns that
-// hold or wait for it, so the registry can drop the lock once nobody needs it.
+// turnLock serialises turns of one conversation. refs counts the holder and
+// waiters; permit is a one-token semaphore so waiters can leave on cancellation.
 type turnLock struct {
-	mu   sync.Mutex
-	refs int
+	permit chan struct{}
+	refs   int
 }
 
-// sessionRegistry maps a conversation (caller + AG-UI threadId) to its active
-// ACP sessionId, so a later turn on the same thread can resume the warm ACP
-// session instead of creating a fresh one, and it serialises those turns so two
-// requests on one thread never drive the same session at once.
+// sessionRegistry maps a conversation (scoped caller identity + AG-UI threadId) to
+// its active ACP sessionId. The scoped caller identity hashes the forwarded
+// principal and validated tenant so a session cannot cross storage tenants.
+// It serialises turns so two requests on one conversation never drive the same
+// ACP session at once.
 //
-// Like turnRegistry, the registry is in-memory and tied to the process
-// lifetime. It evicts sessions after an idle TTL. Eviction does not wait for the
-// abandoned thread to be looked up again: every get and set also sweeps the
-// expired entries of every other thread, at most once per sweepEvery.
+// Like turnRegistry, the registry is in-memory and tied to the process lifetime.
+// It evicts sessions after an idle TTL. Every get and set also sweeps expired
+// entries of other conversations, at most once per sweepEvery.
 //
-// The registry holds no ACP connection, so a sweep drops local mappings only: it
-// sends no session/close and makes no guarantee about the sidecar's resources, and
-// because it only runs when there is traffic, sidecar resources can accumulate in
-// opt-in reuse mode. The paths that still hold a connection (a failed prompt) close
-// it explicitly.
+// The registry holds no ACP connection, so a sweep drops local mappings only.
+// It sends no session/close and makes no guarantee about sidecar resources.
+// Because it only runs when there is traffic, sidecar resources can accumulate
+// in opt-in reuse mode. A failed prompt closes the session it still owns.
 type sessionRegistry struct {
 	mu         sync.RWMutex
 	sessions   map[sessionKey]sessionEntry
@@ -142,39 +141,74 @@ func callerIdentity(ctx context.Context) string {
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
-// lockTurn blocks until no other turn of the same conversation is running, and
-// returns the function that releases it. Turns without a threadId are not
-// serialised: they never share a session.
-func (r *sessionRegistry) lockTurn(caller, threadID string) func() {
+// sessionIdentity combines the forwarded principal with the validated tenant
+// scope. When tenancy is required but absent from the request context, the scope
+// is unknown and reuse must be disabled. With tenancy disabled, an empty tenant
+// represents the known global storage scope.
+func sessionIdentity(ctx context.Context, principal string, tenantRequired bool) (string, bool) {
+	if principal == "" {
+		return "", false
+	}
+	tenant := tenancy.GetTenant(ctx)
+	if tenantRequired && tenant == "" {
+		return "", false
+	}
+	key := make([]byte, 0, len(principal)+1+len(tenant))
+	key = append(key, principal...)
+	key = append(key, 0)
+	key = append(key, tenant...)
+	digest := sha256.Sum256(key)
+	return hex.EncodeToString(digest[:]), true
+}
+
+// lockTurn serialises turns for a conversation and returns nil if the request
+// context is cancelled while waiting. A cancelled waiter drops its reference
+// without releasing the current holder's permit.
+func (r *sessionRegistry) lockTurn(ctx context.Context, caller, threadID string) func() {
 	if threadID == "" {
 		return func() {}
 	}
 	key := sessionKey{caller: caller, threadID: threadID}
 
 	r.mu.Lock()
-	lock, ok := r.locks[key]
-	if !ok {
-		lock = &turnLock{}
+	lock := r.locks[key]
+	if lock == nil {
+		lock = &turnLock{permit: make(chan struct{}, 1)}
+		lock.permit <- struct{}{}
 		r.locks[key] = lock
 	}
 	lock.refs++
 	r.mu.Unlock()
 
-	lock.mu.Lock()
+	select {
+	case <-ctx.Done():
+		r.releaseTurnRef(key, lock)
+		return nil
+	case <-lock.permit:
+		// If both the permit and cancellation became ready together, select may
+		// choose the permit. Return it before leaving so the holder stays intact.
+		if ctx.Err() != nil {
+			lock.permit <- struct{}{}
+			r.releaseTurnRef(key, lock)
+			return nil
+		}
+	}
 
 	return func() {
-		lock.mu.Unlock()
-		r.mu.Lock()
-		lock.refs--
-		if lock.refs == 0 {
-			delete(r.locks, key)
-		}
-		r.mu.Unlock()
+		lock.permit <- struct{}{}
+		r.releaseTurnRef(key, lock)
 	}
 }
 
-// get returns the active ACP session id for the conversation, refreshing its
-// idle TTL. Returns "", false if the threadId is empty, not found, or expired.
+func (r *sessionRegistry) releaseTurnRef(key sessionKey, lock *turnLock) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	lock.refs--
+	if lock.refs == 0 {
+		delete(r.locks, key)
+	}
+}
+
 func (r *sessionRegistry) get(caller, threadID string) (acp.SessionId, bool) {
 	if threadID == "" {
 		return "", false

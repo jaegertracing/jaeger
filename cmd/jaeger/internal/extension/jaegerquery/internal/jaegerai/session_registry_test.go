@@ -15,6 +15,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // fakeClock is a hand-driven clock so expiry tests never depend on how long the
@@ -209,7 +210,7 @@ func TestSessionRegistry_SweepSparesAnActiveConversation(t *testing.T) {
 	reg, clock := newClockControlledRegistry(ttl)
 
 	reg.set("", "busy", acp.SessionId("sess-busy"))
-	unlock := reg.lockTurn("", "busy")
+	unlock := reg.lockTurn(context.Background(), "", "busy")
 
 	clock.advance(2 * ttl)
 	reg.set("", "other", acp.SessionId("sess-other"))
@@ -291,7 +292,7 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
-			unlock := reg.lockTurn("caller-a", "thread-1")
+			unlock := reg.lockTurn(context.Background(), "caller-a", "thread-1")
 			defer unlock()
 			mu.Lock()
 			inCritical++
@@ -310,10 +311,10 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 
 	// Different conversations run in parallel: the second lock is taken while
 	// the first is held.
-	unlockA := reg.lockTurn("caller-a", "thread-1")
+	unlockA := reg.lockTurn(context.Background(), "caller-a", "thread-1")
 	done := make(chan struct{})
 	go func() {
-		unlockB := reg.lockTurn("caller-b", "thread-1")
+		unlockB := reg.lockTurn(context.Background(), "caller-b", "thread-1")
 		unlockB()
 		close(done)
 	}()
@@ -328,10 +329,10 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 // An empty thread id has no shared session to protect, so it never blocks.
 func TestSessionRegistry_LockTurnIgnoresEmptyThread(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
-	unlock := reg.lockTurn("caller-a", "")
+	unlock := reg.lockTurn(context.Background(), "caller-a", "")
 	done := make(chan struct{})
 	go func() {
-		reg.lockTurn("caller-a", "")()
+		reg.lockTurn(context.Background(), "caller-a", "")()
 		close(done)
 	}()
 	select {
@@ -345,11 +346,95 @@ func TestSessionRegistry_LockTurnIgnoresEmptyThread(t *testing.T) {
 // The lock table is not a leak: entries disappear once nobody holds them.
 func TestSessionRegistry_LockTurnReleasesEntries(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
-	unlock := reg.lockTurn("caller-a", "thread-1")
+	unlock := reg.lockTurn(context.Background(), "caller-a", "thread-1")
 	unlock()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	assert.Empty(t, reg.locks)
+}
+
+func TestSessionIdentityIncludesValidatedTenant(t *testing.T) {
+	principalCtx := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User"}, Values: []string{"alice"}},
+	})
+	principal := callerIdentity(principalCtx)
+	require.NotEmpty(t, principal)
+
+	tenantA := tenancy.WithTenant(principalCtx, "tenant-a")
+	tenantAAgain := tenancy.WithTenant(principalCtx, "tenant-a")
+	tenantB := tenancy.WithTenant(principalCtx, "tenant-b")
+	identityA, ok := sessionIdentity(tenantA, principal, true)
+	require.True(t, ok)
+	identityAAgain, ok := sessionIdentity(tenantAAgain, principal, true)
+	require.True(t, ok)
+	identityB, ok := sessionIdentity(tenantB, principal, true)
+	require.True(t, ok)
+	assert.Equal(t, identityA, identityAAgain, "same principal and tenant should key identically")
+	assert.NotEqual(t, identityA, identityB, "a tenant change must produce a different session identity")
+
+	if _, ok := sessionIdentity(principalCtx, principal, true); ok {
+		t.Fatal("missing required tenant must make session scope unknown")
+	}
+	global, ok := sessionIdentity(principalCtx, principal, false)
+	require.True(t, ok, "with tenancy disabled, the empty tenant is the known global scope")
+	assert.NotEqual(t, identityA, global)
+}
+
+func TestSessionRegistry_CancelledWaiterLeavesHolderLocked(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+	holderUnlock := reg.lockTurn(context.Background(), "caller-a", "thread-1")
+	key := sessionKey{caller: "caller-a", threadID: "thread-1"}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	waiterDone := make(chan struct{})
+	go func() {
+		if unlock := reg.lockTurn(ctx, "caller-a", "thread-1"); unlock != nil {
+			unlock()
+		}
+		close(waiterDone)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		reg.mu.RLock()
+		lock := reg.locks[key]
+		refs := 0
+		if lock != nil {
+			refs = lock.refs
+		}
+		reg.mu.RUnlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			holderUnlock()
+			t.Fatal("waiter did not join the conversation lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case <-waiterDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled waiter did not return while the holder was still active")
+	}
+
+	reg.mu.RLock()
+	lock := reg.locks[key]
+	refs := 0
+	if lock != nil {
+		refs = lock.refs
+	}
+	reg.mu.RUnlock()
+	assert.Equal(t, 1, refs, "the cancelled waiter must drop only its own reference")
+
+	holderUnlock()
+	reg.mu.RLock()
+	locks := len(reg.locks)
+	reg.mu.RUnlock()
+	assert.Zero(t, locks, "the lock entry should be removed after the holder releases it")
 }
 
 func TestCallerIdentity(t *testing.T) {

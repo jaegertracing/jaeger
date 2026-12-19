@@ -32,6 +32,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/auth/bearertoken"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -1457,7 +1458,7 @@ func TestChatEndpointMultiTurnResumeFailureFallsBackToNewSessionWithReplay(t *te
 	// The replacement session takes the thread's mapping over; the dead one does
 	// not linger beside it.
 	assert.Equal(t, 1, handler.sessions.count())
-	sid, ok := handler.sessions.get(callerIdentity(callerCtx), "thread-fail")
+	sid, ok := handler.sessions.get(sessionIdentityForTest(t, callerCtx, handler.tenantScopeRequired), "thread-fail")
 	require.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-test"), sid)
 	assert.Equal(t, acp.TextBlock("[User]:\nfirst turn"), agent.promptReq.Prompt[0])
@@ -1491,7 +1492,7 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 
 	sessions := newSessionRegistry(0)
 	callerCtx := callerContext("alice")
-	sessions.set(callerIdentity(callerCtx), "thread-abc", "sess-stale")
+	sessions.set(sessionIdentityForTest(t, callerCtx, false), "thread-abc", "sess-stale")
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 
@@ -1512,7 +1513,7 @@ func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {
 	assert.Equal(t, 1, agent.resumeSessionCalls, "the registered session must be resumed before prompting")
 	assert.Equal(t, 0, agent.newSessionCalls, "a successfully resumed session must not be recreated")
 	assert.Equal(t, 0, sessions.count(), "a failed turn must evict the thread's session from the registry")
-	if _, ok := sessions.get(callerIdentity(callerCtx), "thread-abc"); ok {
+	if _, ok := sessions.get(sessionIdentityForTest(t, callerCtx, false), "thread-abc"); ok {
 		t.Fatal("thread-abc must no longer map to the failed session")
 	}
 	require.Contains(t, eventTypes(parseSSEEvents(t, rr.Body.String())), "RUN_ERROR")
@@ -1524,6 +1525,13 @@ func callerContext(user string) context.Context {
 	return headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
 		{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User"}, Values: []string{user}},
 	})
+}
+
+func sessionIdentityForTest(t *testing.T, ctx context.Context, tenantRequired bool) string {
+	t.Helper()
+	identity, ok := sessionIdentity(ctx, callerIdentity(ctx), tenantRequired)
+	require.True(t, ok, "test context must provide a session identity")
+	return identity
 }
 
 // postChatWithContext sends one chat turn on the given context, so a test can
@@ -1657,7 +1665,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 
 	sessions := newSessionRegistry(0)
 	bobCtx := callerContext("bob")
-	sessions.set(callerIdentity(bobCtx), "thread-shared", acp.SessionId("sess-b"))
+	sessions.set(sessionIdentityForTest(t, bobCtx, false), "thread-shared", acp.SessionId("sess-b"))
 	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
@@ -1670,7 +1678,7 @@ func TestChatEndpointPromptFailureLeavesForeignSessionUntouched(t *testing.T) {
 	assert.Equal(t, acp.SessionId("sess-test"), closed.SessionId,
 		"only the session this turn created may be closed, never the other caller's")
 
-	sid, ok := sessions.get(callerIdentity(bobCtx), "thread-shared")
+	sid, ok := sessions.get(sessionIdentityForTest(t, bobCtx, false), "thread-shared")
 	assert.True(t, ok, "the other caller's mapping must survive")
 	assert.Equal(t, acp.SessionId("sess-b"), sid)
 }
@@ -1701,12 +1709,50 @@ func TestChatEndpointKeepsSessionOfALongRunningTurn(t *testing.T) {
 	rr := postChatWithContext(ctx, t, handler, "long-thread", "run-1", "hello")
 	require.Equal(t, http.StatusOK, rr.Code)
 
-	sid, ok := sessions.get(callerIdentity(ctx), "long-thread")
+	sid, ok := sessions.get(sessionIdentityForTest(t, ctx, false), "long-thread")
 	require.True(t, ok, "a turn that outlives the TTL must keep its conversation's mapping")
 	assert.Equal(t, acp.SessionId("sess-test"), sid)
 }
 
 // Reuse is off unless the operator turns it on, even for an identified caller.
+func TestChatEndpointScopesSessionReuseToTenant(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	handler.tenantScopeRequired = true
+	aliceTenantA := tenancy.WithTenant(callerContext("alice"), "tenant-a")
+	aliceTenantB := tenancy.WithTenant(callerContext("alice"), "tenant-b")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantA, t, handler, "thread-shared", "run-a1", "first tenant turn").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantA, t, handler, "thread-shared", "run-a2", "same tenant turn").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(aliceTenantB, t, handler, "thread-shared", "run-b1", "other tenant turn").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "a tenant change must start a fresh session")
+	assert.Equal(t, 1, agent.resumeSessionCalls, "only the same caller and tenant may resume")
+	assert.Equal(t, 2, handler.sessions.count(), "each tenant keeps a separately scoped mapping")
+}
+
+func TestChatEndpointDoesNotReuseWhenTenantScopeIsMissing(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	handler.tenantScopeRequired = true
+	ctx := callerContext("alice")
+
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-unscoped", "run-1", "turn 1").Code)
+	require.Equal(t, http.StatusOK, postChatWithContext(ctx, t, handler, "thread-unscoped", "run-2", "turn 2").Code)
+
+	assert.Equal(t, 2, agent.newSessionCalls, "an unidentified tenant scope must fall back to fresh sessions")
+	assert.Equal(t, 0, agent.resumeSessionCalls)
+	assert.Equal(t, 0, handler.sessions.count(), "an unknown tenant scope must not be stored")
+}
+
 func TestChatEndpointDoesNotReuseWhenDisabled(t *testing.T) {
 	agent := resumeCapableAgent()
 	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
@@ -1827,9 +1873,8 @@ func TestChatEndpointDifferentThreadsRunInParallel(t *testing.T) {
 	assert.Equal(t, http.StatusOK, <-first)
 }
 
-// A cancelled waiter must release the conversation lock when its holder finishes.
-
-func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
+// A request cancelled before it queues must not start a sidecar turn.
+func TestChatEndpointCancelledWaiterReturnsBeforeHolderFinishes(t *testing.T) {
 	agent := resumeCapableAgent()
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -1848,52 +1893,91 @@ func TestChatEndpointCancelledWaiterDoesNotStrandTheLock(t *testing.T) {
 	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
 	handler.sessionReuse = true
 	ctx := callerContext("alice")
-	firstBody, err := json.Marshal(ChatRequest{
-		ThreadID: "thread-c",
-		RunID:    "run-1",
-		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "first"}},
-	})
-	require.NoError(t, err)
-	secondBody, err := json.Marshal(ChatRequest{
-		ThreadID: "thread-c",
-		RunID:    "run-2",
-		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "second"}},
-	})
-	require.NoError(t, err)
-
 	var wg sync.WaitGroup
-	first := make(chan int, 1)
+	firstResponse := make(chan *httptest.ResponseRecorder, 1)
 	wg.Go(func() {
-		first <- postChatBodyWithContext(ctx, handler, firstBody).Code
+		firstResponse <- postChatWithContext(ctx, t, handler, "thread-c", "run-1", "first")
 	})
 	<-started
 
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	code := make(chan int, 1)
+	cancelledCtx, cancel := context.WithCancel(ctx)
+	waiterResponse := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		code <- postChatBodyWithContext(cancelled, handler, secondBody).Code
+		waiterResponse <- postChatWithContext(cancelledCtx, t, handler, "thread-c", "run-2", "second")
 	}()
-
-	// The waiter is blocked while the first turn runs.
-	select {
-	case <-code:
-		t.Fatal("the second turn ran while the first still held the conversation")
-	case <-time.After(50 * time.Millisecond):
+	identity := sessionIdentityForTest(t, ctx, false)
+	key := sessionKey{caller: identity, threadID: "thread-c"}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		handler.sessions.mu.RLock()
+		lock := handler.sessions.locks[key]
+		refs := 0
+		if lock != nil {
+			refs = lock.refs
+		}
+		handler.sessions.mu.RUnlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			close(release)
+			t.Fatal("request did not queue behind the active conversation turn")
+		}
+		time.Sleep(time.Millisecond)
 	}
+
+	cancel()
+	select {
+	case rr := <-waiterResponse:
+		assert.Empty(t, rr.Body.String(), "a cancelled waiter must return before writing a response")
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled waiter remained blocked on the active turn")
+	}
+	agent.mu.Lock()
+	newSessions := agent.newSessionCalls
+	peakPrompts := agent.peakPrompts
+	agent.mu.Unlock()
+	assert.Equal(t, 1, newSessions, "the cancelled waiter must not start ACP work")
+	assert.Equal(t, 1, peakPrompts, "the cancelled waiter must not overlap the active prompt")
+
+	handler.sessions.mu.RLock()
+	lock := handler.sessions.locks[key]
+	refs := 0
+	if lock != nil {
+		refs = lock.refs
+	}
+	handler.sessions.mu.RUnlock()
+	assert.Equal(t, 1, refs, "cancellation must drop only the waiter's lock reference")
 
 	close(release)
 	wg.Wait()
-	assert.Equal(t, http.StatusOK, <-first)
-	select {
-	case c := <-code:
-		assert.NotEqual(t, http.StatusOK, c, "a cancelled turn must not complete")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the cancelled turn never returned")
-	}
-
+	assert.Equal(t, http.StatusOK, (<-firstResponse).Code)
 	handler.sessions.mu.RLock()
 	locks := len(handler.sessions.locks)
 	handler.sessions.mu.RUnlock()
-	assert.Equal(t, 0, locks, "no conversation lock may be left behind")
+	assert.Zero(t, locks, "the completed holder must leave no lock entry")
+}
+
+func TestChatEndpointAlreadyCancelledRequestDoesNotStartTurn(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx, cancel := context.WithCancel(callerContext("alice"))
+	cancel()
+	rr := postChatWithContext(ctx, t, handler, "thread-c", "run-1", "already cancelled")
+	assert.Empty(t, rr.Body.String(), "an already-cancelled request must return without starting a response")
+	agent.mu.Lock()
+	newSessions := agent.newSessionCalls
+	resumes := agent.resumeSessionCalls
+	agent.mu.Unlock()
+	assert.Zero(t, newSessions, "an already-cancelled waiter must not start ACP work")
+	assert.Zero(t, resumes)
+	handler.sessions.mu.RLock()
+	locks := len(handler.sessions.locks)
+	handler.sessions.mu.RUnlock()
+	assert.Zero(t, locks, "an already-cancelled waiter must leave no lock entry")
 }

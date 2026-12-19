@@ -115,16 +115,20 @@ func TestAGUIRunEmitContextDoneSetsClosedFlag(t *testing.T) {
 	assert.Empty(t, rec.Body.String(), "expected no SSE frames after context cancellation")
 }
 
-func TestAGUIRunEmitErrorSetsClosedFlag(t *testing.T) {
+func TestAGUIRunEmitErrorSetsClosedFlagAndCancelsPrompt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
 	c := &aguiRun{
-		requestCtx: context.Background(),
-		w:          &errResponseWriter{},
-		sse:        aguisse.NewSSEWriter(),
+		requestCtx:   ctx,
+		cancelPrompt: cancel,
+		w:            &errResponseWriter{},
+		sse:          aguisse.NewSSEWriter(),
 	}
 
 	c.emit(aguievents.NewRunStartedEvent("thread-1", "run-1"))
 
 	assert.True(t, c.closed, "expected client to be closed on write error")
+	assert.ErrorIs(t, ctx.Err(), context.Canceled, "a failed stream must cancel the ACP prompt")
+	assert.True(t, c.streamWriteFailed(), "the handler must know delivery failed")
 }
 
 func TestAGUIRunEmitNoopWhenClosed(t *testing.T) {
