@@ -20,7 +20,7 @@ def to_utc(value: object) -> dt.datetime:
         return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
     if isinstance(value, str):
         return to_utc(dt.datetime.fromisoformat(value))
-    if isinstance(value, (int, float)):
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
         return dt.datetime.fromtimestamp(value, UTC)
     raise TypeError(f"cannot use {type(value).__name__} as a timestamp")
 
@@ -41,6 +41,6 @@ def to_duration(value: object) -> str:
         return value
     if isinstance(value, dt.timedelta):
         return f"{value.total_seconds()}s"
-    if isinstance(value, (int, float)):
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
         return f"{value}s"
     raise TypeError(f"cannot use {type(value).__name__} as a duration")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"time"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configgrpc"
@@ -33,6 +34,10 @@ var (
 type Factory struct {
 	telset telemetry.Settings
 	config Config
+	// tenancyOpts is the multi_tenancy block in effect for this backend. When
+	// it is enabled, the client copies the tenant of each request into the
+	// header that the block names.
+	tenancyOpts tenancy.Options
 	// readerConn is the gRPC connection used for reading data from the remote storage backend.
 	// It is safe for this connection to have instrumentation enabled without
 	// the risk of recursively generating traces.
@@ -47,10 +52,12 @@ func NewFactory(
 	ctx context.Context,
 	cfg Config,
 	telset telemetry.Settings,
+	tenancyOpts tenancy.Options,
 ) (*Factory, error) {
 	f := &Factory{
-		telset: telset,
-		config: cfg,
+		telset:      telset,
+		config:      cfg,
+		tenancyOpts: tenancy.ResolvedOptions(tenancyOpts, cfg.TenancyLegacy, "the gRPC storage backend", telset.Logger),
 	}
 
 	var writerConfig configgrpc.ClientConfig
@@ -129,7 +136,7 @@ func (f *Factory) initializeConnections(
 	unaryInterceptors := []grpc.UnaryClientInterceptor{bearertoken.NewUnaryClientInterceptor()}
 	streamInterceptors := []grpc.StreamClientInterceptor{bearertoken.NewStreamClientInterceptor()}
 
-	if tenancyMgr := tenancy.NewManager(&f.config.Tenancy); tenancyMgr.Enabled {
+	if tenancyMgr := tenancy.NewManager(&f.tenancyOpts); tenancyMgr.Enabled {
 		unaryInterceptors = append(unaryInterceptors, tenancy.NewClientUnaryInterceptor(tenancyMgr))
 		streamInterceptors = append(streamInterceptors, tenancy.NewClientStreamInterceptor(tenancyMgr))
 	}
@@ -140,6 +147,10 @@ func (f *Factory) initializeConnections(
 	if len(f.config.HeaderForwarding) > 0 {
 		unaryInterceptors = append(unaryInterceptors, headerforwarding.NewUnaryClientInterceptor())
 		streamInterceptors = append(streamInterceptors, headerforwarding.NewStreamClientInterceptor())
+	}
+
+	if f.config.Timeout > 0 {
+		unaryInterceptors = append(unaryInterceptors, timeoutUnaryClientInterceptor(f.config.Timeout))
 	}
 
 	baseOpts := []grpc.DialOption{
@@ -169,4 +180,22 @@ func (f *Factory) initializeConnections(
 	f.readerConn, f.writerConn = readerConn, writerConn
 
 	return nil
+}
+
+// timeoutUnaryClientInterceptor bounds every unary call by the configured timeout.
+// Streaming calls are not bounded, because their deadline would also cover the time
+// the caller spends consuming the stream.
+func timeoutUnaryClientInterceptor(timeout time.Duration) grpc.UnaryClientInterceptor {
+	return func(
+		ctx context.Context,
+		method string,
+		req, reply any,
+		cc *grpc.ClientConn,
+		invoker grpc.UnaryInvoker,
+		opts ...grpc.CallOption,
+	) error {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return invoker(ctx, method, req, reply, cc, opts...)
+	}
 }

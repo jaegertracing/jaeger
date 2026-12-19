@@ -148,16 +148,18 @@ func (f *FactoryBase) GetSpanReaderParams() esspanstore.SpanReaderParams {
 		maxSpanAge = esspanstore.DawnOfTimeSpanAge
 	}
 	return esspanstore.SpanReaderParams{
-		Searcher:            f.searcher,
-		MaxDocCount:         f.config.MaxDocCount,
-		MaxSpanAge:          maxSpanAge,
-		ServicesMaxLookback: f.config.MaxSpanAge,
-		MaxTraceDuration:    f.config.MaxTraceDuration,
-		TagDotReplacement:   f.config.Tags.DotReplacement,
-		Logger:              f.logger,
-		Tracer:              f.tracer.Tracer("esspanstore.SpanReader"),
-		SpanRotation:        spanRotation,
-		ServiceRotation:     serviceRotation,
+		Searcher:               f.searcher,
+		NumericAttributes:      f.config.Indices.Spans.NumericAttributes,
+		MaxDocCount:            f.config.MaxDocCount,
+		SpanSearchTieBreakByID: f.config.SpanSearchTieBreakByID,
+		MaxSpanAge:             maxSpanAge,
+		ServicesMaxLookback:    f.config.MaxSpanAge,
+		MaxTraceDuration:       f.config.MaxTraceDuration,
+		TagDotReplacement:      f.config.ResolvedTagsAsFields().DotReplacement,
+		Logger:                 f.logger,
+		Tracer:                 f.tracer.Tracer("esspanstore.SpanReader"),
+		SpanRotation:           spanRotation,
+		ServiceRotation:        serviceRotation,
 	}
 }
 
@@ -178,11 +180,12 @@ func (f *FactoryBase) spanBatchWriter() esclient.BatchWriter {
 // GetSpanWriterParams returns the SpanWriterParams which can be used to initialize the v1 and v2 writers.
 func (f *FactoryBase) GetSpanWriterParams() esspanstore.SpanWriterParams {
 	spanRotation, serviceRotation := f.buildRotations()
+	tags := f.config.ResolvedTagsAsFields()
 	return esspanstore.SpanWriterParams{
 		BatchWriter:       f.spanBatchWriter(),
-		AllTagsAsFields:   f.config.Tags.AllAsFields,
+		AllTagsAsFields:   tags.AllAsFields,
 		TagKeysAsFields:   f.tags,
-		TagDotReplacement: f.config.Tags.DotReplacement,
+		TagDotReplacement: tags.DotReplacement,
 		Logger:            f.logger,
 		MetricsFactory:    f.metricsFactory,
 		ServiceOperations: f.serviceOperations,
@@ -206,7 +209,6 @@ func (f *FactoryBase) CreateSamplingStore(int /* maxBuckets */) (samplingstore.S
 	params := essamplestore.Params{
 		Searcher:    f.searcher,
 		BatchWriter: f.asyncBulkWriter,
-		IndexClient: &esclient.IndicesClient{Client: f.esClient},
 		Logger:      f.logger,
 		Lookback:    f.config.AdaptiveSamplingLookback,
 		MaxDocCount: f.config.MaxDocCount,
@@ -270,7 +272,11 @@ func (f *FactoryBase) Purge(ctx context.Context) error {
 	return err
 }
 
-// TODO: Support RemoteClusters for sampling via a feature flag.
+// buildSamplingRotation builds the rotation for the adaptive sampling indices.
+// It is deliberately local, writes included: this rotation serves GetThroughput,
+// whose search shares one MaxDocCount budget across every read target, so a
+// federated rotation would spread that budget over clusters and fold foreign
+// rates into the snapshot the leader saves locally.
 func (f *FactoryBase) buildSamplingRotation() indices.Rotation {
 	return indices.BuildRotation(
 		f.config.Indices.IndexPrefix,

@@ -74,10 +74,6 @@ type IndexOptions struct {
 	Shards int64 `mapstructure:"shards"`
 	// Replicas is the number of replicas per index in Elasticsearch.
 	Replicas *int64 `mapstructure:"replicas"`
-	// TotalFieldsLimit sets index.mapping.total_fields.limit on the span index
-	// template (the maximum number of fields an index mapping may have). Left
-	// unset, no limit is set on the index and Elasticsearch's own default applies.
-	TotalFieldsLimit *int64 `mapstructure:"total_fields_limit"`
 	// RolloverFrequency contains the rollover frequency setting used to fetch
 	// indices from elasticsearch.
 	// Valid configuration options are: [hour, day].
@@ -90,15 +86,37 @@ type IndexOptions struct {
 	Rotation RotationConfig `mapstructure:"rotation"`
 }
 
+// SpanIndexOptions extends the shared index options with the settings only the span
+// index has, which all concern how a span document and its attributes are mapped.
+// The shared options are flattened into the same configuration block, so a span index
+// is configured under one `indices.spans` key.
+type SpanIndexOptions struct {
+	IndexOptions `mapstructure:",squash"`
+	// TotalFieldsLimit sets index.mapping.total_fields.limit on the span index
+	// template (the maximum number of fields an index mapping may have). Left
+	// unset, no limit is set on the index and Elasticsearch's own default applies.
+	TotalFieldsLimit configoptional.Optional[int64] `mapstructure:"total_fields_limit"`
+	// Tags decides which span attributes are stored as fields of the span document
+	// rather than in the nested array of key-value objects.
+	Tags TagsAsFields `mapstructure:"tags_as_fields"`
+	// NumericAttributes indexes every attribute value as a number beside the keyword it is
+	// already indexed as, so that a query can order on an attribute (RFC 0015). The mapping
+	// reaches only indices created after it is turned on, and the reader ranges over it
+	// regardless, so an ordering predicate finds nothing in the indices created before it until
+	// retention has turned them over. Off by default: the sub-field costs a mapped field per
+	// attribute key on the elevated representation.
+	NumericAttributes bool `mapstructure:"numeric_attributes"`
+}
+
 // Indices describes different configuration options for each index type
 type Indices struct {
 	// IndexPrefix is an optional prefix to prepend to Jaeger indices.
 	// For example, setting this field to "production" creates "production-jaeger-*".
-	IndexPrefix  IndexPrefix  `mapstructure:"index_prefix"`
-	Spans        IndexOptions `mapstructure:"spans"`
-	Services     IndexOptions `mapstructure:"services"`
-	Dependencies IndexOptions `mapstructure:"dependencies"`
-	Sampling     IndexOptions `mapstructure:"sampling"`
+	IndexPrefix  IndexPrefix      `mapstructure:"index_prefix"`
+	Spans        SpanIndexOptions `mapstructure:"spans"`
+	Services     IndexOptions     `mapstructure:"services"`
+	Dependencies IndexOptions     `mapstructure:"dependencies"`
+	Sampling     IndexOptions     `mapstructure:"sampling"`
 }
 
 type IndexPrefix string
@@ -209,63 +227,32 @@ type Configuration struct {
 
 	// ---- index related configs ----
 	Indices Indices `mapstructure:"indices"`
-
-	// UseReadWriteAliases, if set to true, will use read and write aliases for indices.
-	// Use this option with Elasticsearch rollover API. It requires an external component
-	// to create aliases before startup and then performing its management.
-	//
-	// Deprecated: superseded by indices.<type>.rotation.manual_rollover or auto_rollover.
-	UseReadWriteAliases configoptional.Optional[bool] `mapstructure:"use_aliases"`
-	// SpanReadAlias specifies the exact alias name to use for reading spans.
-	// When set, Jaeger will use this alias directly without any modifications.
-	// This allows integration with existing Elasticsearch setups that have custom alias names.
-	// Can only be used with UseReadWriteAliases=true.
-	// Example: "my-custom-span-reader"
-	//
-	// Deprecated: superseded by indices.spans.rotation.manual_rollover.read_alias.
-	SpanReadAlias configoptional.Optional[string] `mapstructure:"span_read_alias"`
-	// SpanWriteAlias specifies the exact alias name to use for writing spans.
-	// When set, Jaeger will use this alias directly without any modifications.
-	// Can only be used with UseReadWriteAliases=true.
-	// Example: "my-custom-span-writer"
-	//
-	// Deprecated: superseded by indices.spans.rotation.manual_rollover.write_alias.
-	SpanWriteAlias configoptional.Optional[string] `mapstructure:"span_write_alias"`
-	// ServiceReadAlias specifies the exact alias name to use for reading services.
-	// When set, Jaeger will use this alias directly without any modifications.
-	// Can only be used with UseReadWriteAliases=true.
-	// Example: "my-custom-service-reader"
-	//
-	// Deprecated: superseded by indices.services.rotation.manual_rollover.read_alias.
-	ServiceReadAlias configoptional.Optional[string] `mapstructure:"service_read_alias"`
-	// ServiceWriteAlias specifies the exact alias name to use for writing services.
-	// When set, Jaeger will use this alias directly without any modifications.
-	// Can only be used with UseReadWriteAliases=true.
-	// Example: "my-custom-service-writer"
-	//
-	// Deprecated: superseded by indices.services.rotation.manual_rollover.write_alias.
-	ServiceWriteAlias configoptional.Optional[string] `mapstructure:"service_write_alias"`
-	// ReadAliasSuffix is the suffix to append to the index name used for reading.
-	// This configuration only exists to provide backwards compatibility for jaeger-v1
-	// which is why it is not exposed as a configuration option for jaeger-v2
-	ReadAliasSuffix string `mapstructure:"-"`
-	// WriteAliasSuffix is the suffix to append to the write index name.
-	// This configuration only exists to provide backwards compatibility for jaeger-v1
-	// which is why it is not exposed as a configuration option for jaeger-v2
-	WriteAliasSuffix string `mapstructure:"-"`
 	// CreateIndexTemplates, if set to true, creates index templates at application startup.
 	// This configuration should be set to false when templates are installed manually.
 	CreateIndexTemplates bool `mapstructure:"create_mappings"`
-	// UseILM enables Index Lifecycle Management (ILM) for Jaeger span and service indices.
-	// Read more about ILM at
-	// https://www.elastic.co/guide/en/elasticsearch/reference/current/index-lifecycle-management.html
-	//
-	// Deprecated: superseded by indices.<type>.rotation.auto_rollover.
-	UseILM configoptional.Optional[bool] `mapstructure:"use_ilm"`
 
 	// ---- jaeger-specific configs ----
-	// MaxDocCount Defines maximum number of results to fetch from storage per query.
+	// MaxDocCount is the largest number of documents that Jaeger asks Elasticsearch
+	// to return for one search, which is the "size" of the search. It limits Jaeger's
+	// own requests to the storage and not what a query to Jaeger returns: Jaeger loads
+	// a trace with more spans than this with several searches. When one request loads
+	// several traces, their searches share this limit. The same value limits the
+	// number of services and of operations that Jaeger lists.
+	// It must not exceed the index setting index.max_result_window.
 	MaxDocCount int `mapstructure:"max_doc_count"`
+	// SpanSearchTieBreakByID makes a span search (RFC 0016) sort on the document _id after the
+	// caller's ordering terms and the backing index, which lets a page resume exactly after its
+	// last span even when several stored documents share every other sort value. It is off by
+	// default because _id has no doc values: to sort on it the engine builds _id field data on
+	// the heap for every document in every segment the search touches, keeps it resident, and
+	// counts it against the parent circuit breaker, so a few searches over a day of spans can
+	// take tens of gigabytes of heap and fail every other query on the cluster. The sort also
+	// needs the cluster setting indices.id_field_data.enabled, which Elasticsearch 8 and later
+	// turn off. When false, the sort ends at the backing index, and documents that tie on the
+	// ordering terms within one index while straddling a page boundary are skipped by the next
+	// page, which may then come back empty; the effective order already ends in traceID and
+	// spanID, so those are duplicates of one span.
+	SpanSearchTieBreakByID bool `mapstructure:"span_search_tie_break_by_id"`
 	// MaxSpanAge configures the maximum lookback on span reads.
 	// For alias-based rotation (manual_rollover/auto_rollover), this should be set
 	// to match the ILM/ISM data retention policy so that GetTraces can find traces
@@ -282,7 +269,11 @@ type Configuration struct {
 	// AdaptiveSamplingLookback contains the duration to look back for the
 	// latest adaptive sampling probabilities.
 	AdaptiveSamplingLookback time.Duration `mapstructure:"adaptive_sampling_lookback"`
-	Tags                     TagsAsFields  `mapstructure:"tags_as_fields"`
+	// Tags is the top-level spelling of the tags-as-fields settings.
+	//
+	// Deprecated: superseded by indices.spans.tags_as_fields, which ResolvedTagsAsFields
+	// falls back to when this one is not set.
+	Tags configoptional.Optional[TagsAsFields] `mapstructure:"tags_as_fields"`
 	// Enabled, if set to true, enables the namespace for storage pointed to by this configuration.
 	Enabled bool `mapstructure:"-"`
 }
@@ -389,10 +380,11 @@ func RolloverFrequencyDuration(frequency string) time.Duration {
 // TagKeysAsFields returns tags from the file and command line merged
 func (c *Configuration) TagKeysAsFields() ([]string, error) {
 	var tags []string
+	tagsAsFields := c.ResolvedTagsAsFields()
 
 	// from file
-	if c.Tags.File != "" {
-		file, err := os.Open(filepath.Clean(c.Tags.File))
+	if tagsAsFields.File != "" {
+		file, err := os.Open(filepath.Clean(tagsAsFields.File))
 		if err != nil {
 			return nil, err
 		}
@@ -410,8 +402,8 @@ func (c *Configuration) TagKeysAsFields() ([]string, error) {
 	}
 
 	// from params
-	if c.Tags.Include != "" {
-		tags = append(tags, strings.Split(c.Tags.Include, ",")...)
+	if tagsAsFields.Include != "" {
+		tags = append(tags, strings.Split(tagsAsFields.Include, ",")...)
 	}
 
 	return tags, nil
@@ -479,39 +471,13 @@ func (c *Configuration) Validate() error {
 		return err
 	}
 
-	if RejectLegacyRotationFlags.IsEnabled() && c.hasAnyLegacyRotationFlags() {
-		return fmt.Errorf(
-			"deprecated ES rotation flags (%s) "+
-				"are no longer supported; migrate to 'indices.<type>.rotation' config "+
-				"(see https://github.com/jaegertracing/jaeger/pull/8823); "+
-				"to temporarily disable this check, use --feature-gates=-jaeger.es.config.rejectLegacyRotationFlags",
-			legacyRotationFlagsList,
+	// When the gate is disabled the deprecated spelling is honored, and NewFactoryBase
+	// logs the deprecation warning through LogDeprecationWarnings.
+	if c.Tags.HasValue() && RejectLegacyTagsAsFields.IsEnabled() {
+		return errors.New(
+			"the top-level tags_as_fields is no longer supported; move it under 'indices.spans.tags_as_fields'; " +
+				"to temporarily disable this check, use --feature-gates=-" + RejectLegacyTagsAsFields.ID(),
 		)
-	}
-
-	if c.getUseILM() && !c.getUseReadWriteAliases() {
-		return errors.New("UseILM must always be used in conjunction with UseReadWriteAliases to ensure ES writers and readers refer to the single index mapping")
-	}
-	if c.CreateIndexTemplates && c.getUseILM() {
-		return errors.New("when UseILM is set true, CreateIndexTemplates must be set to false and index templates must be created by init process of es-rollover app")
-	}
-
-	hasAnyExplicitAlias := c.getSpanReadAlias() != "" || c.getSpanWriteAlias() != "" ||
-		c.getServiceReadAlias() != "" || c.getServiceWriteAlias() != ""
-
-	if hasAnyExplicitAlias && !c.getUseReadWriteAliases() {
-		return errors.New("explicit aliases (span_read_alias, span_write_alias, service_read_alias, service_write_alias) require UseReadWriteAliases to be true")
-	}
-
-	hasSpanAliases := c.getSpanReadAlias() != "" || c.getSpanWriteAlias() != ""
-	hasServiceAliases := c.getServiceReadAlias() != "" || c.getServiceWriteAlias() != ""
-
-	if hasSpanAliases && (c.getSpanReadAlias() == "" || c.getSpanWriteAlias() == "") {
-		return errors.New("both span_read_alias and span_write_alias must be set together")
-	}
-
-	if hasServiceAliases && (c.getServiceReadAlias() == "" || c.getServiceWriteAlias() == "") {
-		return errors.New("both service_read_alias and service_write_alias must be set together")
 	}
 
 	if err := validateWriteMode(c.WriteMode); err != nil {
@@ -520,6 +486,23 @@ func (c *Configuration) Validate() error {
 
 	if err := validatePoisonHandling(c.PoisonPillHandling); err != nil {
 		return err
+	}
+
+	if c.MaxDocCount <= 0 {
+		return fmt.Errorf("max_doc_count must be positive, got %d", c.MaxDocCount)
+	}
+
+	// max_span_age only bounds the periodic lookback: with aliases or ILM/data
+	// streams the reader ignores it, so requiring a positive value there would
+	// reject configurations that run today. Require it only when span or
+	// service rotation is periodic.
+	if c.MaxSpanAge <= 0 &&
+		(c.ResolvedSpanRotation().Periodic.HasValue() || c.ResolvedServiceRotation().Periodic.HasValue()) {
+		return fmt.Errorf("max_span_age must be positive, got %s", c.MaxSpanAge)
+	}
+
+	if c.MaxTraceDuration < 0 {
+		return fmt.Errorf("max_trace_duration must not be negative, got %s", c.MaxTraceDuration)
 	}
 
 	return validateLogLevel(c.LogLevel)

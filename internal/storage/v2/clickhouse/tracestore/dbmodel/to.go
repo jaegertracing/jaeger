@@ -111,12 +111,12 @@ func extractAttributes(attrs pcommon.Map) *Attributes {
 			out.StrKeys = append(out.StrKeys, k)
 			out.StrValues = append(out.StrValues, v.Str())
 		case pcommon.ValueTypeBytes:
-			key := "@bytes@" + k
+			key := ComplexKeyPrefix(v.Type()) + k
 			encoded := base64.StdEncoding.EncodeToString(v.Bytes().AsRaw())
 			out.ComplexKeys = append(out.ComplexKeys, key)
 			out.ComplexValues = append(out.ComplexValues, encoded)
 		case pcommon.ValueTypeSlice:
-			key := "@slice@" + k
+			key := ComplexKeyPrefix(v.Type()) + k
 			m := &xpdata.JSONMarshaler{}
 			b, err := m.MarshalValue(v)
 			if err != nil {
@@ -130,7 +130,7 @@ func extractAttributes(attrs pcommon.Map) *Attributes {
 			out.ComplexKeys = append(out.ComplexKeys, key)
 			out.ComplexValues = append(out.ComplexValues, string(b))
 		case pcommon.ValueTypeMap:
-			key := "@map@" + k
+			key := ComplexKeyPrefix(v.Type()) + k
 			m := &xpdata.JSONMarshaler{}
 			b, err := m.MarshalValue(v)
 			if err != nil {

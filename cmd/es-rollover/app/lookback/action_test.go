@@ -4,6 +4,7 @@
 package lookback
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -151,6 +152,22 @@ func TestLookBackAction(t *testing.T) {
 			},
 			expectedErr: errors.New("unit-count must be greater than 0, got -1"),
 		},
+		{
+			name: "unknown unit",
+			setupCallExpectations: func(_ *mocks.IndexAPI) {
+				// No calls expected: an unknown unit must be rejected before any
+				// indices are read or removed from the alias.
+			},
+			config: Config{
+				Unit:      "dayss",
+				UnitCount: 1,
+				Config: app.Config{
+					Archive: true,
+					UseILM:  true,
+				},
+			},
+			expectedErr: errors.New(`unknown unit "dayss", expected one of: seconds, minutes, hours, days, weeks, months, years`),
+		},
 	}
 
 	logger, _ := zap.NewProduction()
@@ -166,7 +183,7 @@ func TestLookBackAction(t *testing.T) {
 
 			test.setupCallExpectations(indexClient)
 
-			err := lookbackAction.Do()
+			err := lookbackAction.Do(context.Background())
 			if test.expectedErr != nil {
 				require.Error(t, err)
 				assert.Equal(t, test.expectedErr, err)

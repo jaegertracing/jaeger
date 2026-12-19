@@ -5,6 +5,7 @@ package tracestoremetrics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"testing"
@@ -208,7 +209,7 @@ func TestReadMetricsDecorator_FindTraceSummaries(t *testing.T) {
 	for chunk, err := range d.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}) {
 		require.NoError(t, err)
 		got = append(got, chunk.Results...)
-		assert.Equal(t, "next-page", chunk.NextPageToken)
+		assert.Equal(t, tracestore.PageToken("next-page"), chunk.NextPageToken)
 	}
 	assert.Len(t, got, len(summaries))
 
@@ -233,7 +234,7 @@ func TestReadMetricsDecorator_FindTraceIDsPreservesNextPageToken(t *testing.T) {
 	}
 
 	require.Len(t, chunks, 1)
-	assert.Equal(t, "next-page", chunks[0].NextPageToken)
+	assert.Equal(t, tracestore.PageToken("next-page"), chunks[0].NextPageToken)
 }
 
 func TestReadMetricsDecorator_FindTraceSummaries_Error(t *testing.T) {
@@ -250,6 +251,44 @@ func TestReadMetricsDecorator_FindTraceSummaries_Error(t *testing.T) {
 
 	counters, _ := mf.Snapshot()
 	assert.Equal(t, int64(1), counters["requests|operation=find_trace_summaries|result=err"])
+}
+
+func TestReadMetricsDecorator_FindTraceSummaries_Unsupported(t *testing.T) {
+	tests := []struct {
+		name       string
+		summaries  iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error]
+		wantErr    error
+		wantErrors int64
+	}{
+		{
+			// The query service falls back to FindTraces, so this is not a failed request.
+			name:      "reader without native summaries",
+			summaries: tracestore.UnsupportedTraceSummaries{}.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}),
+			wantErr:   errors.ErrUnsupported,
+		},
+		{
+			name:       "query the reader cannot serve",
+			summaries:  pageChunkIter[[]tracestore.TraceSummary](nil, tracestore.ErrFilterUnsupported),
+			wantErr:    tracestore.ErrFilterUnsupported,
+			wantErrors: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mf := metricstest.NewFactory(0)
+			inner := &mocks.Reader{}
+			inner.On("FindTraceSummaries", context.Background(), tracestore.TraceQueryParams{}).Return(tt.summaries)
+
+			d := NewReaderDecorator(inner, mf)
+			for _, err := range d.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}) {
+				require.ErrorIs(t, err, tt.wantErr)
+			}
+
+			counters, _ := mf.Snapshot()
+			assert.Equal(t, tt.wantErrors, counters["requests|operation=find_trace_summaries|result=err"])
+			assert.Zero(t, counters["requests|operation=find_trace_summaries|result=ok"])
+		})
+	}
 }
 
 func TestReadMetricsDecorator_FindTraceSummaries_EarlyExit(t *testing.T) {
@@ -311,6 +350,8 @@ func TestReadMetricsDecorator_SearchCapabilities(t *testing.T) {
 		{Paginated: true},
 		{SpanSearch: false},
 		{SpanSearch: true},
+		{SpanSorting: false},
+		{SpanSorting: true},
 	} {
 		t.Run(fmt.Sprintf("%+v", caps), func(t *testing.T) {
 			inner := &mocks.Reader{}
@@ -342,7 +383,7 @@ func TestReadMetricsDecorator_FindSpans(t *testing.T) {
 	}
 	require.Len(t, got, len(pages))
 	assert.Empty(t, got[0].NextPageToken)
-	assert.Equal(t, "next-page", got[1].NextPageToken)
+	assert.Equal(t, tracestore.PageToken("next-page"), got[1].NextPageToken)
 
 	counters, _ := mf.Snapshot()
 	assert.Equal(t, int64(1), counters["requests|operation=find_spans|result=ok"])

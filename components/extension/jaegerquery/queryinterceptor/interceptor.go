@@ -87,6 +87,11 @@ type TraceQuery struct {
 	// finished with it, so a filter naming a level or an operator the storage backend cannot
 	// serve is refused on the same terms whether the caller wrote that predicate or an
 	// interceptor added it.
+	//
+	// A page token is bound to the query as it leaves the interceptors (RFC 0014 §3.2), so a
+	// rewrite has to be a pure function of the request it is given: a predicate that changes
+	// between two identical requests, such as a bound derived from the current time, makes
+	// every continuation look like a different query and be refused.
 	Filter *expression.Call
 
 	StartTimeMin time.Time
@@ -102,6 +107,10 @@ type TraceQuery struct {
 // span search, which FindSpans can serve as spans with only the selected fields populated,
 // and a trace search has no counterpart for it. An interceptor that gates what a caller may
 // read has to see such a clause when it arrives, and it belongs on this type alone.
+//
+// A span search is paginated from its first release, so the rule TraceQuery.Filter states for
+// a page token applies to every field here: a rewrite of the filter or of the time range has
+// to be a pure function of the request, or no continuation of the search will be accepted.
 type SpanQuery struct {
 	// Filter has the meaning TraceQuery.Filter documents, over spans rather than traces:
 	// nil asks for every span in the time range, and an interceptor that returns nil for a
@@ -156,6 +165,11 @@ type Interceptor interface {
 	// OnTraceResult call for the next batch, so state can accumulate across a
 	// multi-batch result. Returning an error aborts the stream. Return the inbound
 	// context and traces unchanged for a no-op.
+	//
+	// OnTraceResult does not always receive every span of a trace. When one trace is
+	// loaded by ID and exceeds max_trace_size, the query service stops loading it at
+	// the limit, so a decision about the whole trace cannot depend on the spans
+	// beyond the limit.
 	OnTraceResult(ctx context.Context, traces []ptrace.Traces) (context.Context, []ptrace.Traces, error)
 
 	// OnSpanQuery runs before a span search (RFC 0016) executes, with the same

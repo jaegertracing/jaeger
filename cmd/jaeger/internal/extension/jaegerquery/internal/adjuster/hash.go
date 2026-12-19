@@ -43,11 +43,13 @@ func (s *SpanHashDeduper) Adjust(traces ptrace.Traces) {
 		hashResourceSpan := hashTrace.ResourceSpans().AppendEmpty()
 		hashScopeSpan := hashResourceSpan.ScopeSpans().AppendEmpty()
 		hashSpan := hashScopeSpan.Spans().AppendEmpty()
-		rs.Resource().Attributes().CopyTo(hashResourceSpan.Resource().Attributes())
+		rs.Resource().CopyTo(hashResourceSpan.Resource())
+		hashResourceSpan.SetSchemaUrl(rs.SchemaUrl())
 		for j := 0; j < scopeSpans.Len(); j++ {
 			ss := scopeSpans.At(j)
 			spans := ss.Spans()
-			ss.Scope().Attributes().CopyTo(hashScopeSpan.Scope().Attributes())
+			ss.Scope().CopyTo(hashScopeSpan.Scope())
+			hashScopeSpan.SetSchemaUrl(ss.SchemaUrl())
 			dedupedSpans := ptrace.NewSpanSlice()
 			for k := 0; k < spans.Len(); k++ {
 				span := spans.At(k)
@@ -67,7 +69,13 @@ func (s *SpanHashDeduper) Adjust(traces ptrace.Traces) {
 			}
 			dedupedSpans.CopyTo(spans)
 		}
+		scopeSpans.RemoveIf(func(ss ptrace.ScopeSpans) bool {
+			return ss.Spans().Len() == 0
+		})
 	}
+	resourceSpans.RemoveIf(func(rs ptrace.ResourceSpans) bool {
+		return rs.ScopeSpans().Len() == 0
+	})
 }
 
 func (s *SpanHashDeduper) computeHashCode(
@@ -78,6 +86,6 @@ func (s *SpanHashDeduper) computeHashCode(
 		return 0, err
 	}
 	hasher := fnv.New64a()
-	hasher.Write(b) // the writer in the Hash interface never returns an error
+	_, _ = hasher.Write(b) // the writer in the Hash interface never returns an error
 	return hasher.Sum64(), nil
 }

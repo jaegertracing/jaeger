@@ -192,9 +192,9 @@ func TestElasticsearchTagsFileDoNotExist(t *testing.T) {
 	t.Cleanup(server.Close)
 	cfg := escfg.Configuration{
 		Servers: []string{server.URL},
-		Tags: escfg.TagsAsFields{
+		Tags: configoptional.Some(escfg.TagsAsFields{
 			File: "fixtures/file-does-not-exist.txt",
-		},
+		}),
 		LogLevel: "debug",
 	}
 	f, err := NewFactoryBase(context.Background(), cfg, metrics.NullFactory, zaptest.NewLogger(t), nooptrace.NewTracerProvider(), nil)
@@ -252,10 +252,10 @@ func TestTagKeysAsFields(t *testing.T) {
 
 	for _, test := range tests {
 		cfg := escfg.Configuration{
-			Tags: escfg.TagsAsFields{
+			Tags: configoptional.Some(escfg.TagsAsFields{
 				File:    test.path,
 				Include: test.include,
-			},
+			}),
 		}
 
 		tags, err := cfg.TagKeysAsFields()
@@ -307,7 +307,7 @@ func TestCreateTemplates(t *testing.T) {
 				config: &escfg.Configuration{
 					CreateIndexTemplates: true,
 					Indices: escfg.Indices{
-						Spans:    escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))},
+						Spans:    escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))}},
 						Services: escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))},
 					},
 				},
@@ -348,7 +348,7 @@ func TestCreateTemplatesServiceError(t *testing.T) {
 		config: &escfg.Configuration{
 			CreateIndexTemplates: true,
 			Indices: escfg.Indices{
-				Spans:    escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))},
+				Spans:    escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))}},
 				Services: escfg.IndexOptions{Shards: 3, Replicas: new(int64(1))},
 			},
 		},
@@ -419,7 +419,7 @@ func TestESStorageFactoryClosesOnTemplateError(t *testing.T) {
 		CreateIndexTemplates: true,
 		LogLevel:             "error",
 		Indices: escfg.Indices{
-			Spans:    escfg.IndexOptions{Shards: 1, Replicas: new(int64(0)), Priority: 10},
+			Spans:    escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{Shards: 1, Replicas: new(int64(0)), Priority: 10}},
 			Services: escfg.IndexOptions{Shards: 1, Replicas: new(int64(0)), Priority: 10},
 		},
 	}
@@ -608,7 +608,7 @@ func TestBuildRotations(t *testing.T) {
 			name: "periodic rotation",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans:    escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)},
+					Spans:    escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)}},
 					Services: escfg.IndexOptions{DateLayout: configoptional.Some(serviceDataLayout)},
 				},
 			},
@@ -616,40 +616,11 @@ func TestBuildRotations(t *testing.T) {
 			writeIndices: []string{"jaeger-span-" + spanDataLayoutFormat, "jaeger-service-" + serviceDataLayoutFormat},
 		},
 		{
-			name: "alias rotation",
-			cfg: escfg.Configuration{
-				UseReadWriteAliases: configoptional.Some(true),
-			},
-			readIndices:  []string{"jaeger-span-read", "jaeger-service-read"},
-			writeIndices: []string{"jaeger-span-write", "jaeger-service-write"},
-		},
-		{
-			name: "alias with custom suffixes",
-			cfg: escfg.Configuration{
-				UseReadWriteAliases: configoptional.Some(true),
-				ReadAliasSuffix:     "archive-read",
-				WriteAliasSuffix:    "archive-write",
-			},
-			readIndices:  []string{"jaeger-span-archive-read", "jaeger-service-archive-read"},
-			writeIndices: []string{"jaeger-span-archive-write", "jaeger-service-archive-write"},
-		},
-		{
-			name: "explicit aliases",
-			cfg: escfg.Configuration{
-				SpanWriteAlias:    configoptional.Some("custom-span-write"),
-				SpanReadAlias:     configoptional.Some("custom-span-read"),
-				ServiceWriteAlias: configoptional.Some("custom-service-write"),
-				ServiceReadAlias:  configoptional.Some("custom-service-read"),
-			},
-			readIndices:  []string{"custom-span-read", "custom-service-read"},
-			writeIndices: []string{"custom-span-write", "custom-service-write"},
-		},
-		{
 			name: "with index prefix",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
 					IndexPrefix: "foo:",
-					Spans:       escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)},
+					Spans:       escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)}},
 					Services:    escfg.IndexOptions{DateLayout: configoptional.Some(serviceDataLayout)},
 				},
 			},
@@ -660,7 +631,7 @@ func TestBuildRotations(t *testing.T) {
 			name: "with remote clusters",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans:    escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)},
+					Spans:    escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{DateLayout: configoptional.Some(spanDataLayout)}},
 					Services: escfg.IndexOptions{DateLayout: configoptional.Some(serviceDataLayout)},
 				},
 				RemoteReadClusters: []string{"cluster_one", "cluster_two"},
@@ -679,11 +650,11 @@ func TestBuildRotations(t *testing.T) {
 			name: "rotation config: periodic",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans: escfg.IndexOptions{
+					Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							Periodic: configoptional.Some(escfg.PeriodicRotation{DateLayout: spanDataLayout}),
 						},
-					},
+					}},
 					Services: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							Periodic: configoptional.Some(escfg.PeriodicRotation{DateLayout: serviceDataLayout}),
@@ -698,14 +669,14 @@ func TestBuildRotations(t *testing.T) {
 			name: "rotation config: manual_rollover",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans: escfg.IndexOptions{
+					Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							ManualRollover: configoptional.Some(escfg.ManualRolloverRotation{
 								ReadAlias:  "my-span-read",
 								WriteAlias: "my-span-write",
 							}),
 						},
-					},
+					}},
 					Services: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							ManualRollover: configoptional.Some(escfg.ManualRolloverRotation{
@@ -723,11 +694,11 @@ func TestBuildRotations(t *testing.T) {
 			name: "rotation config: auto_rollover with defaults",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans: escfg.IndexOptions{
+					Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							AutoRollover: configoptional.Some(escfg.AutoRolloverRotation{}),
 						},
-					},
+					}},
 					Services: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							AutoRollover: configoptional.Some(escfg.AutoRolloverRotation{}),
@@ -751,6 +722,36 @@ func TestBuildRotations(t *testing.T) {
 	}
 }
 
+// TestSamplingRotationStaysLocal verifies that remote_read_clusters never widens
+// the sampling rotation. The rotation also serves GetThroughput, whose search
+// shares one MaxDocCount budget across every read target, so federating it would
+// spread that budget over clusters and fold foreign rates into the snapshot the
+// leader saves locally. Remote sampling reads need Elasticsearch to be a
+// sampling store first, which it is not today.
+func TestSamplingRotationStaysLocal(t *testing.T) {
+	date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
+	localIndex := "jaeger-sampling-" + date.Format("2006-01-02")
+
+	for _, test := range []struct {
+		name           string
+		remoteClusters []string
+	}{
+		{name: "no remote clusters"},
+		{name: "remote clusters configured", remoteClusters: []string{"cluster_one", "cluster_two"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := &FactoryBase{
+				config: &escfg.Configuration{RemoteReadClusters: test.remoteClusters},
+				logger: zap.NewNop(),
+			}
+
+			rotation := f.buildSamplingRotation()
+			assert.Equal(t, []string{localIndex}, rotation.ReadTargets(date, date))
+			assert.Equal(t, localIndex, rotation.WriteTarget(date))
+		})
+	}
+}
+
 // TestIndicesClientFromConfig verifies the factory derives the template-rendering
 // ILM inputs from the span rotation config: auto_rollover with a policy name
 // enables ILM, while periodic rotation (or an empty policy name) leaves it off.
@@ -770,13 +771,13 @@ func TestIndicesClientFromConfig(t *testing.T) {
 			name: "auto_rollover with policy name",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans: escfg.IndexOptions{
+					Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							AutoRollover: configoptional.Some(escfg.AutoRolloverRotation{
 								PolicyName: "my-policy",
 							}),
 						},
-					},
+					}},
 				},
 			},
 			expectedUseILM:     true,
@@ -786,11 +787,11 @@ func TestIndicesClientFromConfig(t *testing.T) {
 			name: "auto_rollover without policy name",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
-					Spans: escfg.IndexOptions{
+					Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 						Rotation: escfg.RotationConfig{
 							AutoRollover: configoptional.Some(escfg.AutoRolloverRotation{}),
 						},
-					},
+					}},
 				},
 			},
 			expectedUseILM: false,
@@ -809,14 +810,14 @@ func TestIndicesClientFromConfig(t *testing.T) {
 func TestGetSpanReaderParams_NonPeriodicMaxSpanAge(t *testing.T) {
 	cfg := escfg.Configuration{
 		Indices: escfg.Indices{
-			Spans: escfg.IndexOptions{
+			Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 				Rotation: escfg.RotationConfig{
 					ManualRollover: configoptional.Some(escfg.ManualRolloverRotation{
 						ReadAlias:  "span-read",
 						WriteAlias: "span-write",
 					}),
 				},
-			},
+			}},
 			Services: escfg.IndexOptions{
 				Rotation: escfg.RotationConfig{
 					ManualRollover: configoptional.Some(escfg.ManualRolloverRotation{
@@ -834,17 +835,33 @@ func TestGetSpanReaderParams_NonPeriodicMaxSpanAge(t *testing.T) {
 	assert.Equal(t, 72*time.Hour, params.ServicesMaxLookback)
 }
 
+// TestGetSpanReaderParams_NumericAttributes checks that indices.spans.numeric_attributes reaches
+// the reader, which is the only place it is read from on the query side.
+func TestGetSpanReaderParams_NumericAttributes(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		cfg := escfg.Configuration{
+			Indices: escfg.Indices{
+				Spans: escfg.SpanIndexOptions{
+					NumericAttributes: enabled,
+				},
+			},
+		}
+		f := &FactoryBase{config: &cfg, logger: zap.NewNop(), tracer: otel.GetTracerProvider()}
+		assert.Equal(t, enabled, f.GetSpanReaderParams().NumericAttributes)
+	}
+}
+
 func TestGetSpanReaderParams_MaxTraceDuration(t *testing.T) {
 	cfg := escfg.Configuration{
 		Indices: escfg.Indices{
-			Spans: escfg.IndexOptions{
+			Spans: escfg.SpanIndexOptions{IndexOptions: escfg.IndexOptions{
 				Rotation: escfg.RotationConfig{
 					Periodic: configoptional.Default(escfg.PeriodicRotation{
 						DateLayout:        "2006-01-02",
 						RolloverFrequency: "day",
 					}),
 				},
-			},
+			}},
 			Services: escfg.IndexOptions{
 				Rotation: escfg.RotationConfig{
 					Periodic: configoptional.Default(escfg.PeriodicRotation{

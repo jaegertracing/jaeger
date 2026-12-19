@@ -6,6 +6,7 @@ package jaegerquery
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/extension"
@@ -51,13 +52,20 @@ func newServer(config *Config, otel component.TelemetrySettings) *server {
 
 // Dependencies implements extensioncapabilities.Dependent so the collector
 // starts this extension after the ones it consumes: the jaegerstorage extension
-// (for the trace reader) and every configured query-interceptor extension. The
-// latter guarantees each interceptor's own Start has run before jaeger-query
-// begins serving queries, so it is ready when OnTraceQuery/OnTraceResult are invoked.
+// (for the trace reader), every configured query-interceptor extension, and the
+// authenticator named by ai.auth. Listing them guarantees each one's own
+// Start has run before jaeger-query begins serving, so an interceptor is ready
+// when OnTraceQuery/OnTraceResult are invoked and the authenticator is ready
+// when the first AI request arrives.
 func (s *server) Dependencies() []component.ID {
-	deps := make([]component.ID, 0, 1+len(s.config.QueryInterceptors))
-	deps = append(deps, jaegerstorage.ID)
+	deps := make([]component.ID, 0, 2+len(s.config.QueryInterceptors))
+	deps = append(deps, jaegerstorage.DependencyID(s.config.StorageExtensionID))
 	deps = append(deps, s.config.QueryInterceptors...)
+	if ai := s.config.AI.Get(); ai != nil {
+		if auth := ai.Auth.Get(); auth != nil {
+			deps = append(deps, auth.Config.AuthenticatorID)
+		}
+	}
 	return deps
 }
 
@@ -69,7 +77,13 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	telset.Metrics = telset.Metrics.
 		Namespace(metrics.NSOptions{Name: "jaeger"}).
 		Namespace(metrics.NSOptions{Name: "query"})
-	tf, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage.TracesPrimary, host)
+	storageExt, err := jaegerstorage.GetExtension(s.config.StorageExtensionID, host)
+	if err != nil {
+		return err
+	}
+	tenancyOpts := tenancy.ResolvedOptions(storageExt.TenancyOptions(), s.config.TenancyLegacy, "jaeger_query", telset.Logger)
+	tm := tenancy.NewManager(&tenancyOpts)
+	tf, err := storageExt.TraceStorageFactory(s.config.Storage.TracesPrimary)
 	if err != nil {
 		return fmt.Errorf("cannot find factory for trace storage %s: %w", s.config.Storage.TracesPrimary, err)
 	}
@@ -85,7 +99,7 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 
 	df, ok := tf.(depstore.Factory)
 	if !ok {
-		return fmt.Errorf("cannot find factory for dependency storage %s: %w", s.config.Storage.TracesPrimary, err)
+		return fmt.Errorf("cannot find factory for dependency storage %s", s.config.Storage.TracesPrimary)
 	}
 	depReader, err := df.CreateDependencyReader()
 	if err != nil {
@@ -97,26 +111,25 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 		MaxTraceSize:       s.config.MaxTraceSize,
 		Interceptors:       interceptors,
 	}
-	if err := s.addArchiveStorage(&opts, host); err != nil {
+	if err := s.addArchiveStorage(&opts, storageExt); err != nil {
 		return err
 	}
 	qs := querysvc.NewQueryService(traceReader, depReader, opts)
 	s.qs = qs
 
-	mqs, err := s.createMetricReader(host)
+	mqs, err := s.createMetricReader(storageExt)
 	if err != nil {
 		return err
 	}
 
-	tm := tenancy.NewManager(&s.config.Tenancy)
 	s.tenancyManager = tm
 
 	s.aiHealth = buildAIHealthChecker(&s.config.QueryOptions, telset.Logger)
 
 	archiveStorage := opts.ArchiveTraceReader != nil && opts.ArchiveTraceWriter != nil
 	metricsStorage := s.config.Storage.Metrics != ""
-	backendCaps := func(ctx context.Context) queryapp.BackendCapabilities {
-		searchWithoutServiceName, err := qs.SearchWithoutServiceName(ctx)
+	backendCaps := func(r *http.Request) queryapp.BackendCapabilities {
+		searchWithoutServiceName, err := qs.SearchWithoutServiceName(r.Context())
 		if err != nil {
 			searchWithoutServiceName = false
 			telset.Logger.Info("Storage did not report its search capabilities; assuming baseline",
@@ -191,14 +204,14 @@ func buildAIHealthChecker(opts *queryapp.QueryOptions, logger *zap.Logger) *aihe
 
 func (s *server) addArchiveStorage(
 	opts *querysvc.QueryServiceOptions,
-	host component.Host,
+	storageExt jaegerstorage.Extension,
 ) error {
 	if s.config.Storage.TracesArchive == "" {
 		s.telset.Logger.Info("Archive storage not configured")
 		return nil
 	}
 
-	f, err := jaegerstorage.GetTraceStoreFactory(s.config.Storage.TracesArchive, host)
+	f, err := storageExt.TraceStorageFactory(s.config.Storage.TracesArchive)
 	if err != nil {
 		return fmt.Errorf("cannot find traces archive storage factory: %w", err)
 	}
@@ -228,13 +241,13 @@ func (s *server) initArchiveStorage(f tracestore.Factory) (tracestore.Reader, tr
 	return reader, writer
 }
 
-func (s *server) createMetricReader(host component.Host) (metricstore.Reader, error) {
+func (s *server) createMetricReader(storageExt jaegerstorage.Extension) (metricstore.Reader, error) {
 	if s.config.Storage.Metrics == "" {
 		s.telset.Logger.Info("Metric storage not configured")
 		return disabled.NewMetricsReader()
 	}
 
-	msf, err := jaegerstorage.GetMetricStorageFactory(s.config.Storage.Metrics, host)
+	msf, err := storageExt.MetricStorageFactory(s.config.Storage.Metrics)
 	if err != nil {
 		return nil, fmt.Errorf("cannot find metrics storage factory: %w", err)
 	}

@@ -127,7 +127,7 @@ type GetTraceParams struct {
 // client accept. It matches ClickHouse's default MaxSearchDepth (10000): a
 // search window, not an int32 bound. 0 is valid and means "backend default" on
 // several stores.
-const MaxSearchDepth = 10000
+const MaxSearchDepth uint32 = 10000
 
 // PageChunk carries one streamed chunk of a page. A page may span several chunks
 // to satisfy transport message limits without changing the page boundary.
@@ -135,7 +135,7 @@ const MaxSearchDepth = 10000
 // no later page, while an empty token on an earlier chunk says nothing about pagination.
 type PageChunk[T any] struct {
 	Results       T
-	NextPageToken string
+	NextPageToken PageToken
 }
 
 // SpanQueryParams contains query parameters to find spans. For a more detailed
@@ -145,7 +145,13 @@ type SpanQueryParams struct {
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	Filter       *expression.Call // RFC 0005
-	// TODO add pagination after RFC 0014 lands
+	OrderBy      []SpanSortOrder
+	// Pagination is the only bound on the result, since a span query has no SearchDepth
+	// (RFC 0016 §6), so PageSize is always set: the query service fills in a default when the
+	// caller left it unset. A Reader whose SearchCapabilities.Paginated is false still receives
+	// PageSize as that bound but never a PageToken, which the query service refuses on its
+	// behalf before dispatching (RFC 0014 §6.2).
+	Pagination Pagination
 }
 
 // UnsupportedSpanSearch provides a Reader.FindSpans implementation for backends that
@@ -173,7 +179,7 @@ type TraceQueryParams struct {
 	StartTimeMax time.Time
 	DurationMin  time.Duration
 	DurationMax  time.Duration
-	SearchDepth  int
+	SearchDepth  uint32
 	// Filter is the structured query filter (RFC 0005): a boolean-valued Call over
 	// level-qualified attributes and built-in fields. It is mutually exclusive with the
 	// predicate fields above — ServiceName, OperationName, Attributes and the duration
@@ -193,23 +199,42 @@ type TraceQueryParams struct {
 // MaxPageSize is the largest Pagination.PageSize the query service accepts. A larger request
 // is clamped down to this value rather than refused, the treatment AIP-158 prescribes for a
 // page-size field (RFC 0014 §4).
-const MaxPageSize = 10000
+const MaxPageSize uint32 = 10000
 
 // Pagination asks for one page of a search result and, on continuation, says where the
 // previous page stopped. It mirrors jaeger.api_v3.Pagination and jaeger.storage.v2.Pagination
 // (RFC 0014 §4, §6).
 type Pagination struct {
-	// PageSize bounds the number of results in one page. It replaces SearchDepth as the page
-	// bound rather than falling back to it, so it is required whenever Pagination is present:
-	// a Pagination that leaves PageSize at zero does not describe a page, and the query
-	// service refuses it before a Reader ever sees the query (RFC 0014 §4).
-	PageSize int
-	// PageToken continues a previous search. Empty starts a new one. A Reader that
-	// receives a non-empty PageToken MUST treat it as an uninterpreted cursor it minted
-	// itself for the same query — a Reader is never asked to interpret a token it did not
-	// produce, since the query service rejects a PageToken against a Reader whose
-	// SearchCapabilities.Paginated is false before dispatching (RFC 0014 §6.2).
-	PageToken string
+	// PageSize bounds the number of results in one page. In a trace search it replaces
+	// SearchDepth as the page bound rather than falling back to it, so it is required whenever
+	// Pagination is present, and the query service refuses a zero PageSize before a Reader ever
+	// sees the query (RFC 0014 §4). A span search has no other bound, so there the query
+	// service fills in a default instead (see SpanQueryParams.Pagination).
+	PageSize uint32
+	// PageToken continues a previous search. Empty starts a new one. It is the token the
+	// Reader itself returned in PageChunk.NextPageToken; the PageToken type says what the
+	// Reader has to do with it. The query service refuses a PageToken against a Reader whose
+	// SearchCapabilities.Paginated is false before dispatching (RFC 0014 §6.2), so such a
+	// Reader never sees one.
+	PageToken PageToken
+}
+
+// ReplacePaginationWithDepth converts a pagination request into a search depth for a trace search that
+// does not page. The page size becomes the search depth, and a token is refused, because such a
+// search cannot have produced one. A query without Pagination is returned unchanged. The query
+// service applies it before dispatch to a reader that declares no Paginated capability; a
+// reader that declares the capability for FindSpans while its trace searches do not page
+// applies it itself (RFC 0014 §6.2).
+func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error) {
+	if q.Pagination == nil {
+		return q, nil
+	}
+	if q.Pagination.PageToken != "" {
+		return TraceQueryParams{}, fmt.Errorf("%w: trace searches on this storage backend do not page yet", ErrPaginationUnsupported)
+	}
+	q.SearchDepth = q.Pagination.PageSize
+	q.Pagination = nil
+	return q, nil
 }
 
 // FoundTraceID is a wrapper around trace ID returned from FindTraceIDs
