@@ -183,6 +183,8 @@ func TestWriter_CloseReturnsWriteError(t *testing.T) {
 
 			require.ErrorContains(t, w.Close(), "cannot write output file")
 			require.ErrorContains(t, w.Close(), "cannot write output file")
+			// The close of the file fails as well, and its error is reported beside the write error.
+			require.ErrorContains(t, w.Close(), "close "+w.config.AnonymizedFile)
 		})
 	}
 }
