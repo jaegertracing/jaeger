@@ -129,11 +129,7 @@ func registerGRPCHandlers(
 	healthServer := health.NewServer()
 
 	if !disableAPIV2QueryServiceGate.IsEnabled() {
-		telset.Logger.Warn(
-			"The gRPC service "+apiV2QueryServiceName+" is deprecated and will be removed",
-			zap.String("migration", "move the clients of the service to jaeger.api_v3.QueryService, "+
-				"then stop disabling the feature gate "+disableAPIV2QueryServiceGate.ID()),
-		)
+		telset.Logger.Warn("The gRPC service jaeger.api_v2.QueryService is deprecated and will be removed. Please move its clients to jaeger.api_v3.QueryService and then stop disabling the feature gate jaeger.query.disableApiV2QueryService.")
 		handler := NewGRPCHandler(querySvc, GRPCHandlerOptions{Logger: telset.Logger})
 		api_v2.RegisterQueryServiceServer(server, handler)
 		healthServer.SetServingStatus(apiV2QueryServiceName, grpc_health_v1.HealthCheckResponse_SERVING)

@@ -753,7 +753,7 @@ func serveAPIV2QueryService(t *testing.T) {
 }
 
 func TestServerGRPC_APIV2QueryServiceGate(t *testing.T) {
-	const deprecationWarning = "The gRPC service jaeger.api_v2.QueryService is deprecated and will be removed"
+	const deprecationWarning = "The gRPC service jaeger.api_v2.QueryService is deprecated and will be removed. Please move its clients to jaeger.api_v3.QueryService and then stop disabling the feature gate jaeger.query.disableApiV2QueryService."
 	tests := []struct {
 		name               string
 		gateEnabled        bool
@@ -812,9 +812,6 @@ func TestServerGRPC_APIV2QueryServiceGate(t *testing.T) {
 
 			warnings := logs.FilterMessage(deprecationWarning)
 			require.Equal(t, test.expectedWarnings, warnings.Len())
-			if test.expectedWarnings > 0 {
-				assert.Contains(t, warnings.All()[0].ContextMap()["migration"], "jaeger.query.disableApiV2QueryService")
-			}
 		})
 	}
 }
