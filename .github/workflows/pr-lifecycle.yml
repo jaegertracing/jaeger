@@ -85,7 +85,7 @@ jobs:
       statuses: read
     steps:
       # The step does not set `write`, so the action changes nothing.
-      - uses: jaegertracing/maintainer-tools/pr-lifecycle@55dda60e0b10008c80bd5bf31c8232f7184cc57f # main
+      - uses: jaegertracing/maintainer-tools/pr-lifecycle@871bd4794ac39abb131c2b1791a972c95e62797e # main
         with:
           # A pull request gets `stale` after this many days without
           # activity by a person, while the next step is its author's.
