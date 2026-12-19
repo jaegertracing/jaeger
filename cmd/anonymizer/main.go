@@ -16,6 +16,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/anonymizer"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/query"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/writer"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -29,7 +30,12 @@ func main() {
 		Short: "Jaeger anonymizer hashes fields of a trace for easy sharing",
 		Long:  `Jaeger anonymizer queries Jaeger query for a trace, anonymizes fields, and store in file`,
 		Run: func(_ *cobra.Command, _ /* args */ []string) {
-			prefix := options.OutputDir + "/" + options.TraceID
+			traceID, err := jptrace.TraceIDFromString(options.TraceID)
+			if err != nil {
+				logger.Fatal("invalid --trace-id", zap.Error(err))
+			}
+			// The file names use the parsed ID, so that they do not depend on the case of the flag value.
+			prefix := options.OutputDir + "/" + traceID.String()
 			conf := writer.Config{
 				MaxSpansCount:  options.MaxSpansCount,
 				CapturedFile:   prefix + ".original.json",
@@ -54,7 +60,7 @@ func main() {
 			}
 
 			traces, err := query.QueryTrace(
-				options.TraceID,
+				traceID,
 				initTime(options.StartTime),
 				initTime(options.EndTime),
 			)

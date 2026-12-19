@@ -11,13 +11,13 @@ import (
 	"math"
 	"time"
 
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 )
@@ -56,14 +56,9 @@ func unwrapNotFoundErr(err error) error {
 }
 
 // QueryTrace queries for a trace and returns it, with the chunks of the stream merged into one
-func (q *Query) QueryTrace(traceID string, startTime time.Time, endTime time.Time) (ptrace.Traces, error) {
-	pTraceID, err := jptrace.TraceIDFromString(traceID)
-	if err != nil {
-		return ptrace.Traces{}, fmt.Errorf("failed to convert the provided trace id: %w", err)
-	}
-
+func (q *Query) QueryTrace(traceID pcommon.TraceID, startTime time.Time, endTime time.Time) (ptrace.Traces, error) {
 	request := api_v3.GetTraceRequest{
-		TraceId:   pTraceID.String(),
+		TraceId:   traceID.String(),
 		StartTime: startTime,
 		EndTime:   endTime,
 	}

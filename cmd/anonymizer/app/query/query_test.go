@@ -147,7 +147,7 @@ func TestQueryTrace(t *testing.T) {
 		s := newTestServer(t)
 		s.handler.chunks = []ptrace.Traces{chunk("a", "b"), chunk("c")}
 
-		traces, err := newQuery(t, s).QueryTrace(mockTraceIDStr, startTime, endTime)
+		traces, err := newQuery(t, s).QueryTrace(mockTraceID, startTime, endTime)
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a", "b", "c"}, spanNames(traces))
 		assert.Equal(t, 2, traces.ResourceSpans().Len())
@@ -164,24 +164,16 @@ func TestQueryTrace(t *testing.T) {
 			Attributes().PutStr("payload", strings.Repeat("x", 5*1024*1024))
 		s.handler.chunks = []ptrace.Traces{large}
 
-		traces, err := newQuery(t, s).QueryTrace(mockTraceIDStr, time.Time{}, time.Time{})
+		traces, err := newQuery(t, s).QueryTrace(mockTraceID, time.Time{}, time.Time{})
 		require.NoError(t, err)
 		assert.Equal(t, []string{"a"}, spanNames(traces))
-	})
-
-	t.Run("invalid trace ID", func(t *testing.T) {
-		s := newTestServer(t)
-
-		_, err := newQuery(t, s).QueryTrace("not-a-trace-id", time.Time{}, time.Time{})
-		require.ErrorContains(t, err, "failed to convert the provided trace id")
-		assert.Nil(t, s.handler.request)
 	})
 
 	t.Run("trace not found", func(t *testing.T) {
 		s := newTestServer(t)
 		s.handler.err = status.Error(codes.NotFound, "trace not found")
 
-		_, err := newQuery(t, s).QueryTrace(mockTraceIDStr, time.Time{}, time.Time{})
+		_, err := newQuery(t, s).QueryTrace(mockTraceID, time.Time{}, time.Time{})
 		require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
 	})
 
@@ -190,7 +182,7 @@ func TestQueryTrace(t *testing.T) {
 		s.handler.chunks = []ptrace.Traces{chunk("a")}
 		s.handler.err = status.Error(codes.Internal, "storage is down")
 
-		_, err := newQuery(t, s).QueryTrace(mockTraceIDStr, time.Time{}, time.Time{})
+		_, err := newQuery(t, s).QueryTrace(mockTraceID, time.Time{}, time.Time{})
 		require.ErrorContains(t, err, "storage is down")
 		require.NotErrorIs(t, err, spanstore.ErrTraceNotFound)
 	})
@@ -206,7 +198,7 @@ func (failingQueryClient) GetTrace(context.Context, *api_v3.GetTraceRequest, ...
 
 func TestQueryTraceStartError(t *testing.T) {
 	q := &Query{client: failingQueryClient{}}
-	_, err := q.QueryTrace(mockTraceIDStr, time.Time{}, time.Time{})
+	_, err := q.QueryTrace(mockTraceID, time.Time{}, time.Time{})
 	require.ErrorIs(t, err, spanstore.ErrTraceNotFound)
 }
 
