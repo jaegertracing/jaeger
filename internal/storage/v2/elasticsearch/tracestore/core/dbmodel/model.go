@@ -146,7 +146,8 @@ type KeyValue struct {
 type Service struct {
 	ServiceName   string `json:"serviceName"`
 	OperationName string `json:"operationName"`
-	SpanKind      string `json:"spanKind,omitempty"`
+	// An empty kind is indexed for unspecified spans. Older documents omit the field.
+	SpanKind string `json:"spanKind"`
 }
 
 // Operation is the struct for span operation properties.

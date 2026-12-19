@@ -16,7 +16,6 @@
           "distinct_span_kinds": {
             "terms": {
               "field": "spanKind.keyword",
-              "missing": "",
               "size": 10
             }
           }

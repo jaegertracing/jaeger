@@ -30,10 +30,10 @@ import (
 
 func TestToUpsertItem(t *testing.T) {
 	indexName := "jaeger-1995-04-21"
-	// The Elasticsearch document _id for the service/operation pair below. The
-	// value is pinned because it is persisted: if hashCode changes, existing
-	// indices keep the old ids and every pair is stored a second time.
-	serviceHash := "d82cd4c84f128f01"
+	const (
+		legacyID      = "d82cd4c84f128f01"
+		unspecifiedID = "472caea01aa9b921"
+	)
 
 	jsonSpan := &dbmodel.Span{
 		OperationName: "operation",
@@ -44,9 +44,13 @@ func TestToUpsertItem(t *testing.T) {
 	item, key, ok := s.toUpsertItem(indexName, jsonSpan)
 	require.True(t, ok)
 	assert.Equal(t, indexName, item.Index)
-	assert.Equal(t, serviceHash, item.ID)
-	assert.Equal(t, indexName+":"+serviceHash, key)
+	assert.Equal(t, unspecifiedID, item.ID)
+	assert.NotEqual(t, legacyID, item.ID)
+	assert.Equal(t, indexName+":"+unspecifiedID, key)
 	assert.IsType(t, dbmodel.Service{}, item.Body)
+	body, err := json.Marshal(item.Body)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"serviceName":"service","operationName":"operation","spanKind":""}`, string(body))
 
 	// Still pending on a repeat: the pair is not cached until the write is confirmed
 	// durable (RFC 0007 §4.3), so a failed batch would re-send it.
@@ -62,8 +66,8 @@ func TestToUpsertItem(t *testing.T) {
 	otherItem, otherKey, ok := s.toUpsertItem(otherIndex, jsonSpan)
 	require.True(t, ok, "the same pair must be written to a different index")
 	assert.Equal(t, otherIndex, otherItem.Index)
-	assert.Equal(t, serviceHash, otherItem.ID)
-	assert.Equal(t, otherIndex+":"+serviceHash, otherKey)
+	assert.Equal(t, unspecifiedID, otherItem.ID)
+	assert.Equal(t, otherIndex+":"+unspecifiedID, otherKey)
 	assert.NotEqual(t, key, otherKey)
 
 	s.commitToCache(otherKey)
@@ -83,7 +87,7 @@ func TestHashCodeSeparatesSpanKind(t *testing.T) {
 	base := dbmodel.Service{ServiceName: "service", OperationName: "operation"}
 	server := dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "server"}
 	client := dbmodel.Service{ServiceName: "service", OperationName: "operation", SpanKind: "client"}
-	assert.Equal(t, "d82cd4c84f128f01", hashCode(base))
+	assert.Equal(t, "88ad449e48c258dc", hashCode(server))
 	assert.NotEqual(t, hashCode(base), hashCode(server))
 	assert.NotEqual(t, hashCode(server), hashCode(client))
 }
@@ -333,23 +337,25 @@ func TestServiceOperationStorage_ReadWithoutSearcher(t *testing.T) {
 }
 
 func TestGetOperationsMixedServiceDocuments(t *testing.T) {
-	// The old document has no spanKind. A new document for the same
-	// operation adds a known kind without replacing the old document.
+	// Missing kinds contribute to the operation count but do not create a kind bucket.
 	var resp esclient.SearchResponse
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"aggregations": {"distinct_operations": {"buckets": [
-			{"key":"checkout","doc_count":2,"distinct_span_kinds":{"buckets":[
-				{"key":"","doc_count":1},{"key":"internal","doc_count":1}
+			{"key":"checkout","doc_count":3,"distinct_span_kinds":{"buckets":[
+				{"key":"","doc_count":1},{"key":"server","doc_count":1}
 			]}},
-			{"key":"legacy","doc_count":1,"distinct_span_kinds":{"buckets":[
-				{"key":"","doc_count":1}
-			]}}
+			{"key":"purchase","doc_count":2,"distinct_span_kinds":{"buckets":[
+				{"key":"client","doc_count":1}
+			]}},
+			{"key":"legacy","doc_count":1,"distinct_span_kinds":{"buckets":[]}}
 		]}}
 	}`), &resp))
 	ops, err := operationBuckets(&resp)
 	require.NoError(t, err)
 	assert.Equal(t, []dbmodel.Operation{
-		{Name: "checkout", SpanKind: "internal"},
+		{Name: "checkout"},
+		{Name: "checkout", SpanKind: "server"},
+		{Name: "purchase", SpanKind: "client"},
 		{Name: "legacy"},
 	}, ops)
 }

@@ -232,7 +232,7 @@ func (s *ServiceOperationStorage) getOperations(
 				Size(size).
 				SubAggregation(
 					spanKindsAggregation,
-					query.NewTermsAggregation(spanKindField).Size(maxSpanKinds).Missing(""),
+					query.NewTermsAggregation(spanKindField).Size(maxSpanKinds),
 				),
 		},
 	}
@@ -272,11 +272,6 @@ func operationBuckets(resp *esclient.SearchResponse) ([]dbmodel.Operation, error
 			continue
 		}
 		for _, kindBucket := range kindAgg.Buckets {
-			// Legacy documents lack a kind. Only return the empty bucket
-			// when no newer document supplies a kind for this operation.
-			if kindBucket.Key == "" && len(kindAgg.Buckets) > 1 {
-				continue
-			}
 			operations = append(operations, dbmodel.Operation{
 				Name:     opBucket.Key,
 				SpanKind: kindBucket.Key,
@@ -310,15 +305,12 @@ func aggregationKeys(resp *esclient.SearchResponse, name string) ([]string, erro
 func hashCode(s dbmodel.Service) string {
 	h := fnv.New64a()
 	var length [8]byte
-	for _, value := range []string{s.ServiceName, s.OperationName} {
+	// Hash the empty kind too, so a legacy writer cannot overwrite an
+	// unspecified-kind document during a rolling upgrade.
+	for _, value := range []string{s.ServiceName, s.OperationName, s.SpanKind} {
 		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(value))
-	}
-	if s.SpanKind != "" {
-		binary.BigEndian.PutUint64(length[:], uint64(len(s.SpanKind)))
-		_, _ = h.Write(length[:])
-		_, _ = h.Write([]byte(s.SpanKind))
 	}
 	return strconv.FormatUint(h.Sum64(), 16)
 }
