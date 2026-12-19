@@ -390,9 +390,11 @@ FROM spans s
 WHERE 1=1`
 
 // SelectTraceSummaries computes one summary row per trace from the spans that the appended
-// WHERE clause selects. It has no join and no subquery, and its aggregate functions merge
-// across shards. No test runs it on a Distributed table. The orphans of a trace are the spans
-// that name a parent ID which no span of the trace carries.
+// WHERE clause selects. The caller binds the trace IDs as values and does not select them
+// with a subquery, because ClickHouse by default rejects a subquery on a Distributed table
+// inside a query on a Distributed table (distributed_product_mode = deny). No test runs
+// the statement on a Distributed table. The orphans of a trace are the spans that name a
+// parent ID which no span of the trace carries.
 const SelectTraceSummaries = `
 WITH
     argMinIf((s.service_name, s.name), s.start_time, s.parent_span_id = '') AS root_span,
