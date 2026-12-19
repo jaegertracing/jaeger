@@ -153,17 +153,9 @@ func hash(value string) string {
 	return fmt.Sprintf("%016x", h.Sum64())
 }
 
-// AnonymizeTraces anonymizes the traces in place. What each option covers:
-//   - resource attributes, the v1 process tags: hashed with HashProcess, otherwise dropped. The
-//     service name is always kept, as its hash;
-//   - span attributes: the standard ones (allowedTags) are kept, or hashed with HashStandardTags;
-//     the rest are hashed with HashCustomTags, otherwise dropped;
-//   - span events, the v1 logs: name and attributes hashed with HashLogs, otherwise dropped.
-//
-// OTLP carries some text v1 had no place for: schema URLs, the instrumentation scope, link
-// attributes and the span status message. Each can hold site-specific strings, so each is treated as a custom
-// attribute. The trace state, which v1 did not keep, is cleared. The span kind and status code are
-// enumerations rather than text, so they are kept as they are.
+// AnonymizeTraces anonymizes the traces in place. Schema URLs, the instrumentation scope, link
+// attributes and the span status message can hold site-specific strings, so each is treated as
+// a custom attribute. The trace state is cleared.
 func (a *Anonymizer) AnonymizeTraces(traces ptrace.Traces) {
 	for _, rs := range traces.ResourceSpans().All() {
 		rs.SetSchemaUrl(a.customText(rs.SchemaUrl()))
