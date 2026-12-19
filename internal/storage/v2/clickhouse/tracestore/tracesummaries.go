@@ -10,12 +10,30 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+)
+
+// nativeTraceSummariesGate lets an operator return to the summaries computed by the query
+// service without rolling the version back. While it is disabled, FindTraceSummaries reports
+// summaries as unsupported, which is the signal for the query service to load the matching
+// traces and summarize them itself.
+var nativeTraceSummariesGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.clickhouse.nativeTraceSummaries",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"Computes trace summaries in ClickHouse, in statements that aggregate the spans of the "+
+			"matching traces, and pages a paginated summary search. While it is disabled, the "+
+			"query service loads the matching traces and computes the summaries from them, and "+
+			"a paginated summary search returns a single page.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10563"),
 )
 
 // traceIDPageSort orders the traces of a paginated trace search: the latest start time among
@@ -47,6 +65,9 @@ func (r *Reader) FindTraceSummaries(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
 ) iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error] {
+	if !nativeTraceSummariesGate.IsEnabled() {
+		return tracestore.UnsupportedTraceSummaries{}.FindTraceSummaries(ctx, query)
+	}
 	return func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
 		chunk, err := r.findTraceSummaryChunk(ctx, query)
 		if err != nil {

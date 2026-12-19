@@ -19,6 +19,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 const (
@@ -270,6 +271,35 @@ func TestFindTraceSummaries_NoMatches(t *testing.T) {
 			assert.Empty(t, summaries)
 			assert.Empty(t, token)
 			assert.Len(t, conn.RecordedQueries, 1, "no trace matched, so nothing is summarized")
+		})
+	}
+}
+
+// TestFindTraceSummaries_GateDisabled checks the error that makes the query service compute
+// the summaries itself: it is errors.ErrUnsupported without a reason.
+func TestFindTraceSummaries_GateDisabled(t *testing.T) {
+	testutils.SetFeatureGate(t, nativeTraceSummariesGate, false)
+	for _, tc := range []struct {
+		name       string
+		pagination *tracestore.Pagination
+	}{
+		{name: "paginated", pagination: &tracestore.Pagination{PageSize: 2}},
+		{name: "depth-bounded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := traceSummaryConn()
+			query := traceSummaryQuery(0, "")
+			query.Pagination = tc.pagination
+			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+			chunks := 0
+			for chunk, err := range reader.FindTraceSummaries(context.Background(), query) {
+				chunks++
+				require.ErrorIs(t, err, errors.ErrUnsupported)
+				assert.Empty(t, tracestore.ErrorReason(err))
+				assert.Empty(t, chunk)
+			}
+			assert.Equal(t, 1, chunks)
+			assert.Empty(t, conn.RecordedQueries)
 		})
 	}
 }
