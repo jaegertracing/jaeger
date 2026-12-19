@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/confmap"
 
 	esmetrics "github.com/jaegertracing/jaeger/internal/storage/metricstore/elasticsearch"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
@@ -502,5 +503,62 @@ func TestMetricBackendExclusive(t *testing.T) {
 				assert.Contains(t, err.Error(), "multiple backend types found")
 			})
 		}
+	}
+}
+
+func TestMetricBackendExtraDimensions(t *testing.T) {
+	wantDimensions := []metricstore.Dimension{{
+		Name:        "deployment.environment",
+		DisplayName: "Environment",
+		Values:      []string{"prod", "staging"},
+	}}
+	tests := []struct {
+		kind   string
+		metric func(MetricBackend) *esmetrics.Configuration
+	}{
+		{kind: "elasticsearch", metric: func(b MetricBackend) *esmetrics.Configuration { return b.Elasticsearch }},
+		{kind: "opensearch", metric: func(b MetricBackend) *esmetrics.Configuration { return b.Opensearch }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.kind, func(t *testing.T) {
+			// The connection settings are shared between the two backends through an anchor,
+			// as the sample configurations do.
+			retrieved, err := confmap.NewRetrievedFromYAML(fmt.Appendf(nil, `
+backends:
+  traces:
+    %[1]s: &connection
+      server_urls: ["http://example:9200"]
+metric_backends:
+  metrics:
+    %[1]s:
+      <<: *connection
+      extra_dimensions:
+        - name: deployment.environment
+          display_name: Environment
+          values: [prod, staging]
+`, tt.kind))
+			require.NoError(t, err)
+			conf, err := retrieved.AsConf()
+			require.NoError(t, err)
+
+			var cfg Config
+			require.NoError(t, conf.Unmarshal(&cfg))
+			require.NoError(t, confmap.Validate(&cfg))
+			got := tt.metric(cfg.MetricBackends["metrics"])
+			require.NotNil(t, got)
+			assert.Equal(t, wantDimensions, got.ExtraDimensions)
+			assert.Equal(t, []string{"http://example:9200"}, got.Servers)
+			assert.Equal(t, 10_000, got.MaxDocCount, "the defaults must be kept")
+
+			got.ExtraDimensions[0].Values = nil
+			require.ErrorContains(t, confmap.Validate(&cfg), "has no values")
+		})
+		t.Run(tt.kind+" trace backend rejects dimensions", func(t *testing.T) {
+			conf := confmap.NewFromStringMap(map[string]any{
+				tt.kind: map[string]any{"extra_dimensions": []any{}},
+			})
+			var backend TraceBackend
+			require.ErrorContains(t, conf.Unmarshal(&backend), "extra_dimensions")
+		})
 	}
 }

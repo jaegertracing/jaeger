@@ -25,7 +25,7 @@ type Dimension struct {
 	// Values is the closed set of allowed values shown in the UI dropdown
 	// and enforced by the API. With Prometheus it may be empty, which means that the UI
 	// may render a free-text input; the API will still validate values against a small
-	// set of PromQL-safe characters server-side.
+	// set of PromQL-safe characters server-side. Elasticsearch/OpenSearch requires it.
 	Values []string `json:"values,omitempty" mapstructure:"values"`
 }
 
