@@ -401,6 +401,7 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	run.finishRun(string(promptResp.StopReason))
 	if reuse && run.streamWriteFailed() {
 		if h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, sessionID) {
 			closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
@@ -408,14 +409,9 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Refresh the idle timer now that the turn is over: a prompt that runs
-	// longer than the TTL must not expire the mapping it just used.
+	// Refresh the idle timer only after the complete stream was delivered. If
+	// any event write failed, the branch above evicts the session without touch.
 	if reuse {
 		h.sessions.touch(sessionCaller, req.ThreadID, sessionID)
-	}
-
-	run.finishRun(string(promptResp.StopReason))
-	if reuse && run.streamWriteFailed() && h.sessions.deleteIfMatch(sessionCaller, req.ThreadID, sessionID) {
-		closeACPSession(ctx, acpConn, init.AgentCapabilities, sessionID, h.Logger)
 	}
 }

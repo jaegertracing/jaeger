@@ -789,6 +789,36 @@ func (w *failingFlusherResponseWriter) WriteHeader(statusCode int) {
 
 func (*failingFlusherResponseWriter) Flush() {}
 
+type failOnEventResponseWriter struct {
+	header    http.Header
+	status    int
+	body      bytes.Buffer
+	failEvent string
+}
+
+func (w *failOnEventResponseWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header)
+	}
+	return w.header
+}
+
+func (w *failOnEventResponseWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if strings.Contains(string(p), w.failEvent) {
+		return 0, errors.New("forced terminal event write failure")
+	}
+	return w.body.Write(p)
+}
+
+func (w *failOnEventResponseWriter) WriteHeader(statusCode int) {
+	w.status = statusCode
+}
+
+func (*failOnEventResponseWriter) Flush() {}
+
 func TestNewChatEndpointPassesThroughConfig(t *testing.T) {
 	h := newChatEndpoint(zap.NewNop(), newTurnRegistry(), "ws://localhost:1", nil, "/jaeger", 512)
 	require.Equal(t, int64(512), h.maxRequestBodySize, "expected configured maxRequestBodySize")
@@ -1005,6 +1035,62 @@ func TestChatEndpointPromptErrorWriteFailure(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.status,
 		"Write captures status 200 when the first SSE frame attempt fails; no later WriteHeader override is allowed")
+}
+
+func TestChatEndpointWriteFailureCancelsPromptAndEvictsSession(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-stream",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "stream this turn"}},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+	handler.ServeHTTP(&failingFlusherResponseWriter{}, req)
+
+	assert.Zero(t, sessions.count(), "a failed initial stream write must evict the session")
+	require.NotNil(t, agent.capturedCloseRequest(), "the handler must close the session it owned")
+	assert.Equal(t, 1, agent.newSessionCalls)
+	assert.Zero(t, agent.resumeSessionCalls)
+}
+
+func TestChatEndpointWriteFailureOnRunFinishedClosesSession(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	sessions := newSessionRegistry(0)
+	var nowCalls int
+	sessions.now = func() time.Time {
+		nowCalls++
+		return time.Now()
+	}
+	handler := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), sessions, wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	body, err := json.Marshal(ChatRequest{
+		ThreadID: "thread-finish",
+		RunID:    "run-1",
+		Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "finish this turn"}},
+	})
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+	w := &failOnEventResponseWriter{failEvent: "RUN_FINISHED"}
+	handler.ServeHTTP(w, req)
+
+	assert.Contains(t, w.body.String(), "RUN_STARTED", "the stream should fail only at the terminal event")
+	assert.Zero(t, sessions.count(), "failed terminal delivery must evict the session")
+	require.NotNil(t, agent.capturedCloseRequest(), "the handler must close the session it owned")
+	assert.Equal(t, 1, agent.newSessionCalls)
+	assert.Zero(t, agent.resumeSessionCalls)
+	assert.Equal(t, 2, nowCalls, "the initial lookup and insert use the clock, but failed delivery must not touch the mapping")
 }
 
 func TestChatEndpointSessionCloseFiresWhenAgentAdvertisesCapability(t *testing.T) {
@@ -1472,6 +1558,62 @@ func TestNewChatEndpointWithSessionsDefaultsNilRegistry(t *testing.T) {
 	// panic on the first sessions.get call in ServeHTTP.
 	h := newChatEndpointWithSessions(zap.NewNop(), newTurnRegistry(), nil, "ws://127.0.0.1:0", nil, "", 1<<20)
 	require.NotNil(t, h.sessions, "a nil session registry must be replaced with a default")
+}
+
+func TestChatEndpointInvalidatesSessionWhenResumeUnavailable(t *testing.T) {
+	agent := resumeCapableAgent()
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+	postTurn := func(runID string, messages []aguitypes.Message) *httptest.ResponseRecorder {
+		body, err := json.Marshal(ChatRequest{ThreadID: "thread-capability", RunID: runID, Messages: messages})
+		require.NoError(t, err)
+		req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	require.Equal(t, http.StatusOK, postTurn("run-1", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+	}).Code)
+	require.Equal(t, 1, handler.sessions.count(), "a resumable first turn should store its mapping")
+
+	agent.mu.Lock()
+	agent.agentCapabilities.SessionCapabilities.Resume = nil
+	agent.mu.Unlock()
+	require.Equal(t, http.StatusOK, postTurn("run-2", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 1"},
+		{Role: aguitypes.RoleUser, Content: "middle"},
+	}).Code)
+	assert.Equal(t, 0, agent.resumeSessionCalls, "a connection without resume must not try the stored session")
+	assert.Equal(t, 2, agent.newSessionCalls, "the middle turn must start a fresh session")
+	assert.Zero(t, handler.sessions.count(), "a non-resumable fallback must invalidate the old mapping")
+
+	agent.mu.Lock()
+	agent.agentCapabilities.SessionCapabilities.Resume = &acp.SessionResumeCapabilities{}
+	agent.mu.Unlock()
+	require.Equal(t, http.StatusOK, postTurn("run-3", []aguitypes.Message{
+		{Role: aguitypes.RoleUser, Content: "first"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 1"},
+		{Role: aguitypes.RoleUser, Content: "middle"},
+		{Role: aguitypes.RoleAssistant, Content: "answer 2"},
+		{Role: aguitypes.RoleUser, Content: "last"},
+	}).Code)
+	assert.Equal(t, 0, agent.resumeSessionCalls, "the third turn must not resume the stale first session")
+	assert.Equal(t, 3, agent.newSessionCalls, "a later resumable connection must start fresh with replay")
+	assert.Equal(t, 1, handler.sessions.count())
+	require.NotNil(t, agent.promptReq)
+	require.Len(t, agent.promptReq.Prompt, 5)
+	assert.Equal(t, acp.TextBlock("[User]:\nfirst"), agent.promptReq.Prompt[0])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nanswer 1"), agent.promptReq.Prompt[1])
+	assert.Equal(t, acp.TextBlock("[User]:\nmiddle"), agent.promptReq.Prompt[2])
+	assert.Equal(t, acp.TextBlock("[Assistant]:\nanswer 2"), agent.promptReq.Prompt[3])
+	assert.Equal(t, acp.TextBlock("last"), agent.promptReq.Prompt[4])
 }
 
 func TestChatEndpointMultiTurnPromptFailureEvictsSession(t *testing.T) {

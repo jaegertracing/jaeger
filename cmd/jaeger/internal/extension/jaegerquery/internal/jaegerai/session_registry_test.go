@@ -52,6 +52,12 @@ func newClockControlledRegistry(ttl time.Duration) (*sessionRegistry, *fakeClock
 	return reg, clock
 }
 
+func TestSessionRegistrySweepIntervalHasOneSecondMinimum(t *testing.T) {
+	reg := newSessionRegistry(time.Nanosecond)
+	assert.Equal(t, minSweepInterval, reg.sweepEvery,
+		"the sweep interval must not shrink below the one-second minimum")
+}
+
 func TestSessionRegistry_BasicLifecycle(t *testing.T) {
 	reg := newSessionRegistry(5 * time.Minute)
 	assert.Equal(t, 0, reg.count())
@@ -139,8 +145,10 @@ func TestSessionRegistry_TTLExpiration(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-short"), sid)
 
-	// Past the TTL with no refresh in between: the entry is gone.
+	// Past the TTL with no refresh in between. Model a recent unrelated sweep,
+	// so this lookup itself must drop the expired mapping.
 	clock.advance(ttl + time.Millisecond)
+	reg.lastSweep = clock.now()
 	sid, ok = reg.get("", "thread-short")
 	assert.False(t, ok)
 	assert.Empty(t, sid)
@@ -239,6 +247,19 @@ func TestSessionRegistry_TouchKeepsSessionAlive(t *testing.T) {
 
 	sid, ok := reg.get("", "thread")
 	assert.True(t, ok, "a finished prompt must keep its session inside the TTL")
+	assert.Equal(t, acp.SessionId("sess-1"), sid)
+}
+
+func TestSessionRegistry_TouchIgnoresEmptyIdentifiers(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+	reg.set("caller-a", "thread-1", acp.SessionId("sess-1"))
+
+	reg.touch("caller-a", "", acp.SessionId("sess-1"))
+	reg.touch("caller-a", "thread-1", "")
+
+	assert.Equal(t, 1, reg.count(), "empty identifiers must leave the existing mapping unchanged")
+	sid, ok := reg.get("caller-a", "thread-1")
+	assert.True(t, ok)
 	assert.Equal(t, acp.SessionId("sess-1"), sid)
 }
 
@@ -380,6 +401,68 @@ func TestSessionIdentityIncludesValidatedTenant(t *testing.T) {
 	assert.NotEqual(t, identityA, global)
 }
 
+// cancelAfterPermitCheckContext makes cancellation land after lockTurn takes
+// the permit but before it checks ctx.Err. This exercises the branch that must
+// put the permit back rather than accidentally unlocking the current holder.
+type cancelAfterPermitCheckContext struct {
+	context.Context
+	errCheckStarted  chan struct{}
+	continueErrCheck chan struct{}
+	startedOnce      sync.Once
+}
+
+func (c *cancelAfterPermitCheckContext) Err() error {
+	c.startedOnce.Do(func() {
+		close(c.errCheckStarted)
+		<-c.continueErrCheck
+	})
+	return c.Context.Err()
+}
+
+func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.T) {
+	reg := newSessionRegistry(time.Minute)
+	baseCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := &cancelAfterPermitCheckContext{
+		Context:          baseCtx,
+		errCheckStarted:  make(chan struct{}),
+		continueErrCheck: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseErrCheck := func() {
+		releaseOnce.Do(func() { close(ctx.continueErrCheck) })
+	}
+	defer releaseErrCheck()
+
+	result := make(chan func(), 1)
+	go func() {
+		result <- reg.lockTurn(ctx, "caller-a", "thread-race")
+	}()
+	select {
+	case <-ctx.errCheckStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lock acquisition did not reach its cancellation check")
+	}
+	cancel()
+	releaseErrCheck()
+	select {
+	case unlock := <-result:
+		assert.Nil(t, unlock, "a cancellation racing with acquisition must not enter ACP work")
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancellation check did not return")
+	}
+
+	key := sessionKey{caller: "caller-a", threadID: "thread-race"}
+	reg.mu.RLock()
+	_, lockRemains := reg.locks[key]
+	reg.mu.RUnlock()
+	assert.False(t, lockRemains, "the cancelled waiter must drop its reference")
+
+	unlock := reg.lockTurn(context.Background(), "caller-a", "thread-race")
+	require.NotNil(t, unlock, "the permit must be available to the next turn")
+	unlock()
+}
+
 func TestSessionRegistry_CancelledWaiterLeavesHolderLocked(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
 	holderUnlock := reg.lockTurn(context.Background(), "caller-a", "thread-1")
@@ -460,6 +543,12 @@ func TestCallerIdentity(t *testing.T) {
 	})
 	assert.Equal(t, callerIdentity(alice), callerIdentity(aliceAgain), "the key is stable across requests")
 	assert.NotContains(t, callerIdentity(alice), "alice", "the key never carries the header value")
+	withNilHeader := headerforwarding.ContextWithCaptured(context.Background(), []headerforwarding.CapturedHeader{
+		{Header: nil, Values: []string{"ignored"}},
+		{Header: header, Values: []string{"alice"}},
+	})
+	assert.Equal(t, callerIdentity(alice), callerIdentity(withNilHeader),
+		"a malformed capture with no header must be ignored")
 
 	// A bearer token alongside a captured header does not change the key: the
 	// principal is the header, and the token may be rotated at any time.

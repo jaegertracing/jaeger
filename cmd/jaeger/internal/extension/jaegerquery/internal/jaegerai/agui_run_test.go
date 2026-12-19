@@ -102,16 +102,19 @@ func TestAGUIRunEmitWritesSSEFrame(t *testing.T) {
 	assert.Equal(t, "RUN_STARTED", events[0]["type"])
 }
 
-func TestAGUIRunEmitContextDoneSetsClosedFlag(t *testing.T) {
+func TestAGUIRunEmitContextDoneSetsClosedFlagAndCancelsPrompt(t *testing.T) {
 	rec := httptest.NewRecorder()
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	cancelRequest()
+	promptCtx, cancelPrompt := context.WithCancel(context.Background())
 
-	c := newAGUIRun(ctx, rec, "thread-1", "run-1")
-
+	c := newAGUIRun(requestCtx, rec, "thread-1", "run-1")
+	c.cancelPrompt = cancelPrompt
 	c.emit(aguievents.NewRunStartedEvent("thread-1", "run-1"))
 
 	assert.True(t, c.closed, "expected client to be closed when context is cancelled")
+	assert.True(t, c.streamWriteFailed(), "the handler must know delivery failed")
+	require.ErrorIs(t, promptCtx.Err(), context.Canceled, "a disconnected request must cancel the ACP prompt")
 	assert.Empty(t, rec.Body.String(), "expected no SSE frames after context cancellation")
 }
 
