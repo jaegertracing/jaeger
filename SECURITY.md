@@ -126,12 +126,13 @@ oF+qZY4uEvqFvYo8
 
 We do not accept raw, unanalyzed reports from automated security scanners. Most scanners are generic and produce a high volume of false positives, especially for Go and NPM dependencies.
 
-If you use a security scanner:
+If you use a security scanner or an AI agent:
 
 1) Only report findings that are actually applicable to Jaeger, with an explanation of why.
-2) Verify Go dependency CVEs with [govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) run against the source code (not a binary). If the vulnerable code path is not reachable from Jaeger, it is not actionable.
-3) Check if we already track it. Jaeger uses Dependabot for automated dependency scanning (see [Dependency Policy](#dependency-policy)). Most dependency CVEs are already tracked.
-4) Use the proper reporting process described in [Reporting a Vulnerability](#reporting-a-vulnerability).
+2) Say who can exploit the finding and what that actor gains. The [threat model](docs/security/threat-model.md) lists the actors and the trust boundaries that the project considers.
+3) Verify Go dependency CVEs with [govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) run against the source code (not a binary). If the vulnerable code path is not reachable from Jaeger, it is not actionable.
+4) Check if we already track it. Jaeger uses Dependabot for automated dependency scanning (see [Dependency Policy](#dependency-policy)). Most dependency CVEs are already tracked.
+5) Use the proper reporting process described in [Reporting a Vulnerability](#reporting-a-vulnerability).
 
 
 ## Security Documentation
