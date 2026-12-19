@@ -83,6 +83,39 @@ func TestNew(t *testing.T) {
 	})
 }
 
+func TestNew_NullMappingFields(t *testing.T) {
+	for _, content := range []string{
+		`{"services": null}`,
+		`{"operations": null}`,
+		`{"services": null, "operations": null}`,
+		`{}`,
+		`{"services": {"api": "hashed_api"}, "operations": null}`,
+	} {
+		t.Run(content, func(t *testing.T) {
+			mappingFile := filepath.Join(t.TempDir(), "mapping.json")
+			require.NoError(t, os.WriteFile(mappingFile, []byte(content), PermUserRW))
+
+			a := New(mappingFile, Options{}, zap.NewNop())
+			defer a.Stop()
+
+			traces := ptrace.NewTraces()
+			rs := traces.ResourceSpans().AppendEmpty()
+			rs.Resource().Attributes().PutStr("service.name", "api")
+			rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetName("checkout")
+
+			require.NotPanics(t, func() {
+				a.AnonymizeTraces(traces)
+			})
+
+			assert.Contains(t, a.mapping.Services, "api")
+			assert.Contains(t, a.mapping.Operations, "[api]:checkout")
+			if content == `{"services": {"api": "hashed_api"}, "operations": null}` {
+				assert.Equal(t, map[string]any{"service.name": "hashed_api"}, rs.Resource().Attributes().AsRaw())
+			}
+		})
+	}
+}
+
 func TestSaveMapping(t *testing.T) {
 	a := newAnonymizer(t, Options{})
 	a.mapServiceName("api")
