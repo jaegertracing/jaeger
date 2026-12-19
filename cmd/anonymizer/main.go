@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -35,7 +36,7 @@ func main() {
 				logger.Fatal("invalid --trace-id", zap.Error(err))
 			}
 			// The file names use the parsed ID, so that they do not depend on the case of the flag value.
-			prefix := options.OutputDir + "/" + traceID.String()
+			prefix := options.OutputDir + "/" + hex.EncodeToString(traceID[:])
 			conf := writer.Config{
 				MaxSpansCount:  options.MaxSpansCount,
 				CapturedFile:   prefix + ".original.json",
