@@ -53,23 +53,6 @@ var (
 	}
 
 	mockTraceID = model.NewTraceID(0, 123456)
-	startTime   = time.Date(2020, time.January, 1, 13, 0, 0, 0, time.UTC)
-	endTime     = time.Date(2020, time.January, 1, 14, 0, 0, 0, time.UTC)
-	mockTrace   = &model.Trace{
-		Spans: []*model.Span{
-			{
-				TraceID: mockTraceID,
-				SpanID:  model.NewSpanID(1),
-				Process: &model.Process{ServiceName: "service"},
-			},
-			{
-				TraceID: mockTraceID,
-				SpanID:  model.NewSpanID(2),
-				Process: &model.Process{ServiceName: "service"},
-			},
-		},
-		Warnings: []string{},
-	}
 )
 
 // Iterator helper functions for cleaner test mocks
