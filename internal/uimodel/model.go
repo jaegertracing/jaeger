@@ -20,11 +20,6 @@ type ProcessID string
 type ValueType string
 
 const (
-	// ChildOf means a span is the child of another span
-	ChildOf ReferenceType = "CHILD_OF"
-	// FollowsFrom means a span follows from another span
-	FollowsFrom ReferenceType = "FOLLOWS_FROM"
-
 	// StringType indicates a string value stored in KeyValue
 	StringType ValueType = "string"
 	// BoolType indicates a Boolean value stored in KeyValue
