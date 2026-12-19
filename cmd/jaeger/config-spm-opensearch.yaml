@@ -22,6 +22,16 @@ extensions:
             - http://opensearch:9200
     metric_backends:
       opensearch_trace_storage: *opensearch_config
+      # To filter the metrics by span or resource attributes, declare them in extra_dimensions.
+      # Only a metric backend accepts this setting, so move the anchor above from the backend
+      # to its `opensearch:` block and replace the line above with:
+      # opensearch_trace_storage:
+      #   opensearch:
+      #     <<: *opensearch_config
+      #     extra_dimensions:
+      #       - name: deployment.environment
+      #         display_name: Environment
+      #         values: [prod, staging, dev] # required
 
 receivers:
   otlp:
