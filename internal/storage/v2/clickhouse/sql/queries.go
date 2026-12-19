@@ -389,6 +389,30 @@ const SearchTraceIDsBase = `SELECT DISTINCT
 FROM spans s
 WHERE 1=1`
 
+// SelectTraceSummaries computes one summary row per trace from the spans that the appended
+// WHERE clause selects. It has no join and no subquery, and its aggregate functions merge
+// across shards. No test runs it on a Distributed table. The orphans of a trace are the spans
+// that name a parent ID which no span of the trace carries.
+const SelectTraceSummaries = `
+WITH
+    argMinIf((s.service_name, s.name), s.start_time, s.parent_span_id = '') AS root_span,
+    sumMap([s.service_name], [toUInt64(1)], [toUInt64(s.status_code = 'Error')]) AS services,
+    sumMap([s.id, s.parent_span_id], [toUInt64(1), 0], [toUInt64(0), 1]) AS span_ids
+SELECT
+    s.trace_id AS trace_id,
+    root_span.1 AS root_service_name,
+    root_span.2 AS root_operation_name,
+    min(s.start_time) AS min_start_time,
+    max(addNanoseconds(s.start_time, s.duration)) AS max_end_time,
+    count() AS span_count,
+    countIf(s.status_code = 'Error') AS error_span_count,
+    arraySum(arrayMap((id, carriers, children) -> if(carriers = 0 AND id != '', children, 0), span_ids.1, span_ids.2, span_ids.3)) AS orphan_span_count,
+    services.1 AS service_names,
+    services.2 AS service_span_counts,
+    services.3 AS service_error_span_counts
+FROM
+    spans s`
+
 // SelectTraceIDTimestamps looks up global trace bounds only for the selected IDs.
 const SelectTraceIDTimestamps = `SELECT
     trace_id,

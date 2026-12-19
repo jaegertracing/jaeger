@@ -93,6 +93,9 @@ type Capabilities struct {
 	// filter naming it (RFC 0005 §7). FilterCapabilities declares levels and operators, not
 	// built-in fields, so the deployment declares this one here.
 	traceStateRefused bool
+	// summaryOrphanCountAlwaysZero declares a reader whose trace summaries report an orphan span
+	// count of zero, whatever the trace holds.
+	summaryOrphanCountAlwaysZero bool
 	// List of tests which to be skipped (exact name or substring)
 	skipList []string
 }
@@ -107,6 +110,12 @@ func (c Capabilities) AttributeComparison() AttributeComparison {
 // evaluating it.
 func (c Capabilities) TraceStateRefused() bool {
 	return c.traceStateRefused
+}
+
+// SummaryOrphanCountAlwaysZero returns true if the reader's trace summaries always report an
+// orphan span count of zero.
+func (c Capabilities) SummaryOrphanCountAlwaysZero() bool {
+	return c.summaryOrphanCountAlwaysZero
 }
 
 // PagingDropsTiedSpans returns true if a span search may skip documents that tie on every sort
@@ -243,9 +252,8 @@ func clickHouseSkipList() []string {
 		// The span search orders by the built-in span fields only; no backend orders by an
 		// attribute yet.
 		spanAttributeOrderingTest,
-		// The trace searches do not page yet.
+		// FindTraceIDs does not page yet.
 		traceIDPaginationTest,
-		summaryPaginationTest,
 	}
 }
 
@@ -257,8 +265,6 @@ func ClickHouse() Capabilities {
 		pagingDropsTiedSpans: true,
 		skipList: append(
 			clickHouseSkipList(),
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
-			findTraceSummariesTest,
 			// The direct suite has no sampling store for ClickHouse.
 			"GetThroughput",
 			"GetLatestProbability",
@@ -310,6 +316,8 @@ func Elasticsearch() Capabilities {
 		pagingDropsTiedSpans: true,
 		// The span document has no field for the trace state, so a filter naming it is refused.
 		traceStateRefused: true,
+		// The summary aggregation cannot tell whether the parent of a span is in the trace.
+		summaryOrphanCountAlwaysZero: true,
 		skipList: []string{
 			// FindSpans orders by the built-in fields (RFC 0016 M4, M11), not yet by an attribute.
 			spanAttributeOrderingTest,

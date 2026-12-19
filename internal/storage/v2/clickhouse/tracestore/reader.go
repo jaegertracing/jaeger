@@ -63,10 +63,6 @@ type ReaderConfig struct {
 }
 
 type Reader struct {
-	// ClickHouse does not compute trace summaries natively yet; fall back to
-	// FindTraces + client-side aggregation.
-	tracestore.UnsupportedTraceSummaries
-
 	conn          driver.Conn
 	config        ReaderConfig
 	attrMetaCache cache.Cache
@@ -207,9 +203,10 @@ func (*Reader) SearchCapabilities(context.Context) (tracestore.SearchCapabilitie
 		// the continuation predicate and the cursor alike (RFC 0016 §6.3).
 		SpanSearch:  true,
 		SpanSorting: true,
-		// FindSpans pages with a keyset cursor over its sort key. The capability covers the
-		// trace searches as well, which do not page yet: they serve one page bounded by the
-		// page size and refuse a token (TraceQueryParams.ReplacePaginationWithDepth).
+		// FindSpans and FindTraceSummaries page with a keyset cursor over their sort keys. The
+		// capability covers FindTraceIDs as well, which does not page yet: it serves one page
+		// bounded by the page size and refuses a token
+		// (TraceQueryParams.ReplacePaginationWithDepth).
 		Paginated: true,
 	}, nil
 }
@@ -312,7 +309,7 @@ func (r *Reader) FindTraceIDs(
 			return
 		}
 
-		// The trace searches do not page yet, so the page is the last one (RFC 0014 M3).
+		// FindTraceIDs does not page yet, so the page is the last one.
 		for _, trace := range traceIDs {
 			if !yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{trace}}, nil) {
 				return
