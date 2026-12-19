@@ -138,7 +138,7 @@ func truncate(traces ptrace.Traces, maxSpans int) {
 
 // Close closes the captured and anonymized files. It is safe to call multiple times.
 // The files are written once, by the first call of Close or by WriteTraces when it reaches
-// MaxSpansCount, and every call of Close returns the error of that write.
+// MaxSpansCount, and every call of Close returns the error from writing them.
 func (w *Writer) Close() error {
 	w.lock.Lock()
 	defer w.lock.Unlock()
