@@ -103,6 +103,28 @@ func TestMultiServiceRates(t *testing.T) {
 	}
 }
 
+func TestMultiServiceErrorRatesWithLabelDelimiters(t *testing.T) {
+	// Joining unquoted labels makes both series look like
+	// operation=GET /x,service_name=a,service_name=b.
+	const (
+		service   = "a,service_name=b"
+		operation = "GET /x,service_name=a"
+	)
+	params := multiServiceParams([]string{"b", service}, true)
+	failures := serviceResponse(
+		serviceBucket("b", operation, countBuckets(2)),
+		serviceBucket(service, "GET /x", countBuckets(3)),
+	)
+	calls := serviceResponse(
+		serviceBucket(service, "GET /x", countBuckets(4)),
+		serviceBucket("b", operation, countBuckets(8)),
+	)
+	reader := multiServiceReader(t, failures, calls)
+	got, err := reader.GetErrorRates(t.Context(), &metricstore.ErrorRateQueryParameters{BaseQueryParameters: params})
+	require.NoError(t, err)
+	checkMeasurements(t, got, measurement{"b", operation, 0.25}, measurement{service, "GET /x", 0.75})
+}
+
 func TestMultiServiceBuckets(t *testing.T) {
 	tr := mockTranslator()
 	params := mockMetricsQueryParams([]string{"a", "b"}, false)

@@ -136,7 +136,8 @@ func getLabelKey(labels []*metrics.Label) string {
 
 	keys := make([]string, len(labelsCopy))
 	for i, label := range labelsCopy {
-		keys[i] = fmt.Sprintf("%s=%s", label.Name, label.Value)
+		// Quote both parts so delimiters inside a label cannot merge distinct series.
+		keys[i] = fmt.Sprintf("%q=%q", label.Name, label.Value)
 	}
 	return strings.Join(keys, ",")
 }
