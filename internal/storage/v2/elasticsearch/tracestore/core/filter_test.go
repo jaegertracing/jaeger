@@ -259,6 +259,34 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Event().Time.Exists(),
 		},
 		{
+			name:   "lt on the event time between two microseconds keeps the one below",
+			filter: p.Event().Time.Lt("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
+			name:   "gte on the event time between two microseconds leaves out the one below",
+			filter: p.Event().Time.Gte("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
+			name:   "eq on the event time between two microseconds matches no event",
+			filter: p.Event().Time.Eq("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
+			name:   "ne on the event time between two microseconds asks only for an event",
+			filter: p.Event().Time.Ne("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
+			name:   "lt on the start time just before the epoch rounds the bound down",
+			filter: p.Span().StartTime.Lt("1969-12-31T23:59:59.9999995Z"),
+		},
+		{
+			name:   "lt on a negative duration between two microseconds rounds the bound down",
+			filter: p.Span().Duration.Lt(&expression.DurationValue{Value: -1500 * time.Nanosecond}),
+		},
+		{
+			name:   "gte on a duration between two microseconds leaves out the one below",
+			filter: p.Span().Duration.Gte(&expression.DurationValue{Value: 1500 * time.Nanosecond}),
+		},
+		{
 			name:   "ne on the event time asks for spans with an event at another time",
 			filter: p.Event().Time.Ne("2020-01-02T03:04:05Z"),
 		},

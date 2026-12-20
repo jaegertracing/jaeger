@@ -673,7 +673,12 @@ func buildDurationComparison(op expression.Operator, value expression.Expression
 	if err != nil {
 		return nil, err
 	}
-	return compare(durationField, duration.Microseconds()), nil
+	micros, rest := duration/time.Microsecond, duration%time.Microsecond
+	if rest < 0 {
+		// Go division truncates toward zero; the bound wants the microsecond at or below it.
+		micros--
+	}
+	return compareMicros(compare, op, durationField, int64(micros), rest != 0), nil
 }
 
 // buildInstantComparison compares a field that holds microseconds since the epoch, which is how the
@@ -689,7 +694,37 @@ func buildInstantComparison(field string, op expression.Operator, value expressi
 	if err != nil {
 		return nil, err
 	}
-	return compare(field, instant.UnixMicro()), nil
+	// UnixMicro rounds down, since the nanosecond part of a time is never negative.
+	return compareMicros(compare, op, field, instant.UnixMicro(), instant.Nanosecond()%1000 != 0), nil
+}
+
+// compareMicros builds the comparison of a field holding whole microseconds against a bound that
+// may fall between two of them. micros is the microsecond at or below the bound and between says
+// the bound is past it. Such a bound sits strictly between two stored values, so lt picks the
+// same values as lte on micros, gte the same as gt, and eq picks none. Without this, truncating
+// the bound made lt miss the event at micros, gte include it, and eq match a different instant.
+func compareMicros(
+	compare func(field string, micros int64) esquery.Query,
+	op expression.Operator,
+	field string,
+	micros int64,
+	between bool,
+) esquery.Query {
+	if !between {
+		return compare(field, micros)
+	}
+	switch op {
+	case expression.OpLt:
+		return numericComparisons[expression.OpLte](field, micros)
+	case expression.OpGte:
+		return numericComparisons[expression.OpGt](field, micros)
+	case expression.OpEq:
+		// No whole microsecond is above micros and at or below it, so this matches nothing,
+		// and ne, in and not_in built on it stay right.
+		return esquery.NewRangeQuery(field).Gt(micros).Lte(micros)
+	default:
+		return compare(field, micros)
+	}
 }
 
 // asErrorTagEquality reports through ok whether a predicate tests the error tag for a
