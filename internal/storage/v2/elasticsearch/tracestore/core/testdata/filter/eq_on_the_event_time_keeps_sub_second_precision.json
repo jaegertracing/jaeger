@@ -1,0 +1,10 @@
+{
+  "nested": {
+    "path": "logs",
+    "query": {
+      "term": {
+        "logs.timestamp": 1577934245123456
+      }
+    }
+  }
+}

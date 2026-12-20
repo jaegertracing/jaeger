@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaegertracing/jaeger-idl/model/v1"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -286,7 +285,16 @@ func (s *SpanReader) buildComparison(
 		return buildDurationComparison(op, value)
 	}
 	if ref.isField(expression.LevelSpan, expression.SpanFieldStartTime) {
-		return buildStartTimeComparison(op, value)
+		return buildInstantComparison(startTimeField, op, value)
+	}
+	if ref.isField(expression.LevelEvent, expression.EventFieldTime) {
+		// Outside a `some`, an event reference matches any event of the span (RFC 0005 §5.5),
+		// the same way event.name is matched.
+		match, err := buildInstantComparison(eventTimeField, op, value)
+		if err != nil {
+			return nil, err
+		}
+		return esquery.NewNestedQuery(nestedLogsField, match), nil
 	}
 	text, err := constantText(value)
 	if err != nil {
@@ -418,6 +426,8 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return esquery.NewExistsQuery(spanIDField), nil
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
+	case ref.isField(expression.LevelEvent, expression.EventFieldTime):
+		return esquery.NewNestedQuery(nestedLogsField, esquery.NewExistsQuery(eventTimeField)), nil
 	default:
 		return nil, errUnsupportedField(ref)
 	}
@@ -629,21 +639,23 @@ func textValueMatch(op expression.Operator, ref reference, value string) (valueM
 }
 
 // numericComparisons is how each operator tests a field this schema indexes as a number: the
-// duration and the start time, both longs holding microseconds.
-var numericComparisons = map[expression.Operator]func(field string, micros uint64) esquery.Query{
-	expression.OpEq: func(field string, micros uint64) esquery.Query {
+// duration, the start time and the event time, all longs holding microseconds. The bound is
+// signed, so a negative duration or an instant before the epoch stays below every stored value
+// instead of wrapping around to a huge unsigned number.
+var numericComparisons = map[expression.Operator]func(field string, micros int64) esquery.Query{
+	expression.OpEq: func(field string, micros int64) esquery.Query {
 		return esquery.NewTermQuery(field, micros)
 	},
-	expression.OpGt: func(field string, micros uint64) esquery.Query {
+	expression.OpGt: func(field string, micros int64) esquery.Query {
 		return esquery.NewRangeQuery(field).Gt(micros)
 	},
-	expression.OpGte: func(field string, micros uint64) esquery.Query {
+	expression.OpGte: func(field string, micros int64) esquery.Query {
 		return esquery.NewRangeQuery(field).Gte(micros)
 	},
-	expression.OpLt: func(field string, micros uint64) esquery.Query {
+	expression.OpLt: func(field string, micros int64) esquery.Query {
 		return esquery.NewRangeQuery(field).Lt(micros)
 	},
-	expression.OpLte: func(field string, micros uint64) esquery.Query {
+	expression.OpLte: func(field string, micros int64) esquery.Query {
 		return esquery.NewRangeQuery(field).Lte(micros)
 	},
 }
@@ -661,12 +673,13 @@ func buildDurationComparison(op expression.Operator, value expression.Expression
 	if err != nil {
 		return nil, err
 	}
-	return compare(durationField, model.DurationAsMicroseconds(duration)), nil
+	return compare(durationField, duration.Microseconds()), nil
 }
 
-// buildStartTimeComparison compares the span start time, which the field holds as microseconds
-// since the epoch, against a timestamp constant.
-func buildStartTimeComparison(op expression.Operator, value expression.Expression) (esquery.Query, error) {
+// buildInstantComparison compares a field that holds microseconds since the epoch, which is how the
+// write path stores a span's start and an event's time, against a timestamp constant. UnixMicro
+// keeps the bound signed and does not overflow past 2262 the way UnixNano does.
+func buildInstantComparison(field string, op expression.Operator, value expression.Expression) (esquery.Query, error) {
 	compare, ok := numericComparisons[op]
 	if !ok {
 		return nil, fmt.Errorf("%w: it does not support the operator %q on a timestamp",
@@ -676,7 +689,7 @@ func buildStartTimeComparison(op expression.Operator, value expression.Expressio
 	if err != nil {
 		return nil, err
 	}
-	return compare(startTimeField, model.TimeAsEpochMicroseconds(instant)), nil
+	return compare(field, instant.UnixMicro()), nil
 }
 
 // asErrorTagEquality reports through ok whether a predicate tests the error tag for a

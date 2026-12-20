@@ -1,0 +1,12 @@
+{
+  "nested": {
+    "path": "logs",
+    "query": {
+      "range": {
+        "logs.timestamp": {
+          "lt": -1000000
+        }
+      }
+    }
+  }
+}

@@ -231,6 +231,46 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Span().StartTime.Lte(&expression.TimestampValue{Value: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)}),
 		},
 		{
+			name:   "an instant before the epoch keeps a negative bound on the start time",
+			filter: p.Span().StartTime.Lt(&expression.TimestampValue{Value: time.Date(1960, 1, 1, 0, 0, 0, 0, time.UTC)}),
+		},
+		{
+			name:   "an instant past 2262 does not overflow the start time bound",
+			filter: p.Span().StartTime.Gte(&expression.TimestampValue{Value: time.Date(2300, 1, 1, 0, 0, 0, 0, time.UTC)}),
+		},
+		{
+			name:   "a negative duration keeps a negative bound",
+			filter: p.Span().Duration.Lt(&expression.DurationValue{Value: -time.Second}),
+		},
+		{
+			name:   "event.time compares epoch microseconds inside the nested logs",
+			filter: p.Event().Time.Gt("2020-01-02T03:04:05Z"),
+		},
+		{
+			name:   "lte on the event time with a timestamp constant",
+			filter: p.Event().Time.Lte(&expression.TimestampValue{Value: time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)}),
+		},
+		{
+			name:   "eq on the event time keeps sub-second precision",
+			filter: p.Event().Time.Eq("2020-01-02T03:04:05.123456Z"),
+		},
+		{
+			name:   "exists on the event time",
+			filter: p.Event().Time.Exists(),
+		},
+		{
+			name:   "ne on the event time asks for spans with an event at another time",
+			filter: p.Event().Time.Ne("2020-01-02T03:04:05Z"),
+		},
+		{
+			name:   "in on the event time matches an event at one of the instants",
+			filter: p.Event().Time.In("2020-01-02T03:04:05Z", "2020-01-02T03:04:06Z"),
+		},
+		{
+			name:   "an event time before the epoch keeps a negative bound",
+			filter: p.Event().Time.Lt(&expression.TimestampValue{Value: time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)}),
+		},
+		{
 			name:   "a string constant against the operation name, which is what finalizing produces",
 			filter: p.Span().Name.Eq(p.String("checkout")),
 		},
@@ -672,6 +712,24 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			wantMsg: "a boolean constant declares a type",
 		},
 		{
+			name:    "a pattern over the event time, which is a number",
+			filter:  p.Event().Time.Matches("2020.*"),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: `operator "regex" on a timestamp`,
+		},
+		{
+			name:    "a boolean where the event time belongs",
+			filter:  p.Event().Time.Gt(&expression.BoolValue{Value: true}),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: "a boolean constant declares a type",
+		},
+		{
+			name:    "a timestamp constant carrying nothing where the event time belongs",
+			filter:  p.Event().Time.Gt((*expression.TimestampValue)(nil)),
+			wantErr: tracestore.ErrFilterUnsupported,
+			wantMsg: "a timestamp constant declares a type",
+		},
+		{
 			name:    "a boolean where the duration belongs",
 			filter:  p.Span().Duration.Gt(&expression.BoolValue{Value: true}),
 			wantErr: tracestore.ErrFilterUnsupported,
@@ -714,6 +772,12 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 		{
 			name:    "a start time value that is not a timestamp",
 			filter:  p.Span().StartTime.Gt("yesterday"),
+			wantErr: tracestore.ErrFilterInvalid,
+			wantMsg: `"yesterday" is not a timestamp such as`,
+		},
+		{
+			name:    "an event time that is not a timestamp",
+			filter:  p.Event().Time.Gt("yesterday"),
 			wantErr: tracestore.ErrFilterInvalid,
 			wantMsg: `"yesterday" is not a timestamp such as`,
 		},
