@@ -1,0 +1,62 @@
+go: downloading github.com/jaegertracing/jaeger-idl v0.13.1
+go: downloading go.uber.org/zap v1.28.0
+go: downloading github.com/cenkalti/backoff/v7 v7.0.0
+go: downloading github.com/elastic/elastic-transport-go/v8 v8.9.0
+go: downloading github.com/elastic/go-elasticsearch/v9 v9.4.2
+go: downloading go.opentelemetry.io/collector/featuregate v1.66.0
+go: downloading go.opentelemetry.io/collector/config/configauth v1.66.0
+go: downloading go.opentelemetry.io/collector/config/configoptional v1.66.0
+go: downloading go.opentelemetry.io/collector/extension/extensionauth v1.66.0
+go: downloading go.opentelemetry.io/collector/config/configtls v1.66.0
+go: downloading go.opentelemetry.io/collector v0.160.0
+go: downloading go.opentelemetry.io/collector/pdata v1.66.0
+go: downloading go.opentelemetry.io/collector/extension v1.66.0
+go: downloading go.opentelemetry.io/otel v1.46.0
+go: downloading go.opentelemetry.io/otel/trace v1.46.0
+go: downloading github.com/kr/pretty v0.3.1
+go: downloading go.opentelemetry.io/otel/sdk v1.46.0
+go: downloading go.uber.org/multierr v1.11.0
+go: downloading github.com/spf13/viper v1.21.0
+go: downloading github.com/gogo/protobuf v1.3.2
+go: downloading go.opentelemetry.io/collector/component v1.66.0
+go: downloading go.opentelemetry.io/collector/component/componentstatus v0.160.0
+go: downloading go.opentelemetry.io/collector/component/componenttest v0.160.0
+go: downloading go.opentelemetry.io/otel/metric v1.46.0
+go: downloading go.opentelemetry.io/collector/client v1.66.0
+go: downloading github.com/foxboron/go-tpm-keyfiles v0.0.0-20251226215517-609e4778396f
+go: downloading github.com/google/go-tpm v0.9.8
+go: downloading go.opentelemetry.io/collector/config/configopaque v1.66.0
+go: downloading go.opentelemetry.io/collector/confmap v1.66.0
+go: downloading golang.org/x/net v0.58.0
+go: downloading github.com/kr/text v0.2.0
+go: downloading github.com/rogpeppe/go-internal v1.14.1
+go: downloading github.com/sagikazarmark/locafero v0.11.0
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20260825221802-da73d73af1c5
+go: downloading go.opentelemetry.io/collector/pipeline v1.66.0
+go: downloading go.opentelemetry.io/otel/sdk/metric v1.46.0
+go: downloading golang.org/x/sys v0.47.0
+go: downloading github.com/subosito/gotenv v1.6.0
+go: downloading github.com/pelletier/go-toml/v2 v2.2.4
+go: downloading golang.org/x/crypto v0.55.0
+go: downloading github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8
+go: downloading github.com/knadh/koanf/maps v0.1.3
+go: downloading github.com/knadh/koanf/providers/confmap v1.0.1
+go: downloading github.com/knadh/koanf/v2 v2.3.6
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/memory	1.092s
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch	1.390s
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/depstore	1.128s
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/depstore/dbmodel	1.033s
+?   	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/depstore/mocks	[no test files]
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore	1.108s
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core	5.396s
+ok  	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel	1.016s
+?   	github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/mocks	[no test files]
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch	1.019s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config	1.056s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient	3.541s
+?   	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient/mocks	[no test files]
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/filter	1.034s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/indices	1.034s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/mappings	1.054s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query	1.021s
+ok  	github.com/jaegertracing/jaeger/internal/storage/elasticsearch/snapshottest	1.038s

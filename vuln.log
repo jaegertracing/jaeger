@@ -1,0 +1,4 @@
+bash: govulncheck: command not found...
+Packages providing this file are:
+'golang-x-vuln'
+'govulncheck'
