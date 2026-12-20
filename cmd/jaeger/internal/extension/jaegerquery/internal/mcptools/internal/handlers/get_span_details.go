@@ -169,9 +169,15 @@ func (h *getSpanDetailsHandler) buildQuery(input types.GetSpanDetailsInput) (que
 // buildSpanDetail constructs a SpanDetail from a ptrace.Span.
 func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail {
 	// Get service name from resource attributes
+	resAttrs := pos.Resource.Resource().Attributes()
 	serviceName := ""
-	if svc, ok := pos.Resource.Resource().Attributes().Get("service.name"); ok {
+	if svc, ok := resAttrs.Get("service.name"); ok {
 		serviceName = svc.Str()
+	}
+
+	var resourceAttributes map[string]any
+	if resAttrs.Len() > 0 {
+		resourceAttributes = attributesToMap(resAttrs)
 	}
 
 	// Convert status
@@ -213,17 +219,18 @@ func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail
 	}
 
 	return types.SpanDetail{
-		SpanID:       span.SpanID().String(),
-		TraceID:      span.TraceID().String(),
-		ParentSpanID: parentSpanID,
-		Service:      serviceName,
-		SpanName:     span.Name(),
-		StartTime:    span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
-		DurationUs:   durationUs,
-		Status:       status,
-		Attributes:   attributes,
-		Events:       events,
-		Links:        links,
+		SpanID:             span.SpanID().String(),
+		TraceID:            span.TraceID().String(),
+		ParentSpanID:       parentSpanID,
+		Service:            serviceName,
+		SpanName:           span.Name(),
+		StartTime:          span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
+		DurationUs:         durationUs,
+		Status:             status,
+		Attributes:         attributes,
+		ResourceAttributes: resourceAttributes,
+		Events:             events,
+		Links:              links,
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
 // Helper types and functions are defined in test_helpers.go
@@ -695,4 +696,188 @@ func TestParseSpanID(t *testing.T) {
 		_, err := parseSpanID("0000000000000000")
 		require.EqualError(t, err, "span ID must not be all zero")
 	})
+}
+
+func TestGetSpanDetailsHandler_Handle_ResourceAttributes(t *testing.T) {
+	traceID, err := jptrace.TraceIDFromString(testTraceID)
+	require.NoError(t, err)
+
+	spanID1 := pcommon.SpanID{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01}
+	spanID2 := pcommon.SpanID{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x02}
+
+	traces := ptrace.NewTraces()
+
+	// Instance 1: payment-worker-01 (v2.4.0)
+	rs1 := traces.ResourceSpans().AppendEmpty()
+	res1 := rs1.Resource().Attributes()
+	res1.PutStr("service.name", "payment-service")
+	res1.PutStr("service.version", "2.4.0")
+	res1.PutStr("service.instance.id", "payment-worker-01")
+	res1.PutStr("deployment.environment.name", "production")
+	res1.PutStr("k8s.namespace.name", "payments")
+	res1.PutStr("k8s.pod.name", "payment-worker-01")
+	res1.PutStr("host.name", "worker-03")
+	res1.PutStr("shared.key", "from-resource")
+
+	s1 := rs1.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	s1.SetTraceID(traceID)
+	s1.SetSpanID(spanID1)
+	s1.SetName("POST /v1/payments/charge")
+	s1.Status().SetCode(ptrace.StatusCodeError)
+	s1.Status().SetMessage("gateway timeout")
+	s1.Attributes().PutStr("http.request.method", "POST")
+	s1.Attributes().PutStr("shared.key", "from-span")
+
+	// Instance 2: payment-worker-02 (v2.3.1)
+	rs2 := traces.ResourceSpans().AppendEmpty()
+	res2 := rs2.Resource().Attributes()
+	res2.PutStr("service.name", "payment-service")
+	res2.PutStr("service.version", "2.3.1")
+	res2.PutStr("service.instance.id", "payment-worker-02")
+	res2.PutStr("deployment.environment.name", "production")
+	res2.PutStr("k8s.namespace.name", "payments")
+	res2.PutStr("k8s.pod.name", "payment-worker-02")
+	res2.PutStr("host.name", "worker-07")
+
+	s2 := rs2.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	s2.SetTraceID(traceID)
+	s2.SetSpanID(spanID2)
+	s2.SetParentSpanID(spanID1)
+	s2.SetName("POST /v1/payments/validate")
+	s2.Status().SetCode(ptrace.StatusCodeOk)
+	s2.Attributes().PutStr("rpc.method", "Validate")
+
+	handler := &getSpanDetailsHandler{
+		queryService:             newMockYieldingTraces(traces),
+		maxSpanDetailsPerRequest: 20,
+	}
+
+	input := types.GetSpanDetailsInput{
+		TraceID: testTraceID,
+		SpanIDs: []string{spanID1.String(), spanID2.String()},
+	}
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+	require.NoError(t, err)
+	require.Len(t, output.Spans, 2)
+
+	// Verify instance 1
+	d1 := output.Spans[0]
+	assert.Equal(t, "payment-service", d1.Service)
+	assert.Equal(t, "from-span", d1.Attributes["shared.key"])
+	assert.Equal(t, "POST", d1.Attributes["http.request.method"])
+	assert.Equal(t, map[string]any{
+		"service.name":                "payment-service",
+		"service.version":             "2.4.0",
+		"service.instance.id":         "payment-worker-01",
+		"deployment.environment.name": "production",
+		"k8s.namespace.name":          "payments",
+		"k8s.pod.name":                "payment-worker-01",
+		"host.name":                   "worker-03",
+		"shared.key":                  "from-resource",
+	}, d1.ResourceAttributes)
+
+	// Verify instance 2 (no cross-contamination from instance 1)
+	d2 := output.Spans[1]
+	assert.Equal(t, "payment-service", d2.Service)
+	assert.Equal(t, spanID1.String(), d2.ParentSpanID)
+	assert.Equal(t, "Validate", d2.Attributes["rpc.method"])
+	assert.Equal(t, map[string]any{
+		"service.name":                "payment-service",
+		"service.version":             "2.3.1",
+		"service.instance.id":         "payment-worker-02",
+		"deployment.environment.name": "production",
+		"k8s.namespace.name":          "payments",
+		"k8s.pod.name":                "payment-worker-02",
+		"host.name":                   "worker-07",
+	}, d2.ResourceAttributes)
+
+	// Verify JSON serialization contains resource_attributes
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"resource_attributes"`)
+}
+
+func TestGetSpanDetailsHandler_Handle_EmptyResourceAttributes(t *testing.T) {
+	traceID, err := jptrace.TraceIDFromString(testTraceID)
+	require.NoError(t, err)
+
+	spanID := pcommon.SpanID{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01}
+	traces := ptrace.NewTraces()
+	span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetTraceID(traceID)
+	span.SetSpanID(spanID)
+	span.SetName("/empty-resource")
+
+	handler := &getSpanDetailsHandler{
+		queryService:             newMockYieldingTraces(traces),
+		maxSpanDetailsPerRequest: 20,
+	}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetSpanDetailsInput{
+		TraceID: testTraceID,
+		SpanIDs: []string{spanID.String()},
+	})
+	require.NoError(t, err)
+	require.Len(t, output.Spans, 1)
+	assert.Empty(t, output.Spans[0].Service)
+	assert.Nil(t, output.Spans[0].ResourceAttributes)
+
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), `"resource_attributes"`)
+}
+
+func TestGetSpanDetailsHandler_Handle_TypedResourceAttributes(t *testing.T) {
+	traceID, err := jptrace.TraceIDFromString(testTraceID)
+	require.NoError(t, err)
+
+	spanID := pcommon.SpanID{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x01}
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	resAttrs := rs.Resource().Attributes()
+	resAttrs.PutStr("str", "hello")
+	resAttrs.PutInt("int", 42)
+	resAttrs.PutBool("bool", true)
+	resAttrs.PutDouble("double", 3.14)
+	resAttrs.PutDouble("nan", math.NaN())
+	resAttrs.PutDouble("pos_inf", math.Inf(1))
+	resAttrs.PutDouble("neg_inf", math.Inf(-1))
+	resAttrs.PutEmptyBytes("bytes").FromRaw([]byte{0x01, 0x02})
+	slice := resAttrs.PutEmptySlice("slice")
+	slice.AppendEmpty().SetStr("a")
+	slice.AppendEmpty().SetInt(2)
+	nested := resAttrs.PutEmptyMap("nested")
+	nested.PutStr("env", "prod")
+
+	span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetTraceID(traceID)
+	span.SetSpanID(spanID)
+	span.SetName("/typed-resource")
+
+	handler := &getSpanDetailsHandler{
+		queryService:             newMockYieldingTraces(traces),
+		maxSpanDetailsPerRequest: 20,
+	}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetSpanDetailsInput{
+		TraceID: testTraceID,
+		SpanIDs: []string{spanID.String()},
+	})
+	require.NoError(t, err)
+	require.Len(t, output.Spans, 1)
+
+	got := output.Spans[0].ResourceAttributes
+	assert.Equal(t, "hello", got["str"])
+	assert.Equal(t, int64(42), got["int"])
+	assert.Equal(t, true, got["bool"])
+	assert.InDelta(t, 3.14, got["double"], 1e-9)
+	assert.Equal(t, "NaN", got["nan"])
+	assert.Equal(t, "Infinity", got["pos_inf"])
+	assert.Equal(t, "-Infinity", got["neg_inf"])
+	assert.Equal(t, []byte{0x01, 0x02}, got["bytes"])
+	assert.Equal(t, []any{"a", int64(2)}, got["slice"])
+	assert.Equal(t, map[string]any{"env": "prod"}, got["nested"])
+
+	_, err = json.Marshal(output)
+	require.NoError(t, err)
 }

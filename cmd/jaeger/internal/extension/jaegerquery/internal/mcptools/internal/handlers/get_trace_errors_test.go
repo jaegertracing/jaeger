@@ -73,6 +73,68 @@ func TestGetTraceErrorsHandler_Handle_NonFiniteAttributes(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestGetTraceErrorsHandler_Handle_ResourceAttributes(t *testing.T) {
+	t.Run("populates resource_attributes when present", func(t *testing.T) {
+		testTrace := createTestTraceWithSpans(testTraceID, []spanConfig{
+			{
+				spanID:    "span001",
+				operation: "/api/test",
+				hasError:  true,
+			},
+		})
+		resAttrs := testTrace.ResourceSpans().At(0).Resource().Attributes()
+		resAttrs.PutStr("service.version", "2.4.0")
+		resAttrs.PutStr("k8s.pod.name", "pod-01")
+
+		handler := &getTraceErrorsHandler{
+			queryService:             newMockYieldingTraces(testTrace),
+			maxSpanDetailsPerRequest: 50,
+		}
+
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+			TraceID: testTraceID,
+		})
+		require.NoError(t, err)
+		require.Len(t, output.Spans, 1)
+		assert.Equal(t, map[string]any{
+			"service.name":    "test-service",
+			"service.version": "2.4.0",
+			"k8s.pod.name":    "pod-01",
+		}, output.Spans[0].ResourceAttributes)
+
+		raw, err := json.Marshal(output)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), `"resource_attributes"`)
+	})
+
+	t.Run("omits resource_attributes when resource has no attributes", func(t *testing.T) {
+		testTrace := createTestTraceWithSpans(testTraceID, []spanConfig{
+			{
+				spanID:    "span001",
+				operation: "/api/test",
+				hasError:  true,
+			},
+		})
+		testTrace.ResourceSpans().At(0).Resource().Attributes().Clear()
+
+		handler := &getTraceErrorsHandler{
+			queryService:             newMockYieldingTraces(testTrace),
+			maxSpanDetailsPerRequest: 50,
+		}
+
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+			TraceID: testTraceID,
+		})
+		require.NoError(t, err)
+		require.Len(t, output.Spans, 1)
+		assert.Nil(t, output.Spans[0].ResourceAttributes)
+
+		raw, err := json.Marshal(output)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), `"resource_attributes"`)
+	})
+}
+
 func TestGetTraceErrorsHandler_Handle_Success(t *testing.T) {
 	traceID := testTraceID
 
