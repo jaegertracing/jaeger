@@ -537,13 +537,13 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 			name:    "the scope level is folded into the span's own tags",
 			filter:  p.Scope().Attr("otel.scope.name").Eq("lib"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "scope" level`,
+			wantMsg: `does not index attributes of the "scope" level`,
 		},
 		{
 			name:    "link attributes are not indexed at all",
 			filter:  p.Link().Attr("k").Eq("v"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `does not index the "link" level`,
+			wantMsg: `does not index attributes of the "link" level`,
 		},
 		{
 			name:    "a built-in field this schema has no field for",
@@ -921,7 +921,7 @@ func TestBuildFilterQueryRefusalFromWithin(t *testing.T) {
 			query, err := r.reader.buildFilterQuery(filter)
 			assert.Nil(t, query)
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-			assert.Contains(t, err.Error(), `does not index the "link" level`)
+			assert.Contains(t, err.Error(), `does not index attributes of the "link" level`)
 		})
 	}
 }

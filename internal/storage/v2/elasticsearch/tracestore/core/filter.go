@@ -773,7 +773,7 @@ func errRefAgainstConstant(predicate *expression.Call) error {
 }
 
 func errUnsupportedLevel(level expression.Level) error {
-	return fmt.Errorf("%w: it does not index the %q level", tracestore.ErrFilterUnsupported, level)
+	return fmt.Errorf("%w: it does not index attributes of the %q level", tracestore.ErrFilterUnsupported, level)
 }
 
 func errUnsupportedField(ref reference) error {
