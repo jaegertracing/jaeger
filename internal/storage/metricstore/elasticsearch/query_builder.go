@@ -21,10 +21,11 @@ import (
 // queries. They are crucial for both constructing the query sent to Elasticsearch
 // and for correctly extracting the corresponding data from the Elasticsearch response.
 const (
-	aggName            = "results_buckets"
-	culmuAggName       = "cumulative_requests"
-	percentilesAggName = "percentiles_of_bucket"
-	dateHistAggName    = "date_histogram"
+	aggName               = "results_buckets"
+	serviceMetricsAggName = "service_metrics"
+	culmuAggName          = "cumulative_requests"
+	percentilesAggName    = "percentiles_of_bucket"
+	dateHistAggName       = "date_histogram"
 )
 
 // QueryBuilder is responsible for constructing Elasticsearch queries (bool and aggregation)
@@ -99,12 +100,19 @@ func (*QueryBuilder) buildTimeSeriesAggQuery(params metricstore.BaseQueryParamet
 		ExtendedBounds(timeRange.extendedStartTimeMillis, timeRange.endTimeMillis).
 		SubAggregation(subAggName, subAgg)
 
+	var series esquery.Aggregation = dateHistAgg
 	if params.GroupByOperation {
-		return esquery.NewTermsAggregation("operationName").
+		series = esquery.NewTermsAggregation("operationName").
 			Size(10).
 			SubAggregation(dateHistAggName, dateHistAgg)
 	}
-	return dateHistAgg
+	if len(params.ServiceNames) > 1 {
+		// The service filter bounds the number of keys. The default size would drop services after ten.
+		return esquery.NewTermsAggregation("process.serviceName").
+			Size(uint64(len(params.ServiceNames))).
+			SubAggregation(serviceMetricsAggName, series)
+	}
+	return series
 }
 
 // Execute runs the Elasticsearch search with the provided bool and aggregation queries.

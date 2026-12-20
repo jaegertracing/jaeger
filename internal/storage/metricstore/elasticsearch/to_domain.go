@@ -49,25 +49,44 @@ func (t *Translator) ToDomainMetricsFamily(m MetricsQueryParams, result *esclien
 
 // toDomainMetrics converts Elasticsearch aggregations to Jaeger metrics.
 func (t *Translator) toDomainMetrics(m MetricsQueryParams, result *esclient.SearchResponse) ([]*metrics.Metric, error) {
-	labels := buildServiceLabels(m.ServiceNames)
+	if len(m.ServiceNames) <= 1 {
+		return t.serviceMetrics(result.Aggregations, aggName, buildServiceLabels(m.ServiceNames), m.GroupByOperation)
+	}
 
-	if !m.GroupByOperation {
-		buckets, err := extractBuckets(result)
+	services, found := result.Aggregations.Terms(aggName)
+	if !found {
+		return nil, fmt.Errorf("%s aggregation not found", aggName)
+	}
+
+	var series []*metrics.Metric
+	for _, service := range services.Buckets {
+		labels := buildServiceLabels([]string{service.Key})
+		data, err := t.serviceMetrics(service.Aggregations, serviceMetricsAggName, labels, m.GroupByOperation)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("service %q: %w", service.Key, err)
+		}
+		series = append(series, data...)
+	}
+	return series, nil
+}
+
+func (t *Translator) serviceMetrics(aggs esclient.Aggregations, name string, labels []*metrics.Label, groupByOperation bool) ([]*metrics.Metric, error) {
+	if !groupByOperation {
+		histogram, found := aggs.DateHistogram(name)
+		if !found {
+			return nil, fmt.Errorf("%s aggregation not found", name)
 		}
 		return []*metrics.Metric{
 			{
 				Labels:       labels,
-				MetricPoints: toDomainMetricPoints(t.bucketsToPointsFunc(buckets)),
+				MetricPoints: toDomainMetricPoints(t.bucketsToPointsFunc(histogram.Buckets)),
 			},
 		}, nil
 	}
 
-	// Handle grouped results when groupByOp is true
-	agg, found := result.Aggregations.Terms(aggName)
+	agg, found := aggs.Terms(name)
 	if !found {
-		return nil, fmt.Errorf("%s aggregation not found", aggName)
+		return nil, fmt.Errorf("%s aggregation not found", name)
 	}
 
 	var metricsData []*metrics.Metric
@@ -116,15 +135,6 @@ func toDomainLabels(key string) []*metrics.Label {
 			Value: key,
 		},
 	}
-}
-
-// extractBuckets retrieves date histogram buckets from Elasticsearch results.
-func extractBuckets(result *esclient.SearchResponse) ([]esclient.HistogramBucket, error) {
-	agg, found := result.Aggregations.DateHistogram(aggName)
-	if !found {
-		return nil, fmt.Errorf("%s aggregation not found", aggName)
-	}
-	return agg.Buckets, nil
 }
 
 // toDomainMetricPoints converts Elasticsearch buckets to Jaeger metric points.
