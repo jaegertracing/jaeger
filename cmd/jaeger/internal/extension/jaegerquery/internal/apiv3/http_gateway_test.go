@@ -625,28 +625,45 @@ func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
 	}
 }
 
-func TestHTTPGatewayGetOperationsDefaultSpanKind(t *testing.T) {
-	gw := setupHTTPGatewayNoServer(t, "")
+func TestHTTPGatewayGetOperationsPreservesSpanKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind string
+		want []tracestore.Operation
+	}{
+		{
+			name: "unfiltered",
+			want: []tracestore.Operation{
+				{Name: "checkout"},
+				{Name: "checkout", SpanKind: "internal"},
+				{Name: "unspecified_only"},
+			},
+		},
+		{
+			name: "internal filter",
+			kind: "internal",
+			want: []tracestore.Operation{{Name: "checkout", SpanKind: "internal"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := setupHTTPGatewayNoServer(t, "")
+			qp := tracestore.OperationQueryParams{ServiceName: "foo", SpanKind: tc.kind}
+			gw.reader.On("GetOperations", matchContext, qp).Return(tc.want, nil).Once()
 
-	qp := tracestore.OperationQueryParams{ServiceName: "foo"}
-	gw.reader.
-		On("GetOperations", matchContext, qp).
-		Return([]tracestore.Operation{
-			{Name: "get_users", SpanKind: "server"},
-			{Name: "unspecified_op", SpanKind: ""},
-		}, nil).Once()
+			req := httptest.NewRequest(http.MethodGet, "/api/v3/operations?service=foo&spanKind="+tc.kind, http.NoBody)
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, req)
+			require.Equal(t, http.StatusOK, w.Code)
 
-	r, err := http.NewRequest(http.MethodGet, "/api/v3/operations?service=foo", http.NoBody)
-	require.NoError(t, err)
-	w := httptest.NewRecorder()
-	gw.router.ServeHTTP(w, r)
-	require.Equal(t, http.StatusOK, w.Code)
-
-	var response api_v3.GetOperationsResponse
-	require.NoError(t, jsonpb.Unmarshal(w.Body, &response))
-	require.Len(t, response.Operations, 2)
-	assert.Equal(t, "server", response.Operations[0].SpanKind)
-	assert.Equal(t, "internal", response.Operations[1].SpanKind, "empty SpanKind should default to 'internal'")
+			var response api_v3.GetOperationsResponse
+			require.NoError(t, jsonpb.Unmarshal(w.Body, &response))
+			require.Len(t, response.Operations, len(tc.want))
+			for i, operation := range response.Operations {
+				assert.Equal(t, tc.want[i].Name, operation.Name)
+				assert.Equal(t, tc.want[i].SpanKind, operation.SpanKind)
+			}
+		})
+	}
 }
 
 func TestHTTPGatewayGetOperationsErrors(t *testing.T) {

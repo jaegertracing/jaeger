@@ -112,6 +112,9 @@ type Span struct {
 	// data stream path; other rotation strategies leave it empty. It has to be the
 	// string form rather than a number (RFC 0004 §3.3).
 	Timestamp string `json:"@timestamp,omitempty"`
+
+	// SpanKind is the OTLP kind used when writing service documents.
+	SpanKind string `json:"-"`
 }
 
 // Reference is a reference from one span to another

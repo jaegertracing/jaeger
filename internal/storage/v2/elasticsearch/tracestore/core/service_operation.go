@@ -5,19 +5,16 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"slices"
 	"strconv"
 	"time"
 
 	"go.uber.org/zap"
 
-	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/cache"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
@@ -88,7 +85,7 @@ func (s *ServiceOperationStorage) toUpsertItem(indexName string, jsonSpan *dbmod
 	service := dbmodel.Service{
 		ServiceName:   jsonSpan.Process.ServiceName,
 		OperationName: jsonSpan.OperationName,
-		SpanKind:      extractSpanKind(jsonSpan),
+		SpanKind:      jsonSpan.SpanKind,
 	}
 	documentID := hashCode(service)
 	cacheKey := indexName + ":" + documentID
@@ -96,24 +93,6 @@ func (s *ServiceOperationStorage) toUpsertItem(indexName string, jsonSpan *dbmod
 		return esclient.BulkItem{}, "", false
 	}
 	return esclient.BulkItem{Index: indexName, ID: documentID, Body: service}, cacheKey, true
-}
-
-func extractSpanKind(span *dbmodel.Span) string {
-	// OTLP conversion appends the span's kind after its attributes.
-	for _, tag := range slices.Backward(span.Tags) {
-		if tag.Key == model.SpanKindKey {
-			if spanKind, ok := tag.Value.(string); ok {
-				return spanKind
-			}
-			return ""
-		}
-	}
-	if span.Tag != nil {
-		if spanKind, ok := span.Tag[model.SpanKindKey].(string); ok {
-			return spanKind
-		}
-	}
-	return ""
 }
 
 // commitToCache records that a service:operation document is durably written, so it
@@ -195,60 +174,37 @@ func (s *ServiceOperationStorage) getOperations(
 		return nil, errNoSearcher
 	}
 
-	if params.SpanKind != "" {
-		resp, err := s.searcher.Search(ctx, indices, esclient.SearchRequest{
-			Size: 0,
-			Query: query.NewBoolQuery().Filter(
-				query.NewTermQuery(serviceName, params.ServiceName),
-				query.NewTermQuery(spanKindField, params.SpanKind),
-			),
-			Aggregations: map[string]query.Aggregation{
-				operationsAggregation: query.NewTermsAggregation(operationNameField).Size(uint64(max(0, maxDocCount))),
-			},
-		})
-		if err != nil {
-			return nil, fmt.Errorf("search operations failed: %w", err)
-		}
-		keys, err := aggregationKeys(resp, operationsAggregation)
-		if err != nil {
-			return nil, err
-		}
-		operations := make([]dbmodel.Operation, 0, len(keys))
-		for _, opName := range keys {
-			operations = append(operations, dbmodel.Operation{
-				Name:     opName,
-				SpanKind: params.SpanKind,
-			})
-		}
-		return operations, nil
+	serviceQuery := query.NewTermQuery(serviceName, params.ServiceName)
+	var operationQuery query.Query = serviceQuery
+	aggregation := query.NewTermsAggregation(operationNameField).Size(uint64(max(0, maxDocCount)))
+	if params.SpanKind == "" {
+		aggregation.SubAggregation(spanKindsAggregation, query.NewTermsAggregation(spanKindField).Size(maxSpanKinds))
+	} else {
+		operationQuery = query.NewBoolQuery().Filter(serviceQuery, query.NewTermQuery(spanKindField, params.SpanKind))
 	}
 
-	size := uint64(max(0, maxDocCount))
-	req := esclient.SearchRequest{
-		Size:  0,
-		Query: query.NewTermQuery(serviceName, params.ServiceName),
-		Aggregations: map[string]query.Aggregation{
-			operationsAggregation: query.NewTermsAggregation(operationNameField).
-				Size(size).
-				SubAggregation(
-					spanKindsAggregation,
-					query.NewTermsAggregation(spanKindField).Size(maxSpanKinds),
-				),
-		},
-	}
-	resp, err := s.searcher.Search(ctx, indices, req)
-	// Nested kind buckets count toward search.max_buckets. Retry once
-	// with just the operation names, preserving the original name limit.
-	if esErr, ok := errors.AsType[esclient.ResponseError](err); ok && bytes.Contains(esErr.Body, []byte(`"too_many_buckets_exception"`)) {
-		req.Aggregations = map[string]query.Aggregation{
-			operationsAggregation: query.NewTermsAggregation(operationNameField).Size(size),
-		}
-		resp, err = s.searcher.Search(ctx, indices, req)
-	}
+	resp, err := s.searcher.Search(ctx, indices, esclient.SearchRequest{
+		Query:        operationQuery,
+		Aggregations: map[string]query.Aggregation{operationsAggregation: aggregation},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("search operations failed: %w", err)
 	}
-	return operationBuckets(resp)
+	if resp != nil && resp.Shards.Failed > 0 {
+		return nil, fmt.Errorf("search operations failed on %d shard(s): %s", resp.Shards.Failed, resp.Shards.Failures)
+	}
+	if params.SpanKind == "" {
+		return operationBuckets(resp)
+	}
+	keys, err := aggregationKeys(resp, operationsAggregation)
+	if err != nil {
+		return nil, err
+	}
+	operations := make([]dbmodel.Operation, 0, len(keys))
+	for _, name := range keys {
+		operations = append(operations, dbmodel.Operation{Name: name, SpanKind: params.SpanKind})
+	}
+	return operations, nil
 }
 
 func operationBuckets(resp *esclient.SearchResponse) ([]dbmodel.Operation, error) {

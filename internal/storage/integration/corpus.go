@@ -35,6 +35,9 @@ type Corpus struct {
 	// Example is the fixture the service, operation, single-trace and summary assertions read.
 	Example ptrace.Traces
 
+	// OperationKinds is a trace with shared and unspecified-only operation names.
+	OperationKinds ptrace.Traces
+
 	// Large is a trace of over 10k spans, present only when CorpusOptions asked for it.
 	Large ptrace.Traces
 	// Duplicates is a trace that repeats a span ID, which a backend must return as written.
@@ -86,6 +89,7 @@ const (
 	duplicateSpansTest = "GetTraceWithDuplicateSpans"
 	nonFiniteTest      = "GetTraceWithNonFiniteDoubles"
 
+	operationKindsService  = "operation-kinds-service"
 	largeTraceService      = "large-trace-service"
 	nonFiniteService       = "non-finite-service"
 	duplicateSpansService  = "duplicate-spans-service"
@@ -100,9 +104,10 @@ const (
 // searched alongside the shared ones in fixtures/queries.json.
 func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities.Capabilities) *Corpus {
 	c := &Corpus{
-		Example:     getTraceFixture(t, "example_trace"),
-		QueryTraces: make(map[string]ptrace.Traces),
-		Filter:      make(map[string]ptrace.Traces),
+		Example:        getTraceFixture(t, "example_trace"),
+		OperationKinds: buildOperationKindsTrace(),
+		QueryTraces:    make(map[string]ptrace.Traces),
+		Filter:         make(map[string]ptrace.Traces),
 	}
 
 	// Note: all cases include ServiceName + StartTime range.
@@ -192,6 +197,31 @@ func buildSyntheticTrace(t *testing.T, totalCount, dupFreq int, service string, 
 
 	trace := ptrace.NewTraces()
 	newResource.CopyTo(trace.ResourceSpans().AppendEmpty())
+	return trace
+}
+
+func buildOperationKindsTrace() ptrace.Traces {
+	trace := ptrace.NewTraces()
+	rs := trace.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, operationKindsService)
+	spans := rs.ScopeSpans().AppendEmpty().Spans()
+	start := time.Now().Add(-time.Minute)
+	for i, entry := range []struct {
+		name string
+		kind ptrace.SpanKind
+	}{
+		{name: "shared", kind: ptrace.SpanKindUnspecified},
+		{name: "shared", kind: ptrace.SpanKindServer},
+		{name: "unspecified-only", kind: ptrace.SpanKindUnspecified},
+	} {
+		span := spans.AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{0xC4})
+		span.SetSpanID(pcommon.SpanID{0xC4, byte(i + 1)})
+		span.SetName(entry.name)
+		span.SetKind(entry.kind)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+	}
 	return trace
 }
 
@@ -304,6 +334,9 @@ func buildPaginationTraces() map[string]ptrace.Traces {
 // All returns every trace in the corpus, in the order the write phase writes them.
 func (c *Corpus) All() []ptrace.Traces {
 	all := []ptrace.Traces{c.Example}
+	if c.OperationKinds != (ptrace.Traces{}) {
+		all = append(all, c.OperationKinds)
+	}
 	if c.hasLarge {
 		all = append(all, c.Large)
 	}

@@ -403,6 +403,54 @@ func (s *StorageIntegration) testGetOperations(t *testing.T) {
 	}
 }
 
+func (s *StorageIntegration) testGetOperationsMixedSpanKinds(t *testing.T) {
+	s.skipIfNeeded(t)
+	if s.Capabilities.GetOperationsMissingSpanKind() {
+		t.Skip("the backend or legacy writer does not store span kinds in the operation index")
+	}
+	for _, tc := range []struct {
+		name string
+		kind string
+		want []tracestore.Operation
+	}{
+		{
+			name: "Unfiltered",
+			want: []tracestore.Operation{
+				{Name: "shared"},
+				{Name: "shared", SpanKind: "server"},
+				{Name: "unspecified-only"},
+			},
+		},
+		{
+			name: "Server",
+			kind: "server",
+			want: []tracestore.Operation{{Name: "shared", SpanKind: "server"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var actual []tracestore.Operation
+			found := s.waitForCondition(t, func(t *testing.T) bool {
+				var err error
+				actual, err = s.TraceReader.GetOperations(t.Context(), tracestore.OperationQueryParams{
+					ServiceName: operationKindsService,
+					SpanKind:    tc.kind,
+				})
+				if err != nil {
+					t.Log(err)
+					return false
+				}
+				slices.SortFunc(actual, func(a, b tracestore.Operation) int {
+					return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.SpanKind, b.SpanKind))
+				})
+				return slices.Equal(tc.want, actual)
+			})
+			if !found {
+				assert.Equal(t, tc.want, actual)
+			}
+		})
+	}
+}
+
 func (s *StorageIntegration) testGetTrace(t *testing.T) {
 	s.skipIfNeeded(t)
 
@@ -826,6 +874,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	s.requireCorpus(t)
 	t.Run("GetServices", s.testGetServices)
 	t.Run("GetOperations", s.testGetOperations)
+	t.Run("GetOperationsMixedSpanKinds", s.testGetOperationsMixedSpanKinds)
 	t.Run("GetTrace", s.testGetTrace)
 	t.Run("GetTraceWithBounds", s.testGetTraceWithBounds)
 	t.Run("GetLargeTrace", s.testGetLargeTrace)

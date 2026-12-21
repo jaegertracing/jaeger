@@ -99,12 +99,12 @@ func TestToUpsertItemWithSpanKind(t *testing.T) {
 	spanServer := &dbmodel.Span{
 		OperationName: "operation",
 		Process:       dbmodel.Process{ServiceName: "service"},
-		Tags:          []dbmodel.KeyValue{{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"}},
+		SpanKind:      "server",
 	}
 	spanClient := &dbmodel.Span{
 		OperationName: "operation",
 		Process:       dbmodel.Process{ServiceName: "service"},
-		Tag:           map[string]any{model.SpanKindKey: "client"},
+		SpanKind:      "client",
 	}
 
 	serverItem, serverKey, ok := s.toUpsertItem(indexName, spanServer)
@@ -119,24 +119,24 @@ func TestToUpsertItemWithSpanKind(t *testing.T) {
 	assert.NotEqual(t, serverKey, clientKey)
 }
 
-func TestToUpsertItemUsesLastSpanKindTag(t *testing.T) {
+func TestToUpsertItemIgnoresSpanKindAttributes(t *testing.T) {
 	s := NewServiceOperationStorage(nil, zap.NewNop(), time.Hour)
 	span := &dbmodel.Span{
 		OperationName: "operation",
 		Process:       dbmodel.Process{ServiceName: "service"},
-		Tags: []dbmodel.KeyValue{
-			{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "client"},
-			{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"},
-		},
+		Tags:          []dbmodel.KeyValue{{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"}},
 	}
 
-	item, _, ok := s.toUpsertItem("jaeger-1995-04-21", span)
+	const index = "jaeger-1995-04-21"
+	item, key, ok := s.toUpsertItem(index, span)
 	require.True(t, ok)
-	assert.Equal(t, dbmodel.Service{
-		ServiceName:   "service",
-		OperationName: "operation",
-		SpanKind:      "server",
-	}, item.Body)
+	assert.Equal(t, dbmodel.Service{ServiceName: "service", OperationName: "operation"}, item.Body)
+	s.commitToCache(key)
+
+	span.Tags = nil
+	span.Tag = map[string]any{model.SpanKindKey: "encoded-attribute"}
+	_, _, ok = s.toUpsertItem(index, span)
+	assert.False(t, ok, "the same unspecified kind uses the same cache entry")
 }
 
 func TestServiceOperationBatchKeepsDistinctPairsWithSameConcatenation(t *testing.T) {
@@ -278,6 +278,7 @@ func TestSpanReader_GetServices(t *testing.T) {
 func TestSpanReader_GetOperations(t *testing.T) {
 	tests := []struct {
 		name     string
+		spanKind string
 		resp     *esclient.SearchResponse
 		respErr  error
 		expected []dbmodel.Operation
@@ -292,6 +293,12 @@ func TestSpanReader_GetOperations(t *testing.T) {
 			name:   "missing aggregation",
 			resp:   &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{"other": {}})},
 			errMsg: "could not find aggregation of " + operationsAggregation,
+		},
+		{
+			name:     "missing aggregation with a span kind filter",
+			spanKind: "server",
+			resp:     &esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{"other": {}})},
+			errMsg:   "could not find aggregation of " + operationsAggregation,
 		},
 		{
 			name:    "search error",
@@ -309,7 +316,7 @@ func TestSpanReader_GetOperations(t *testing.T) {
 				r.searcher.On("Search", mock.Anything, mock.Anything, mock.Anything).Return(tc.resp, tc.respErr)
 				operations, err := r.reader.GetOperations(
 					context.Background(),
-					dbmodel.OperationQueryParameters{ServiceName: "someService"},
+					dbmodel.OperationQueryParameters{ServiceName: "someService", SpanKind: tc.spanKind},
 				)
 				if tc.errMsg != "" {
 					require.EqualError(t, err, tc.errMsg)
@@ -360,28 +367,73 @@ func TestGetOperationsMixedServiceDocuments(t *testing.T) {
 	}, ops)
 }
 
-func TestGetOperationsBucketLimit(t *testing.T) {
-	calls := 0
-	rec := snapshottest.NewRecorder(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls == 1 {
-			w.WriteHeader(http.StatusBadRequest)
-			w.Write([]byte(`{"error":{"root_cause":[{"type":"too_many_buckets_exception"}]}}`))
-			return
-		}
-		w.Write([]byte(`{"aggregations":{"distinct_operations":{"buckets":[{"key":"checkout","doc_count":2}]}}}`))
-	})
-	server := httptest.NewServer(rec)
-	defer server.Close()
-	cfg := &config.Configuration{Servers: []string{server.URL}, Version: 8}
-	client, err := esclient.NewClient(t.Context(), cfg, zap.NewNop(), nil)
-	require.NoError(t, err)
-	defer client.Close()
-	store := NewServiceOperationStorage(esclient.SearchClient{Client: client}, zap.NewNop(), 0)
-	ops, err := store.getOperations(t.Context(), []string{"idx"}, dbmodel.OperationQueryParameters{ServiceName: "svc"}, 10000)
-	require.NoError(t, err)
-	assert.Equal(t, []dbmodel.Operation{{Name: "checkout"}}, ops)
-	rec.Assert(t, "testdata/get_operations_bucket_limit")
+func TestGetOperationsIncompleteSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		spanKind string
+		status   int
+		body     string
+		want     string
+	}{
+		{
+			name:   "bucket limit",
+			status: http.StatusBadRequest,
+			body:   `{"error":{"root_cause":[{"type":"too_many_buckets_exception"}]}}`,
+			want:   "too_many_buckets_exception",
+		},
+		{
+			name:   "partial results",
+			status: http.StatusOK,
+			body: `{
+				"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"reason":{"type":"too_many_buckets_exception"}}]},
+				"aggregations":{"distinct_operations":{"buckets":[{"key":"checkout","doc_count":1}]}}
+			}`,
+			want: "search operations failed on 1 shard(s)",
+		},
+		{
+			name:     "partial results with span kind filter",
+			spanKind: "server",
+			status:   http.StatusOK,
+			body: `{
+				"_shards":{"total":2,"successful":1,"failed":1,"failures":[{"reason":{"type":"too_many_buckets_exception"}}]},
+				"aggregations":{"distinct_operations":{"buckets":[{"key":"checkout","doc_count":1}]}}
+			}`,
+			want: "search operations failed on 1 shard(s)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			rec := snapshottest.NewRecorder(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls > 1 {
+					w.Write([]byte(`{"aggregations":{"distinct_operations":{"buckets":[{"key":"checkout","doc_count":1}]}}}`))
+					return
+				}
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			})
+			server := httptest.NewServer(rec)
+			defer server.Close()
+			cfg := &config.Configuration{Servers: []string{server.URL}, Version: 8}
+			client, err := esclient.NewClient(t.Context(), cfg, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer client.Close()
+
+			store := NewServiceOperationStorage(esclient.SearchClient{Client: client}, zap.NewNop(), 0)
+			ops, err := store.getOperations(t.Context(), []string{"idx"}, dbmodel.OperationQueryParameters{
+				ServiceName: "svc",
+				SpanKind:    tc.spanKind,
+			}, 10000)
+			require.ErrorContains(t, err, tc.want)
+			require.ErrorContains(t, err, "too_many_buckets_exception")
+			assert.Nil(t, ops)
+			fixture := "testdata/get_operations_bucket_limit"
+			if tc.spanKind != "" {
+				fixture = "testdata/get_operations_incomplete_filtered"
+			}
+			rec.Assert(t, fixture)
+		})
+	}
 }
 
 func TestSpanReader_GetOperationsWithSpanKind(t *testing.T) {

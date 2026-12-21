@@ -1,66 +1,36 @@
-[
-  {
-    "method": "POST",
-    "path": "/idx/_search",
-    "query": {
-      "ignore_unavailable": [
-        "true"
-      ],
-      "rest_total_hits_as_int": [
-        "true"
-      ]
-    },
-    "body": {
-      "aggregations": {
-        "distinct_operations": {
-          "aggregations": {
-            "distinct_span_kinds": {
-              "terms": {
-                "field": "spanKind.keyword",
-                "size": 10
-              }
-            }
-          },
-          "terms": {
-            "field": "operationName",
-            "size": 10000
-          }
-        }
-      },
-      "query": {
-        "term": {
-          "serviceName": "svc"
-        }
-      },
-      "size": 0
-    }
+{
+  "method": "POST",
+  "path": "/idx/_search",
+  "query": {
+    "ignore_unavailable": [
+      "true"
+    ],
+    "rest_total_hits_as_int": [
+      "true"
+    ]
   },
-  {
-    "method": "POST",
-    "path": "/idx/_search",
-    "query": {
-      "ignore_unavailable": [
-        "true"
-      ],
-      "rest_total_hits_as_int": [
-        "true"
-      ]
-    },
-    "body": {
-      "aggregations": {
-        "distinct_operations": {
-          "terms": {
-            "field": "operationName",
-            "size": 10000
+  "body": {
+    "aggregations": {
+      "distinct_operations": {
+        "aggregations": {
+          "distinct_span_kinds": {
+            "terms": {
+              "field": "spanKind.keyword",
+              "size": 10
+            }
           }
+        },
+        "terms": {
+          "field": "operationName",
+          "size": 10000
         }
-      },
-      "query": {
-        "term": {
-          "serviceName": "svc"
-        }
-      },
-      "size": 0
-    }
+      }
+    },
+    "query": {
+      "term": {
+        "serviceName": "svc"
+      }
+    },
+    "size": 0
   }
-]
+}

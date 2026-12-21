@@ -82,6 +82,13 @@ type SearchResponse struct {
 
 	Hits         HitsResult   `json:"hits"`
 	Aggregations Aggregations `json:"aggregations"`
+	Shards       SearchShards `json:"_shards"`
+}
+
+// SearchShards reports shard failures even when the search returns HTTP 200.
+type SearchShards struct {
+	Failed   int             `json:"failed"`
+	Failures json.RawMessage `json:"failures"`
 }
 
 // Err returns the response's server-reported failure, or nil if it succeeded.
