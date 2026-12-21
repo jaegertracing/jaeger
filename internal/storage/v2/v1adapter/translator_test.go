@@ -16,7 +16,6 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
 func TestV1BatchesFromTraces_AddsWarnings(t *testing.T) {
@@ -283,69 +282,4 @@ func TestV1TraceToOtelTrace_ReturnEmptyOtelTrace(t *testing.T) {
 	aTrace := V1TraceToOtelTrace(jTrace)
 
 	require.Equal(t, eTrace.SpanCount(), aTrace.SpanCount(), 0)
-}
-
-func TestV1TraceIDsFromSeq2(t *testing.T) {
-	testCases := []struct {
-		name          string
-		seqTraceIDs   iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error]
-		expectedIDs   []model.TraceID
-		expectedError error
-	}{
-		{
-			name:          "empty sequence",
-			seqTraceIDs:   func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {},
-			expectedIDs:   nil,
-			expectedError: nil,
-		},
-		{
-			name: "sequence with error",
-			seqTraceIDs: func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, assert.AnError)
-			},
-			expectedIDs:   nil,
-			expectedError: assert.AnError,
-		},
-		{
-			name: "sequence with one chunk of trace IDs",
-			seqTraceIDs: func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{
-					{
-						TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3}),
-					},
-					{
-						TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 5}),
-					},
-				}}, nil)
-			},
-			expectedIDs: []model.TraceID{
-				model.NewTraceID(2, 3),
-				model.NewTraceID(4, 5),
-			},
-			expectedError: nil,
-		},
-		{
-			name: "sequence with multiple chunks of trace IDs",
-			seqTraceIDs: func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-				traceID1 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3})
-				traceID2 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 5})
-				traceID3 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0, 7})
-				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceID1}}}, nil)
-				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceID2}, {TraceID: traceID3}}}, nil)
-			},
-			expectedIDs: []model.TraceID{
-				model.NewTraceID(2, 3),
-				model.NewTraceID(4, 5),
-				model.NewTraceID(6, 7),
-			},
-			expectedError: nil,
-		},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			actualIDs, err := V1TraceIDsFromSeq2(tc.seqTraceIDs)
-			require.Equal(t, tc.expectedError, err)
-			require.Equal(t, tc.expectedIDs, actualIDs)
-		})
-	}
 }
