@@ -489,10 +489,9 @@ func TestServerHTTPTLS(t *testing.T) {
 						TLSClientConfig: clientTLSCfg,
 					},
 				}
-				querySvc.traceReader.On("FindTraces", mock.Anything, mock.Anything).
-					Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-						yield([]ptrace.Traces{makeMockPTrace()}, nil)
-					})).Once()
+				mockTraceSearch(querySvc.traceReader, iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+					yield([]ptrace.Traces{makeMockPTrace()}, nil)
+				}))
 				queryString := findTracesQueryString
 				req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://%s/%s", server.HTTPAddr(), queryString), http.NoBody)
 				require.NoError(t, err)
@@ -937,10 +936,9 @@ func TestServerHTTPTenancy(t *testing.T) {
 	}
 	tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 	querySvc := makeQuerySvc()
-	querySvc.traceReader.On("FindTraces", mock.Anything, mock.Anything).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeMockPTrace()}, nil)
-		})).Once()
+	mockTraceSearch(querySvc.traceReader, iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+		yield([]ptrace.Traces{makeMockPTrace()}, nil)
+	}))
 	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 	server, err := NewServer(context.Background(), querySvc.qs,
 		nil, serverOptions, noBackendCaps, tenancyMgr, telset)

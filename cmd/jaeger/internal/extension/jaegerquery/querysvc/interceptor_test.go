@@ -24,20 +24,22 @@ import (
 // fakeReader is a minimal tracestore.Reader that records the query and the context it received
 // and yields a single configured batch (or error).
 type fakeReader struct {
-	gotQuery        tracestore.TraceQueryParams
-	gotSpanQuery    tracestore.SpanQueryParams
-	gotCtx          context.Context
-	findCalled      bool
-	batch           []ptrace.Traces
-	err             error
-	leadingErr      error
-	summaryCalled   bool
-	gotSummaryQuery tracestore.TraceQueryParams
-	summaries       []tracestore.TraceSummary
-	summaryErr      error
-	capabilities    *tracestore.SearchCapabilities
-	capabilityReads int
-	nextPageToken   string
+	gotQuery           tracestore.TraceQueryParams
+	gotSpanQuery       tracestore.SpanQueryParams
+	gotFindTraceIDsCtx context.Context
+	gotFindSpansCtx    context.Context
+	gotGetTracesCtx    context.Context
+	findCalled         bool
+	batch              []ptrace.Traces
+	err                error
+	leadingErr         error
+	summaryCalled      bool
+	gotSummaryQuery    tracestore.TraceQueryParams
+	summaries          []tracestore.TraceSummary
+	summaryErr         error
+	capabilities       *tracestore.SearchCapabilities
+	capabilityReads    int
+	nextPageToken      string
 }
 
 // SearchCapabilities answers for a backend that searches every service and evaluates no filter
@@ -50,20 +52,14 @@ func (f *fakeReader) SearchCapabilities(context.Context) (tracestore.SearchCapab
 	return *f.capabilities, nil
 }
 
-func (f *fakeReader) FindTraces(ctx context.Context, q tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	f.findCalled = true
-	f.gotQuery = q
-	f.gotCtx = ctx
-	return func(yield func([]ptrace.Traces, error) bool) {
-		if f.err != nil {
-			yield(nil, f.err)
-			return
-		}
-		yield(f.batch, nil)
-	}
+// FindTraces fails the test, because the query service searches for trace IDs and loads the
+// traces by ID.
+func (*fakeReader) FindTraces(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
+	panic("the query service must not call FindTraces of the reader")
 }
 
-func (f *fakeReader) GetTraces(_ context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (f *fakeReader) GetTraces(ctx context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+	f.gotGetTracesCtx = ctx
 	return func(yield func([]ptrace.Traces, error) bool) {
 		if f.leadingErr != nil {
 			if !yield(nil, f.leadingErr) {
@@ -79,7 +75,10 @@ func (f *fakeReader) GetTraces(_ context.Context, _ ...tracestore.GetTraceParams
 }
 
 // FindTraceIDs finds one trace, which GetTraces answers with the configured batch.
-func (*fakeReader) FindTraceIDs(context.Context, tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
+func (f *fakeReader) FindTraceIDs(ctx context.Context, q tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
+	f.findCalled = true
+	f.gotQuery = q
+	f.gotFindTraceIDsCtx = ctx
 	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
 		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
 			Results: []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{1}}},
@@ -90,7 +89,7 @@ func (*fakeReader) FindTraceIDs(context.Context, tracestore.TraceQueryParams) it
 func (f *fakeReader) FindSpans(ctx context.Context, q tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
 	f.findCalled = true
 	f.gotSpanQuery = q
-	f.gotCtx = ctx
+	f.gotFindSpansCtx = ctx
 	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
 		if f.leadingErr != nil {
 			if !yield(tracestore.PageChunk[ptrace.Traces]{}, f.leadingErr) {
@@ -138,10 +137,6 @@ func (f *fakeReader) FindTraceSummaries(_ context.Context, q tracestore.TraceQue
 type multiBatchReader struct {
 	*fakeReader
 	batches [][]ptrace.Traces
-}
-
-func (r *multiBatchReader) FindTraces(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return r.yieldBatches
 }
 
 func (r *multiBatchReader) FindSpans(context.Context, tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
@@ -353,7 +348,7 @@ func TestFindTraces_AppliesQueryAndResultHooks(t *testing.T) {
 		onResult: redactResult("secret"),
 	})
 
-	out, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+	out, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 		ServiceName: "original",
 	})))
 	require.NoError(t, err)
@@ -378,7 +373,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "original",
 			Attributes:  attributesWith("http.method", "GET"),
 		})))
@@ -409,7 +404,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: sent,
 		})))
 		require.NoError(t, err)
@@ -432,7 +427,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 		}
 		qs := interceptedService(next, fakeInterceptor{})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: filter,
 		})))
 		require.NoError(t, err)
@@ -452,7 +447,7 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 			onQuery: narrowTo(p.Or(serviceFilter("a"), serviceFilter("b"))),
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "original",
 		})))
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
@@ -473,7 +468,7 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 			onQuery: narrowTo(p.And(spanPredicate, serviceFilter("gated"))),
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: spanPredicate,
 		})))
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
@@ -524,7 +519,7 @@ func TestFindTraces_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 			next := &fakeReader{batch: tracesWith("k", "v")}
 			qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(test.filter)})
 
-			_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+			_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 				ServiceName: "original",
 			})))
 			require.ErrorIs(t, err, ErrInterceptorFilter)
@@ -565,7 +560,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 
 		attributes := pcommon.NewMap()
 		attributes.PutStr("http.route", "/cart")
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 			Attributes:  attributes,
 		})))
@@ -581,7 +576,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 		narrowed := serviceFilter("gated")
 		qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(narrowed)})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 		})))
 		require.NoError(t, err)
@@ -599,7 +594,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 			SearchDepth: 7,
 		})))
@@ -616,7 +611,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 		qs := interceptedService(next, fakeInterceptor{})
 
 		filter := p.Resource().Service.Eq("cart")
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: filter,
 		})))
 		require.NoError(t, err)
@@ -636,7 +631,7 @@ func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
 		fakeInterceptor{onQuery: narrowTo(nil)},
 	)
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, ErrInterceptorFilter)
 	require.ErrorContains(t, err, "widen the search")
 	assert.False(t, next.findCalled, "storage must not be queried")
@@ -685,7 +680,7 @@ func TestFindTraces_FinalizesAnInterceptorFilter(t *testing.T) {
 			next.capabilities = filterCapableBackend()
 			qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(test.returned)})
 
-			_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+			_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 				ServiceName: "original",
 			})))
 			require.NoError(t, err)
@@ -703,7 +698,7 @@ func TestFindTraces_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
 	returned := p.Span().Duration.Gt("banana")
 	qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(returned)})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 		ServiceName: "original",
 	})))
 	require.ErrorIs(t, err, ErrInterceptorFilter)
@@ -725,7 +720,7 @@ func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
 		},
 	})
 
-	out, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	out, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Len(t, out, 1)
 	assert.Nil(t, seen.Filter, "there were no predicates to show")
@@ -739,7 +734,7 @@ func TestFindTraces_QueryRejectionSkipsStorage(t *testing.T) {
 		onQuery: func(q queryinterceptor.TraceQuery) (queryinterceptor.TraceQuery, error) { return q, sentinel },
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, sentinel)
 	assert.False(t, next.findCalled, "storage must not be queried when the query is rejected")
 }
@@ -751,7 +746,7 @@ func TestFindTraces_ResultErrorAborts(t *testing.T) {
 		onResult: func([]ptrace.Traces) ([]ptrace.Traces, error) { return nil, sentinel },
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, sentinel)
 }
 
@@ -837,7 +832,7 @@ func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]p
 
 func TestFindTraces_ResultErrorStopsIteration(t *testing.T) {
 	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
-		return qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{}))
+		return FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{}))
 	})
 }
 
@@ -867,7 +862,7 @@ func TestInterceptedSearch_EarlyStop(t *testing.T) {
 			},
 		})
 
-		for range qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})) {
+		for range FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})) {
 			break
 		}
 		assert.Equal(t, 1, onResultCalls, "the second batch must never be fetched")
@@ -931,7 +926,7 @@ func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
 	}}
 	qs := interceptedService(next, first, second)
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"first", "second"}, order)
 }
@@ -951,9 +946,10 @@ func TestFindTraces_ThreadsQueryContextToStorageAndResult(t *testing.T) {
 		},
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
-	assert.Equal(t, "from-onquery", next.gotCtx.Value(ctxKey{}), "the storage reader must see the context OnTraceQuery returned")
+	assert.Equal(t, "from-onquery", next.gotFindTraceIDsCtx.Value(ctxKey{}), "the search for trace IDs must see the context OnTraceQuery returned")
+	assert.Equal(t, "from-onquery", next.gotGetTracesCtx.Value(ctxKey{}), "the request for the traces must see the context OnTraceQuery returned")
 	assert.Equal(t, "from-onquery", resultSaw, "OnTraceResult must see the context OnTraceQuery returned")
 }
 
@@ -975,7 +971,7 @@ func TestFindTraces_ThreadsResultContextAcrossBatches(t *testing.T) {
 	var seen []int
 	qs := interceptedService(next, fakeInterceptor{onResultCtx: countingResultCtx(&seen)})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Equal(t, []int{0, 1}, seen, "OnTraceResult's returned context must thread into the next batch")
 }
@@ -1433,7 +1429,7 @@ func TestFindSpans_ThreadsQueryContextToStorageAndResult(t *testing.T) {
 
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{})))
 	require.NoError(t, err)
-	assert.Equal(t, "from-onquery", next.gotCtx.Value(ctxKey{}), "the storage reader must see the context OnSpanQuery returned")
+	assert.Equal(t, "from-onquery", next.gotFindSpansCtx.Value(ctxKey{}), "the storage reader must see the context OnSpanQuery returned")
 	assert.Equal(t, "from-onquery", resultSaw, "OnSpanResult must see the context OnSpanQuery returned")
 }
 

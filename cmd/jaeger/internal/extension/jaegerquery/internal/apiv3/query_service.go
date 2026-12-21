@@ -17,12 +17,13 @@ import (
 
 var _ QueryService = (*querysvc.QueryService)(nil)
 
-// QueryService lists the calls that the API v3 handlers make to the query service. The handlers
-// hold it in place of *querysvc.QueryService so that their tests can stub the result of a call
-// and do not depend on how the query service computes it.
+// QueryService lists the calls that the API v3 handlers make to the query service, directly or
+// through the querysvc.FindTraces function. The handlers hold it in place of
+// *querysvc.QueryService so that their tests can stub the result of a call and do not depend on
+// how the query service computes it.
 type QueryService interface {
 	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
-	FindTraces(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]
+	FindTraceIDs(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error]
 	FindTraceSummaries(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error]
 	FindSpans(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error]
 	GetServices(ctx context.Context) ([]string, error)
