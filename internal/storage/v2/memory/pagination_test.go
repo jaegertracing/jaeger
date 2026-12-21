@@ -364,10 +364,6 @@ func TestFindSpans_MalformedFilterIsRefusedOnEveryPath(t *testing.T) {
 	ids, err = findTraceIDsPage(t, store, tracestore.TraceQueryParams{Filter: malformed, Pagination: &tracestore.Pagination{PageSize: 10}})
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	assert.Zero(t, ids)
-
-	for _, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{Filter: malformed, SearchDepth: 10}) {
-		require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
-	}
 }
 
 // writeTracesStartingAt writes n single-span traces whose start times increase with their

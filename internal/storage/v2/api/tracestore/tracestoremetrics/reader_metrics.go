@@ -21,7 +21,6 @@ var _ tracestore.Reader = (*ReadMetricsDecorator)(nil)
 type ReadMetricsDecorator struct {
 	traceReader               tracestore.Reader
 	findSpansMetrics          *queryMetrics
-	findTracesMetrics         *queryMetrics
 	findTraceIDsMetrics       *queryMetrics
 	findTraceSummariesMetrics *queryMetrics
 	getTraceMetrics           *queryMetrics
@@ -54,7 +53,6 @@ func NewReaderDecorator(traceReader tracestore.Reader, metricsFactory metrics.Fa
 	return &ReadMetricsDecorator{
 		traceReader:               traceReader,
 		findSpansMetrics:          buildQueryMetrics("find_spans", metricsFactory),
-		findTracesMetrics:         buildQueryMetrics("find_traces", metricsFactory),
 		findTraceIDsMetrics:       buildQueryMetrics("find_trace_ids", metricsFactory),
 		findTraceSummariesMetrics: buildQueryMetrics("find_trace_summaries", metricsFactory),
 		getTraceMetrics:           buildQueryMetrics("get_trace", metricsFactory),
@@ -85,26 +83,6 @@ func (m *ReadMetricsDecorator) FindSpans(ctx context.Context, query tracestore.S
 				length++
 			}
 			if !yield(chunk, iterErr) {
-				return
-			}
-		}
-	}
-}
-
-// FindTraces implements tracestore.Reader#FindTraces
-func (m *ReadMetricsDecorator) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		start := time.Now()
-		var err error
-		length := 0
-		defer func() {
-			m.findTracesMetrics.emit(err, time.Since(start), length)
-		}()
-		findTracesIter := m.traceReader.FindTraces(ctx, query)
-		for traces, iterErr := range findTracesIter {
-			err = iterErr
-			length += len(traces)
-			if !yield(traces, iterErr) {
 				return
 			}
 		}

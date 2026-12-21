@@ -201,7 +201,7 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 			Levels:    expression.Levels(),
 			Operators: supportedOperators(),
 		},
-		// FindSpans below evaluates the same filter engine as FindTraces, over
+		// FindSpans below evaluates the same filter engine as FindTraceIDs, over
 		// every span in the store rather than per matched trace (RFC 0016).
 		SpanSearch:  true,
 		SpanSorting: true,
@@ -212,7 +212,7 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 }
 
 // FindSpans returns every span in the store matching query, across however
-// many traces they belong to (RFC 0016). Unlike FindTraces, which finds
+// many traces they belong to (RFC 0016). Unlike FindTraceIDs, which finds
 // traces containing at least one matching span, FindSpans's result holds
 // exactly the matching spans and nothing else: two matching spans that
 // happen to share a trace do not pull in the rest of that trace's spans, and
@@ -266,34 +266,8 @@ func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams
 	}
 }
 
-func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	m, tenantErr := st.tenantFor(ctx)
-	return func(yield func([]ptrace.Traces, error) bool) {
-		if tenantErr != nil {
-			yield(nil, tenantErr)
-			return
-		}
-		traceAndIds, err := m.findTraceAndIds(query)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-
-		for i := range traceAndIds {
-			trace, err := m.cloneTrace(traceAndIds[i].trace)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{trace}, nil) {
-				return
-			}
-		}
-	}
-}
-
 // FindTraceIDs without Pagination returns the most recently written matching
-// traces up to SearchDepth, as FindTraces does. With Pagination it sorts the
+// traces up to SearchDepth. With Pagination it sorts the
 // matching traces by traceKey, returns the page that follows the query's
 // token, at most PageSize traces, and carries the next page's token if more
 // traces match.
