@@ -15,6 +15,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 // TestSkipUnusedShardsContext checks that the reader returns the caller's context unchanged
@@ -22,12 +23,12 @@ import (
 // skip_unused_shards_test.go checks on the wire which statements carry the setting.
 func TestSkipUnusedShardsContext(t *testing.T) {
 	ctx := context.Background()
-	off := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
+	off := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	assert.Equal(t, ctx, off.skipUnusedShardsContext(ctx))
 
 	cfg := testReaderConfig
 	cfg.OptimizeSkipUnusedShards = true
-	on := NewReader(&clickhousetest.Driver{}, NestedLayout{}, cfg)
+	on := NewReader(&clickhousetest.Driver{}, NestedLayout{}, cfg, telemetry.NoopSettings())
 	assert.NotEqual(t, ctx, on.skipUnusedShardsContext(ctx))
 }
 
@@ -47,7 +48,7 @@ func TestSkipUnusedShardsEnabled_ReadsTraces(t *testing.T) {
 	addTraceSearchResponses(conn)
 	cfg := testReaderConfig
 	cfg.OptimizeSkipUnusedShards = true
-	reader := NewReader(conn, NestedLayout{}, cfg)
+	reader := NewReader(conn, NestedLayout{}, cfg, telemetry.NoopSettings())
 
 	traces, err := jiter.FlattenWithErrors(reader.GetTraces(context.Background(), tracestore.GetTraceParams{TraceID: traceID}))
 	require.NoError(t, err)

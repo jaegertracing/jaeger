@@ -14,13 +14,17 @@ import (
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"go.uber.org/zap"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
+	"github.com/jaegertracing/jaeger/internal/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore/metricstoremetrics"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore/spanstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/tracestoremetrics"
 	chdepstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/depstore"
 	chmetricstore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -28,8 +32,12 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
-// localTableSuffix is the suffix of the name of a storage table under the distributed layout.
-const localTableSuffix = "_local"
+const (
+	// localTableSuffix is the suffix of the name of a storage table under the distributed layout.
+	localTableSuffix = "_local"
+
+	dependenciesTable = "dependencies"
+)
 
 var (
 	_ io.Closer                  = (*Factory)(nil)
@@ -150,7 +158,7 @@ func newSchemaBuilder(
 		publicName  string
 		shardingKey string
 	}{
-		{"spans table", sql.CreateSpansTable, "spans", "cityHash64(trace_id)"},
+		{"spans table", sql.CreateSpansTable, spansTable, "cityHash64(trace_id)"},
 		{"services table", sql.CreateServicesTable, "services", ""},
 		{"services materialized view", sql.CreateServicesMaterializedView, "", ""},
 		{"operations table", sql.CreateOperationsTable, "operations", ""},
@@ -161,7 +169,7 @@ func newSchemaBuilder(
 		{"attribute metadata materialized view", sql.CreateAttributeMetadataMaterializedView, "", ""},
 		{"event attribute metadata materialized view", sql.CreateEventAttributeMetadataMaterializedView, "", ""},
 		{"link attribute metadata materialized view", sql.CreateLinkAttributeMetadataMaterializedView, "", ""},
-		{"dependencies table", sql.CreateDependenciesTable, "dependencies", "cityHash64(timestamp)"},
+		{"dependencies table", sql.CreateDependenciesTable, dependenciesTable, "cityHash64(timestamp)"},
 	}
 	builder := &schemaBuilder{}
 	for _, s := range schema {
@@ -296,18 +304,25 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 }
 
 func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
-	return chtracestore.NewReader(f.conn, f.attributeLayout, chtracestore.ReaderConfig{
+	// The line is logged here and not in NewFactory, because a factory built for a metric
+	// backend creates no trace reader, so nothing searches the columns that its line would
+	// list. The line is logged for an empty list as well, so that an operator who configured
+	// hoisted attributes and sees an empty list knows that the configuration did not reach the
+	// factory.
+	f.telset.Logger.Info("hoisted columns that the trace reader searches", zap.Objects("hoisted_columns", f.hoistedColumns))
+	reader := chtracestore.NewReader(f.conn, f.attributeLayout, chtracestore.ReaderConfig{
 		HoistedColumns:                f.hoistedColumns,
 		DefaultSearchDepth:            f.config.DefaultSearchDepth,
 		MaxSearchDepth:                f.config.MaxSearchDepth,
 		AttributeMetadataCacheTTL:     f.config.AttributeMetadataCacheTTL,
 		AttributeMetadataCacheMaxSize: f.config.AttributeMetadataCacheMaxSize,
 		OptimizeSkipUnusedShards:      f.config.OptimizeSkipUnusedShards,
-	}), nil
+	}, f.telset)
+	return tracestoremetrics.NewReaderDecorator(reader, f.telset.Metrics), nil
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
-	return chtracestore.NewWriter(f.conn, f.attributeLayout), nil
+	return chtracestore.NewWriter(f.conn, f.attributeLayout, f.tableWriteMetrics(spansTable)), nil
 }
 
 func (f *Factory) CreateDependencyReader() (depstore.Reader, error) {
@@ -315,7 +330,15 @@ func (f *Factory) CreateDependencyReader() (depstore.Reader, error) {
 }
 
 func (f *Factory) CreateDependencyWriter() (depstore.Writer, error) {
-	return chdepstore.NewDependencyWriter(f.conn), nil
+	return chdepstore.NewDependencyWriter(f.conn, f.tableWriteMetrics(dependenciesTable)), nil
+}
+
+// tableWriteMetrics returns the write metrics of one ClickHouse table. The table is a label
+// and not a part of the metric name, so that one query covers the writers of all tables.
+func (f *Factory) tableWriteMetrics(table string) *spanstoremetrics.WriteMetrics {
+	return spanstoremetrics.NewWriter(f.telset.Metrics.Namespace(metrics.NSOptions{
+		Tags: map[string]string{"table": table},
+	}), "")
 }
 
 func (f *Factory) CreateMetricsReader() (metricstore.Reader, error) {
