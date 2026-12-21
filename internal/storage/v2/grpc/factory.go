@@ -34,6 +34,10 @@ var (
 type Factory struct {
 	telset telemetry.Settings
 	config Config
+	// tenancyOpts is the multi_tenancy block in effect for this backend. When
+	// it is enabled, the client copies the tenant of each request into the
+	// header that the block names.
+	tenancyOpts tenancy.Options
 	// readerConn is the gRPC connection used for reading data from the remote storage backend.
 	// It is safe for this connection to have instrumentation enabled without
 	// the risk of recursively generating traces.
@@ -48,10 +52,12 @@ func NewFactory(
 	ctx context.Context,
 	cfg Config,
 	telset telemetry.Settings,
+	tenancyOpts tenancy.Options,
 ) (*Factory, error) {
 	f := &Factory{
-		telset: telset,
-		config: cfg,
+		telset:      telset,
+		config:      cfg,
+		tenancyOpts: tenancy.ResolvedOptions(tenancyOpts, cfg.TenancyLegacy, "the gRPC storage backend", telset.Logger),
 	}
 
 	var writerConfig configgrpc.ClientConfig
@@ -130,7 +136,7 @@ func (f *Factory) initializeConnections(
 	unaryInterceptors := []grpc.UnaryClientInterceptor{bearertoken.NewUnaryClientInterceptor()}
 	streamInterceptors := []grpc.StreamClientInterceptor{bearertoken.NewStreamClientInterceptor()}
 
-	if tenancyMgr := tenancy.NewManager(&f.config.Tenancy); tenancyMgr.Enabled {
+	if tenancyMgr := tenancy.NewManager(&f.tenancyOpts); tenancyMgr.Enabled {
 		unaryInterceptors = append(unaryInterceptors, tenancy.NewClientUnaryInterceptor(tenancyMgr))
 		streamInterceptors = append(streamInterceptors, tenancy.NewClientStreamInterceptor(tenancyMgr))
 	}

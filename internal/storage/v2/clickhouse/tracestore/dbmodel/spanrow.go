@@ -7,7 +7,24 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 )
+
+// ComplexKeyPrefix returns the prefix that the complex attribute group puts before the key of
+// a value of valueType, which says whether the value is bytes, a slice or a map. It returns an
+// empty string for a type that has a group of its own, where the key is stored as it is.
+func ComplexKeyPrefix(valueType pcommon.ValueType) string {
+	switch valueType {
+	case pcommon.ValueTypeBytes:
+		return "@bytes@"
+	case pcommon.ValueTypeSlice:
+		return "@slice@"
+	case pcommon.ValueTypeMap:
+		return "@map@"
+	default:
+		return ""
+	}
+}
 
 // SpanRow represents a single record in the ClickHouse `spans` table.
 //

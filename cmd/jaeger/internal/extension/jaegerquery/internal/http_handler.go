@@ -67,9 +67,8 @@ type structuredResponse struct {
 }
 
 type structuredError struct {
-	Code    int        `json:"code,omitempty"`
-	Msg     string     `json:"msg"`
-	TraceID ui.TraceID `json:"traceID,omitempty"`
+	Code int    `json:"code,omitempty"`
+	Msg  string `json:"msg"`
 }
 
 // APIHandler implements the query service public API by registering routes at httpPrefix

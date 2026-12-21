@@ -48,7 +48,10 @@ CREATE TABLE
         scope_str_attributes {{ .ColumnTypeFn "str" }},
         scope_complex_attributes {{ .ColumnTypeFn "complex" }},
 {{- range .HoistedColumns }}
-        {{ . }},
+        {{ .Definition }},
+{{- if .HasTextIndex }}
+        {{ .TextIndexDefinition }},
+{{- end }}
 {{- end }}
         INDEX idx_trace_id trace_id TYPE bloom_filter GRANULARITY 1,
         INDEX idx_duration duration TYPE minmax GRANULARITY 1

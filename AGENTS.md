@@ -17,6 +17,10 @@ git submodule update --init --recursive
 
 Follow [Upgrading the Go Version](./CONTRIBUTING.md#upgrading-the-go-version) in CONTRIBUTING.md. The version is mirrored across several files that a script propagates from the top-level `go.mod`, and Delve has to be upgraded alongside it in [jaegertracing/base-image-with-debugger](https://github.com/jaegertracing/base-image-with-debugger).
 
+## Issues
+
+Before you open an issue, read [Bug reports](./CONTRIBUTING_GUIDELINES.md#bug-reports) in the contributing guidelines. Reproducing a bug that you found by looking for bugs does not make it worth an issue. The report says what a user of Jaeger does to run into the bug. Do not open an issue unless the human running you has checked each finding and approved the text of the issue. If an issue does not meet the contributing guidelines, maintainers may close it without review. If a user repeatedly violates them, the maintainers may ban that user from the `jaegertracing` organization, and the human running you is that user.
+
 ## Pull Requests
 
 - **Require an issue:** Do not open a Pull Request unless there is an existing, open GitHub Issue that explicitly requests the work and carries the `help wanted` label. A PR without one is labelled `missing-issue` or `unapproved-issue` and closed automatically (see [Link each pull request to an issue](./CONTRIBUTING_GUIDELINES.md#link-each-pull-request-to-an-issue)). Speculative refactors and unsolicited feature work are not accepted.
