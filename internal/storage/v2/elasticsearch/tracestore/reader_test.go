@@ -343,6 +343,41 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 	}
 }
 
+// A found trace ID carries the search window of the query as its time range, so that a
+// lookup of the found ID covers the time in which the search matched the trace.
+func TestTraceReader_FindTraceIDs_ReturnsSearchWindow(t *testing.T) {
+	windowStart := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	windowEnd := windowStart.Add(time.Hour)
+	coreReader := &mocks.Reader{}
+	coreReader.On("FindTraceIDs", mock.Anything, mock.Anything).Return([]dbmodel.TraceID{
+		"00000000000000010000000000000000",
+		"00000000000000020000000000000000",
+	}, nil)
+	reader := TraceReader{spanReader: coreReader}
+
+	var foundTraceIDs []tracestore.FoundTraceID
+	for chunk, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: windowStart,
+		StartTimeMax: windowEnd,
+	}) {
+		require.NoError(t, err)
+		foundTraceIDs = append(foundTraceIDs, chunk.Results...)
+	}
+	require.Equal(t, []tracestore.FoundTraceID{
+		{
+			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
+			Start:   windowStart,
+			End:     windowEnd,
+		},
+		{
+			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 2},
+			Start:   windowStart,
+			End:     windowEnd,
+		},
+	}, foundTraceIDs)
+}
+
 func TestTraceReader_FindTraceIDs_Error(t *testing.T) {
 	tests := []struct {
 		name                   string

@@ -196,8 +196,13 @@ func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQu
 				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 				return
 			}
+			// The search window goes with each found ID as the hint for a lookup by ID, which
+			// widens it by maxTraceDuration. Without it the lookup searches only the last
+			// maxSpanAge and misses an older trace that the search found.
 			otelTraceIds = append(otelTraceIds, tracestore.FoundTraceID{
 				TraceID: dbTraceId,
+				Start:   query.StartTimeMin,
+				End:     query.StartTimeMax,
 			})
 		}
 		// The trace searches do not page yet (RFC 0014 M3), so the page is the last one.
