@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/metricstest"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore/spanstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 )
@@ -33,9 +35,12 @@ func TestWriteDependencies(t *testing.T) {
 			sql.InsertDependencies: {Batch: b},
 		},
 	}
-	w := NewDependencyWriter(conn)
+	metricsFactory := metricstest.NewFactory(0)
+	defer metricsFactory.Stop()
+	w := NewDependencyWriter(conn, spanstoremetrics.NewWriter(metricsFactory, ""))
 	err := w.WriteDependencies(t.Context(), ts, testDeps)
 	require.NoError(t, err)
+	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, false)
 
 	require.True(t, b.SendCalled)
 	require.Len(t, b.Appended, 1)
@@ -76,10 +81,13 @@ func TestWriteDependencies_Errors(t *testing.T) {
 					sql.InsertDependencies: {Batch: test.batch, Err: test.batchErr},
 				},
 			}
-			w := NewDependencyWriter(conn)
+			metricsFactory := metricstest.NewFactory(0)
+			defer metricsFactory.Stop()
+			w := NewDependencyWriter(conn, spanstoremetrics.NewWriter(metricsFactory, ""))
 			err := w.WriteDependencies(t.Context(), time.Now(), testDeps)
 			require.ErrorContains(t, err, test.expectError)
 			require.ErrorIs(t, err, assert.AnError)
+			clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, true)
 		})
 	}
 }

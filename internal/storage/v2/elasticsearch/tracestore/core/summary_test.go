@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -471,11 +472,22 @@ func TestSummaryRequestSnapshots(t *testing.T) {
 }
 
 // summaryRecorder returns one matching trace ID for the phase-1 find-trace-IDs
-// search so phase 2 runs, and an empty summaries aggregation for phase 2.
+// search so phase 2 runs, and an empty summaries aggregation for phase 2. It
+// answers an _msearch request with one item without hits for each search.
 func summaryRecorder() *snapshottest.Recorder {
 	return snapshottest.NewRecorder(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.WriteHeader(http.StatusOK)
+		if strings.HasSuffix(r.URL.Path, "_msearch") {
+			// Each search is two lines of the body: its header and its query.
+			searchCount := bytes.Count(body, []byte("\n")) / 2
+			items := make([]string, searchCount)
+			for i := range items {
+				items[i] = `{"took":0,"hits":{"total":0,"hits":[]}}`
+			}
+			w.Write([]byte(`{"responses":[` + strings.Join(items, ",") + `]}`))
+			return
+		}
 		if bytes.Contains(body, []byte("trace_summaries")) {
 			w.Write([]byte(`{"took":0,"hits":{"total":0,"hits":[]},"aggregations":{"trace_summaries":{"buckets":[]}}}`))
 			return

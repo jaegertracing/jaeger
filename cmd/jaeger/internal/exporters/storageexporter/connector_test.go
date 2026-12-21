@@ -30,6 +30,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // fakeWriter records the traces written and returns a configured error, standing in
@@ -64,8 +65,12 @@ func writerFactory(w tracestore.Writer) *tracestoremocks.Factory {
 
 // hostWith returns a host whose jaeger_storage extension serves f under name, so
 // Start resolves the writer through a real host without a backend.
-func hostWith(name string, f *tracestoremocks.Factory) component.Host {
-	return storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, &mockStorageExt{name: name, factory: f})
+func hostWith(name string, f *tracestoremocks.Factory, tenancyOptions tenancy.Options) component.Host {
+	return storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, &mockStorageExt{
+		name:           name,
+		factory:        f,
+		tenancyOptions: tenancyOptions,
+	})
 }
 
 type testConnector struct {
@@ -94,7 +99,13 @@ func (c testConnector) deadLetterSpans(t *testing.T) int64 {
 
 // newTestConnector builds a connector on cfg, starts it against a host serving a
 // poison-reporting factory that hands out w, and stops it when the test ends.
-func newTestConnector(t *testing.T, cfg *Config, next consumer.Traces, w tracestore.Writer) testConnector {
+func newTestConnector(
+	t *testing.T,
+	cfg *Config,
+	next consumer.Traces,
+	w tracestore.Writer,
+	tenancyOptions tenancy.Options,
+) testConnector {
 	core, logs := observer.New(zapcore.WarnLevel)
 	reader := sdkmetric.NewManualReader()
 	set := connectortest.NewNopSettings(componentType)
@@ -103,7 +114,7 @@ func newTestConnector(t *testing.T, cfg *Config, next consumer.Traces, w tracest
 	conn, err := createTracesToTraces(context.Background(), set, cfg, next)
 	require.NoError(t, err)
 	c := conn.(*connectorImpl)
-	require.NoError(t, c.Start(context.Background(), hostWith(cfg.TraceStorage, writerFactory(w))))
+	require.NoError(t, c.Start(context.Background(), hostWith(cfg.TraceStorage, writerFactory(w), tenancyOptions)))
 	t.Cleanup(func() { require.NoError(t, c.Shutdown(context.Background())) })
 	return testConnector{connectorImpl: c, logs: logs, reader: reader}
 }
@@ -168,7 +179,7 @@ func spanNames(td ptrace.Traces) []string {
 func TestConsumeTraces_Success(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	w := &fakeWriter{}
-	c := newTestConnector(t, directConfig(), sink, w)
+	c := newTestConnector(t, directConfig(), sink, w, tenancy.Options{})
 	td, _ := makeTraces()
 
 	require.NoError(t, c.ConsumeTraces(context.Background(), td))
@@ -180,7 +191,7 @@ func TestConsumeTraces_Success(t *testing.T) {
 func TestConsumeTraces_NonBulkErrorRetries(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	sentinel := errors.New("connection refused")
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: sentinel})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: sentinel}, tenancy.Options{})
 	td, _ := makeTraces()
 
 	err := c.ConsumeTraces(context.Background(), td)
@@ -188,11 +199,24 @@ func TestConsumeTraces_NonBulkErrorRetries(t *testing.T) {
 	assert.Empty(t, sink.AllTraces(), "a non-poison error sends nothing to the dead-letter pipeline")
 }
 
+func TestConsumeTraces_MissingTenantIsNotDeadLettered(t *testing.T) {
+	sink := new(consumertest.TracesSink)
+	w := &fakeWriter{}
+	c := newTestConnector(t, directConfig(), sink, w, tenancy.Options{Enabled: true})
+	td, _ := makeTraces()
+
+	err := c.ConsumeTraces(context.Background(), td)
+	require.ErrorContains(t, err, "missing tenant header")
+	assert.True(t, consumererror.IsPermanent(err), "the caller does not retry the batch")
+	assert.Zero(t, w.calls, "the batch is not written")
+	assert.Empty(t, sink.AllTraces(), "the dead-letter pipeline takes only spans that the storage rejected")
+}
+
 func TestConsumeTraces_TerminalOnlyGoesToDeadLetterAndAdvances(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	td, ids := makeTraces()
 	// A and C are poison; B succeeded. No transient failures.
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], ids[2])})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], ids[2])}, tenancy.Options{})
 
 	err := c.ConsumeTraces(context.Background(), td)
 	require.NoError(t, err, "all failures were terminal and re-routed, so the offset advances")
@@ -228,7 +252,7 @@ func TestConsumeTraces_RetryRoutesPoisonOnce(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	td, ids := makeTraces()
 	w := &fakeWriter{errs: []error{rejectedErr(true, ids[0]), rejectedErr(false, ids[0])}}
-	c := newTestConnector(t, cfg, sink, w)
+	c := newTestConnector(t, cfg, sink, w, tenancy.Options{})
 
 	require.NoError(t, c.ConsumeTraces(context.Background(), td))
 	assert.Equal(t, 2, w.calls, "the transient failure was retried once")
@@ -241,7 +265,7 @@ func TestConsumeTraces_TransientPresentRetriesWithoutReRouting(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	td, ids := makeTraces()
 	rejected := rejectedErr(true, ids[0])
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected}, tenancy.Options{})
 
 	err := c.ConsumeTraces(context.Background(), td)
 	require.ErrorIs(t, err, rejected, "a transient failure holds the offset for retry")
@@ -257,7 +281,7 @@ func TestConsumeTraces_DeadLetterSinkFailureHoldsOffset(t *testing.T) {
 	// connector must still return a retryable error, or its exporterhelper would
 	// skip retries and the receiver would pause the partition.
 	sinkErr := consumererror.NewPermanent(errors.New("dead-letter endpoint returned 401"))
-	c := newTestConnector(t, directConfig(), consumertest.NewErr(sinkErr), &fakeWriter{err: rejectedErr(false, ids[0])})
+	c := newTestConnector(t, directConfig(), consumertest.NewErr(sinkErr), &fakeWriter{err: rejectedErr(false, ids[0])}, tenancy.Options{})
 
 	err := c.ConsumeTraces(context.Background(), td)
 	require.Error(t, err, "if the dead-letter sink rejects, hold the offset")
@@ -275,7 +299,7 @@ func TestConsumeTraces_DuplicateRejectionLoggedOnce(t *testing.T) {
 	td, ids := makeTraces()
 	twice := ids[0]
 	twice.Reason = "another reason for the same span"
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], twice)})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], twice)}, tenancy.Options{})
 
 	require.NoError(t, c.ConsumeTraces(context.Background(), td))
 	require.Len(t, sink.AllTraces(), 1)
@@ -292,7 +316,7 @@ func TestConsumeTraces_TransientRejectionWithoutSpans(t *testing.T) {
 	// names no spans: nothing to re-route, but the batch must still be retried.
 	sink := new(consumertest.TracesSink)
 	rejected := rejectedErr(true)
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected}, tenancy.Options{})
 	td, _ := makeTraces()
 
 	require.ErrorIs(t, c.ConsumeTraces(context.Background(), td), rejected)
@@ -303,7 +327,7 @@ func TestConsumeTraces_NoSpansRejectedAdvances(t *testing.T) {
 	// The storage handled every rejected document itself (a lookup document it
 	// logged): nothing to re-route, and the batch is complete.
 	sink := new(consumertest.TracesSink)
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false)})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false)}, tenancy.Options{})
 	td, _ := makeTraces()
 
 	require.NoError(t, c.ConsumeTraces(context.Background(), td))
@@ -317,7 +341,7 @@ func TestConsumeTraces_UnidentifiedRejectionFailsTheBatch(t *testing.T) {
 	// The storage rejected a document it could not attribute to a span; it could be
 	// a span, so acknowledging would lose it silently.
 	rejected := &tracestore.RejectedSpansError{Unidentified: 1, Err: errors.New("1 of 3 bulk items rejected")}
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejected}, tenancy.Options{})
 
 	err := c.ConsumeTraces(context.Background(), td)
 	require.ErrorIs(t, err, rejected)
@@ -330,7 +354,7 @@ func TestConsumeTraces_RejectedSpanNotInBatchFailsTheBatch(t *testing.T) {
 	sink := new(consumertest.TracesSink)
 	td, ids := makeTraces()
 	stranger := tracestore.RejectedSpan{TraceID: traceID(9), SpanID: spanID(9), Reason: "mapper_parsing_exception"}
-	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], stranger)})
+	c := newTestConnector(t, directConfig(), sink, &fakeWriter{err: rejectedErr(false, ids[0], stranger)}, tenancy.Options{})
 
 	err := c.ConsumeTraces(context.Background(), td)
 	require.ErrorContains(t, err, "1 rejected spans are not in the batch")
@@ -362,7 +386,7 @@ func TestConsumeTraces_BlockingQueueMergesCallers(t *testing.T) {
 
 	sink := new(consumertest.TracesSink)
 	w := &fakeWriter{err: rejectedErr(false, ids1[0], d)}
-	c := newTestConnector(t, cfg, sink, w)
+	c := newTestConnector(t, cfg, sink, w, tenancy.Options{})
 
 	errs := make(chan error, 2)
 	for _, td := range []ptrace.Traces{td1, td2} {
@@ -396,14 +420,14 @@ func TestConsumeTraces_BlockingQueueReturnsWriteVerdict(t *testing.T) {
 
 	td, ids := makeTraces()
 	sink := new(consumertest.TracesSink)
-	c := newTestConnector(t, cfg, sink, &fakeWriter{err: rejectedErr(false, ids[1])})
+	c := newTestConnector(t, cfg, sink, &fakeWriter{err: rejectedErr(false, ids[1])}, tenancy.Options{})
 
 	require.NoError(t, c.ConsumeTraces(context.Background(), td), "the caller is unblocked with the batch's verdict")
 	require.Len(t, sink.AllTraces(), 1)
 	assert.Equal(t, []string{"B"}, spanNames(sink.AllTraces()[0]))
 
 	sentinel := errors.New("backend down")
-	c2 := newTestConnector(t, cfg, sink, &fakeWriter{err: sentinel})
+	c2 := newTestConnector(t, cfg, sink, &fakeWriter{err: sentinel}, tenancy.Options{})
 	require.ErrorIs(t, c2.ConsumeTraces(context.Background(), td), sentinel, "the caller sees the write's error, not an enqueue ack")
 }
 
@@ -460,7 +484,7 @@ func TestSelectSpans_SharedSpanIDsAreBothSelected(t *testing.T) {
 func TestStart_StorageFactoryNotFound(t *testing.T) {
 	conn, err := createTracesToTraces(context.Background(), connectortest.NewNopSettings(componentType), directConfig(), consumertest.NewNop())
 	require.NoError(t, err)
-	err = conn.Start(context.Background(), hostWith("othername", nil))
+	err = conn.Start(context.Background(), hostWith("othername", nil, tenancy.Options{}))
 	require.ErrorContains(t, err, "cannot find storage factory")
 }
 
@@ -469,11 +493,11 @@ func TestStart_CreateTraceWriterError(t *testing.T) {
 	factory.On("CreateTraceWriter").Return(nil, errors.New("boom"))
 	conn, err := createTracesToTraces(context.Background(), connectortest.NewNopSettings(componentType), directConfig(), consumertest.NewNop())
 	require.NoError(t, err)
-	err = conn.Start(context.Background(), hostWith("somestore", factory))
+	err = conn.Start(context.Background(), hostWith("somestore", factory, tenancy.Options{}))
 	require.ErrorContains(t, err, "cannot create trace writer")
 }
 
 func TestStart_ResolvesWriter(t *testing.T) {
-	c := newTestConnector(t, directConfig(), consumertest.NewNop(), &fakeWriter{})
+	c := newTestConnector(t, directConfig(), consumertest.NewNop(), &fakeWriter{}, tenancy.Options{})
 	assert.False(t, c.Capabilities().MutatesData)
 }

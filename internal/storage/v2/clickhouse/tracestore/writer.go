@@ -6,16 +6,19 @@ package tracestore
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore/spanstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
 type Writer struct {
-	conn   driver.Conn
-	layout AttributeLayout
+	conn         driver.Conn
+	layout       AttributeLayout
+	writeMetrics *spanstoremetrics.WriteMetrics
 }
 
 // NewWriter returns a new Writer instance that uses the given ClickHouse connection
@@ -23,14 +26,19 @@ type Writer struct {
 //
 // The provided connection is used for writing traces.
 // This connection should not have instrumentation enabled to avoid recursively generating traces.
-func NewWriter(conn driver.Conn, layout AttributeLayout) *Writer {
+func NewWriter(conn driver.Conn, layout AttributeLayout, writeMetrics *spanstoremetrics.WriteMetrics) *Writer {
 	return &Writer{
-		conn:   conn,
-		layout: layout,
+		conn:         conn,
+		layout:       layout,
+		writeMetrics: writeMetrics,
 	}
 }
 
-func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) error {
+func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) {
+	start := time.Now()
+	defer func() {
+		w.writeMetrics.Emit(err, time.Since(start))
+	}()
 	batch, err := w.conn.PrepareBatch(ctx, w.layout.insertSpanSQL())
 	if err != nil {
 		return fmt.Errorf("failed to prepare batch: %w", err)

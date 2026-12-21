@@ -43,7 +43,7 @@ func TestFilteringTracerProvider_AllowedComponent(t *testing.T) {
 
 	ftp := &filteringTracerProvider{real: realTP, noop: noop}
 
-	for _, id := range []string{jaegerquery.ID.String(), jaegerstorage.ID.String()} {
+	for _, id := range []string{jaegerquery.ID.String(), jaegerstorage.ID.String(), "jaeger_storage/a"} {
 		t.Run(id, func(t *testing.T) {
 			tr := ftp.Tracer("test", trace.WithInstrumentationAttributes(
 				attribute.String("otelcol.component.id", id),
@@ -63,7 +63,7 @@ func TestFilteringTracerProvider_BlockedComponents(t *testing.T) {
 
 	ftp := &filteringTracerProvider{real: realTP, noop: noop}
 
-	for _, id := range []string{"otlp", "jaeger", "batch", "", "unknown_ext"} {
+	for _, id := range []string{"otlp", "otlp/jaeger_storage", "jaeger", "batch", "", "unknown_ext"} {
 		t.Run(id, func(t *testing.T) {
 			tr := ftp.Tracer("test", trace.WithInstrumentationAttributes(
 				attribute.String("otelcol.component.id", id),
