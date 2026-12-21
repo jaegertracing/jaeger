@@ -12,9 +12,13 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
 
-// maxDimensionValueLength is the ignore_above limit of the attribute fields in the span
-// index mapping. A longer value is not indexed, so a filter on it would match nothing.
-const maxDimensionValueLength = 256
+// maxDimensionNameLength and maxDimensionValueLength are the ignore_above limits of the
+// attribute keys and values in the span index mapping. Anything longer is not indexed, so a
+// filter on it would miss the attributes stored in the nested form.
+const (
+	maxDimensionNameLength  = 256
+	maxDimensionValueLength = 256
+)
 
 // reservedDimensionNames are the attributes that cannot be dimensions: the service name is
 // not stored as an attribute, and the metrics queries already select on the other two.
@@ -50,6 +54,10 @@ func (c *Configuration) validateDimensions() error {
 		if !metricstore.DimensionNameRegex.MatchString(d.Name) {
 			return fmt.Errorf("extra_dimensions[%d]: invalid name %q (must match %s)",
 				i, d.Name, metricstore.DimensionNameRegex.String())
+		}
+		// The regex allows ASCII only, so the length in bytes is the number of characters.
+		if len(d.Name) > maxDimensionNameLength {
+			return fmt.Errorf("extra_dimensions[%d]: name is longer than %d characters", i, maxDimensionNameLength)
 		}
 		key := objectKey(d.Name, dotReplacement)
 		if name, ok := reserved[key]; ok {

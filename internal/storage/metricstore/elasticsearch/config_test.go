@@ -34,6 +34,15 @@ func TestConfigurationValidate(t *testing.T) {
 			wantErr:    `extra_dimensions[0]: invalid name ""`,
 		},
 		{
+			name:       "longest name that the index keeps",
+			dimensions: []metricstore.Dimension{{Name: strings.Repeat("a", 256), Values: values}},
+		},
+		{
+			name:       "name that the index ignores",
+			dimensions: []metricstore.Dimension{{Name: strings.Repeat("a", 257), Values: values}},
+			wantErr:    "extra_dimensions[0]: name is longer than 256 characters",
+		},
+		{
 			name:       "name with a disallowed character",
 			dimensions: []metricstore.Dimension{{Name: "a:b", Values: values}},
 			wantErr:    `invalid name "a:b"`,
