@@ -1214,8 +1214,8 @@ func TestSpanRemoteErrors(t *testing.T) {
 func TestFindTracesRemoteErrors(t *testing.T) {
 	for _, backendErr := range []error{errors.ErrUnsupported, tracestore.ErrFilterUnsupported, tracestore.ErrFilterInvalid, status.Error(codes.Internal, "broken")} {
 		reader := new(tracestoremocks.Reader)
-		reader.On("FindTraces", mock.Anything, mock.Anything).Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield(nil, backendErr)
+		reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, backendErr)
 		}))
 		_, err := jiter.CollectWithErrors(spanRemote(t, reader).FindTraces(t.Context(), tracestore.TraceQueryParams{ServiceName: "svc", Attributes: pcommon.NewMap()}))
 		if status.Code(backendErr) == codes.Internal {
@@ -1340,8 +1340,9 @@ func TestReaderErrorDetails(t *testing.T) {
 func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 	queryParams := tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}
 	tests := []struct {
-		name   string
-		method string
+		name        string
+		method      string
+		foundIDsSeq any
 		// results returns the reader's sequence: it yields one item and then calls waitForCancel.
 		results      func(waitForCancel func()) any
 		readAndBreak func(ctx context.Context, reader *TraceReader)
@@ -1364,7 +1365,11 @@ func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 		},
 		{
 			name:   "FindTraces",
-			method: "FindTraces",
+			method: "GetTraces",
+			foundIDsSeq: iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](
+				func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+					yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{}}}, nil)
+				}),
 			results: func(waitForCancel func()) any {
 				return iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 					yield([]ptrace.Traces{makeTestTrace()}, nil)
@@ -1421,6 +1426,9 @@ func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 			waitForCancel := func() {
 				<-rpcCtx.Done()
 				close(canceled)
+			}
+			if test.foundIDsSeq != nil {
+				reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(test.foundIDsSeq).Once()
 			}
 			reader.On(test.method, mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) { rpcCtx = args.Get(0).(context.Context) }).
