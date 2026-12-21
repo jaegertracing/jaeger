@@ -559,6 +559,52 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 		"a search with no service name must return the traces of both services")
 }
 
+// testFindTracesWithSubSecondWindow searches two windows, each of which holds one of the two
+// traces built by buildSubSecondWindowTraces. The search of the first window fails for a backend
+// that drops or rounds its upper bound, and the search of the second window fails for a backend
+// that drops or rounds its lower bound.
+func (s *StorageIntegration) testFindTracesWithSubSecondWindow(t *testing.T) {
+	s.skipIfNeeded(t)
+	windowQuery := func(from, to time.Duration) *tracestore.TraceQueryParams {
+		return &tracestore.TraceQueryParams{
+			ServiceName:  subSecondWindowService,
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: s.Corpus.SubSecondWindowBase.Add(from),
+			StartTimeMax: s.Corpus.SubSecondWindowBase.Add(to),
+			SearchDepth:  10,
+		}
+	}
+	// This search waits until both traces are searchable. A backend that indexes asynchronously
+	// can expose one trace before the other, and the subtest for that trace then passes for a
+	// backend that drops or rounds the bound that excludes the other.
+	s.findTracesByQuery(t, windowQuery(0, time.Second), s.Corpus.SubSecondWindow)
+	tests := []struct {
+		name     string
+		from     time.Duration
+		to       time.Duration
+		expected []ptrace.Traces
+	}{
+		{
+			name:     "EarlierTrace",
+			from:     0,
+			to:       300 * time.Millisecond,
+			expected: s.Corpus.SubSecondWindow[:1],
+		},
+		{
+			name:     "LaterTrace",
+			from:     400 * time.Millisecond,
+			to:       800 * time.Millisecond,
+			expected: s.Corpus.SubSecondWindow[1:],
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actual := s.findTracesByQuery(t, windowQuery(test.from, test.to), test.expected)
+			CompareTraceSlices(t, test.expected, actual)
+		})
+	}
+}
+
 func (s *StorageIntegration) findTracesByQuery(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
 	var traces []ptrace.Traces
 	found := s.waitForCondition(t, func(t *testing.T) bool {
@@ -854,6 +900,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
 	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)
 	t.Run("FindTraces", s.testFindTraces)
+	t.Run("FindTracesWithSubSecondWindow", s.testFindTracesWithSubSecondWindow)
 	t.Run("FindCompleteTraces", s.testFindCompleteTraces)
 	t.Run("FindTracesWithFilter", s.testFindTracesWithFilter)
 	t.Run("FindTraceSummaries", s.testFindTraceSummaries)
