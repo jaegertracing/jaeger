@@ -48,8 +48,7 @@ type TraceSummary struct {
 
 // UnsupportedTraceSummaries provides a Reader.FindTraceSummaries implementation
 // for backends that cannot compute trace summaries natively. It yields
-// errors.ErrUnsupported as its first (and only) error, which signals the caller
-// to fall back to FindTraces + client-side aggregation. Embed it in a Reader to
+// errors.ErrUnsupported as its first (and only) error. Embed it in a Reader to
 // opt into that behavior without writing the method by hand.
 type UnsupportedTraceSummaries struct{}
 

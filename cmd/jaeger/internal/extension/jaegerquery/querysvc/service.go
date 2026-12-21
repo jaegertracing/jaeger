@@ -461,7 +461,7 @@ func (qs QueryService) checkServiceName(ctx context.Context, query tracestore.Tr
 // of lightweight summary information. It calls the trace reader's FindTraceSummaries;
 // readers that cannot compute summaries natively yield errors.ErrUnsupported (wrapped
 // with %w) as the first error, in which case FindTraceSummaries transparently falls
-// back to FindTraces and computes summaries from the full trace data. A refusal that
+// back to loading whole traces and computing summaries from them. A refusal that
 // carries a tracestore.ErrorReason also matches errors.ErrUnsupported when the backend
 // lacks a capability the query needs, but it names a problem with the query, which the
 // fallback would only hit again, so it is returned to the caller instead.
@@ -480,25 +480,7 @@ func (qs QueryService) FindTraceSummaries(
 		for chunk, err := range qs.traceReader.FindTraceSummaries(ctx, readerQuery) {
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) && tracestore.ErrorReason(err) == "" {
-					if readerQuery.Pagination != nil {
-						qs.summarizeTraceIDPages(ctx, readerQuery, yield)
-						return
-					}
-					// Fall back to FindTraces + aggregation. The fallback loads whole traces, so
-					// the interceptors get the same say over them as on a FindTraces search; the
-					// summaries computed from them carry no spans and have no hook of their own.
-					traces := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-					for b, e := range computeSummaries(traces, qs.adjuster) {
-						// FindTraces does not return pagination metadata, so fallback results cannot
-						// supply a next-page token.
-						result := PageChunk[[]tracestore.TraceSummary]{
-							Results:       b,
-							NextPageToken: "",
-						}
-						if !yield(result, e) {
-							return
-						}
-					}
+					qs.computeSummariesFromFullTraces(ctx, readerQuery, yield)
 					return
 				}
 				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
@@ -515,53 +497,50 @@ func (qs QueryService) FindTraceSummaries(
 	}
 }
 
-// summarizeTraceIDPages is the FindTraceSummaries fallback for a paginated query. A reader's
-// FindTraces has no field for a page token and the query service refuses to paginate it, so the
-// fallback pages through FindTraceIDs instead, loads each page's traces with GetTraces, and
-// passes the page token through unchanged. The loaded traces go through the interceptors as
-// they do on the unpaginated fallback, with one interceptor chain for the whole stream so that
-// the context OnTraceResult returns carries from one chunk of trace IDs to the next.
-func (qs QueryService) summarizeTraceIDPages(
+func (qs QueryService) computeSummariesFromFullTraces(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
 	yield func(PageChunk[[]tracestore.TraceSummary], error) bool,
 ) {
-	var intercept func([]ptrace.Traces) ([]ptrace.Traces, error)
-	if len(qs.options.Interceptors) > 0 {
-		intercept = qs.traceResultInterceptor(ctx)
-	}
+	intercept := qs.traceResultInterceptor(ctx)
 	for ids, err := range qs.traceReader.FindTraceIDs(ctx, query) {
 		if err != nil {
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
 		}
-		// Each batch computeSummaries yields is its own chunk, as on the unpaginated fallback,
-		// so a page of summaries never travels as one message; the token rides on the last.
+		// Each batch of summaries is its own chunk, so that a page of summaries never travels
+		// as one message, and the page token goes on the last chunk.
 		page := PageChunk[[]tracestore.TraceSummary]{NextPageToken: string(ids.NextPageToken)}
-		if len(ids.Results) > 0 {
-			params := make([]tracestore.GetTraceParams, len(ids.Results))
-			for i, id := range ids.Results {
-				params[i] = tracestore.GetTraceParams(id)
+		traces := qs.loadTracesByIDs(ctx, ids.Results, intercept)
+		for batch, err := range computeSummaries(traces, qs.adjuster) {
+			if err != nil {
+				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
+				return
 			}
-			traces := qs.traceReader.GetTraces(ctx, params...)
-			if intercept != nil {
-				traces = interceptBatches(traces, intercept)
+			if page.Results != nil && !yield(PageChunk[[]tracestore.TraceSummary]{Results: page.Results}, nil) {
+				return
 			}
-			for batch, err := range computeSummaries(traces, qs.adjuster) {
-				if err != nil {
-					yield(PageChunk[[]tracestore.TraceSummary]{}, err)
-					return
-				}
-				if page.Results != nil && !yield(PageChunk[[]tracestore.TraceSummary]{Results: page.Results}, nil) {
-					return
-				}
-				page.Results = batch
-			}
+			page.Results = batch
 		}
 		if !yield(page, nil) {
 			return
 		}
 	}
+}
+
+func (qs QueryService) loadTracesByIDs(
+	ctx context.Context,
+	ids []tracestore.FoundTraceID,
+	intercept func([]ptrace.Traces) ([]ptrace.Traces, error),
+) iter.Seq2[[]ptrace.Traces, error] {
+	if len(ids) == 0 {
+		return func(func([]ptrace.Traces, error) bool) {}
+	}
+	params := make([]tracestore.GetTraceParams, len(ids))
+	for i, id := range ids {
+		params[i] = tracestore.GetTraceParams(id)
+	}
+	return interceptBatches(qs.traceReader.GetTraces(ctx, params...), intercept)
 }
 
 // ArchiveTrace archives a trace specified by the given query parameters.

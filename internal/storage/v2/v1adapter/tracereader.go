@@ -20,8 +20,7 @@ var _ tracestore.Reader = (*TraceReader)(nil)
 
 // TraceReader adapts a v1 spanstore.Reader to the v2 tracestore.Reader interface.
 type TraceReader struct {
-	// v1 storage backends do not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// v1 storage backends do not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 	// v1 spanstore.Reader has no span-search method to adapt; unsupported
 	tracestore.UnsupportedSpanSearch
