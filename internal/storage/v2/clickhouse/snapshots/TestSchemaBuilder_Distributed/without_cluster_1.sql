@@ -109,7 +109,7 @@ AS
 SELECT
     trace_id,
     min(start_time) AS start,
-    max(fromUnixTimestamp64Nano(toUnixTimestamp64Nano(start_time) + if(duration > toInt64(9223372036854775807) - toUnixTimestamp64Nano(start_time), 0, duration))) AS end
+    max(fromUnixTimestamp64Nano(toUnixTimestamp64Nano(start_time) + if(duration < 0 OR toUnixTimestamp64Nano(start_time) > toInt64(9223372036854775807) - duration, 0, duration))) AS end
 FROM spans
 GROUP BY trace_id;
 

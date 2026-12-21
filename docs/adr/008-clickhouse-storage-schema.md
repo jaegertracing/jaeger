@@ -306,11 +306,11 @@ Verify that the restore succeeded before resuming ingestion. Operation names abs
 
 ### `trace_id_timestamps`
 
-Stores the earliest span start (`min(start_time)`) and the latest span end (`max(addNanoseconds(start_time, duration))`) per `trace_id`, keyed on `trace_id`.
+Stores the earliest span start (`min(start_time)`) and the latest span end per `trace_id`, keyed on `trace_id`. The end is `start_time + duration`, computed in `Int64` nanoseconds. A span with a negative duration, or one whose end doesn't fit in `DateTime64(9)`, contributes its start instead of failing the insert.
 
 DDL: [`create_trace_id_timestamps_table.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_table.sql), populated by [`create_trace_id_timestamps_mv.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_mv.sql).
 
-Earlier versions stored `max(start_time)` as `end`, which bounds the span fetch just as well, since `GetTraces` filters on `start_time`, but doesn't match the name `end`. Because the view is created with `IF NOT EXISTS`, a database created by an earlier version keeps the old query until the schema migrations of [RFC 0022](../rfc/0022-clickhouse-schema-migrations.md) replace it, and rows already in `trace_id_timestamps` are not backfilled. Both are harmless: either value of `end` is a correct bound.
+Earlier versions stored `max(start_time)` as `end`, which bounds the span fetch just as well, since `GetTraces` filters on `start_time`, but doesn't match the name `end`. Because the view is created with `IF NOT EXISTS`, a database created by an earlier version keeps the old query until the schema migrations of [RFC 0022](../rfc/0022-clickhouse-schema-migrations.md) replace it, and rows already in `trace_id_timestamps` are not backfilled. Both are harmless: either value of `end` is a correct bound. The table's `TTL end + ...` follows the new `end`, so rows now expire when the last span of the trace ends and not when the last span starts, which can be later. To roll back, restore the old query with `ALTER TABLE trace_id_timestamps_mv MODIFY QUERY SELECT trace_id, min(start_time) AS start, max(start_time) AS end FROM spans GROUP BY trace_id` (`spans_local` on a cluster). Rows already written keep their `end`.
 
 This table exists to make the search → fetch handoff cheap. `FindTraceIDs` returns each matching trace ID together with an optional `(start, end)` time range — documented in the v2 reader API as "an optimization hint for some storage backends that can perform more efficient queries when they know the approximate time range." The hint is optional, but populating it lets `GetTraces` skip a large amount of work on the ClickHouse backend specifically:
 

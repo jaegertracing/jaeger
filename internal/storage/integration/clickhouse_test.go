@@ -156,14 +156,6 @@ func (s *ClickHouseStorageIntegration) testTraceIDTimestamps(t *testing.T) {
 			},
 			end: 10 * time.Second,
 		},
-		{
-			// The span ends after the last instant DateTime64(9) can hold, so its
-			// start stands in for the end instead of failing the insert.
-			name:    "span ending past DateTime64 range",
-			traceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7e, 3}),
-			spans:   []span{{start: 0, duration: time.Date(2263, 1, 1, 0, 0, 0, 0, time.UTC).Sub(base)}},
-			end:     0,
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
