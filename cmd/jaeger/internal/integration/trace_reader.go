@@ -23,6 +23,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
+	"github.com/jaegertracing/jaeger/internal/storage/integration"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
@@ -30,8 +31,9 @@ import (
 )
 
 var (
-	_ tracestore.Reader = (*traceReader)(nil)
-	_ io.Closer         = (*traceReader)(nil)
+	_ tracestore.Reader       = (*traceReader)(nil)
+	_ integration.TraceFinder = (*traceReader)(nil)
+	_ io.Closer               = (*traceReader)(nil)
 )
 
 // traceReader retrieves trace data from the jaeger-v2 query service through the api_v3.QueryServiceClient.

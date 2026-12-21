@@ -10,6 +10,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"regexp"
@@ -217,7 +218,7 @@ func (s *StorageIntegration) testGetServices(t *testing.T) {
 				// before anything else, where a zero value panics, and the memory store
 				// rejects a non-positive depth. 100 is what Cassandra and Elasticsearch
 				// default to when the field is unset, and it exceeds the whole corpus.
-				iterTraces := s.TraceReader.FindTraces(context.Background(), tracestore.TraceQueryParams{
+				iterTraces := s.findTraces(context.Background(), tracestore.TraceQueryParams{
 					ServiceName:  service,
 					Attributes:   pcommon.NewMap(),
 					StartTimeMin: time.Now().Add(-2 * time.Hour),
@@ -445,7 +446,7 @@ func (s *StorageIntegration) testFindTraces(t *testing.T) {
 		t.Run(queryTestCase.Caption, func(t *testing.T) {
 			s.skipIfNeeded(t)
 			expected := expectations[i]
-			actual := s.findTracesByQuery(t, queryTestCase.Query.ToTraceQueryParams(t), expected)
+			actual := s.waitForTraces(t, queryTestCase.Query.ToTraceQueryParams(t), expected)
 			CompareTraceSlices(t, expected, actual)
 		})
 	}
@@ -544,7 +545,7 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 		SearchDepth:  10,
 	}
 
-	actual := s.findTracesByQuery(t, query, expected)
+	actual := s.waitForTraces(t, query, expected)
 
 	services := make([]string, 0, len(actual))
 	for _, trace := range actual {
@@ -559,10 +560,44 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 		"a search with no service name must return the traces of both services")
 }
 
-func (s *StorageIntegration) findTracesByQuery(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
+// TraceFinder exists because the e2e suite reads through the query API, which has no call that
+// returns trace IDs and whose search for whole traces the suite has to keep testing. The suite
+// asks a TraceReader that implements it for whole traces, and loads the traces by ID from
+// any other reader.
+type TraceFinder interface {
+	FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]
+}
+
+func (s *StorageIntegration) findTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
+	if finder, ok := s.TraceReader.(TraceFinder); ok {
+		return finder.FindTraces(ctx, query)
+	}
+	return func(yield func([]ptrace.Traces, error) bool) {
+		for chunk, err := range s.TraceReader.FindTraceIDs(ctx, query) {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			if len(chunk.Results) == 0 {
+				continue
+			}
+			params := make([]tracestore.GetTraceParams, len(chunk.Results))
+			for i, id := range chunk.Results {
+				params[i] = tracestore.GetTraceParams(id)
+			}
+			for traces, err := range s.TraceReader.GetTraces(ctx, params...) {
+				if !yield(traces, err) || err != nil {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *StorageIntegration) waitForTraces(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
 	var traces []ptrace.Traces
 	found := s.waitForCondition(t, func(t *testing.T) bool {
-		iterTraces := s.TraceReader.FindTraces(context.Background(), *query)
+		iterTraces := s.findTraces(context.Background(), *query)
 		var err error
 		traces, err = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
 		if err != nil {

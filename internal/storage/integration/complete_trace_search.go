@@ -52,7 +52,7 @@ func (s *StorageIntegration) testFindCompleteTraces(t *testing.T) {
 		StartTimeMax: start.Add(time.Second),
 		SearchDepth:  1,
 	}
-	actual := s.findTracesByQuery(t, query, []ptrace.Traces{expected})
+	actual := s.waitForTraces(t, query, []ptrace.Traces{expected})
 	for _, trace := range actual {
 		CompareTraces(t, expected, trace)
 	}

@@ -473,13 +473,13 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			query := filterQuery(t, p.And(scope, testCase.filter), start, end)
 			if declared.EnsureSupported(testCase.filter) != nil {
 				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-					s.TraceReader.FindTraces(context.Background(), *query),
+					s.findTraces(context.Background(), *query),
 				))
 				requireRefusal(t, err)
 				return
 			}
 			expected := filterCorpusTraces(t, corpus, testCase.expected)
-			actual := s.findTracesByQuery(t, query, expected)
+			actual := s.waitForTraces(t, query, expected)
 			CompareTraceSlices(t, expected, actual)
 		})
 	}
@@ -502,14 +502,14 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			query := filterQuery(t, p.And(scope, filter), start, end)
 			if s.Capabilities.TraceStateRefused() {
 				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-					s.TraceReader.FindTraces(context.Background(), *query),
+					s.findTraces(context.Background(), *query),
 				))
 				requireRefusal(t, err)
 				require.ErrorContains(t, err, "traceState")
 				continue
 			}
 			expected := filterCorpusTraces(t, corpus, []string{"search"})
-			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
+			CompareTraceSlices(t, expected, s.waitForTraces(t, query, expected))
 		}
 	})
 
@@ -529,13 +529,13 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 		switch outcome := s.Capabilities.AttributeComparison(); outcome {
 		case capabilities.AttributeComparisonNumeric:
 			expected := filterCorpusTraces(t, corpus, []string{"cart_post"})
-			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
+			CompareTraceSlices(t, expected, s.waitForTraces(t, query, expected))
 		case capabilities.AttributeComparisonRefused:
 			// The reader refuses inside its lowering rather than at the capability edge, so the
 			// message is the reader's own; what every reader's message has in common is the
 			// attribute it refuses to compare.
 			_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-				s.TraceReader.FindTraces(context.Background(), *query),
+				s.findTraces(context.Background(), *query),
 			))
 			requireRefusal(t, err)
 			require.ErrorContains(t, err, "retry.count")
@@ -552,11 +552,11 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			for name := range corpus {
 				names = append(names, name)
 			}
-			s.findTracesByQuery(t, filterQuery(t, scope, start, end), filterCorpusTraces(t, corpus, names))
-			// The reader is asked directly rather than through findTracesByQuery, which retries an
+			s.waitForTraces(t, filterQuery(t, scope, start, end), filterCorpusTraces(t, corpus, names))
+			// The reader is asked directly rather than through waitForTraces, which retries an
 			// error for the whole wait: a refusal here is wrong at once and should say so.
 			actual, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-				s.TraceReader.FindTraces(context.Background(), *query),
+				s.findTraces(context.Background(), *query),
 			))
 			require.NoError(t, err, "the range must be evaluated, not refused")
 			require.Empty(t, actual)
@@ -604,8 +604,8 @@ func (s *StorageIntegration) RunFilterRewriteTest(t *testing.T) {
 		), start, end)
 
 		expected := filterCorpusTraces(t, corpus, []string{"cart_post"})
-		viaLegacy := s.findTracesByQuery(t, legacy, expected)
-		viaFilter := s.findTracesByQuery(t, filter, expected)
+		viaLegacy := s.waitForTraces(t, legacy, expected)
+		viaFilter := s.waitForTraces(t, filter, expected)
 		require.NotEmpty(t, viaLegacy, "the legacy query must match a trace, or the two agreeing says nothing")
 		CompareTraceSlices(t, viaLegacy, viaFilter)
 	})
@@ -657,7 +657,7 @@ func filterQuery(t *testing.T, filter *expression.Call, start, end time.Time) *t
 // will not serve a filter at all.
 func (s *StorageIntegration) requireFilterIsServed(t *testing.T, query *tracestore.TraceQueryParams) {
 	_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-		s.TraceReader.FindTraces(context.Background(), *query),
+		s.findTraces(context.Background(), *query),
 	))
 	require.NoError(t, err, "this deployment refuses the filter itself, so no case below can pass")
 }
