@@ -300,9 +300,7 @@ func TestHTTPGatewayFindTracesEmptyResponse(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.qs.
-		On("FindTraces", matchContext, qp).
-		Return(asSeq2([]ptrace.Traces{})).Once()
+	mockFindTraces(gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -330,9 +328,7 @@ func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.qs.
-		On("FindTraces", matchContext, qp).
-		Return(asSeq2([]ptrace.Traces{})).Once()
+	mockFindTraces(gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -351,9 +347,7 @@ func TestHTTPGatewayFindTracesDeprecatedNumTraces(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.qs.
-		On("FindTraces", matchContext, qp).
-		Return(asSeq2([]ptrace.Traces{})).Once()
+	mockFindTraces(gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -463,8 +457,8 @@ func TestHTTPGatewayFindTracesErrors(t *testing.T) {
 
 		gw := setupHTTPGatewayNoServer(t, "")
 		gw.qs.
-			On("FindTraces", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
-			Return(asFailedSeq2[[]ptrace.Traces](errMissingTraceTimeRange)).Once()
+			On("FindTraceIDs", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+			Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](errMissingTraceTimeRange)).Once()
 		gw.router.ServeHTTP(w, r)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "min and max start time are required")
@@ -477,8 +471,8 @@ func TestHTTPGatewayFindTracesErrors(t *testing.T) {
 
 		gw := setupHTTPGatewayNoServer(t, "")
 		gw.qs.
-			On("FindTraces", matchContext, qp).
-			Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
+			On("FindTraceIDs", matchContext, qp).
+			Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](assert.AnError)).Once()
 
 		gw.router.ServeHTTP(w, r)
 		assert.Contains(t, w.Body.String(), assert.AnError.Error())
@@ -496,8 +490,8 @@ func TestHTTPGatewayFindTracesAttributes(t *testing.T) {
 	q.Set(paramAttributes, `{"http.status_code":"200","error":"true"}`)
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.qs.
-		On("FindTraces", matchContext, mock.MatchedBy(func(qp querysvc.TraceQueryParams) bool {
+	mockFindTraces(gw.qs,
+		mock.MatchedBy(func(qp querysvc.TraceQueryParams) bool {
 			v1, ok1 := qp.Attributes.Get("http.status_code")
 			v2, ok2 := qp.Attributes.Get("error")
 			return qp.ServiceName == "svc" &&
@@ -507,8 +501,10 @@ func TestHTTPGatewayFindTracesAttributes(t *testing.T) {
 				qp.Attributes.Len() == 2 &&
 				ok1 && v1.AsString() == "200" &&
 				ok2 && v2.AsString() == "true"
-		})).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+		}),
+		[]pcommon.TraceID{traceID},
+		makeTestTrace(),
+	)
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)

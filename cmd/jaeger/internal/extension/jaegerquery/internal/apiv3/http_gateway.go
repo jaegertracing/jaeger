@@ -232,7 +232,7 @@ func (h *HTTPGateway) findTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	findTracesIter := h.QueryService.FindTraces(r.Context(), *queryParams)
+	findTracesIter := querysvc.FindTraces(r.Context(), h.QueryService, *queryParams)
 	traces, err := jiter.FlattenWithErrors(findTracesIter)
 	h.returnTraces(traces, err, w, r)
 }

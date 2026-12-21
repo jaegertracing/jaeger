@@ -195,7 +195,7 @@ func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T
 			reader := new(tracestoremocks.Reader)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 			assert.Contains(t, err.Error(), test.expected)
 			reader.AssertExpectations(t)
@@ -212,7 +212,7 @@ func TestPrepareSearchQuery_RefusesAMalformedFilter(t *testing.T) {
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
 	query := filterQuery(tag("matches", "a", "b"))
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	require.ErrorContains(t, err, `unknown filter operator "matches"`)
 	require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
@@ -245,7 +245,7 @@ func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T)
 			reader := new(tracestoremocks.Reader)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(test.filter)))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, filterQuery(test.filter)))
 			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 			require.ErrorContains(t, err, test.expectedErr)
 			require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
@@ -266,7 +266,7 @@ func TestPrepareSearchQuery_ResolvesADurationBeforeDispatch(t *testing.T) {
 		Return(tracestore.SearchCapabilities{WithoutServiceName: true}, nil)
 
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(filter)))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, filterQuery(filter)))
 	require.NoError(t, err)
 	assert.Equal(t, 90*time.Second, dispatched.DurationMin)
 	reader.AssertExpectations(t)

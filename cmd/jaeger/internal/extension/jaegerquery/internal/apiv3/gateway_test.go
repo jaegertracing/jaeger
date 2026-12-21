@@ -79,6 +79,25 @@ func asFailedSeq2[T any](err error) iter.Seq2[T, error] {
 	}
 }
 
+// mockFindTraces makes the search of qs for query find the given trace IDs, and makes the request to qs for the traces
+// with these IDs return the given traces. The request is expected only when the search finds an ID, because
+// querysvc.FindTraces loads nothing otherwise.
+func mockFindTraces(qs *mocks.QueryService, query any, ids []pcommon.TraceID, traces ...ptrace.Traces) {
+	foundIDs := make([]tracestore.FoundTraceID, len(ids))
+	requested := make([]tracestore.GetTraceParams, len(ids))
+	for i, id := range ids {
+		foundIDs[i] = tracestore.FoundTraceID{TraceID: id}
+		requested[i] = tracestore.GetTraceParams{TraceID: id}
+	}
+	qs.On("FindTraceIDs", matchContext, query).
+		Return(asSeq2(querysvc.PageChunk[[]tracestore.FoundTraceID]{Results: foundIDs})).Once()
+	if len(ids) == 0 {
+		return
+	}
+	qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: requested}).
+		Return(asSeq2(traces)).Once()
+}
+
 type testGateway struct {
 	qs     *mocks.QueryService
 	url    string
@@ -205,8 +224,7 @@ func (gw *testGateway) runGatewayGetTrace(t *testing.T) {
 
 func (gw *testGateway) runGatewayFindTraces(t *testing.T) {
 	q, qp := mockHTTPFindQueries()
-	gw.qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+	mockFindTraces(gw.qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 	gw.verifyGetTraces(t, "/api/v3/traces?"+q.Encode(), traceID)
 }
 
