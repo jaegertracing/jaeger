@@ -20,6 +20,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 var p builder.Predicate
@@ -53,7 +54,7 @@ func TestFilterCapabilities(t *testing.T) {
 }
 
 func newTestReader() *Reader {
-	return NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
+	return NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 }
 
 // lowerFilter lowers predicate the way buildFindTraceIDsQuery does: one metadata lookup for the
@@ -575,7 +576,7 @@ func TestUntypedAttributeCandidates_ResolvesAgainstMetadata(t *testing.T) {
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	q := newNestedSQLBuilder()
 	args, err := lowerFilter(t, r, &q, p.Span().Attr("http.status_code").Eq("500"))
 	require.NoError(t, err)
@@ -624,7 +625,7 @@ func TestBuildFilterCondition_UnknownAttributeKey(t *testing.T) {
 				},
 			},
 		}
-		r := NewReader(driver, NestedLayout{}, testReaderConfig)
+		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 		q := newNestedSQLBuilder()
 		args, err := lowerFilter(t, r, &q, filterCase.filter)
 		require.NoError(t, err, filterCase.label)
@@ -640,7 +641,7 @@ func TestLookupFilterAttributeMetadata_QueryError(t *testing.T) {
 			sql.SelectAttributeMetadata: {Err: assert.AnError},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	q := newNestedSQLBuilder()
 	_, err := lowerFilter(t, r, &q, p.Span().Attr("k").Eq("v"))
 	require.ErrorContains(t, err, "failed to get attribute metadata")
@@ -653,9 +654,9 @@ func TestBuildFindTraceIDsQuery_WithFilter(t *testing.T) {
 		StartTimeMin: time.Unix(0, 0),
 		StartTimeMax: time.Unix(100, 0),
 	}
-	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	q, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
 	require.NoError(t, err)
-	clickhousetest.VerifyQuerySnapshot(t, sqlText)
+	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{"cart", time.Unix(0, 0), time.Unix(100, 0), testReaderConfig.DefaultSearchDepth}, args)
 }
 
@@ -675,7 +676,7 @@ func TestBuildFindTraceIDsQuery_WithNestedFilter(t *testing.T) {
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := tracestore.TraceQueryParams{
 		Filter: p.And(
 			p.Or(
@@ -689,9 +690,9 @@ func TestBuildFindTraceIDsQuery_WithNestedFilter(t *testing.T) {
 		StartTimeMin: time.Unix(0, 0),
 		StartTimeMax: time.Unix(100, 0),
 	}
-	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	q, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
 	require.NoError(t, err)
-	clickhousetest.VerifyQuerySnapshot(t, sqlText)
+	clickhousetest.VerifyQuerySnapshot(t, q.String())
 	assert.Equal(t, []any{"checkout", "http.status_code", int64(500), int64(time.Second), time.Unix(0, 0), time.Unix(100, 0), testReaderConfig.DefaultSearchDepth}, args)
 }
 
@@ -713,7 +714,7 @@ func TestBuildFindTraceIDsQuery_MetadataError(t *testing.T) {
 			sql.SelectAttributeMetadata: {Err: assert.AnError},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := tracestore.TraceQueryParams{
 		Filter:       p.Span().Attr("k").Eq("v"),
 		StartTimeMin: time.Unix(0, 0),
@@ -881,7 +882,7 @@ func TestUntypedAttributeCandidates_MultipleCandidateTypesAreOred(t *testing.T) 
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	q := newNestedSQLBuilder()
 	args, err := lowerFilter(t, r, &q, p.Span().Attr("http.status_code").Eq("500"))
 	require.NoError(t, err)
@@ -905,7 +906,7 @@ func TestUntypedAttributeCandidates_ResolvedAtNestedLevel(t *testing.T) {
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	q := newNestedSQLBuilder()
 	args, err := lowerFilter(t, r, &q, p.Link().Attr("retry.count").Eq("3"))
 	require.NoError(t, err)
@@ -928,7 +929,7 @@ func TestUntypedAttributeCandidates_SkipsCandidateThatCannotParse(t *testing.T) 
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	q := newNestedSQLBuilder()
 	args, err := lowerFilter(t, r, &q, p.Span().Attr("flag").Eq("not-a-bool"))
 	require.NoError(t, err)
@@ -1061,7 +1062,7 @@ func TestBuildFindTraceIDsQuery_BatchesUntypedAttributeMetadataLookups(t *testin
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := tracestore.TraceQueryParams{
 		Filter: p.And(
 			p.Span().Attr("http.status_code").Eq("500"),
@@ -1129,7 +1130,7 @@ func TestBuildFindTraceIDsQuery_OneMetadataQueryForKeysWithNoMetadata(t *testing
 			},
 		},
 	}
-	r := NewReader(driver, NestedLayout{}, testReaderConfig)
+	r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := tracestore.TraceQueryParams{
 		Filter: p.And(
 			p.Span().Attr("never.seen.a").Eq("1"),
@@ -1243,7 +1244,7 @@ func newFilterMetadataReader(layout AttributeLayout) *Reader {
 			},
 		},
 	}
-	return NewReader(driver, layout, testReaderConfig)
+	return NewReader(driver, layout, testReaderConfig, telemetry.NoopSettings())
 }
 
 func TestBuildFilterCondition_ExistsNeAndMembership(t *testing.T) {

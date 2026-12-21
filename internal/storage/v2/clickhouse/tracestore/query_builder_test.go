@@ -14,6 +14,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 func TestBuildFindTraceIDsQuery_MarshalErrors(t *testing.T) {
@@ -28,7 +29,7 @@ func TestBuildFindTraceIDsQuery_MarshalErrors(t *testing.T) {
 		s := attrs.PutEmptySlice("bad_slice")
 		s.AppendEmpty()
 
-		reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
+		reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 		_, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
 
 		require.Error(t, err)
@@ -40,7 +41,7 @@ func TestBuildFindTraceIDsQuery_MarshalErrors(t *testing.T) {
 		m := attrs.PutEmptyMap("bad_map")
 		m.PutEmpty("key")
 
-		reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
+		reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 		_, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
 
 		require.Error(t, err)
@@ -58,7 +59,7 @@ func TestBuildFindTraceIDsQuery_AttributeMetadataError(t *testing.T) {
 		},
 	}
 
-	reader := NewReader(td, NestedLayout{}, testReaderConfig)
+	reader := NewReader(td, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	_, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: buildTestAttributes()})
 	require.ErrorContains(t, err, "failed to get attribute metadata")
 }
@@ -171,7 +172,7 @@ func TestBuildGetTracesQuery(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			query, args := NewReader(&clickhousetest.Driver{}, NestedLayout{}, ReaderConfig{}).buildGetTracesQuery(tt.params)
+			query, args := NewReader(&clickhousetest.Driver{}, NestedLayout{}, ReaderConfig{}, telemetry.NoopSettings()).buildGetTracesQuery(tt.params)
 			require.Equal(t, tt.expectedSQL, query)
 			require.Equal(t, tt.expectedArgs, args)
 		})
@@ -289,7 +290,7 @@ func TestBuildFindTracesQuery(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			q, args := NewReader(&clickhousetest.Driver{}, NestedLayout{}, ReaderConfig{}).buildFindTracesQuery(tc.bounds)
+			q, args := NewReader(&clickhousetest.Driver{}, NestedLayout{}, ReaderConfig{}, telemetry.NoopSettings()).buildFindTracesQuery(tc.bounds)
 			require.Equal(t, nestedSelectSpans+"\nWHERE "+tc.condition+"\nORDER BY s.trace_id", q)
 			require.Equal(t, tc.args, args)
 		})
