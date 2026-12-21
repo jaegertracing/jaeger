@@ -92,15 +92,14 @@ var (
 //     - Alias indices: a single alias covers all data. The factory overrides maxSpanAge to
 //       DawnOfTimeSpanAge (50 years) so the time-range filter doesn't exclude old traces.
 //
-// multiRead loads the traces for GetTraces and for FindTraces. For FindTraces every trace has
-// one time range, the user's search window. For GetTraces the caller may list the same trace
-// ID more than once, each entry with its own time range. The trace then has all of those time
-// ranges, and multiRead loads a span that starts in any of them.
+// multiRead loads the traces for GetTraces. The caller may list the same trace ID more than
+// once, each entry with its own time range. The trace then has all of those time ranges, and
+// multiRead loads a span that starts in any of them.
 //
 // multiRead widens every time range by maxTraceDuration on both sides, because a trace may
-// extend beyond the range that the caller knows: the search window of FindTraces has to hold
-// only one matching span of the trace. The index list of a trace covers the time from the
-// earliest start to the latest end of its widened time ranges.
+// extend beyond the range that the caller knows: the time range of a FindTraceIDs query has
+// to hold only one matching span of the trace. The index list of a trace covers the time
+// from the earliest start to the latest end of its widened time ranges.
 //
 // multiRead always adds the widened time ranges to the ES query as a filter for shard pruning
 // (helps ES skip irrelevant shards). This is harmless for periodic indices and essential for
@@ -308,34 +307,6 @@ func (s *SpanReader) GetOperations(
 		})
 	}
 	return result, err
-}
-
-// FindTraces finds the traces that match the traceQuery and yields their spans in
-// batches, as multiRead does.
-func (s *SpanReader) FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) iter.Seq2[[]dbmodel.Span, error] {
-	return func(yield func([]dbmodel.Span, error) bool) {
-		ctx, span := s.tracer.Start(ctx, "FindTraces")
-		defer span.End()
-
-		uniqueTraceIDs, err := s.FindTraceIDs(ctx, traceQuery)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		foundTraces := make([]traceTimeRanges, len(uniqueTraceIDs))
-		for i, traceID := range uniqueTraceIDs {
-			foundTraces[i] = traceTimeRanges{
-				traceID: traceID,
-				timeRanges: []TimeRange{
-					{
-						Start: traceQuery.StartTimeMin,
-						End:   traceQuery.StartTimeMax,
-					},
-				},
-			}
-		}
-		s.multiRead(ctx, foundTraces)(yield)
-	}
 }
 
 // FindTraceIDs retrieves traces IDs that match the traceQuery

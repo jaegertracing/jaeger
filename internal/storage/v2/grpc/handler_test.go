@@ -474,6 +474,30 @@ func TestHandler_FindTracesRefusesPagination(t *testing.T) {
 	}
 }
 
+// TestHandler_FindTracesRefusalStatus checks that a refusal of the reader's search crosses the
+// FindTraces rpc in a status from which a client restores the type of the refusal, and that
+// any other error keeps its status.
+func TestHandler_FindTracesRefusalStatus(t *testing.T) {
+	for _, backendErr := range []error{errors.ErrUnsupported, tracestore.ErrFilterUnsupported, tracestore.ErrFilterInvalid, status.Error(codes.Internal, "broken")} {
+		reader := new(tracestoremocks.Reader)
+		reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, backendErr)
+		}))
+		stream, err := spanRemote(t, reader).client.FindTraces(t.Context(), &storage.FindTracesRequest{
+			Query: &storage.TraceQueryParameters{ServiceName: "svc"},
+		})
+		require.NoError(t, err)
+		_, err = stream.Recv()
+		err = readerError(err)
+		if status.Code(backendErr) == codes.Internal {
+			assert.Equal(t, codes.Internal, status.Code(err))
+		} else {
+			require.ErrorIs(t, err, backendErr)
+			assert.Equal(t, tracestore.ErrorReason(backendErr), tracestore.ErrorReason(err), "a typed refusal keeps its reason and a bare ErrUnsupported has none")
+		}
+	}
+}
+
 func TestHandler_FindTraceIDs(t *testing.T) {
 	query := tracestore.TraceQueryParams{
 		ServiceName:   "service",

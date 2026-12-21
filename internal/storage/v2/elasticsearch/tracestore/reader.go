@@ -108,12 +108,6 @@ func (r *TraceReader) GetOperations(ctx context.Context, query tracestore.Operat
 	return operations, nil
 }
 
-func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		yieldConvertedBatches(r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query)), yield)
-	}
-}
-
 // FindSpans returns one page of the spans matching query, in the effective order, with the
 // token that resumes the search (RFC 0016 §6). The core reader owns the cursor inside the
 // token; this layer binds it to the query's fingerprint so that a token returned for one query

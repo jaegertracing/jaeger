@@ -738,102 +738,6 @@ func TestGetOperations(t *testing.T) {
 	}
 }
 
-func TestFindTraces_Success(t *testing.T) {
-	tests := []struct {
-		name string
-		data []*dbmodel.SpanRow
-	}{
-		{
-			name: "single span",
-			data: singleSpan,
-		},
-		{
-			name: "multiple spans",
-			data: multipleSpans,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			conn := &clickhousetest.Driver{
-				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					nestedSelectSpans: {
-						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-							Data:   tt.data,
-							ScanFn: scanSpanRowFn(),
-						},
-						Err: nil,
-					},
-				},
-			}
-
-			addTraceSearchResponses(conn)
-			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-			findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-				Attributes: pcommon.NewMap(),
-			})
-			traces, err := jiter.FlattenWithErrors(findTracesIter)
-
-			require.NoError(t, err)
-			require.Len(t, conn.RecordedQueries, 3)
-			clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
-			requireTracesEqual(t, tt.data, traces)
-		})
-	}
-}
-
-func TestFindTraces_WithFilters(t *testing.T) {
-	conn := &clickhousetest.Driver{
-		QueryResponses: map[string]*clickhousetest.QueryResponse{
-			sql.SelectAttributeMetadata: {
-				Rows: &clickhousetest.Rows[dbmodel.AttributeMetadata]{
-					Data:   testAttributeMetadata,
-					ScanFn: scanAttributeMetadataFn(),
-				},
-			},
-			nestedSelectSpans: {
-				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-					Data:   multipleSpans,
-					ScanFn: scanSpanRowFn(),
-				},
-				Err: nil,
-			},
-		},
-	}
-
-	addTraceSearchResponses(conn)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	attributes := buildTestAttributes()
-
-	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		ServiceName:   "serviceA",
-		OperationName: "operationA",
-		DurationMin:   1 * time.Nanosecond,
-		DurationMax:   1 * time.Second,
-		StartTimeMin:  now.Add(-1 * time.Hour),
-		StartTimeMax:  now,
-		Attributes:    attributes,
-		SearchDepth:   5,
-	})
-	traces, err := jiter.FlattenWithErrors(iter)
-	require.NoError(t, err)
-	require.Len(t, conn.RecordedQueries, 4)
-	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
-	requireTracesEqual(t, multipleSpans, traces)
-}
-
-func TestFindTraces_SearchDepthExceedsMax(t *testing.T) {
-	driver := &clickhousetest.Driver{}
-	addTraceSearchResponses(driver)
-	reader := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		SearchDepth: 10000,
-		Attributes:  pcommon.NewMap(),
-	})
-	_, err := jiter.FlattenWithErrors(iter)
-	require.ErrorContains(t, err, "search depth 10000 exceeds maximum allowed 1000")
-}
-
 func TestBuildFindTraceIDsQuery_DefaultSearchDepthExceedsMax(t *testing.T) {
 	config := testReaderConfig
 	config.DefaultSearchDepth = config.MaxSearchDepth + 1
@@ -842,178 +746,6 @@ func TestBuildFindTraceIDsQuery_DefaultSearchDepthExceedsMax(t *testing.T) {
 		Attributes: pcommon.NewMap(),
 	})
 	require.EqualError(t, err, "search depth 1001 exceeds maximum allowed 1000")
-}
-
-func TestFindTraces_YieldFalseOnSuccessStopsIteration(t *testing.T) {
-	rows := &clickhousetest.Rows[*dbmodel.SpanRow]{
-		Data:   multipleSpans,
-		ScanFn: scanSpanRowFn(),
-	}
-	conn := &clickhousetest.Driver{
-		QueryResponses: map[string]*clickhousetest.QueryResponse{
-			nestedSelectSpans: {Rows: rows},
-		},
-	}
-
-	addTraceSearchResponses(conn)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-	})
-
-	var gotTraces []ptrace.Traces
-	findTracesIter(func(traces []ptrace.Traces, err error) bool {
-		require.NoError(t, err)
-		gotTraces = append(gotTraces, traces...)
-		return false // stop iteration after the first span
-	})
-
-	require.Len(t, gotTraces, 1)
-	requireTracesEqual(t, multipleSpans[0:1], gotTraces)
-	require.True(t, rows.Closed)
-}
-
-func TestFindTraces_YieldFalseSkipsRowsError(t *testing.T) {
-	conn := &clickhousetest.Driver{
-		QueryResponses: map[string]*clickhousetest.QueryResponse{
-			nestedSelectSpans: {
-				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-					Data:    multipleSpans,
-					ScanFn:  scanSpanRowFn(),
-					RowsErr: assert.AnError,
-				},
-				Err: nil,
-			},
-		},
-	}
-
-	addTraceSearchResponses(conn)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	findTracesIter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-	})
-
-	called := 0
-	findTracesIter(func(_ []ptrace.Traces, err error) bool {
-		called++
-		require.NoError(t, err)
-		return false
-	})
-
-	require.Equal(t, 1, called)
-}
-
-func TestFindTraces_ScanErrorStopsIteration(t *testing.T) {
-	scanCalled := 0
-
-	scanFn := func(dest any, src *dbmodel.SpanRow) error {
-		scanCalled++
-		if scanCalled == 1 {
-			return assert.AnError // simulate scan error on the first row
-		}
-		return scanSpanRowFn()(dest, src)
-	}
-
-	conn := &clickhousetest.Driver{
-		QueryResponses: map[string]*clickhousetest.QueryResponse{
-			nestedSelectSpans: {
-				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-					Data:   multipleSpans,
-					ScanFn: scanFn,
-				},
-				Err: nil,
-			},
-		},
-	}
-
-	addTraceSearchResponses(conn)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-	})
-	_, err := jiter.FlattenWithErrors(iter)
-	require.ErrorContains(t, err, "failed to scan span row")
-}
-
-func TestFindTraces_ErrorCases(t *testing.T) {
-	tests := []struct {
-		name        string
-		driver      *clickhousetest.Driver
-		expectedErr string
-	}{
-		{
-			name: "QueryError",
-			driver: &clickhousetest.Driver{
-				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					nestedSelectSpans: {
-						Rows: nil,
-						Err:  assert.AnError,
-					},
-				},
-			},
-			expectedErr: "failed to query traces",
-		},
-		{
-			name: "ScanError",
-			driver: &clickhousetest.Driver{
-				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					nestedSelectSpans: {
-						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-							Data:    singleSpan,
-							ScanErr: assert.AnError,
-						},
-						Err: nil,
-					},
-				},
-			},
-			expectedErr: "failed to scan span row",
-		},
-		{
-			name: "RowsError",
-			driver: &clickhousetest.Driver{
-				QueryResponses: map[string]*clickhousetest.QueryResponse{
-					nestedSelectSpans: {
-						Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-							RowsErr: assert.AnError,
-						},
-					},
-				},
-			},
-			expectedErr: "failed to read span rows",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			addTraceSearchResponses(test.driver)
-			reader := NewReader(test.driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-			iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-				Attributes: pcommon.NewMap(),
-			})
-			_, err := jiter.FlattenWithErrors(iter)
-			require.ErrorContains(t, err, test.expectedErr)
-		})
-	}
-}
-
-func TestFindTraces_BuildQueryError(t *testing.T) {
-	orig := marshalValueForQuery
-	t.Cleanup(func() { marshalValueForQuery = orig })
-
-	marshalValueForQuery = func(pcommon.Value) (string, error) {
-		return "", assert.AnError
-	}
-
-	attrs := pcommon.NewMap()
-	attrs.PutEmptySlice("bad_slice").AppendEmpty()
-
-	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	iter := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes:  attrs,
-		SearchDepth: 1,
-	})
-	_, err := jiter.FlattenWithErrors(iter)
-	require.ErrorContains(t, err, "failed to build query")
 }
 
 func TestFindTraceIDs(t *testing.T) {
@@ -1386,10 +1118,10 @@ func addTraceSearchResponses(conn *clickhousetest.Driver) {
 	}
 }
 
-// TestFindTraces_StagedQueries checks the arguments of the three search statements: the
-// candidate search, the bounds lookup over exactly the candidate IDs, and the span fetch with
-// each trace's own bounds in candidate order. The statement text is covered by the snapshots.
-func TestFindTraces_StagedQueries(t *testing.T) {
+// TestFindTraceIDs_StagedQueries checks the arguments of the two search statements, the
+// candidate search and the bounds lookup over exactly the candidate IDs, and that each trace
+// gets its own bounds in candidate order. The statement text is covered by the snapshots.
+func TestFindTraceIDs_StagedQueries(t *testing.T) {
 	start := time.Unix(1700000000, 123456789)
 	end := start.Add(3*time.Second + 987654321*time.Nanosecond)
 	candidates := &clickhousetest.Rows[[]any]{Data: [][]any{{traceIDHex1}, {traceIDHex2}}, ScanFn: scanTraceIDFn()}
@@ -1398,11 +1130,9 @@ func TestFindTraces_StagedQueries(t *testing.T) {
 		Data:   [][]any{{traceIDHex2, start.Add(time.Second), end}, {traceIDHex1, start, end.Add(-time.Second)}},
 		ScanFn: scanTraceIDFn(),
 	}
-	spans := &clickhousetest.Rows[*dbmodel.SpanRow]{Data: multipleSpans, ScanFn: scanSpanRowFn()}
 	conn := &clickhousetest.Driver{QueryResponses: map[string]*clickhousetest.QueryResponse{
 		sql.SearchTraceIDsBase:      {Rows: candidates},
 		sql.SelectTraceIDTimestamps: {Rows: timestamps},
-		nestedSelectSpans:           {Rows: spans},
 	}}
 	query := tracestore.TraceQueryParams{
 		ServiceName:  "serviceA",
@@ -1413,45 +1143,32 @@ func TestFindTraces_StagedQueries(t *testing.T) {
 	}
 	telset, _, recordedSpans := recordingTelemetry(t)
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
-	traces, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), query))
+	ids, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), query))
 	require.NoError(t, err)
-	requireTracesEqual(t, multipleSpans, traces)
-	assert.Equal(t, []string{"trace_ids", "trace_bounds", "trace_spans"}, endedSpanNames(recordedSpans))
+	require.Equal(t, []tracestore.FoundTraceID{
+		{TraceID: pcommon.TraceID{15: 1}, Start: start, End: end.Add(-time.Second)},
+		{TraceID: pcommon.TraceID{15: 2}, Start: start.Add(time.Second), End: end},
+	}, ids)
+	assert.Equal(t, []string{"trace_ids", "trace_bounds"}, endedSpanNames(recordedSpans))
 	require.Equal(t, [][]any{
 		{"serviceA", query.StartTimeMin, query.StartTimeMax, uint32(2)},
 		{[]string{traceIDHex1, traceIDHex2}},
-		{
-			traceIDHex1, start.UnixNano(), end.Add(-time.Second).UnixNano(),
-			traceIDHex2, start.Add(time.Second).UnixNano(), end.UnixNano(),
-		},
 	}, conn.RecordedArgs)
 	require.True(t, candidates.Closed)
 	require.True(t, timestamps.Closed)
-	require.True(t, spans.Closed)
 }
 
-func TestFindTraces_NoCandidates(t *testing.T) {
-	for _, method := range []string{"FindTraces", "FindTraceIDs"} {
-		t.Run(method, func(t *testing.T) {
-			rows := &clickhousetest.Rows[[]any]{}
-			conn := &clickhousetest.Driver{QueryResponses: map[string]*clickhousetest.QueryResponse{
-				sql.SearchTraceIDsBase: {Rows: rows},
-			}}
-			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-			query := tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}
-			if method == "FindTraces" {
-				traces, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), query))
-				require.NoError(t, err)
-				require.Empty(t, traces)
-			} else {
-				ids, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), query))
-				require.NoError(t, err)
-				require.Empty(t, ids)
-			}
-			require.Len(t, conn.RecordedQueries, 1)
-			require.True(t, rows.Closed)
-		})
-	}
+func TestFindTraceIDs_NoCandidates(t *testing.T) {
+	rows := &clickhousetest.Rows[[]any]{}
+	conn := &clickhousetest.Driver{QueryResponses: map[string]*clickhousetest.QueryResponse{
+		sql.SearchTraceIDsBase: {Rows: rows},
+	}}
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	ids, err := flattenPageChunks(reader.FindTraceIDs(t.Context(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	require.Len(t, conn.RecordedQueries, 1)
+	require.True(t, rows.Closed)
 }
 
 // TestFindTraceIDs_MissingTimestamps checks that a candidate without a bounds row keeps zero
@@ -1511,17 +1228,6 @@ func TestFindTraceIDs_TimestampStageErrors(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestFindTraces_CloseError(t *testing.T) {
-	conn := &clickhousetest.Driver{QueryResponses: map[string]*clickhousetest.QueryResponse{
-		nestedSelectSpans: {Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{CloseErr: assert.AnError}},
-	}}
-	addTraceSearchResponses(conn)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	_, err := jiter.FlattenWithErrors(reader.FindTraces(t.Context(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
-	require.ErrorContains(t, err, "failed to close rows")
-	require.ErrorIs(t, err, assert.AnError)
 }
 
 func TestReadRows(t *testing.T) {
@@ -2014,6 +1720,34 @@ func TestReportAttributeComparisons_ListsFirstComparisons(t *testing.T) {
 	require.Len(t, listedInLog, maxListedComparisons)
 	assert.Equal(t, firstEntry, listedInLog.([]any)[0])
 	assert.Equal(t, lastListedEntry, listedInLog.([]any)[maxListedComparisons-1])
+}
+
+func TestReportAttributeComparisons_CountsWithoutRecordingSpanOrDebugLog(t *testing.T) {
+	comparisons := []attributeComparison{
+		newAttributeComparison(expression.LevelSpan, "prompt", expression.OpEq, attributeStorageAttributeGroup, false),
+	}
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectServices: {Rows: &clickhousetest.Rows[string]{}},
+		},
+	}
+	metricsFactory := metricstest.NewFactory(0)
+	t.Cleanup(metricsFactory.Stop)
+	logCore, logs := observer.New(zapcore.InfoLevel)
+	telset := telemetry.NoopSettings()
+	telset.Metrics = metricsFactory
+	telset.Logger = zap.New(logCore)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
+
+	err := reader.runStatement(context.Background(), statementServices, sql.SelectServices, nil, comparisons,
+		func(chdriver.Rows) error { return nil })
+
+	require.NoError(t, err)
+	counters, _ := metricsFactory.Snapshot()
+	assert.Equal(t, map[string]int64{
+		"attribute_comparisons|level=span|operator=eq|storage=attribute_group|text_index=false": 1,
+	}, counters)
+	assert.Zero(t, logs.Len())
 }
 
 func TestCountAttributeComparisons_Concurrent(t *testing.T) {

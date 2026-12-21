@@ -81,16 +81,6 @@ func (ts *testServer) GetOperations(
 	}, ts.err
 }
 
-func (ts *testServer) FindTraces(
-	_ *storage.FindTracesRequest,
-	s storage.TraceReader_FindTracesServer,
-) error {
-	for _, trace := range ts.traces {
-		s.Send(trace)
-	}
-	return ts.err
-}
-
 func (ts *testServer) FindTraceIDs(
 	context.Context,
 	*storage.FindTraceIDsRequest,
@@ -353,125 +343,6 @@ func TestTraceReader_GetOperations(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTraceReader_FindTraces(t *testing.T) {
-	queryParams := tracestore.TraceQueryParams{
-		ServiceName:   "service-a",
-		OperationName: "operation-a",
-		Attributes:    pcommon.NewMap(),
-	}
-	tests := []struct {
-		name           string
-		testServer     *testServer
-		traces         []*jptrace.TracesData
-		expectedTraces []ptrace.Traces
-		expectedError  string
-	}{
-		{
-			name: "single trace",
-			testServer: &testServer{
-				traces: func() []*jptrace.TracesData {
-					trace := makeTestTrace()
-					traces := []*jptrace.TracesData{(*jptrace.TracesData)(&trace)}
-					return traces
-				}(),
-			},
-			expectedTraces: []ptrace.Traces{makeTestTrace()},
-		},
-		{
-			name: "multiple traces",
-			testServer: &testServer{
-				traces: func() []*jptrace.TracesData {
-					traceA := makeTestTrace()
-					traceB := makeTestTrace()
-					traces := []*jptrace.TracesData{
-						(*jptrace.TracesData)(&traceA),
-						(*jptrace.TracesData)(&traceB),
-					}
-					return traces
-				}(),
-			},
-			expectedTraces: []ptrace.Traces{makeTestTrace(), makeTestTrace()},
-		},
-		{
-			name: "error",
-			testServer: &testServer{
-				traces: func() []*jptrace.TracesData {
-					trace := ptrace.NewTraces()
-					traces := []*jptrace.TracesData{(*jptrace.TracesData)(&trace)}
-					return traces
-				}(),
-				err: assert.AnError,
-			},
-			expectedError: "received error from grpc stream",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			conn := startTestServer(t, test.testServer)
-
-			reader := NewTraceReader(conn)
-			getTracesIter := reader.FindTraces(context.Background(), queryParams)
-			traces, err := jiter.FlattenWithErrors(getTracesIter)
-
-			if test.expectedError != "" {
-				require.ErrorContains(t, err, test.expectedError)
-			} else {
-				require.NoError(t, err)
-				require.Equal(t, test.expectedTraces, traces)
-			}
-		})
-	}
-}
-
-func TestTraceReader_FindTraces_YieldStopsIteration(t *testing.T) {
-	queryParams := tracestore.TraceQueryParams{
-		ServiceName:   "service-a",
-		OperationName: "operation-a",
-		Attributes:    pcommon.NewMap(),
-	}
-	traceA := makeTestTrace()
-	traceB := makeTestTrace()
-	testServer := &testServer{
-		traces: []*jptrace.TracesData{
-			(*jptrace.TracesData)(&traceA),
-			(*jptrace.TracesData)(&traceB),
-		},
-	}
-
-	conn := startTestServer(t, testServer)
-	reader := NewTraceReader(conn)
-
-	getTracesIter := reader.FindTraces(context.Background(), queryParams)
-	var gotTraces []ptrace.Traces
-	getTracesIter(func(traces []ptrace.Traces, _ error) bool {
-		gotTraces = append(gotTraces, traces...)
-		return false
-	})
-
-	require.Len(t, gotTraces, 1)
-}
-
-func TestTraceReader_FindTraces_GRPCClientError(t *testing.T) {
-	queryParams := tracestore.TraceQueryParams{
-		ServiceName:   "service-a",
-		OperationName: "operation-a",
-		Attributes:    pcommon.NewMap(),
-	}
-	conn, err := grpc.NewClient(
-		":0",
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-	) // create client without a started server
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		conn.Close()
-	})
-	reader := NewTraceReader(conn)
-	getTracesIter := reader.FindTraces(context.Background(), queryParams)
-	_, err = jiter.FlattenWithErrors(getTracesIter)
-	require.ErrorContains(t, err, "failed to execute FindTraces")
 }
 
 func TestTraceReader_FindTraceIDs(t *testing.T) {
@@ -1087,13 +958,6 @@ func TestTraceReader_RefusesUnencodableFilter(t *testing.T) {
 		call func() error
 	}{
 		{
-			name: "FindTraces",
-			call: func() error {
-				_, err := jiter.FlattenWithErrors(reader.FindTraces(context.Background(), params))
-				return err
-			},
-		},
-		{
 			name: "FindTraceIDs",
 			call: func() error {
 				_, err := flattenPageChunks(reader.FindTraceIDs(context.Background(), params))
@@ -1198,26 +1062,6 @@ func TestSpanRemoteErrors(t *testing.T) {
 		reader := new(tracestoremocks.Reader)
 		reader.On("FindSpans", mock.Anything, mock.Anything).Return(spanSequence(nil, backendErr))
 		_, err := jiter.CollectWithErrors(spanRemote(t, reader).FindSpans(t.Context(), tracestore.SpanQueryParams{}))
-		if status.Code(backendErr) == codes.Internal {
-			assert.Equal(t, codes.Internal, status.Code(err))
-			assert.ErrorContains(t, err, "received error from grpc stream")
-		} else {
-			require.ErrorIs(t, err, backendErr)
-			assert.Equal(t, tracestore.ErrorReason(backendErr), tracestore.ErrorReason(err), "a typed refusal keeps its reason and a bare ErrUnsupported has none")
-		}
-	}
-}
-
-// TestFindTracesRemoteErrors pins that a reader refusal from FindTraces keeps its type across
-// the storage boundary the same way the paginated RPCs do, and that any other error keeps its
-// status.
-func TestFindTracesRemoteErrors(t *testing.T) {
-	for _, backendErr := range []error{errors.ErrUnsupported, tracestore.ErrFilterUnsupported, tracestore.ErrFilterInvalid, status.Error(codes.Internal, "broken")} {
-		reader := new(tracestoremocks.Reader)
-		reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, backendErr)
-		}))
-		_, err := jiter.CollectWithErrors(spanRemote(t, reader).FindTraces(t.Context(), tracestore.TraceQueryParams{ServiceName: "svc", Attributes: pcommon.NewMap()}))
 		if status.Code(backendErr) == codes.Internal {
 			assert.Equal(t, codes.Internal, status.Code(err))
 			assert.ErrorContains(t, err, "received error from grpc stream")
@@ -1340,9 +1184,8 @@ func TestReaderErrorDetails(t *testing.T) {
 func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 	queryParams := tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}
 	tests := []struct {
-		name        string
-		method      string
-		foundIDsSeq any
+		name   string
+		method string
 		// results returns the reader's sequence: it yields one item and then calls waitForCancel.
 		results      func(waitForCancel func()) any
 		readAndBreak func(ctx context.Context, reader *TraceReader)
@@ -1358,26 +1201,6 @@ func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 			},
 			readAndBreak: func(ctx context.Context, reader *TraceReader) {
 				for _, err := range reader.GetTraces(ctx, tracestore.GetTraceParams{}) {
-					require.NoError(t, err)
-					break
-				}
-			},
-		},
-		{
-			name:   "FindTraces",
-			method: "GetTraces",
-			foundIDsSeq: iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](
-				func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-					yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{}}}, nil)
-				}),
-			results: func(waitForCancel func()) any {
-				return iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{makeTestTrace()}, nil)
-					waitForCancel()
-				})
-			},
-			readAndBreak: func(ctx context.Context, reader *TraceReader) {
-				for _, err := range reader.FindTraces(ctx, queryParams) {
 					require.NoError(t, err)
 					break
 				}
@@ -1426,9 +1249,6 @@ func TestTraceReader_StreamCancelledWhenIterationStopsEarly(t *testing.T) {
 			waitForCancel := func() {
 				<-rpcCtx.Done()
 				close(canceled)
-			}
-			if test.foundIDsSeq != nil {
-				reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(test.foundIDsSeq).Once()
 			}
 			reader.On(test.method, mock.Anything, mock.Anything).
 				Run(func(args mock.Arguments) { rpcCtx = args.Get(0).(context.Context) }).

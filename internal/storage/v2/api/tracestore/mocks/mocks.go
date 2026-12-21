@@ -439,65 +439,6 @@ func (_c *Reader_FindTraceSummaries_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
-// FindTraces provides a mock function for the type Reader
-func (_mock *Reader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	ret := _mock.Called(ctx, query)
-
-	if len(ret) == 0 {
-		panic("no return value specified for FindTraces")
-	}
-
-	var r0 iter.Seq2[[]ptrace.Traces, error]
-	if returnFunc, ok := ret.Get(0).(func(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]); ok {
-		r0 = returnFunc(ctx, query)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(iter.Seq2[[]ptrace.Traces, error])
-		}
-	}
-	return r0
-}
-
-// Reader_FindTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindTraces'
-type Reader_FindTraces_Call struct {
-	*mock.Call
-}
-
-// FindTraces is a helper method to define mock.On call
-//   - ctx context.Context
-//   - query tracestore.TraceQueryParams
-func (_e *Reader_Expecter) FindTraces(ctx interface{}, query interface{}) *Reader_FindTraces_Call {
-	return &Reader_FindTraces_Call{Call: _e.mock.On("FindTraces", ctx, query)}
-}
-
-func (_c *Reader_FindTraces_Call) Run(run func(ctx context.Context, query tracestore.TraceQueryParams)) *Reader_FindTraces_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 tracestore.TraceQueryParams
-		if args[1] != nil {
-			arg1 = args[1].(tracestore.TraceQueryParams)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *Reader_FindTraces_Call) Return(seq2 iter.Seq2[[]ptrace.Traces, error]) *Reader_FindTraces_Call {
-	_c.Call.Return(seq2)
-	return _c
-}
-
-func (_c *Reader_FindTraces_Call) RunAndReturn(run func(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]) *Reader_FindTraces_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetOperations provides a mock function for the type Reader
 func (_mock *Reader) GetOperations(ctx context.Context, query tracestore.OperationQueryParams) ([]tracestore.Operation, error) {
 	ret := _mock.Called(ctx, query)

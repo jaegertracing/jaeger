@@ -154,29 +154,6 @@ func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, 
 	return q.String(), args
 }
 
-func (r *Reader) buildFindTracesQuery(traceIDs []tracestore.FoundTraceID) (string, []any) {
-	q := r.newSQLBuilder()
-	q.appendSelectSpans()
-	q.appendClause("WHERE ")
-	args := make([]any, 0, 3*len(traceIDs))
-	for i, trace := range traceIDs {
-		if i > 0 {
-			q.WriteString(" OR ")
-		}
-		q.WriteString("(s.trace_id = ?")
-		args = append(args, trace.TraceID.String())
-		// Missing metadata leaves only this trace unbounded.
-		if !trace.Start.IsZero() && !trace.End.IsZero() {
-			// Positional time.Time arguments are truncated to seconds by clickhouse-go.
-			q.WriteString(" AND s.start_time >= fromUnixTimestamp64Nano(?) AND s.start_time <= fromUnixTimestamp64Nano(?)")
-			args = append(args, trace.Start.UnixNano(), trace.End.UnixNano())
-		}
-		q.WriteString(")")
-	}
-	q.appendClause("ORDER BY s.trace_id")
-	return q.String(), args
-}
-
 func (r *Reader) buildFindTraceIDsQuery(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
