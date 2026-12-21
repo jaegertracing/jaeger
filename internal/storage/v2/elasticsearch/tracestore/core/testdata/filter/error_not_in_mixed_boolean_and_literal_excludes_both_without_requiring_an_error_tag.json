@@ -1,0 +1,74 @@
+{
+  "bool": {
+    "must_not": {
+      "bool": {
+        "should": [
+          {
+            "bool": {
+              "should": [
+                {
+                  "term": {
+                    "tag.error": "true"
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "tags.key": "error"
+                            }
+                          },
+                          {
+                            "term": {
+                              "tags.value": "true"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "bool": {
+              "should": [
+                {
+                  "term": {
+                    "tag.error": "oops"
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "tags.key": "error"
+                            }
+                          },
+                          {
+                            "term": {
+                              "tags.value": "oops"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  }
+}

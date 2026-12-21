@@ -1,0 +1,21 @@
+{
+  "bool": {
+    "should": [
+      {
+        "exists": {
+          "field": "process.tag.error"
+        }
+      },
+      {
+        "nested": {
+          "path": "process.tags",
+          "query": {
+            "term": {
+              "process.tags.key": "error"
+            }
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "bool": {
+    "must_not": {
+      "match_all": {}
+    }
+  }
+}
