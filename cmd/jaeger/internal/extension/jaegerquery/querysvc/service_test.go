@@ -1466,12 +1466,12 @@ func TestFindTraceSummaries_NativePath(t *testing.T) {
 	require.Len(t, chunks, 1)
 	assert.Equal(t, want, chunks[0].Results)
 	assert.Equal(t, "next-page", chunks[0].NextPageToken)
-	// FindTraces should NOT have been called on the native reader.
-	nativeReader.AssertNotCalled(t, "FindTraces")
+	// The fallback should NOT have searched for trace IDs on the native reader.
+	nativeReader.AssertNotCalled(t, "FindTraceIDs")
 }
 
 // TestFindTraceSummaries_NativeError verifies that a non-ErrUnsupported error
-// yielded by FindTraceSummaries is propagated to the caller without falling back to FindTraces.
+// yielded by FindTraceSummaries is propagated to the caller without the fallback.
 func TestFindTraceSummaries_NativeError(t *testing.T) {
 	errReader := &mockSummaryReader{
 		err: assert.AnError,
@@ -1482,12 +1482,12 @@ func TestFindTraceSummaries_NativeError(t *testing.T) {
 
 	_, err := flattenPageChunks(qs.FindTraceSummaries(context.Background(), filterQuery(nil)))
 	require.ErrorIs(t, err, assert.AnError)
-	errReader.AssertNotCalled(t, "FindTraces")
+	errReader.AssertNotCalled(t, "FindTraceIDs")
 }
 
 // TestFindTraceSummaries_CapabilityRefusalIsNotAFallback pins that a reader refusing the
 // query for a capability it lacks, which also matches errors.ErrUnsupported, reaches the
-// caller rather than triggering the FindTraces fallback that would only be refused again.
+// caller rather than triggering the fallback that would only be refused again.
 func TestFindTraceSummaries_CapabilityRefusalIsNotAFallback(t *testing.T) {
 	enablePagination(t)
 	for name, query := range map[string]TraceQueryParams{
@@ -1505,22 +1505,34 @@ func TestFindTraceSummaries_CapabilityRefusalIsNotAFallback(t *testing.T) {
 
 			_, err := flattenPageChunks(qs.FindTraceSummaries(context.Background(), query))
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-			refusingReader.AssertNotCalled(t, "FindTraces")
 			refusingReader.AssertNotCalled(t, "FindTraceIDs")
 		})
 	}
 }
 
 // TestFindTraceSummaries_ErrUnsupported verifies that when FindTraceSummaries yields
-// errors.ErrUnsupported as the first error, QueryService transparently falls back
-// to FindTraces + computeSummaries rather than propagating the error to the caller.
+// errors.ErrUnsupported as the first error, QueryService returns the summaries of the
+// matching traces rather than the error. The search keeps the depth of the query, and each
+// trace is loaded within the time range that the search returned for it.
 func TestFindTraceSummaries_ErrUnsupported(t *testing.T) {
 	unsupportedReader := &mockSummaryReader{
 		err: fmt.Errorf("remote storage does not support FindTraceSummaries: %w", errors.ErrUnsupported),
 	}
 	declaresSearchWithoutServiceName(&unsupportedReader.Reader, true)
 	trace := makeTestTrace()
-	unsupportedReader.On("FindTraces", mock.Anything, mock.Anything).
+	start := time.Unix(100, 0)
+	end := time.Unix(200, 0)
+	var searchedQuery tracestore.TraceQueryParams
+	unsupportedReader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Run(func(args mock.Arguments) {
+			searchedQuery = args.Get(1).(tracestore.TraceQueryParams)
+		}).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+				Results: []tracestore.FoundTraceID{{TraceID: testTraceID, Start: start, End: end}},
+			}, nil)
+		})).Once()
+	unsupportedReader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{{TraceID: testTraceID, Start: start, End: end}}).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 			yield([]ptrace.Traces{trace}, nil)
 		})).Once()
@@ -1535,6 +1547,9 @@ func TestFindTraceSummaries_ErrUnsupported(t *testing.T) {
 	require.Len(t, chunks[0].Results, 1, "expected one summary from fallback aggregation")
 	// Verify the fallback produced a real summary from the trace data.
 	assert.Equal(t, trace.SpanCount(), chunks[0].Results[0].SpanCount)
+	assert.Equal(t, DefaultSearchDepth, searchedQuery.SearchDepth)
+	assert.Nil(t, searchedQuery.Pagination)
+	unsupportedReader.AssertExpectations(t)
 }
 
 // paginatedUnsupportedReader is a reader that paginates but cannot compute summaries, which is
@@ -1561,9 +1576,8 @@ func paginatedQuery(pageSize uint32) TraceQueryParams {
 }
 
 // TestFindTraceSummaries_ErrUnsupported_Paginated pins that a paginated query against a reader
-// that paginates but cannot compute summaries still gets a page token: the fallback pages
-// through FindTraceIDs and loads the page's traces with GetTraces, because FindTraces cannot
-// carry a token.
+// that paginates but cannot compute summaries still gets a page token: the fallback
+// passes on the token that the reader returned with the page of trace IDs.
 func TestFindTraceSummaries_ErrUnsupported_Paginated(t *testing.T) {
 	enablePagination(t)
 	trace := makeTestTrace()
@@ -1643,8 +1657,7 @@ func TestFindTraceSummaries_ErrUnsupported_PaginatedRelaysEveryChunk(t *testing.
 }
 
 // TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace pins that a page of several
-// traces comes back one summary per chunk, as the unpaginated fallback streams them, with the
-// page token on the last chunk only.
+// traces comes back one summary per chunk, with the page token on the last chunk only.
 func TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace(t *testing.T) {
 	enablePagination(t)
 	first := makeTestTrace()
@@ -1678,7 +1691,7 @@ func TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace(t *testing.
 }
 
 // TestFindTraceSummaries_ErrUnsupported_PaginatedAppliesResultHook pins that the traces the
-// paginated fallback loads pass through the result interceptors, as the unpaginated fallback's do.
+// fallback loads for a paginated query pass through the result interceptors.
 func TestFindTraceSummaries_ErrUnsupported_PaginatedAppliesResultHook(t *testing.T) {
 	enablePagination(t)
 	reader := paginatedUnsupportedReader(t, []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{1})}}, "")
@@ -1806,7 +1819,15 @@ func TestFindTraceSummaries_ErrUnsupported_YieldStopsIteration(t *testing.T) {
 	}
 	declaresSearchWithoutServiceName(&unsupportedReader.Reader, true)
 	trace := makeTestTrace()
-	unsupportedReader.On("FindTraces", mock.Anything, mock.Anything).
+	unsupportedReader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			for range 2 {
+				if !yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: testTraceID}}}, nil) {
+					return
+				}
+			}
+		})).Once()
+	unsupportedReader.On("GetTraces", mock.Anything, mock.Anything).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 			yield([]ptrace.Traces{trace}, nil)
 		})).Once()
@@ -1821,6 +1842,7 @@ func TestFindTraceSummaries_ErrUnsupported_YieldStopsIteration(t *testing.T) {
 		break
 	}
 	assert.Equal(t, 1, count)
+	unsupportedReader.AssertNumberOfCalls(t, "GetTraces", 1)
 }
 
 // TestFindTraces_ServiceNameRequired covers the boundary RFC 0013 §3.3 puts here: a search

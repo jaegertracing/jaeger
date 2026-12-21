@@ -28,7 +28,7 @@ This replaced an optional `tracestore.SummaryReader` interface discovered by typ
 
 ### The fallback lives in `QueryService`
 
-[`QueryService.FindTraceSummaries`](../../cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go) calls the reader directly — no capability check — and on a first yielded `errors.ErrUnsupported` switches to `computeSummaries` over `FindTraces`. That path runs `jptrace.AggregateTraces` so a trace split across consecutive chunks yields exactly one summary, and applies the clock-skew adjuster before summarizing. Any other error is passed through and stops the iterator.
+[`QueryService.FindTraceSummaries`](../../cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go) calls the reader directly — no capability check — and on a first yielded `errors.ErrUnsupported` switches to computing the summaries itself from the whole traces that it loads. That path runs `jptrace.AggregateTraces` so a trace split across consecutive chunks yields exactly one summary, and applies the clock-skew adjuster before summarizing. Any other error is passed through and stops the iterator.
 
 Callers therefore see one behavior regardless of backend: the endpoint always works, and native aggregation is a performance property rather than a feature flag in the API.
 

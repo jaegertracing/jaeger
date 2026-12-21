@@ -14,8 +14,7 @@ import (
 
 // FindTraceSummaries computes trace summaries via a storage-side aggregation. When
 // the backend cannot compute them (e.g. Painless scripting is disabled, which the
-// core reader surfaces as errors.ErrUnsupported), it yields errors.ErrUnsupported so
-// the query service falls back to loading full traces and aggregating client-side.
+// core reader surfaces as errors.ErrUnsupported), it yields errors.ErrUnsupported.
 func (r *TraceReader) FindTraceSummaries(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error] {
 	return func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
 		// The aggregation returns all matching summaries in a single ES response,
