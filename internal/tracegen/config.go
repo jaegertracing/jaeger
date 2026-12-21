@@ -74,15 +74,17 @@ func Run(c *Config, tracers []trace.Tracer, logger *zap.Logger) error {
 
 	wg := sync.WaitGroup{}
 	var running uint32 = 1
+	var traceCounter atomic.Uint64
 	for i := 0; i < c.Workers; i++ {
 		wg.Add(1)
 		w := worker{
-			id:      i,
-			tracers: tracers,
-			Config:  *c,
-			running: &running,
-			wg:      &wg,
-			logger:  logger.With(zap.Int("worker", i)),
+			id:           i,
+			tracers:      tracers,
+			Config:       *c,
+			running:      &running,
+			traceCounter: &traceCounter,
+			wg:           &wg,
+			logger:       logger.With(zap.Int("worker", i)),
 		}
 
 		go w.simulateTraces()
