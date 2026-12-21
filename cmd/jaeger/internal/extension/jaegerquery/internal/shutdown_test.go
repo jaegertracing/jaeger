@@ -258,21 +258,44 @@ func TestServerShutdownQuiescesGRPCWhileHTTPDrains(t *testing.T) {
 // TestServerShutdownForceClosesWhenContextExpires verifies that Shutdown
 // stops waiting once the context expires and forcefully closes the servers.
 func TestServerShutdownForceClosesWhenContextExpires(t *testing.T) {
-	bs := newBlockingServer(t)
-	result := bs.startHTTPRequest(t)
-	bs.waitForRequest(t)
+	t.Run("HTTP", func(t *testing.T) {
+		bs := newBlockingServer(t)
+		result := bs.startHTTPRequest(t)
+		bs.waitForRequest(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
 
-	err := bs.Shutdown(ctx)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+		err := bs.Shutdown(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
 
-	select {
-	case <-result:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for the forcefully closed request to return")
-	}
+		select {
+		case <-result:
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the forcefully closed request to return")
+		}
 
-	bs.releaseAll()
+		bs.releaseAll()
+	})
+
+	t.Run("gRPC", func(t *testing.T) {
+		bs := newBlockingServer(t)
+		result := bs.startGRPCRequest(t)
+		bs.waitForRequest(t)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		err := bs.Shutdown(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+
+		select {
+		case err := <-result:
+			require.Error(t, err, "in-flight gRPC request should fail when the server is force-stopped")
+		case <-time.After(5 * time.Second):
+			t.Fatal("timed out waiting for the forcefully stopped gRPC request to return")
+		}
+
+		bs.releaseAll()
+	})
 }
