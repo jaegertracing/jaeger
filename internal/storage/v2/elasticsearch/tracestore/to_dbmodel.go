@@ -337,32 +337,33 @@ func getTagFromTraceState(traceState string) (dbmodel.KeyValue, bool) {
 		Type:  dbmodel.StringType,
 	}, true
 }
+
 type instrumentationLibraryTags struct {
-    nameTag    dbmodel.KeyValue
-    versionTag dbmodel.KeyValue
-    hasName    bool
-    hasVersion bool
+	nameTag    dbmodel.KeyValue
+	versionTag dbmodel.KeyValue
+	hasName    bool
+	hasVersion bool
 }
 
 func getTagsFromInstrumentationLibrary(il pcommon.InstrumentationScope) instrumentationLibraryTags {
-    var res instrumentationLibraryTags
-    if ilName := il.Name(); ilName != "" {
-        res.nameTag = dbmodel.KeyValue{
-            Key:   conventions.AttributeOtelScopeName,
-            Type:  dbmodel.StringType,
-            Value: ilName,
-        }
-        res.hasName = true
-    }
-    if ilVersion := il.Version(); ilVersion != "" {
-        res.versionTag = dbmodel.KeyValue{
-            Key:   conventions.AttributeOtelScopeVersion,
-            Type:  dbmodel.StringType,
-            Value: ilVersion,
-        }
-        res.hasVersion = true
-    }
-    return res
+	var res instrumentationLibraryTags
+	if ilName := il.Name(); ilName != "" {
+		res.nameTag = dbmodel.KeyValue{
+			Key:   conventions.AttributeOtelScopeName,
+			Type:  dbmodel.StringType,
+			Value: ilName,
+		}
+		res.hasName = true
+	}
+	if ilVersion := il.Version(); ilVersion != "" {
+		res.versionTag = dbmodel.KeyValue{
+			Key:   conventions.AttributeOtelScopeVersion,
+			Type:  dbmodel.StringType,
+			Value: ilVersion,
+		}
+		res.hasVersion = true
+	}
+	return res
 }
 
 func refTypeFromLink(link ptrace.SpanLink) dbmodel.ReferenceType {
