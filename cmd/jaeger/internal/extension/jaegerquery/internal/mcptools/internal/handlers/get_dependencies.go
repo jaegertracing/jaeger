@@ -43,13 +43,24 @@ func (h *getDependenciesHandler) handle(
 	_ *mcp.CallToolRequest,
 	input types.GetDependenciesInput,
 ) (*mcp.CallToolResult, types.GetDependenciesOutput, error) {
-	endTime, err := parseDependencyTime(input.EndTime, time.Now())
+	now := time.Now()
+	endTime, err := parseDependencyTime(input.EndTime, now, now)
 	if err != nil {
 		return nil, types.GetDependenciesOutput{}, fmt.Errorf("invalid end_time: %w", err)
 	}
 
+	// Relative start_time values anchor to endTime when end_time is an
+	// absolute timestamp, so an explicit "-24h" behaves like the omitted
+	// default instead of anchoring to now. With a relative end_time, both
+	// values anchor to the same captured now, preserving the lookback.
+	startAnchor := now
+	if isRelativeTime(input.StartTime) {
+		if _, err := time.Parse(time.RFC3339, strings.TrimSpace(input.EndTime)); err == nil {
+			startAnchor = endTime
+		}
+	}
 	defaultStart := endTime.Add(-24 * time.Hour)
-	startTime, err := parseDependencyTime(input.StartTime, defaultStart)
+	startTime, err := parseDependencyTime(input.StartTime, defaultStart, startAnchor)
 	if err != nil {
 		return nil, types.GetDependenciesOutput{}, fmt.Errorf("invalid start_time: %w", err)
 	}
@@ -86,21 +97,30 @@ func (h *getDependenciesHandler) handle(
 	}, nil
 }
 
-// parseDependencyTime parses a time string, returning the default if the input is empty.
-func parseDependencyTime(input string, defaultTime time.Time) (time.Time, error) {
+// isRelativeTime reports whether input uses a relative form ("-1h", "now")
+// rather than an absolute RFC3339 timestamp.
+func isRelativeTime(input string) bool {
+	input = strings.TrimSpace(input)
+	return input == "now" || strings.HasPrefix(input, "-")
+}
+
+// parseDependencyTime parses a time string, returning defaultTime if the input
+// is empty. Relative values ("-1h", "now") are anchored to anchor.
+func parseDependencyTime(input string, defaultTime time.Time, anchor time.Time) (time.Time, error) {
 	if input == "" {
 		return defaultTime, nil
 	}
-	return parseTimeParam(input)
+	return parseTimeParam(input, anchor)
 }
 
 // parseTimeParam parses time parameters supporting RFC3339 and relative time formats.
-// Relative formats: "-1h", "-30m", "-5s", "now"
-func parseTimeParam(input string) (time.Time, error) {
+// Relative formats: "-1h", "-30m", "-5s", "now". Relative values are resolved
+// against anchor instead of calling time.Now() again.
+func parseTimeParam(input string, anchor time.Time) (time.Time, error) {
 	input = strings.TrimSpace(input)
 
 	if input == "now" {
-		return time.Now(), nil
+		return anchor, nil
 	}
 
 	if strings.HasPrefix(input, "-") {
@@ -108,7 +128,7 @@ func parseTimeParam(input string) (time.Time, error) {
 		if err != nil {
 			return time.Time{}, fmt.Errorf("invalid relative time format: %w", err)
 		}
-		return time.Now().Add(-duration), nil
+		return anchor.Add(-duration), nil
 	}
 
 	t, err := time.Parse(time.RFC3339, input)

@@ -59,6 +59,33 @@ func TestGetDependenciesHandler_Handle_DefaultTimeRange(t *testing.T) {
 	assert.WithinDuration(t, before, mock.capturedEndTs, 2*time.Second)
 }
 
+func TestGetDependenciesHandler_Handle_ExplicitRelativeStartWithHistoricalEnd(t *testing.T) {
+	// An explicit relative start_time must behave like the omitted default:
+	// anchored to end_time, not to now.
+	mock := &mockDependencyService{}
+	h := &getDependenciesHandler{queryService: mock}
+
+	_, _, err := h.handle(context.Background(), nil, types.GetDependenciesInput{
+		StartTime: "-24h",
+		EndTime:   "2026-01-01T00:00:00Z",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 24*time.Hour, mock.capturedLookback)
+	assert.Equal(t, "2026-01-01T00:00:00Z", mock.capturedEndTs.Format(time.RFC3339))
+}
+
+func TestGetDependenciesHandler_Handle_RelativeStartAndEndLookback(t *testing.T) {
+	mock := &mockDependencyService{}
+	h := &getDependenciesHandler{queryService: mock}
+
+	_, _, err := h.handle(context.Background(), nil, types.GetDependenciesInput{
+		StartTime: "-2h",
+		EndTime:   "-1h",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, time.Hour, mock.capturedLookback)
+}
+
 func TestGetDependenciesHandler_Handle_CustomTimeRange(t *testing.T) {
 	mock := &mockDependencyService{}
 	h := &getDependenciesHandler{queryService: mock}
@@ -182,7 +209,7 @@ func TestParseTimeParam(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := parseTimeParam(tt.input)
+			result, err := parseTimeParam(tt.input, time.Now())
 			if tt.wantError {
 				require.Error(t, err)
 			} else {
