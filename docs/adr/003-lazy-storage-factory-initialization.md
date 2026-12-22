@@ -2,7 +2,7 @@
 
 * **Status**: Implemented; graduated from [RFC 0009](../rfc/0009-lazy-storage-factory-initialization.md)
 * **Decided**: 2026-01-20 — delivered in [#7887](https://github.com/jaegertracing/jaeger/pull/7887), error propagation later refined in [#8593](https://github.com/jaegertracing/jaeger/pull/8593)
-* **Describes the implementation as of**: 2026-07-25
+* **Describes the implementation as of**: 2026-07-25, extended 2026-12-12 with the `GetExtension` function, from which a component obtains the extension
 
 > **Graduation note:** The proposal behind this decision — the problem analysis, the two options weighed against each other, and the recommendation — lives in [RFC 0009](../rfc/0009-lazy-storage-factory-initialization.md). This ADR describes the implementation as it stands today.
 
@@ -32,7 +32,7 @@ A backend that is declared but never requested is therefore never constructed at
 
 The `Extension` interface exposes `TraceStorageFactory(name string) (tracestore.Factory, error)` and `MetricStorageFactory(name string) (storage.MetricStoreFactory, error)`. Returning an error rather than a `bool` lets callers distinguish "not declared in configuration" from "initialization failed" and surface the underlying cause.
 
-The package-level helpers `GetTraceStoreFactory`, `GetMetricStorageFactory`, `GetSamplingStoreFactory` and `GetPurger` return that error unchanged. They originally re-wrapped it as `cannot find definition of storage '<name>' …`, which claimed the name was missing from configuration even when the name resolved and initialization was what failed; [#8593](https://github.com/jaegertracing/jaeger/pull/8593) dropped the wrapper, since the two lookup methods already describe both cases accurately.
+A component obtains the extension from the package-level function `GetExtension` and calls the two lookup methods on it, so it receives that error unchanged. Package-level helpers that stood between the component and the methods originally re-wrapped it as `cannot find definition of storage '<name>' …`, which claimed the name was missing from configuration even when the name resolved and initialization was what failed; [#8593](https://github.com/jaegertracing/jaeger/pull/8593) dropped the wrapper, since the two lookup methods already describe both cases accurately.
 
 ### Shutdown closes only what was built
 

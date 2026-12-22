@@ -17,6 +17,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 // spanSearchRow is a span row with the fields a span search sorts on and one attribute that
@@ -95,7 +96,8 @@ func TestFindSpans_Query(t *testing.T) {
 		spanSearchRow("b", "0000000000000002", now.Add(-time.Second)),
 		spanSearchRow("c", "0000000000000003", now.Add(-2*time.Second)),
 	)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+	telset, _, spans := recordingTelemetry(t)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telset)
 
 	names, token := findSpans(t, reader, spanSearchQuery(2, ""))
 	assert.Equal(t, []string{"a", "b"}, names)
@@ -105,6 +107,7 @@ func TestFindSpans_Query(t *testing.T) {
 	names, token = findSpans(t, reader, spanSearchQuery(2, token))
 	assert.Equal(t, []string{"c"}, names)
 	assert.Empty(t, token)
+	assert.Equal(t, []string{"spans", "spans"}, endedSpanNames(spans))
 
 	require.Len(t, conn.RecordedQueries, 2)
 	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
@@ -130,7 +133,7 @@ func TestFindSpans_ExplicitOrder(t *testing.T) {
 	mid.Duration = 2000
 	fast := spanSearchRow("fast", "0000000000000003", now.Add(-time.Second))
 	conn, serve := spanSearchConn(slow, mid, fast)
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 
 	query := spanSearchQuery(2, "")
 	query.OrderBy = []tracestore.SpanSortOrder{
@@ -159,7 +162,7 @@ func TestFindSpans_ExplicitOrder(t *testing.T) {
 // TestFindSpans_TimeRangeOnly snapshots the statement of a span query that carries no filter.
 func TestFindSpans_TimeRangeOnly(t *testing.T) {
 	conn, _ := spanSearchConn(spanSearchRow("a", "0000000000000001", now))
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := spanSearchQuery(5, "")
 	query.Filter = nil
 	names, token := findSpans(t, reader, query)
@@ -172,7 +175,7 @@ func TestFindSpans_TimeRangeOnly(t *testing.T) {
 
 func TestFindSpans_PageSizeIsClamped(t *testing.T) {
 	conn, _ := spanSearchConn()
-	reader := NewReader(conn, NestedLayout{}, testReaderConfig)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	query := spanSearchQuery(tracestore.MaxPageSize+1, "")
 	names, token := findSpans(t, reader, query)
 	assert.Empty(t, names)
@@ -263,7 +266,7 @@ func TestFindSpans_Refusals(t *testing.T) {
 			name: "unsupported filter",
 			query: func() tracestore.SpanQueryParams {
 				q := spanSearchQuery(1, "")
-				q.Filter = call(expression.OpRegex, fieldRef(expression.LevelSpan, expression.SpanFieldName), str("a.*"))
+				q.Filter = unsupportedPredicate()
 				return q
 			}(),
 			wantErr: tracestore.ErrFilterUnsupported,
@@ -273,7 +276,7 @@ func TestFindSpans_Refusals(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			conn, _ := spanSearchConn()
-			err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig), tt.query)
+			err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings()), tt.query)
 			require.ErrorIs(t, err, tt.wantErr)
 			require.ErrorContains(t, err, tt.message)
 			assert.Empty(t, conn.RecordedQueries, "a refused query never reaches the database")
@@ -285,13 +288,13 @@ func TestFindSpans_Errors(t *testing.T) {
 	t.Run("query fails", func(t *testing.T) {
 		conn, _ := spanSearchConn()
 		conn.QueryResponses[nestedSelectSpans].Err = errors.New("boom")
-		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig), spanSearchQuery(1, ""))
+		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings()), spanSearchQuery(1, ""))
 		require.ErrorContains(t, err, "failed to query spans: boom")
 	})
 	t.Run("scan fails", func(t *testing.T) {
 		conn, _ := spanSearchConn(spanSearchRow("a", "0000000000000001", now))
 		conn.QueryResponses[nestedSelectSpans].Rows.(*clickhousetest.Rows[*dbmodel.SpanRow]).ScanErr = errors.New("boom")
-		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig), spanSearchQuery(1, ""))
+		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings()), spanSearchQuery(1, ""))
 		require.ErrorContains(t, err, "failed to scan span row: boom")
 	})
 	// A full page reads the result set to its end, so an error the server reports after the
@@ -299,7 +302,7 @@ func TestFindSpans_Errors(t *testing.T) {
 	t.Run("close fails after a full page", func(t *testing.T) {
 		conn, _ := spanSearchConn(spanSearchRow("a", "0000000000000001", now))
 		conn.QueryResponses[nestedSelectSpans].Rows.(*clickhousetest.Rows[*dbmodel.SpanRow]).CloseErr = errors.New("boom")
-		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig), spanSearchQuery(1, ""))
+		err := findSpansError(NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings()), spanSearchQuery(1, ""))
 		require.ErrorContains(t, err, "failed to close rows: boom")
 	})
 }
@@ -321,16 +324,16 @@ func TestSpanSort_Continuation(t *testing.T) {
 		{column: columnSpanID},
 	}, sort)
 
-	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig)
+	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	after := spanCursor{int64(1000), now.UnixNano(), traceIDHex1, "0000000000000001"}
 	query := spanSearchQuery(2, "")
 	query.Filter = nil
 	q, args, err := reader.buildFindSpansQuery(context.Background(), query, sort, after, 2)
 	require.NoError(t, err)
-	assert.Contains(t, q, "AND (s.duration < ? OR (s.duration = ? AND "+
+	assert.Contains(t, q.String(), "AND (s.duration < ? OR (s.duration = ? AND "+
 		"(s.start_time > fromUnixTimestamp64Nano(?) OR (s.start_time = fromUnixTimestamp64Nano(?) AND "+
 		"(s.trace_id > ? OR (s.trace_id = ? AND s.id > ?))))))")
-	assert.Contains(t, q, "ORDER BY s.duration DESC, s.start_time ASC, s.trace_id ASC, s.id ASC")
+	assert.Contains(t, q.String(), "ORDER BY s.duration DESC, s.start_time ASC, s.trace_id ASC, s.id ASC")
 	assert.Equal(t, []any{
 		now.Add(-time.Hour).UnixNano(), now.UnixNano(),
 		int64(1000), int64(1000), now.UnixNano(), now.UnixNano(), traceIDHex1, traceIDHex1, "0000000000000001",

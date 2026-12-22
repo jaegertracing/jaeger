@@ -71,6 +71,18 @@ The orchestrator includes a final **`ci-success`** job that:
 - Determines which path was used and validates its results
 - Should be used as the required status check in GitHub branch protection rules
 
+#### Summary Report
+- **ci-summary-report.yml** - Runs after `ci-success`; merges the coverage profiles of all jobs and gates on the total
+
+`ci-summary-report.yml` fails a pull request whose total coverage is below 95% or below the `main`
+baseline. Deleting well-covered code lowers total coverage even when the coverage of the remaining
+code is unchanged, and restoring it may take tests outside the scope of the pull request. A
+maintainer waives the regression gate for that pull request by labeling it
+`accept-coverage-decrease` and describing the drop in the description; the job then reports the
+drop as a warning instead of failing. The label does not waive the 95% minimum. Adding the label to
+a pull request whose run already failed takes effect on re-running the failed job, because the job
+reads the label from the API rather than from the event that started the run.
+
 ### Execution Flow Diagram
 
 ```
@@ -131,7 +143,8 @@ the call site instead of relying on `write-all`:
 - **codeql.yml**: `security-events: write`, `actions: read`
 - **ci-docker-all-in-one.yml**: `packages: read` for pulling from GHCR
 - **ci-summary-report.yml**: `actions: write` for cache save and artifact
-  download. PR comments and check runs are handled by
+  download, and `pull-requests: read` for the label that waives the coverage
+  regression gate. PR comments and check runs are handled by
   **ci-summary-report-publish.yml**, which runs from `workflow_run` in the base
   repository context with its own explicit `pull-requests: write` and
   `checks: write` permissions.
@@ -140,10 +153,9 @@ the call site instead of relying on `write-all`:
 
 The following workflows operate independently and are **not** part of the orchestrator:
 
-### Release & Deployment
+### Release
 - **ci-release-draft.yml** - Creates the draft GitHub release when a "Prepare release vX.Y.Z" PR merges to main
 - **ci-release.yml** - Triggered on release events to build and publish artifacts
-- **ci-deploy-demo.yml** - Scheduled/manual deployment to demo environment
 
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)
