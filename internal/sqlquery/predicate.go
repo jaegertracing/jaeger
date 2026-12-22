@@ -387,10 +387,15 @@ func (c *compiler) between(sc *scope, r rangeTest) (*ast.Call, error) {
 	}
 	ro := builder.RefOf(ref)
 	call := builder.And(ro.Gte(low), ro.Lte(high))
-	if r.negated {
+	if !r.negated {
+		return call, nil
+	}
+	// Like x NOT IN, x <> and an infix NOT LIKE, an infix NOT BETWEEN holds only where x has a
+	// value. The prefix NOT between(x, a, b) is boolean negation and is lowered as such.
+	if !mayBeAbsent(ref) {
 		return builder.Not(call), nil
 	}
-	return call, nil
+	return builder.And(ro.Exists(), builder.Not(call)), nil
 }
 
 // operand lowers the right-hand side of a comparison: a reference compares two values on the

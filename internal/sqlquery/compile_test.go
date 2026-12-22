@@ -332,11 +332,49 @@ func TestCompileFilters(t *testing.T) {
 			want: p.And(
 				p.Span().Duration.Gte("1s"),
 				p.Span().Duration.Lte("2s"),
+				p.Span().Attr("retries").Exists(),
 				p.Not(
 					p.And(
 						p.Span().Attr("retries").Gte("1"),
 						p.Span().Attr("retries").Lte("3"),
 					),
+				),
+			),
+		},
+		{
+			name: "not between on a built-in field that can be absent holds only where it has a value",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND parent_span_id NOT BETWEEN 'a' AND 'b'
+					AND scope_version NOT BETWEEN '1.0' AND '2.0'
+					AND duration NOT BETWEEN '1s' AND '2s'`,
+			want: p.And(
+				p.Span().ParentSpanID.Exists(),
+				p.Not(p.And(p.Span().ParentSpanID.Gte("a"), p.Span().ParentSpanID.Lte("b"))),
+				p.Scope().Version.Exists(),
+				p.Not(p.And(p.Scope().Version.Gte("1.0"), p.Scope().Version.Lte("2.0"))),
+				p.Not(p.And(p.Span().Duration.Gte("1s"), p.Span().Duration.Lte("2s"))),
+			),
+		},
+		{
+			name: "not between on the trace state of a link holds only where it has a value",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND EXISTS (
+						SELECT 1
+						FROM links l
+						WHERE l.trace_state NOT BETWEEN 'a' AND 'k'
+							AND s.span_id = l.span_id
+					)`,
+			want: p.Some(
+				p.Link(),
+				p.And(
+					p.Link().TraceState.Exists(),
+					p.Not(p.And(p.Link().TraceState.Gte("a"), p.Link().TraceState.Lte("k"))),
 				),
 			),
 		},
