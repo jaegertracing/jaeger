@@ -22,6 +22,7 @@ jobs:
     permissions:
       contents: read
       actions: write  # required for actions/cache save and gh run download
+      pull-requests: read  # the coverage gate reads the waiver label
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -114,9 +115,15 @@ jobs:
       - name: Gate on coverage regression
         if: success() && steps.merge-coverage.outputs.skipped == 'false'
         id: coverage-gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Empty on merge_group runs, which are not attached to a pull request.
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          WAIVER_LABEL: accept-coverage-decrease
         run: |
           CURRENT="${{ steps.coverage.outputs.percentage }}"
           BASELINE_MSG="(no baseline yet)"
+          DECREASE_WAIVED=false
           failure_reasons=()
 
           if [ -z "$CURRENT" ]; then
@@ -137,7 +144,21 @@ jobs:
               else
                 BASELINE_MSG="(baseline ${BASELINE}%)"
                 if (( $(echo "$CURRENT < $BASELINE" | bc -l) )); then
-                  failure_reasons+=("coverage dropped from ${BASELINE}% to ${CURRENT}%")
+                  # Deleting well-covered code lowers total coverage even when the coverage of
+                  # the remaining code is unchanged, so a maintainer waives the regression
+                  # gate for such a PR with a label. The label is read from the API and not
+                  # from github.event, because a re-run of this job replays the event of the
+                  # first run, which lacks a label that was added after the failure.
+                  if [ -n "$PR_NUMBER" ]; then
+                    DECREASE_WAIVED=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" \
+                      --jq 'any(.name == $ENV.WAIVER_LABEL)' || echo false)
+                  fi
+
+                  if [ "$DECREASE_WAIVED" = "true" ]; then
+                    echo "::warning::coverage dropped from ${BASELINE}% to ${CURRENT}%, waived by the '$WAIVER_LABEL' label"
+                  else
+                    failure_reasons+=("coverage dropped from ${BASELINE}% to ${CURRENT}%. If the drop comes from deleting covered code, describe it in the PR description and add the '$WAIVER_LABEL' label")
+                  fi
                 fi
               fi
             fi
@@ -148,6 +169,10 @@ jobs:
             echo "conclusion=failure" >> "$GITHUB_OUTPUT"
             echo "summary=${msg}" >> "$GITHUB_OUTPUT"
             echo "::error::${msg}"
+          elif [ "$DECREASE_WAIVED" = "true" ]; then
+            echo "conclusion=success" >> "$GITHUB_OUTPUT"
+            echo "decrease_waived=true" >> "$GITHUB_OUTPUT"
+            echo "Coverage ${CURRENT}% ${BASELINE_MSG}: decrease waived by the '$WAIVER_LABEL' label"
           else
             echo "conclusion=success" >> "$GITHUB_OUTPUT"
             echo "summary=Coverage ${CURRENT}% ${BASELINE_MSG}" >> "$GITHUB_OUTPUT"
@@ -176,6 +201,7 @@ jobs:
           COVERAGE_SKIPPED:       ${{ steps.merge-coverage.outputs.skipped }}
           COVERAGE_CONCLUSION:    ${{ steps.coverage-gate.outputs.conclusion }}
           COVERAGE_PCT:           ${{ steps.coverage.outputs.percentage }}
+          COVERAGE_DECREASE_WAIVED: ${{ steps.coverage-gate.outputs.decrease_waived }}
         run: |
           mkdir -p .artifacts
           python3 - <<'PYEOF'
@@ -232,6 +258,7 @@ jobs:
               'coverage_percentage':     coverage_pct,
               'coverage_baseline':       coverage_baseline,
               'coverage_skipped':        coverage_skipped,
+              'coverage_decrease_waived': os.environ.get('COVERAGE_DECREASE_WAIVED') == 'true',
           }
           with open('.artifacts/ci-summary.json', 'w') as f:
               json.dump(data, f, indent=2)
