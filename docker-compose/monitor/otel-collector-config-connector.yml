@@ -21,6 +21,7 @@ exporters:
         enabled: true
         # The receiver rejects a gRPC message over 4 MiB by default, and a rejected
         # batch is dropped, so batches are limited by bytes and not by spans.
+        # A single span larger than max_size is dropped.
         sizer: bytes
         min_size: 1048576
         max_size: 4000000

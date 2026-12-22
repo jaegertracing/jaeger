@@ -68,7 +68,15 @@ message size: a batch over the limit is rejected as a whole and dropped. A gRPC
 server accepts 4 MiB by default, which applies to remote storage and to OTLP
 exporters, and the Kafka producer accepts 1000000 bytes by default. The shipped
 examples for these destinations therefore use `sizer: bytes` with a `max_size`
-below the limit. A single span over `max_size` is still dropped.
+below the limit. A single span larger than `max_size` can't be split and is
+dropped, even if the destination would have accepted it.
+
+The size is measured in OTLP protobuf before the batch is written, and it can
+grow after that. This exporter sanitizes spans after the batch is sized: it names
+empty spans, replaces invalid UTF-8, and adds a warning to spans that do not end
+after they start. Lower `max_size` if clients send multi-megabyte requests with
+many such spans. The Kafka `otlp_json` encoding is several times larger than
+protobuf, and strings made mostly of control characters grow the most.
 
 Acknowledgment occurs on enqueue; this configuration does
 not promise durable storage before returning success. The synchronous Kafka and
