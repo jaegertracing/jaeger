@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/confmap/confmaptest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
@@ -35,6 +37,10 @@ const (
 	// them unread.
 	textIndexSpanCount   = 25000
 	textIndexServiceName = "text-index-service"
+
+	// clickHouseHoistedAttributesOverlay is the configuration overlay that holds the hoisted
+	// attributes of the trace backend.
+	clickHouseHoistedAttributesOverlay = "../../../cmd/jaeger/internal/integration/config-overlays/clickhouse-hoisted-attributes.yaml"
 )
 
 type ClickHouseStorageIntegration struct {
@@ -177,7 +183,29 @@ func TestClickHouseStorage(t *testing.T) {
 func runClickHouseStorageSuiteWithLayout(t *testing.T, database string, attributeLayout string) {
 	SkipUnlessEnv(t, StorageClickHouse)
 	RecreateClickHouseDatabase(t, database)
-	runClickHouseStorageSuite(t, database, attributeLayout, ClickHouseHoistedAttributes)
+	runClickHouseStorageSuite(t, database, attributeLayout, loadClickHouseHoistedAttributes(t))
+}
+
+// loadClickHouseHoistedAttributes returns the hoisted attributes that the trace backend has in
+// the clickHouseHoistedAttributesOverlay file.
+func loadClickHouseHoistedAttributes(t *testing.T) []ch.HoistedAttribute {
+	overlay, err := confmaptest.LoadConf(clickHouseHoistedAttributesOverlay)
+	require.NoError(t, err)
+	backend, err := overlay.Sub("extensions::jaeger_storage::backends::some-storage::clickhouse")
+	require.NoError(t, err)
+	var cfg ch.Configuration
+	require.NoError(t, backend.Unmarshal(&cfg))
+	// When the overlay has no entry at this path, Sub() returns an empty configuration and no
+	// error, and the suite would then pass without a hoisted column.
+	require.NotEmpty(t, cfg.HoistedAttributes)
+	// Without a text index on a hoisted column, the fulltext cases of the suite would pass
+	// from a scan alone.
+	require.True(t,
+		slices.ContainsFunc(cfg.HoistedAttributes, func(attribute ch.HoistedAttribute) bool {
+			return attribute.TextIndex.HasValue()
+		}),
+		"no hoisted attribute in %s has a text index", clickHouseHoistedAttributesOverlay)
+	return cfg.HoistedAttributes
 }
 
 // TestClickHouseStorage_HoistedAttributes runs the same suite against tables with hoisted
