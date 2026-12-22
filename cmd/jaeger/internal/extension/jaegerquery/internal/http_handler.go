@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/gogo/protobuf/proto"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/otel/trace"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
@@ -31,7 +32,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 	ui "github.com/jaegertracing/jaeger/internal/uimodel"
 )
 
@@ -299,7 +299,7 @@ func (*APIHandler) filterDependenciesByService(
 }
 
 // Parses trace ID from URL like /archive/{trace-id}
-func (aH *APIHandler) parseTraceID(w http.ResponseWriter, r *http.Request) (model.TraceID, bool) {
+func (aH *APIHandler) parseTraceID(w http.ResponseWriter, r *http.Request) (pcommon.TraceID, bool) {
 	traceIDVar := r.PathValue(traceIDParam)
 	traceID, err := apiv3.TraceIDFromString(traceIDVar)
 	if aH.handleError(w, err, http.StatusBadRequest) {
@@ -351,7 +351,7 @@ func (aH *APIHandler) parseGetTraceParameters(w http.ResponseWriter, r *http.Req
 	}
 	query.TraceIDs = []tracestore.GetTraceParams{
 		{
-			TraceID: v1adapter.FromV1TraceID(traceID),
+			TraceID: traceID,
 			Start:   startTime,
 			End:     endTime,
 		},
