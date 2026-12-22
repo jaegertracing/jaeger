@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -219,6 +220,9 @@ func (r *Reader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
+		// The inferred bounds are written into a copy so that the caller's slice is never
+		// modified: QueryService reuses the caller's entries for its archive fallback.
+		traceIDs = slices.Clone(traceIDs)
 		// Entries for which the caller gave no time range are bounded by the time range of
 		// the trace itself, looked up from trace_id_timestamps like FindTraces does. One
 		// lookup serves all of them.
@@ -385,17 +389,19 @@ func (r *Reader) queryCandidateTraceIDs(ctx context.Context, query tracestore.Tr
 // place. An ID without a row keeps zero bounds.
 func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.FoundTraceID) ([]tracestore.FoundTraceID, error) {
 	ids := make([]string, 0, len(traceIDs))
-	positions := make(map[pcommon.TraceID]int, len(traceIDs))
+	positions := make(map[pcommon.TraceID][]int, len(traceIDs))
 	for i, trace := range traceIDs {
-		ids = append(ids, trace.TraceID.String())
-		positions[trace.TraceID] = i
+		if _, ok := positions[trace.TraceID]; !ok {
+			ids = append(ids, trace.TraceID.String())
+		}
+		positions[trace.TraceID] = append(positions[trace.TraceID], i)
 	}
 	err := r.runStatement(ctx, statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, nil, func(rows driver.Rows) error {
 		trace, err := readRowIntoTraceID(rows)
 		if err != nil {
 			return err
 		}
-		if i, ok := positions[trace.TraceID]; ok {
+		for _, i := range positions[trace.TraceID] {
 			traceIDs[i] = trace
 		}
 		return nil
