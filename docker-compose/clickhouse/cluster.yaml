@@ -1,0 +1,34 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# This file is the server configuration that the four nodes of docker-compose-cluster.yml share.
+# Each node takes its {shard} and {replica} macros from its environment, so that one file serves
+# every node.
+listen_host: 0.0.0.0
+zookeeper:
+  node:
+    - host: clickhouse-shard1-replica1
+      port: 9181
+macros:
+  shard:
+    "@from_env": SHARD_MACRO
+  replica:
+    "@from_env": REPLICA_MACRO
+remote_servers:
+  jaeger_cluster:
+    # With a secret, a node runs a forwarded query as the user that sent it, so the nodes need
+    # no passwordless user for the queries between them.
+    secret: jaeger_cluster_secret
+    shard:
+      - internal_replication: true
+        replica:
+          - host: clickhouse-shard1-replica1
+            port: 9000
+          - host: clickhouse-shard1-replica2
+            port: 9000
+      - internal_replication: true
+        replica:
+          - host: clickhouse-shard2-replica1
+            port: 9000
+          - host: clickhouse-shard2-replica2
+            port: 9000
