@@ -10,15 +10,15 @@
 
 ## Abstract
 
-Jaeger's services have evolved over the years without written guidelines for how a service behaves at its limits: how much memory and time one request may take, how a client learns that a result is incomplete, and which failures a client may retry. This RFC proposes rules for that behavior. Each rule names the published source that it comes from or is derived from: Google's API Improvement Proposals, the OWASP API Security Top 10, or the Amazon Builders' Library. The rules are about what a service does, not about the names and the shape of its API. They are the standard that a new or changed API is reviewed against. The RFC does not claim that the existing services satisfy them.
+Jaeger's services have evolved over the years without written guidelines for how a service behaves at its limits: how much memory and time one request may take, how a client learns that a result is incomplete, and which failures a client may retry. This RFC proposes rules for that behavior. Each rule names the published source that it comes from or is derived from: Google's API Improvement Proposals, item API4 of the OWASP API Security Top 10, or the Amazon Builders' Library. The rules are about what a service does, not about the names and the shape of its API. They are the standard that a new or changed API is reviewed against. The RFC does not claim that the existing services satisfy them.
 
 ---
 
 ## 1. Motivation
 
-A Jaeger service should stay within known limits of memory, processing time and response size, whatever the request. It should tell a client when a result was cut short, when a failed request can be retried, and when an error is the client's own. It should not let a client of one tenant reach the data of another.
+This RFC wants three properties of a Jaeger service. The service stays within known limits of memory, processing time and response size, whatever the request. It tells a client when a result was cut short, when a failed request can be retried, and when the client caused the error. It does not let a client of one tenant reach the data of another.
 
-Parts of this are decided or proposed, each on its own. [RFC 0014](./0014-search-result-pagination.md) clamps an oversized `page_size` to a documented maximum, and names [AIP-158](https://google.aip.dev/158) as the source of that treatment. [RFC 0018](./0018-streaming-http-api.md) proposes a streaming response for the HTTP gateway of API v3, which a client opts into; the default response is still built whole in memory. Other parts are open. For example, `GetServices`, `GetOperations` and `GetDependencies` of API v3 each return one message, with no pages and no limit that the API or the query service sets.
+Parts of this are decided or proposed, each on its own. [RFC 0014](./0014-search-result-pagination.md) clamps an oversized `page_size` to a documented maximum, and names [AIP-158](https://google.aip.dev/158) as the source of that treatment. [RFC 0018](./0018-streaming-http-api.md) proposes a streaming response for the HTTP gateway of API v3, which a client opts into; the default response is still built whole in memory. Other parts are open. For example, the `GetServices`, `GetOperations` and `GetDependencies` methods of API v3 each return one message, with no pages and no limit that the API or the query service sets.
 
 Without a common set of rules, each new API repeats the discussion, and a reviewer has nothing to hold a change against.
 
@@ -26,62 +26,62 @@ Without a common set of rules, each new API repeats the discussion, and a review
 
 ## 2. Sources
 
-No single document states the requirements of section 1. The rules therefore come from three:
+No single document states the three properties of section 1. The rules therefore come from three:
 
 - Google's [API Improvement Proposals](https://google.aip.dev/general) (AIPs), for pagination, errors, retries and partial results.
-- [OWASP API4:2023, Unrestricted Resource Consumption](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/), for the limits on one request and on a client.
-- The article [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) of the Amazon Builders' Library, for timeouts and for the retries that a service makes itself.
+- [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/), the item "Unrestricted Resource Consumption" of the OWASP API Security Top 10 of 2023, for the limits on one request and on a client.
+- The article [Timeouts, retries, and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) of the Amazon Builders' Library, called "the AWS article" below, for timeouts and for the retries that a service makes itself.
 
-Each rule is stated in this RFC's own words and links to the page that it comes from. The text of the AIPs is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and is quoted where the exact wording matters. The OWASP text is licensed under CC BY-SA 4.0, whose share-alike condition this Apache-2.0 repository does not take on, and the AWS article reserves all rights. For these two sources the RFC therefore names the item of the source and does not reproduce its sentences.
+Each rule is stated in this RFC's own words and links to the page that it comes from. The text of the AIPs is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and this RFC quotes it where the exact wording matters. The OWASP text is licensed under CC BY-SA 4.0, whose share-alike condition this Apache-2.0 repository does not take on, and the AWS article reserves all rights. For these two sources the RFC therefore names the item of the source and does not reproduce its sentences.
 
-A rule that goes further than its source says so in the "Source" column.
+Where a rule goes further than its source, the "Source" column of that rule says so.
 
 ---
 
 ## 3. Rules
 
-A "service" in this RFC is a network API that a Jaeger binary serves: the query APIs, the MCP tools, remote sampling, the remote storage API and the ingestion of spans. A "client" is whatever calls it. The receivers that Jaeger takes from the OpenTelemetry Collector are not covered.
+A "service" in this RFC is a component of a Jaeger binary that serves one network API: the query service, the MCP server, remote sampling, and remote storage, which serves both queries and requests that write spans. A "client" is whatever calls a service. The receivers that Jaeger takes from the OpenTelemetry Collector are not covered.
 
-A rule states what a service does. It does not ask Jaeger to adopt the message types of Google's APIs.
+A rule states what a service must do. It does not ask Jaeger to adopt the message types of Google's APIs.
 
 ### 3.1 Limits on one request
 
 | # | Rule | Source |
 |---|---|---|
-| R1 | A method that returns a collection returns it in pages, or under a documented maximum that the service enforces. A stream of any length also satisfies this rule when the service reads from the storage only as fast as the client receives. Such a stream still has to satisfy R5 and R6. | [AIP-158](https://google.aip.dev/158): "RPCs returning collections of data must provide pagination at the outset". [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists the number of records per page among the limits that an API must set. The documented maximum as an alternative to pages follows [AIP-144](https://google.aip.dev/144), which asks for an enforced upper bound on a repeated field. The clause on streams is this RFC's own. |
-| R2 | The service accepts a request that leaves the page size unset and applies a documented default. It reduces a page size above the maximum to the maximum. | [AIP-158](https://google.aip.dev/158) |
-| R3 | Every size that a client controls in a query has a maximum that the service enforces: the total size of the request; the number of trace IDs, attributes or sort terms; the nesting depth and the number of terms of a filter; the width of the time range. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for an enforced maximum on every incoming parameter and payload. [AIP-231](https://google.aip.dev/231) asks that the maximum number of IDs is documented, and [AIP-160](https://google.aip.dev/160) asks that any limit on a filter is documented. |
-| R4 | Every size that a client controls in a request that writes spans has a maximum that the service enforces: the total size of the request; the number of spans in it; the length of a service name, a span name or an attribute value. | The same item of [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) as R3. |
-| R5 | The memory that the service holds for one request stays under a fixed bound, whatever the amount of data that the request matches in the storage. A memory limit on the process does not satisfy this rule. | Derived from the limit on allocable memory in [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/). |
-| R6 | The service ends a request at a configured time limit, whether the client sets no deadline or a later one. It passes the earlier of the client's deadline and its own time limit to every remote call that the request makes, such as a query to the storage. A command-line tool sets a time limit on every remote call that it makes. The cost is that a legitimate long query is cut at the time limit. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists execution timeouts. The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes a timeout on every remote call as a best practice. |
+| R1 | A method that returns a collection must return it in pages, or under a documented maximum that the service enforces. The spans of one trace are a collection. A stream of any length also satisfies this rule when the service reads from the storage backend only as fast as the client receives the stream. | [AIP-158](https://google.aip.dev/158): "RPCs returning collections of data must provide pagination at the outset". [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists the number of records per page among the limits that an API must set. The documented maximum as an alternative to pages follows [AIP-144](https://google.aip.dev/144), which asks for an enforced upper bound on a repeated field. The sentence on streams is this RFC's own. |
+| R2 | The service must accept a request that leaves the page size unset, and must apply a documented default to it. When the page size is above the maximum, the service must use the maximum. | [AIP-158](https://google.aip.dev/158) |
+| R3 | The service must enforce a maximum on every size that a client controls in a query, and must reject a query that exceeds one (R9). Such sizes include the total size of the request; the number of trace IDs, attributes or sort terms; the nesting depth and the number of terms of a filter; and the width of the time range. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for an enforced maximum on every incoming parameter and payload. [AIP-231](https://google.aip.dev/231) asks that the maximum number of IDs is documented, and [AIP-160](https://google.aip.dev/160) asks that any limit on a filter is documented. |
+| R4 | The service must enforce a maximum on every size that a client controls in a request that writes spans, and must reject a request that exceeds one (R9). Such sizes include the total size of the request; the number of spans in it; and the length of a service name, a span name or an attribute value. | The same item of [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) as R3. |
+| R5 | The service must keep the memory that it holds for one request under a fixed bound, whatever the amount of data that the request matches in the storage backend. A memory limit on the process does not satisfy this rule. | Derived from the limit on allocable memory in [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/). |
+| R6 | The service must end a request when its configured time limit passes, even when the client sets no deadline or a deadline later than that limit. It must pass the earlier of the client's deadline and its own time limit to every remote call that the request makes, such as a query to the storage backend. As a result, the service cuts a legitimate long query at the time limit. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists execution timeouts. The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes a timeout on every remote call as a best practice. |
 
-R1 is about the response that the client receives, and R5 about what the service holds while it builds that response. A method can satisfy one and not the other.
+R1 is about the response that the client receives, and R5 about what the service holds while it builds that response. A method can satisfy one and not the other. A stream that satisfies R1 still has to satisfy R5 and R6.
 
-A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor. The service produces the next part only when the client has taken the previous one, it holds one buffer and not the result, and it stops when the client cancels or the time limit passes. A stream that the time limit ends closes with an error status (R9), so that the client does not take it for a complete result. Pages have two properties that a stream lacks: a broken connection costs one page and not the whole result, and the service holds nothing between two requests.
+A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor. The service produces the next part only when the client has taken the previous one, it holds one buffer and not the result, and it stops when the client cancels or the time limit passes. When the time limit ends a stream, the service must close the stream with an error status (R9), so that the client does not take it for a complete result. Pages have two properties that a stream lacks: a broken connection costs one page and not the whole result, and the service holds nothing between two requests.
 
-RFC 0014 requires `page_size` whenever a `Pagination` message is present and rejects a zero value, because a request without `Pagination` already takes its bound from `search_depth` and its default (RFC 0014, section 4). That decision departs from R2 and stands.
+RFC 0014 departs from the first sentence of R2. A client of trace search leaves out the `Pagination` message to ask for a search without pages, and the `search_depth` field, or the default of that field, then bounds the result. A `Pagination` message with no `page_size` would therefore have no meaning of its own, and RFC 0014 rejects it (RFC 0014, section 4). This RFC keeps that decision.
 
 ### 3.2 Results
 
 | # | Rule | Source |
 |---|---|---|
-| R7 | When the service cuts a result short at a limit that the client did not ask for, the response says so. An example is a trace that is cut at `max_trace_size`. A limit that the client set itself, such as `search_depth`, is not such a case. | [AIP-158](https://google.aip.dev/158) requires a next page token whenever the end of the collection is not reached. This rule applies the same idea to the limits that the service sets outside pagination. |
-| R8 | When a request succeeds in part, the response says which part is missing. When no data can be returned, the request fails. | [AIP-217](https://google.aip.dev/217) |
+| R7 | When the service cuts a result short at a limit that the client did not ask for, the response must say so. An example is a trace that is cut at the size that the `max_trace_size` option of the query service sets. A limit that the client set itself, or left to its documented default, such as the `search_depth` field, is not such a case. | [AIP-158](https://google.aip.dev/158) requires a next page token whenever the end of the collection is not reached. This rule applies the same idea to the limits that the service sets outside pagination. |
+| R8 | When the service can return only a part of the data that a request asks for, because a part could not be loaded, the response must say which part is missing. When the service can load none of it, the service must fail the request. A request that matches no data is not such a case. | [AIP-217](https://google.aip.dev/217) |
 
 ### 3.3 Errors and retries
 
 | # | Rule | Source |
 |---|---|---|
-| R9 | Every failure carries a canonical gRPC status code, or the matching HTTP status. The code separates four cases, so that a client can tell whether the request is worth repeating: a request that the client must change, which includes one above a maximum of R3 or R4 (`INVALID_ARGUMENT`); a capability that the service lacks (`UNIMPLEMENTED`); a time limit that passed (`DEADLINE_EXCEEDED`); and an outage or an overload that may pass (`UNAVAILABLE`). | [AIP-193](https://google.aip.dev/193), with the meaning of each code as `google.rpc.Code` defines it. [AIP-194](https://google.aip.dev/194) has clients repeat a request that failed with `UNAVAILABLE`, not one that failed with `INVALID_ARGUMENT`, and generally not one that failed with `RESOURCE_EXHAUSTED`. |
-| R10 | A request that changes state is safe to repeat after a timeout. | The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes idempotent APIs as a best practice. [AIP-155](https://google.aip.dev/155) |
-| R11 | A service retries a call to a storage or to another service a limited number of times, with capped exponential backoff and jitter. It does not retry a call that failed because the request was invalid. Only one layer on the path of a request retries. | The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), sections "Retries and backoff" and "Jitter". |
+| R9 | The service must return a canonical gRPC status code with every failure, or the matching HTTP status. The code must separate at least four cases, so that a client can tell whether a retry is worthwhile: a request that the client must change, which includes one above a maximum of R3 or R4 (`INVALID_ARGUMENT`); a capability that the service lacks (`UNIMPLEMENTED`); a time limit that passed (`DEADLINE_EXCEEDED`); and an outage or an overload that may pass (`UNAVAILABLE`). | [AIP-193](https://google.aip.dev/193), with the meaning of each code as `google.rpc.Code` defines it. [AIP-194](https://google.aip.dev/194) has clients retry a request that failed with `UNAVAILABLE`, and not one that failed with `INVALID_ARGUMENT`. |
+| R10 | The service must make a request that changes state safe to retry after a timeout: the retried request must leave the stored data as one request would. | The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes idempotent APIs as a best practice. [AIP-155](https://google.aip.dev/155) |
+| R11 | A service must retry a call to a storage backend or to another service a limited number of times only, with capped exponential backoff and jitter. It must not retry a call that failed because the request was invalid. When another layer on the path of the request retries the same call, the service must not retry it. | The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), sections "Retries and backoff" and "Jitter". |
 
 ### 3.4 Page tokens and tenants
 
 | # | Rule | Source |
 |---|---|---|
-| R12 | A page token is opaque, and the service refuses it for any query other than the one that produced it. The service takes the tenant and the identity from the request, and never from a page token. | [AIP-158](https://google.aip.dev/158) |
-| R13 | Authentication and the check of the tenant ([RFC 0024](./0024-multi-tenancy.md)) run before the service validates the rest of the request. A client of one tenant cannot learn whether a trace of another tenant exists. | Adapted from [AIP-211](https://google.aip.dev/211), which states the rule for authorization. |
+| R12 | The service must issue page tokens that are opaque, and must refuse a page token for any query other than the one that produced it. A different page size does not make a different query. The service must take the tenant and the identity from the request, and never from a page token. | [AIP-158](https://google.aip.dev/158) |
+| R13 | The service must authenticate the client and check the tenant ([RFC 0024](./0024-multi-tenancy.md)) before it validates the rest of the request. The service must not let a client of one tenant learn whether a trace of another tenant exists. | Adapted from [AIP-211](https://google.aip.dev/211), which states the rule for authorization. |
 
 Jaeger leaves authorization to the deployment ([security review](../security/security-review-2026.md)), so R13 covers authentication and tenancy only.
 
@@ -89,11 +89,19 @@ Jaeger leaves authorization to the deployment ([security review](../security/sec
 
 | # | Rule | Source |
 |---|---|---|
-| R14 | The service limits the work that it accepts at one time: the number of requests in progress and the length of every queue. It refuses a request above the limit with `UNAVAILABLE` or HTTP 503 (R9). The documentation says whether the service also limits the rate of one client, or leaves that to the deployment. The cost is that the service refuses, under load, requests that it could have queued. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for a limit on how often one client can call the API. The limit on requests in progress is derived from it: it is the form of the limit that a service can enforce without knowing its clients. |
+| R14 | The service must limit the work that it accepts at one time: the number of requests in progress and the length of every queue. It must refuse a request above the limit with `UNAVAILABLE` or HTTP 503 (R9). The documentation of the service must say whether the service also limits the rate of one client, or leaves that to the deployment. As a result, under load the service refuses requests that it could have queued. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for a limit on how often one client can call the API. This RFC derives the limit on requests in progress from that item, because a service can enforce such a limit without knowing its clients. |
 
-### 3.6 What the rules do not cover
+### 3.6 Command-line tools
 
-- Naming, field casing, comments, file layout, the shape of a URI and resource-oriented design. Jaeger's APIs made their own choices there, and section 5 shows what it would cost to change them.
+A command-line tool, such as `es-rollover`, is not a service, but it calls a storage backend or a service.
+
+| # | Rule | Source |
+|---|---|---|
+| R15 | A command-line tool must set a time limit on every remote call that it makes, and must retry a call only as R11 says. | The same sources as R6 and R11. |
+
+### 3.7 What the rules do not cover
+
+- Naming, field casing, comments, file layout, the shape of a URI and "resource-oriented design", the design of the AIPs in which every method acts on a named resource. The maintainers of Jaeger made their own choices there, and section 5 shows what it would cost to change them.
 - The limits that OWASP API4 places on the process, such as file descriptors. The deployment sets them.
 - How a service performs under load. R14 asks whether a limit exists and what the service does at it.
 
@@ -101,11 +109,11 @@ Jaeger leaves authorization to the deployment ([security review](../security/sec
 
 ## 4. How the rules are applied
 
-A change that adds a method to a service is reviewed against the rules. R1 to R10, R12 and R13 apply to the method, and R11 and R14 apply to the service that it is added to. The description of the change names the rules that apply and says how the change satisfies each.
+A change that adds a method to a service is reviewed against the rules. The rules on the retries that a service makes (R11) and on limits across requests (R14) apply to the service that the method is added to. Every other rule of sections 3.1 to 3.5 applies to the method. The description of the change must name the rules that apply and say how the change satisfies each.
 
 A change to an existing method is held to the rules for the behavior that it changes, and not for the rest of the method. The rules make no claim about the code that exists: a method that predates this RFC may not satisfy a rule, and a check of the existing services against the rules is work of its own, outside this RFC.
 
-A rule can turn out not to hold for Jaeger, or not to hold for one API. A maintainer decides that in the review of the change that meets the rule, and the departure is recorded beside the rule with its reason, as section 3.1 does for `page_size`. The record is in this RFC while it is a Draft, and in the ADR that it graduates into afterwards. A departure that is not recorded is a defect.
+A rule can turn out not to hold for Jaeger, or not to hold for one API. A maintainer decides that in the review of the change that departs from the rule, and the author of the change must record the departure beside the rule, with its reason, as section 3.1 does for `page_size`. The record is in this RFC while it is a Draft, and in the ADR that it graduates into afterwards. A departure that is not recorded is a defect.
 
 When the wording of the rules has settled, this RFC may graduate into an ADR that states the rules that hold and the departures from them (see [Graduating into an ADR](./README.md#graduating-into-an-adr)).
 
@@ -125,23 +133,23 @@ When the wording of the rules has settled, this RFC may graduate into an ADR tha
 
 - ¹ The AIPs bound a page and a repeated field. None of the AIPs that this RFC cites sets a limit on memory or on execution time.
 - ² Google's [`api-linter`](https://github.com/googleapis/api-linter) reads the `.proto` files. It cannot see whether a handler builds a whole response in memory.
-- ³ `api-linter` 2.4.1 reports 527 findings on the `.proto` files of API v2, API v3 and the storage API, with `api_v2/model.proto` left out. Of these, 337 are about `field_behavior` annotations, comments and file layout, and most of the rest follow from the fact that Jaeger's APIs are not resource-oriented.
+- ³ `api-linter` 2.4.1 reports 527 findings on the `.proto` files of API v2, API v3 and the storage API. The count leaves out `api_v2/model.proto`, which defines the data model and no service. Of the findings, 337 are about `field_behavior` annotations, comments and file layout, and most of the rest follow from the fact that Jaeger's APIs are not resource-oriented.
 - ⁴ Jaeger owns the wording of the rules and has to notice when a source changes.
 
-This RFC recommends its own rules. The first three rows decide: the requirement of section 1 is about memory, time and what the service does, and neither use of the AIPs alone covers it. The rules give up enforcement by a tool. That cost is accepted because no tool checks these properties in any of the three options, and a review by reading is how each of them would be applied to the code of a service anyway.
+This RFC recommends its own rules. The first three rows decide: the three properties of section 1 are about memory, time and what the service does, and neither of the two options that use the AIPs covers them. The rules give up enforcement by a tool. This RFC accepts that cost because no tool checks the memory, the time or the behavior of a service in any of the three options, and a review by reading is how each of them would be applied to the code of a service anyway. The cost of maintenance matters less, because the set is small and each rule links the page that it comes from, so a check of the rules against their sources is a short task.
 
 ---
 
 ## 6. Implementation Plan
 
-- **M1 — Review guidance.** [`REVIEW.md`](../../REVIEW.md) refers to the rules, so that a reviewer holds a change to a service against them. [`AGENTS.md`](../../AGENTS.md) asks the description of such a change to name the rules that apply, as it already does for operational risk.
+- **M1 — Review guidance.** M1 adds a reference to the rules to [`REVIEW.md`](../../REVIEW.md), so that a reviewer holds a change to a service against them. It adds to [`AGENTS.md`](../../AGENTS.md) the request that the description of such a change names the rules that apply, as `AGENTS.md` already asks for operational risk.
 
 ---
 
 ## 7. Limitations
 
-- **The rules are not yet tested against Jaeger.** They have been compared with one service only, the API v3 query service, and section 1 gives an example that the comparison produced. Applying them to the other services may show that a rule is too strict, or cannot be decided for some method, and the rule then changes.
+- **The rules are not yet tested against Jaeger.** They have been compared with one service only, the query service and its API v3, and section 1 gives an example that the comparison produced. Applying them to the other services may show that a rule is too strict, or cannot be decided for some method, and the rule then changes.
+- **No tool enforces the rules.** They depend on review, because no tool reads the memory, the time or the failures of a service from its code.
+- **The sources change.** The RFC links to living pages and does not pin a version of them, because a pinned version would need a copy of the text, which the licences of two of the three sources do not allow in this repository.
 - **R14 rests on a derivation.** Its source states a rate limit per client, and the limit on requests in progress is this RFC's reading of it. The article [Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) of the Amazon Builders' Library covers the subject directly, and R14 has not been compared with it.
-- **The position on rate limiting per client is open.** R14 asks only that the documentation states it.
-- **No tool enforces the rules.** They depend on review.
-- **The sources change.** The RFC links to living pages and does not pin a version of them.
+- **The position on rate limiting per client is open.** R14 asks only that the documentation states it, because whether Jaeger limits the rate itself or leaves it to a proxy is a decision of the project that this RFC does not make.
