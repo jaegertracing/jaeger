@@ -219,19 +219,30 @@ func (r *Reader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		for _, traceID := range traceIDs {
+		// Entries for which the caller gave no time range are bounded by the time range of
+		// the trace itself, looked up from trace_id_timestamps like FindTraces does. One
+		// lookup serves all of them.
+		unbounded := make([]int, 0, len(traceIDs))
+		lookups := make([]tracestore.FoundTraceID, 0, len(traceIDs))
+		for i, traceID := range traceIDs {
 			if traceID.Start.IsZero() && traceID.End.IsZero() {
-				// The caller gave no time range, so bound the query by the time range of
-				// the trace itself, looked up from trace_id_timestamps like FindTraces does.
-				bounded, err := r.attachTraceBounds(ctx, []tracestore.FoundTraceID{{TraceID: traceID.TraceID}})
-				if err != nil {
-					yield(nil, fmt.Errorf("failed to query trace timestamps: %w", err))
-					return
-				}
-				// An ID without a row in trace_id_timestamps keeps zero bounds and the
-				// query stays unbounded, matching the pre-change behavior.
-				traceID.Start, traceID.End = bounded[0].Start, bounded[0].End
+				unbounded = append(unbounded, i)
+				lookups = append(lookups, tracestore.FoundTraceID{TraceID: traceID.TraceID})
 			}
+		}
+		if len(lookups) > 0 {
+			bounded, err := r.attachTraceBounds(ctx, lookups)
+			if err != nil {
+				yield(nil, fmt.Errorf("failed to query trace timestamps: %w", err))
+				return
+			}
+			// An ID without a row in trace_id_timestamps keeps zero bounds and the query
+			// stays unbounded, matching the pre-change behavior.
+			for j, i := range unbounded {
+				traceIDs[i].Start, traceIDs[i].End = bounded[j].Start, bounded[j].End
+			}
+		}
+		for _, traceID := range traceIDs {
 			query, args := r.buildGetTracesQuery(traceID)
 			if err := r.runStatement(ctx, statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
 				if !errors.Is(err, errStopReading) {

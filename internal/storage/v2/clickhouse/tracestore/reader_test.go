@@ -606,6 +606,75 @@ func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
 	}
 }
 
+// TestGetTraces_MixedBounds checks that one call mixing entries with and without caller bounds
+// looks up timestamps only for the unbounded entry and runs the lookup once.
+func TestGetTraces_MixedBounds(t *testing.T) {
+	traceID2 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2})
+	start := now.Add(-3 * time.Hour)
+	end := now.Add(-2 * time.Hour)
+	lookedUpStart := now.Add(-5 * time.Hour)
+	lookedUpEnd := now.Add(-4 * time.Hour)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{{traceIDHex2, lookedUpStart, lookedUpEnd}},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
+			nestedSelectSpansByTraceID: {
+				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   singleSpan,
+					ScanFn: scanSpanRowFn(),
+				},
+			},
+		},
+	}
+
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	getTracesIter := reader.GetTraces(context.Background(),
+		tracestore.GetTraceParams{TraceID: traceID, Start: start, End: end},
+		tracestore.GetTraceParams{TraceID: traceID2},
+	)
+	traces, err := jiter.FlattenWithErrors(getTracesIter)
+
+	require.NoError(t, err)
+	require.Len(t, conn.RecordedQueries, 3)
+	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+	require.Len(t, conn.RecordedArgs, 3)
+	// The bounds lookup covers only the entry without caller bounds.
+	require.Equal(t, []any{[]string{traceIDHex2}}, conn.RecordedArgs[0])
+	// The bounded entry keeps the range the caller gave.
+	require.Equal(t, []any{traceID, start.UnixNano(), end.UnixNano()}, conn.RecordedArgs[1])
+	// The unbounded entry uses the looked-up bounds.
+	require.Equal(t, []any{traceID2, lookedUpStart.UnixNano(), lookedUpEnd.UnixNano()}, conn.RecordedArgs[2])
+	requireTracesEqual(t, singleSpan, traces)
+}
+
+func TestGetTraces_TimestampLookupError(t *testing.T) {
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {Err: assert.AnError},
+			nestedSelectSpansByTraceID: {
+				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   singleSpan,
+					ScanFn: scanSpanRowFn(),
+				},
+			},
+		},
+	}
+
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	_, err := jiter.FlattenWithErrors(reader.GetTraces(context.Background(), tracestore.GetTraceParams{
+		TraceID: traceID,
+	}))
+
+	require.ErrorContains(t, err, "failed to query trace timestamps")
+	require.ErrorIs(t, err, assert.AnError)
+	// A failed lookup stops the call before any span query runs.
+	require.Len(t, conn.RecordedQueries, 1)
+}
+
 func TestGetServices(t *testing.T) {
 	tests := []struct {
 		name        string
