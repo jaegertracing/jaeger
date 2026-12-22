@@ -1,0 +1,83 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The jobs of the CIT Backward Compatibility workflow, one for each storage backend and baseline.
+# ci-backward-compatibility.yml calls this workflow on a labelled pull request and says what the
+# jobs test.
+#
+# Only the matrix is specific to a storage backend. Each entry carries the command that stands that
+# backend's storage up and runs the suite against it, because the per-backend e2e scripts do not all
+# take the same arguments; every step around it is the same for every backend.
+
+name: CIT Backward Compatibility Backends
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  backward-compatibility:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [elasticsearch, opensearch, cassandra, clickhouse]
+        baseline: [latest-release, main]
+        # Each entry attaches the command to its backend for both baselines.
+        include:
+        - backend: elasticsearch
+          command: bash scripts/e2e/elasticsearch.sh elasticsearch 9.x compat
+        - backend: opensearch
+          command: bash scripts/e2e/elasticsearch.sh opensearch 3.x compat
+        # Cassandra is the one backend whose schema can come either from the e2e script or from
+        # Jaeger itself. The compat job takes the latter, so the earlier revision creates the
+        # schema and this revision reads back through whatever that one made, which is the shape
+        # a real upgrade has.
+        - backend: cassandra
+          command: SKIP_APPLY_SCHEMA=true bash scripts/e2e/cassandra.sh 5.x v004 compat
+        - backend: clickhouse
+          command: bash scripts/e2e/clickhouse.sh compat lts-august
+    name: ${{ matrix.backend }} (${{ matrix.baseline }})
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      with:
+        egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
+    - name: Check out the pull request
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      with:
+        submodules: true
+        fetch-depth: 0
+
+    - name: Determine the latest release tag
+      id: latest-release
+      run: |
+        tag=$(scripts/utils/compute-version.sh)
+        if [[ -z "$tag" || "$tag" == "0.0.0" ]]; then
+          echo "could not resolve the latest release tag" >&2
+          exit 1
+        fi
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+    # Only ./cmd/jaeger is built from this checkout, and that builds without the UI assets, so this
+    # one does not pay for the jaeger-ui submodule.
+    - name: Check out the earlier revision
+      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      with:
+        ref: ${{ matrix.baseline == 'latest-release' && steps.latest-release.outputs.tag || matrix.baseline }}
+        path: .jaeger-old
+
+    - uses: ./.github/actions/setup-go
+
+    - name: Build the earlier revision's Jaeger
+      run: go build -o "$RUNNER_TEMP/jaeger-old" ./cmd/jaeger
+      working-directory: .jaeger-old
+
+    - name: Run the ${{ matrix.backend }} backward compatibility tests
+      run: ${{ matrix.command }}
+      env:
+        JAEGER_OLD_BINARY: ${{ runner.temp }}/jaeger-old
+        JAEGER_OLD_CONFIG_DIR: ${{ github.workspace }}/.jaeger-old/cmd/jaeger
