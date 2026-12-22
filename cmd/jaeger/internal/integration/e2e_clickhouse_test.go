@@ -32,7 +32,7 @@ func runClickHouseStorageSuite(t *testing.T, configFile string, storage string) 
 		// configFile has the table engine of a single node. The overlay replaces it with the
 		// engine of the cluster, whose name the overlay reads from the environment.
 		s.ConfigOverlays = []string{"testdata/overlay-clickhouse-cluster.yaml"}
-		s.PropagateEnvVars = []string{"CLICKHOUSE_CLUSTER_NAME"}
+		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
 	}
 	s.e2eInitialize(t, storage)
 	s.RunSpanStoreTests(t)
