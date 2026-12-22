@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,16 +13,22 @@ import (
 	"go.opentelemetry.io/collector/confmap"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/jaegertracing/jaeger/internal/jconfmap"
 	"github.com/jaegertracing/jaeger/internal/storage/integration"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 )
 
+// clickHouseConfigFile is the configuration that every ClickHouse suite runs the Jaeger
+// binary with.
+const clickHouseConfigFile = "../../config-clickhouse.yaml"
+
 // runClickHouseStorageSuite runs the span store suite against a Jaeger binary that reads
-// configFile. The storage name also names the metrics snapshot of the run.
-func runClickHouseStorageSuite(t *testing.T, configFile string, storage string) {
+// clickHouseConfigFile with configOverlays merged over it, after the cluster overlay when
+// the server is a cluster. The storage name also names the metrics snapshot of the run.
+func runClickHouseStorageSuite(t *testing.T, configOverlays []string, storage string) {
 	s := &E2EStorageIntegration{
-		ConfigFile:   configFile,
+		ConfigFile:   clickHouseConfigFile,
 		FeatureGates: paginationGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
@@ -29,11 +36,13 @@ func runClickHouseStorageSuite(t *testing.T, configFile string, storage string) 
 		},
 	}
 	if integration.ClickHouseClusterName() != "" {
-		// configFile has the table engine of a single node. The overlay replaces it with the
-		// engine of the cluster, whose name the overlay reads from the environment.
-		s.ConfigOverlays = []string{"testdata/overlay-clickhouse-cluster.yaml"}
+		// clickHouseConfigFile has the table engine of a single node. The cluster overlay
+		// replaces it with the engine of the cluster, whose name the overlay reads from the
+		// environment.
+		s.ConfigOverlays = append(s.ConfigOverlays, "testdata/overlay-clickhouse-cluster.yaml")
 		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
 	}
+	s.ConfigOverlays = append(s.ConfigOverlays, configOverlays...)
 	s.e2eInitialize(t, storage)
 	s.RunSpanStoreTests(t)
 }
@@ -43,7 +52,7 @@ func TestClickHouseStorage(t *testing.T) {
 	if integration.ClickHouseClusterName() != "" {
 		integration.RecreateClickHouseDatabase(t, "jaeger")
 	}
-	runClickHouseStorageSuite(t, "../../config-clickhouse.yaml", "clickhouse")
+	runClickHouseStorageSuite(t, nil, "clickhouse")
 }
 
 // runClickHouseStorageSuiteWithLayout runs the span store suite against a database that it
@@ -55,8 +64,8 @@ func TestClickHouseStorage(t *testing.T) {
 func runClickHouseStorageSuiteWithLayout(t *testing.T, database string, attributeLayout string, storage string) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
 	integration.RecreateClickHouseDatabase(t, database)
-	config := writeClickHouseHoistedConfig(t, database, attributeLayout)
-	runClickHouseStorageSuite(t, config, storage)
+	overlay := writeClickHouseHoistedAttributesOverlay(t, database, attributeLayout)
+	runClickHouseStorageSuite(t, []string{overlay}, storage)
 }
 
 // TestClickHouseStorage_HoistedAttributes runs the same suite against tables with hoisted
@@ -71,17 +80,12 @@ func TestClickHouseStorage_MapLayout(t *testing.T) {
 	runClickHouseStorageSuiteWithLayout(t, "jaeger_map", "map", "clickhouse_map")
 }
 
-// writeClickHouseHoistedConfig writes a copy of config-clickhouse.yaml whose backends use
-// database and whose trace backend stores attributes in attributeLayout and hoists the shared
-// attribute list, and returns its path. The copy is derived, not committed, so it cannot
-// drift from the config the plain run uses.
-func writeClickHouseHoistedConfig(t *testing.T, database string, attributeLayout string) string {
-	data, err := os.ReadFile("../../config-clickhouse.yaml")
-	require.NoError(t, err)
-	var config map[string]any
-	require.NoError(t, yaml.Unmarshal(data, &config))
-	jaegerStorage := config["extensions"].(map[string]any)["jaeger_storage"].(map[string]any)
-
+// writeClickHouseHoistedAttributesOverlay writes a configuration overlay for
+// clickHouseConfigFile and returns its path. In the merged configuration both backends use
+// database and attributeLayout, and the trace backend hoists the attributes of the
+// integration.ClickHouseHoistedAttributes list. The overlay is generated, not committed, so
+// that this list stays the only copy of the hoisted attributes.
+func writeClickHouseHoistedAttributesOverlay(t *testing.T, database string, attributeLayout string) string {
 	// confmap encodes an entry from the mapstructure tags that the backend decodes it with, so
 	// a field that ch.HoistedAttribute gains reaches the configuration with no change here.
 	hoistedEntries := make([]map[string]any, 0, len(integration.ClickHouseHoistedAttributes))
@@ -90,43 +94,96 @@ func writeClickHouseHoistedConfig(t *testing.T, database string, attributeLayout
 		require.NoError(t, entry.Marshal(attribute))
 		hoistedEntries = append(hoistedEntries, entry.ToStringMap())
 	}
-	traceBackend := jaegerStorage["backends"].(map[string]any)["some-storage"].(map[string]any)["clickhouse"].(map[string]any)
-	traceBackend["database"] = database
-	traceBackend["attribute_layout"] = attributeLayout
-	traceBackend["hoisted_attributes"] = hoistedEntries
-	metricBackend := jaegerStorage["metric_backends"].(map[string]any)["some-metrics"].(map[string]any)["clickhouse"].(map[string]any)
-	metricBackend["database"] = database
-	// The metric backend opens the same tables, so it has to name their layout as well.
-	metricBackend["attribute_layout"] = attributeLayout
+	overlay := map[string]any{
+		"extensions": map[string]any{
+			"jaeger_storage": map[string]any{
+				"backends": map[string]any{
+					"some-storage": map[string]any{
+						"clickhouse": map[string]any{
+							"database":           database,
+							"attribute_layout":   attributeLayout,
+							"hoisted_attributes": hoistedEntries,
+						},
+					},
+				},
+				"metric_backends": map[string]any{
+					"some-metrics": map[string]any{
+						"clickhouse": map[string]any{
+							"database": database,
+							// The metric backend opens the same tables, so it has to name
+							// their layout as well.
+							"attribute_layout": attributeLayout,
+						},
+					},
+				},
+			},
+		},
+	}
 
-	hoistedYAML, err := yaml.Marshal(config)
+	overlayYAML, err := yaml.Marshal(overlay)
 	require.NoError(t, err)
-	path := filepath.Join(t.TempDir(), "config-clickhouse-hoisted.yaml")
-	require.NoError(t, os.WriteFile(path, hoistedYAML, 0o600))
+	path := filepath.Join(t.TempDir(), "overlay-clickhouse-hoisted-attributes.yaml")
+	require.NoError(t, os.WriteFile(path, overlayYAML, 0o600))
+	t.Logf("Configuration overlay %s:\n%s", path, overlayYAML)
 	return path
 }
 
-// TestWriteClickHouseHoistedConfig checks that the written configuration decodes into the
-// hoisted attributes that the direct suite uses. It needs no ClickHouse server.
-func TestWriteClickHouseHoistedConfig(t *testing.T) {
-	data, err := os.ReadFile(writeClickHouseHoistedConfig(t, "jaeger_hoisted", "nested"))
+// TestWriteClickHouseHoistedAttributesOverlay checks the configuration that the Jaeger binary
+// resolves from clickHouseConfigFile and the overlay: both backends take the database and the
+// layout from the overlay, the trace backend also takes the hoisted attributes that the direct
+// suite uses, and both keep the other settings of clickHouseConfigFile. It needs no ClickHouse
+// server.
+func TestWriteClickHouseHoistedAttributesOverlay(t *testing.T) {
+	overlayPath := writeClickHouseHoistedAttributesOverlay(t, "jaeger_hoisted", "map")
+
+	// The overlay holds only the settings that it changes, so that every other setting of
+	// these suites comes from clickHouseConfigFile.
+	overlayYAML, err := os.ReadFile(overlayPath)
 	require.NoError(t, err)
-	retrieved, err := confmap.NewRetrievedFromYAML(data)
+	var overlay map[string]any
+	require.NoError(t, yaml.Unmarshal(overlayYAML, &overlay))
+	require.ElementsMatch(t, []string{
+		"extensions::jaeger_storage::backends::some-storage::clickhouse::database",
+		"extensions::jaeger_storage::backends::some-storage::clickhouse::attribute_layout",
+		"extensions::jaeger_storage::backends::some-storage::clickhouse::hoisted_attributes",
+		"extensions::jaeger_storage::metric_backends::some-metrics::clickhouse::database",
+		"extensions::jaeger_storage::metric_backends::some-metrics::clickhouse::attribute_layout",
+	}, confmap.NewFromStringMap(overlay).AllKeys())
+
+	settings := jconfmap.ResolverSettings()
+	settings.URIs = []string{
+		"file:" + clickHouseConfigFile,
+		"file:" + overlayPath,
+	}
+	resolver, err := confmap.NewResolver(settings)
 	require.NoError(t, err)
-	conf, err := retrieved.AsConf()
+	t.Cleanup(func() { require.NoError(t, resolver.Shutdown(context.Background())) })
+	conf, err := resolver.Resolve(context.Background())
 	require.NoError(t, err)
+
 	traceBackend, err := conf.Sub("extensions::jaeger_storage::backends::some-storage::clickhouse")
 	require.NoError(t, err)
-	cfg := ch.DefaultConfiguration()
-	require.NoError(t, traceBackend.Unmarshal(&cfg))
+	traceCfg := ch.DefaultConfiguration()
+	require.NoError(t, traceBackend.Unmarshal(&traceCfg))
+	require.Equal(t, "jaeger_hoisted", traceCfg.Database)
+	require.Equal(t, "map", traceCfg.AttributeLayout)
+	require.Equal(t, integration.ClickHouseHoistedAttributes, traceCfg.HoistedAttributes)
+	require.Equal(t, []string{"localhost:9000"}, traceCfg.Addresses)
+	require.True(t, traceCfg.CreateSchema)
 
-	require.Equal(t, integration.ClickHouseHoistedAttributes, cfg.HoistedAttributes)
+	metricBackend, err := conf.Sub("extensions::jaeger_storage::metric_backends::some-metrics::clickhouse")
+	require.NoError(t, err)
+	metricCfg := ch.DefaultConfiguration()
+	require.NoError(t, metricBackend.Unmarshal(&metricCfg))
+	require.Equal(t, "jaeger_hoisted", metricCfg.Database)
+	require.Equal(t, "map", metricCfg.AttributeLayout)
+	require.Equal(t, []string{"localhost:9000"}, metricCfg.Addresses)
 }
 
 func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
 	runBackwardCompatibilityTests(t, "clickhouse", E2EStorageIntegration{
-		ConfigFile: "../../config-clickhouse.yaml",
+		ConfigFile: clickHouseConfigFile,
 	}, compatScenario{
 		Name: "feature gates disabled on both old writer and new reader",
 		Capabilities: capabilities.
