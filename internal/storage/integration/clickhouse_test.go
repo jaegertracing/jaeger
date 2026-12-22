@@ -49,16 +49,20 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	cfg.AttributeLayout = attributeLayout
 	cfg.HoistedAttributes = hoistedAttributes
 	cfg.CreateSchema = true
-	// The compose file runs a single replica with an embedded Keeper, so this suite creates
-	// the schema with the replicated engines, and requireReplicatedTables checks that it did.
-	// The e2e suite creates the local engines through cmd/jaeger/config-clickhouse.yaml; in CI
-	// the two suites run in separate containers, and against one shared server whichever
-	// suite creates the tables first fixes their engine, which the check then reports.
+	// A single-node compose file runs one replica with an embedded Keeper, so this suite creates
+	// the schema with the replicated engines, and requireTableEngines checks that it did. Against
+	// a single node the e2e suite creates the local engines through
+	// cmd/jaeger/config-clickhouse.yaml; in CI the two suites run in separate containers, and
+	// against one shared server whichever suite creates the tables first fixes their engine,
+	// which the check then reports.
 	cfg.TableEngine = ch.TableEngine{
 		Replicated: configoptional.Some(ch.ReplicatedEngine{
 			KeeperPath:  "/clickhouse/tables/{shard}/{database}/{table}",
 			ReplicaName: "{replica}",
 		}),
+	}
+	if clusterName := ClickHouseClusterName(); clusterName != "" {
+		cfg.TableEngine = ClickHouseClusterTableEngine(clusterName)
 	}
 	cfg.Auth = ch.Authentication{
 		Basic: configoptional.Some(basicauthextension.ClientAuthSettings{
@@ -70,7 +74,7 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	s.factory = f
-	requireReplicatedTables(t, cfg)
+	requireTableEngines(t, cfg)
 
 	s.TraceReader, err = f.CreateTraceReader()
 	require.NoError(t, err)
@@ -82,10 +86,11 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	require.NoError(t, err)
 }
 
-// requireReplicatedTables asserts that every table the factory created carries a Replicated*
-// engine. Every CREATE TABLE is IF NOT EXISTS, so without this check a schema rendered with
-// the local engines would pass the suite unnoticed.
-func requireReplicatedTables(t *testing.T, cfg ch.Configuration) {
+// requireTableEngines asserts the engine of every table the factory created: a Replicated*
+// engine for each table that holds rows and, on a cluster, the Distributed engine for the
+// table over each of them. Every CREATE TABLE is IF NOT EXISTS, so without this check a schema
+// rendered with other engines would pass the suite unnoticed.
+func requireTableEngines(t *testing.T, cfg ch.Configuration) {
 	basic := cfg.Auth.Basic.Get()
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr: cfg.Addresses,
@@ -109,14 +114,31 @@ func requireReplicatedTables(t *testing.T, cfg ch.Configuration) {
 		engines[name] = engine
 	}
 	require.NoError(t, rows.Err())
-	require.Equal(t, map[string]string{
+	expectedEngines := map[string]string{
 		"attribute_metadata":  "ReplicatedAggregatingMergeTree",
 		"dependencies":        "ReplicatedMergeTree",
 		"operations":          "ReplicatedAggregatingMergeTree",
 		"services":            "ReplicatedAggregatingMergeTree",
 		"spans":               "ReplicatedMergeTree",
 		"trace_id_timestamps": "ReplicatedAggregatingMergeTree",
-	}, engines)
+	}
+	if cfg.TableEngine.Cluster.HasValue() {
+		expectedEngines = map[string]string{
+			"attribute_metadata":        "Distributed",
+			"attribute_metadata_local":  "ReplicatedAggregatingMergeTree",
+			"dependencies":              "Distributed",
+			"dependencies_local":        "ReplicatedMergeTree",
+			"operations":                "Distributed",
+			"operations_local":          "ReplicatedAggregatingMergeTree",
+			"services":                  "Distributed",
+			"services_local":            "ReplicatedAggregatingMergeTree",
+			"spans":                     "Distributed",
+			"spans_local":               "ReplicatedMergeTree",
+			"trace_id_timestamps":       "Distributed",
+			"trace_id_timestamps_local": "ReplicatedAggregatingMergeTree",
+		}
+	}
+	require.Equal(t, expectedEngines, engines)
 }
 
 func (s *ClickHouseStorageIntegration) cleanUp(t *testing.T) {
@@ -141,6 +163,10 @@ func runClickHouseStorageSuite(t *testing.T, database string, attributeLayout st
 }
 
 func TestClickHouseStorage(t *testing.T) {
+	SkipUnlessEnv(t, StorageClickHouse)
+	if ClickHouseClusterName() != "" {
+		RecreateClickHouseDatabase(t, "jaeger")
+	}
 	runClickHouseStorageSuite(t, "jaeger", "nested", nil)
 }
 
@@ -237,6 +263,10 @@ func (node queryPlanNode) skipIndexes() []queryPlanIndex {
 // selects, because a plan also names an index that excluded nothing.
 func TestClickHouseStorage_TextIndex(t *testing.T) {
 	SkipUnlessEnv(t, StorageClickHouse)
+	if ClickHouseClusterName() != "" {
+		t.Skip("The test asserts the granules in the query plan of one MergeTree table, and the plan of a query of a Distributed table does not show them. " +
+			"The text index is a property of the storage table, which the run against a single node covers.")
+	}
 	t.Cleanup(func() {
 		testutils.VerifyGoLeaksOnce(t)
 	})
