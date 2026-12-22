@@ -1,0 +1,76 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# This file is the list of attributes that the ClickHouse suites with hoisted
+# columns hoist. The direct suite (../clickhouse_test.go) reads the list from
+# it, and the e2e suite
+# (cmd/jaeger/internal/integration/e2e_clickhouse_test.go) has the jaeger
+# binary merge it over cmd/jaeger/config-clickhouse.yaml.
+
+extensions:
+  jaeger_storage:
+    backends:
+      some-storage:
+        clickhouse:
+          # The list is a subset of the corpus attributes that the tag and
+          # filter searches look for: all four scalar types, a key present at
+          # both levels, a key stored with two types, and a key whose only
+          # value is zero.
+          hoisted_attributes:
+            # The text-search cases of the filter suite search this attribute
+            # in its column, and the attribute "summary" of the same span in
+            # the typed groups. The column has a text index, so the fulltext
+            # cases must return from the index what they return from a scan.
+            - key: note
+              level: span
+              type: string
+              column: span_note
+              text_index: {}
+            - key: sameplacetag1
+              level: span
+              type: string
+              column: span_tag1
+            - key: sameplacetag2
+              level: span
+              type: int
+              column: span_tag2
+            - key: sameplacetag3
+              level: span
+              type: double
+              column: span_tag3
+            - key: sameplacetag4
+              level: span
+              type: bool
+              column: span_tag4
+            - key: sameplacetag1
+              level: resource
+              type: string
+              column: resource_tag1
+            - key: zone
+              level: span
+              type: string
+              column: span_zone
+            - key: zone
+              level: resource
+              type: string
+              column: resource_zone
+            - key: retry.count
+              level: span
+              type: int
+              column: retry_count
+              codec: ZSTD(3)
+            - key: queue.depth
+              level: span
+              type: int
+              column: queue_depth
+            - key: deployment.environment
+              level: resource
+              type: string
+              column: deployment_environment
+            # This attribute is in no span. Its key needs escaping and its
+            # column name is a ClickHouse keyword, which a real server has to
+            # accept.
+            - key: it's a \key
+              level: span
+              type: string
+              column: index

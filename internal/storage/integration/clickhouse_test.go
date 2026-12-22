@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/confmap/confmaptest"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
@@ -35,6 +36,11 @@ const (
 	// them unread.
 	textIndexSpanCount   = 25000
 	textIndexServiceName = "text-index-service"
+
+	// clickHouseHoistedAttributesOverlay is a configuration overlay that the e2e suite passes
+	// to the jaeger binary. This suite takes its hoisted attributes from the same file, so
+	// that the two suites cannot hoist different attributes.
+	clickHouseHoistedAttributesOverlay = "fixtures/overlay-clickhouse-hoisted-attributes.yaml"
 )
 
 type ClickHouseStorageIntegration struct {
@@ -177,7 +183,22 @@ func TestClickHouseStorage(t *testing.T) {
 func runClickHouseStorageSuiteWithLayout(t *testing.T, database string, attributeLayout string) {
 	SkipUnlessEnv(t, StorageClickHouse)
 	RecreateClickHouseDatabase(t, database)
-	runClickHouseStorageSuite(t, database, attributeLayout, ClickHouseHoistedAttributes)
+	runClickHouseStorageSuite(t, database, attributeLayout, loadClickHouseHoistedAttributes(t))
+}
+
+// loadClickHouseHoistedAttributes returns the hoisted attributes that the trace backend has in
+// the clickHouseHoistedAttributesOverlay file.
+func loadClickHouseHoistedAttributes(t *testing.T) []ch.HoistedAttribute {
+	overlay, err := confmaptest.LoadConf(clickHouseHoistedAttributesOverlay)
+	require.NoError(t, err)
+	backend, err := overlay.Sub("extensions::jaeger_storage::backends::some-storage::clickhouse")
+	require.NoError(t, err)
+	var cfg ch.Configuration
+	require.NoError(t, backend.Unmarshal(&cfg))
+	// A backend key that the overlay does not have yields no attributes and no error, and the
+	// suite would then pass without a hoisted column.
+	require.NotEmpty(t, cfg.HoistedAttributes)
+	return cfg.HoistedAttributes
 }
 
 // TestClickHouseStorage_HoistedAttributes runs the same suite against tables with hoisted
