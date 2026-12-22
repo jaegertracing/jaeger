@@ -32,7 +32,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 		// clickHouseConfigFile has the table engine of a single node. The cluster overlay
 		// replaces it with the engine of the cluster, whose name the overlay reads from the
 		// environment.
-		s.ConfigOverlays = append(s.ConfigOverlays, "testdata/overlay-clickhouse-cluster.yaml")
+		s.ConfigOverlays = append(s.ConfigOverlays, "config-overlays/clickhouse-cluster.yaml")
 		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
 	}
 	s.ConfigOverlays = append(s.ConfigOverlays, configOverlays...)
@@ -59,8 +59,8 @@ func runClickHouseStorageSuiteWithLayout(t *testing.T, database string, attribut
 	integration.RecreateClickHouseDatabase(t, database)
 	runClickHouseStorageSuite(t,
 		[]string{
-			"testdata/overlay-clickhouse-hoisted-attributes.yaml",
-			"testdata/overlay-clickhouse-layout.yaml",
+			"config-overlays/clickhouse-hoisted-attributes.yaml",
+			"config-overlays/clickhouse-layout.yaml",
 		},
 		map[string]string{
 			"CLICKHOUSE_DATABASE":         database,

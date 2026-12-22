@@ -40,7 +40,7 @@ const (
 
 	// clickHouseHoistedAttributesOverlay is the configuration overlay that holds the hoisted
 	// attributes of the trace backend.
-	clickHouseHoistedAttributesOverlay = "../../../cmd/jaeger/internal/integration/testdata/overlay-clickhouse-hoisted-attributes.yaml"
+	clickHouseHoistedAttributesOverlay = "../../../cmd/jaeger/internal/integration/config-overlays/clickhouse-hoisted-attributes.yaml"
 )
 
 type ClickHouseStorageIntegration struct {
