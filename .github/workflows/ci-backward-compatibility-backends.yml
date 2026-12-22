@@ -1,9 +1,9 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# The jobs of the CIT Backward Compatibility workflow, one for each storage backend and baseline.
-# ci-backward-compatibility.yml calls this workflow on a labelled pull request and says what the
-# jobs test.
+# This workflow holds the jobs of the CIT Backward Compatibility workflow, one for each pair of
+# storage backend and baseline. ci-backward-compatibility.yml calls this workflow on a labelled
+# pull request and says what the jobs test.
 #
 # Only the matrix is specific to a storage backend. Each entry carries the command that stands that
 # backend's storage up and runs the suite against it, because the per-backend e2e scripts do not all

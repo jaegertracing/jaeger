@@ -1,10 +1,11 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# Each job writes the integration corpus with a Jaeger built from the latest release tag or main
-# and reads it back with the Jaeger built from the pull request. The release baseline catches a
-# change to the storage schema or span encoding that leaves the pull request unable to read what a
-# released binary wrote; main gives an earlier signal for a change that landed after that release.
+# Each job of ci-backward-compatibility-backends.yml writes the integration corpus with a Jaeger
+# built from the latest release tag or main and reads it back with the Jaeger built from the pull
+# request. The release baseline catches a change to the storage schema or span encoding that leaves
+# the pull request unable to read what a released binary wrote; main gives an earlier signal for a
+# change that landed after that release.
 #
 # This workflow is not part of the CI Orchestrator and gates nothing. Building a second Jaeger and
 # standing up a storage backend is expensive, so a maintainer opts a pull request in by labelling
