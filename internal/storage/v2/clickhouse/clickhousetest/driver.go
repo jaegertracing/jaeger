@@ -38,7 +38,12 @@ type Driver struct {
 	driver.Conn
 
 	QueryResponses map[string]*QueryResponse
-	BatchResponses map[string]*BatchResponse
+	// QuerySequences maps a query substring to responses returned in call order: each call
+	// consumes the next response, and the last one repeats. It is meant for tests where the
+	// same query text runs several times and needs a different result per call.
+	QuerySequences     map[string][]*QueryResponse
+	querySequenceIndex map[string]int
+	BatchResponses     map[string]*BatchResponse
 	// RecordedQueries and RecordedArgs hold every query and batch statement in call order, and
 	// the arguments of each query. A batch statement records nil arguments.
 	RecordedQueries []string
@@ -49,13 +54,42 @@ func (d *Driver) Query(_ context.Context, query string, args ...any) (driver.Row
 	d.RecordedQueries = append(d.RecordedQueries, query)
 	d.RecordedArgs = append(d.RecordedArgs, args)
 
-	// Normalize whitespace so substring matching works regardless of indentation.
+	// Normalize whitespace so substring matching works regardless of indentation. When
+	// several keys match, the longest one wins, so a more specific query text (e.g. one
+	// with extra predicates) can be given its own response deterministically.
 	normalized := strings.Join(strings.Fields(query), " ")
+	best := -1
+	var matched *QueryResponse
 	for querySubstring, response := range d.QueryResponses {
 		normalizedSubstring := strings.Join(strings.Fields(querySubstring), " ")
-		if strings.Contains(normalized, normalizedSubstring) {
-			return response.Rows, response.Err
+		if strings.Contains(normalized, normalizedSubstring) && len(normalizedSubstring) > best {
+			best = len(normalizedSubstring)
+			matched = response
 		}
+	}
+	var sequenceKey string
+	for querySubstring, responses := range d.QuerySequences {
+		normalizedSubstring := strings.Join(strings.Fields(querySubstring), " ")
+		if len(responses) > 0 && strings.Contains(normalized, normalizedSubstring) && len(normalizedSubstring) > best {
+			best = len(normalizedSubstring)
+			matched = nil
+			sequenceKey = querySubstring
+		}
+	}
+	if sequenceKey != "" {
+		if d.querySequenceIndex == nil {
+			d.querySequenceIndex = map[string]int{}
+		}
+		responses := d.QuerySequences[sequenceKey]
+		i := d.querySequenceIndex[sequenceKey]
+		if i >= len(responses) {
+			i = len(responses) - 1
+		}
+		d.querySequenceIndex[sequenceKey] = i + 1
+		matched = responses[i]
+	}
+	if matched != nil {
+		return matched.Rows, matched.Err
 	}
 
 	return nil, nil

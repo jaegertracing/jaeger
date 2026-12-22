@@ -606,10 +606,20 @@ func TestGetTraces_BoundsUnboundedByTraceTimestamps(t *testing.T) {
 	}
 }
 
+// spanForTrace returns a copy of singleSpan's span attributed to the given trace and span ID.
+func spanForTrace(id pcommon.TraceID, spanID string) *dbmodel.SpanRow {
+	span := *singleSpan[0]
+	span.TraceID = id.String()
+	span.ID = spanID
+	return &span
+}
+
 // TestGetTraces_MixedBounds checks that one call mixing entries with and without caller bounds
 // looks up timestamps only for the unbounded entry and runs the lookup once.
 func TestGetTraces_MixedBounds(t *testing.T) {
 	traceID2 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2})
+	span1 := spanForTrace(traceID, "0000000000000001")
+	span2 := spanForTrace(traceID2, "0000000000000002")
 	start := now.Add(-3 * time.Hour)
 	end := now.Add(-2 * time.Hour)
 	lookedUpStart := now.Add(-5 * time.Hour)
@@ -622,11 +632,19 @@ func TestGetTraces_MixedBounds(t *testing.T) {
 					ScanFn: scanTraceIDFn(),
 				},
 			},
+		},
+		// Both span queries carry start and end bounds, so they share the same query text;
+		// serve one trace per call.
+		QuerySequences: map[string][]*clickhousetest.QueryResponse{
 			nestedSelectSpansByTraceID: {
-				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
-					Data:   singleSpan,
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span1},
 					ScanFn: scanSpanRowFn(),
-				},
+				}},
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span2},
+					ScanFn: scanSpanRowFn(),
+				}},
 			},
 		},
 	}
@@ -648,6 +666,156 @@ func TestGetTraces_MixedBounds(t *testing.T) {
 	require.Equal(t, []any{traceID, start.UnixNano(), end.UnixNano()}, conn.RecordedArgs[1])
 	// The unbounded entry uses the looked-up bounds.
 	require.Equal(t, []any{traceID2, lookedUpStart.UnixNano(), lookedUpEnd.UnixNano()}, conn.RecordedArgs[2])
+	// Both traces come back, each bounded by its own range.
+	requireTracesEqual(t, []*dbmodel.SpanRow{span1, span2}, traces)
+}
+
+// TestGetTraces_MultipleUnboundedBounds checks that several unbounded entries share one bounds
+// lookup and that each entry receives the bounds of its own trace.
+func TestGetTraces_MultipleUnboundedBounds(t *testing.T) {
+	traceID2 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2})
+	traceID3 := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3})
+	span1 := spanForTrace(traceID, "0000000000000001")
+	span2 := spanForTrace(traceID2, "0000000000000002")
+	span3 := spanForTrace(traceID3, "0000000000000003")
+	start := now.Add(-3 * time.Hour)
+	end := now.Add(-2 * time.Hour)
+	lookedUpStart1 := now.Add(-7 * time.Hour)
+	lookedUpEnd1 := now.Add(-6 * time.Hour)
+	lookedUpStart2 := now.Add(-5 * time.Hour)
+	lookedUpEnd2 := now.Add(-4 * time.Hour)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data: [][]any{
+						{traceIDHex1, lookedUpStart1, lookedUpEnd1},
+						{traceIDHex2, lookedUpStart2, lookedUpEnd2},
+					},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
+		},
+		QuerySequences: map[string][]*clickhousetest.QueryResponse{
+			nestedSelectSpansByTraceID: {
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span1},
+					ScanFn: scanSpanRowFn(),
+				}},
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span3},
+					ScanFn: scanSpanRowFn(),
+				}},
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span2},
+					ScanFn: scanSpanRowFn(),
+				}},
+			},
+		},
+	}
+
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	getTracesIter := reader.GetTraces(context.Background(),
+		tracestore.GetTraceParams{TraceID: traceID},
+		tracestore.GetTraceParams{TraceID: traceID3, Start: start, End: end},
+		tracestore.GetTraceParams{TraceID: traceID2},
+	)
+	traces, err := jiter.FlattenWithErrors(getTracesIter)
+
+	require.NoError(t, err)
+	require.Len(t, conn.RecordedQueries, 4)
+	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+	require.Len(t, conn.RecordedArgs, 4)
+	// One lookup covers both unbounded entries; the bounded entry is not looked up.
+	require.Equal(t, []any{[]string{traceIDHex1, traceIDHex2}}, conn.RecordedArgs[0])
+	// Each entry is bounded by its own range: looked-up, caller-given, looked-up.
+	require.Equal(t, []any{traceID, lookedUpStart1.UnixNano(), lookedUpEnd1.UnixNano()}, conn.RecordedArgs[1])
+	require.Equal(t, []any{traceID3, start.UnixNano(), end.UnixNano()}, conn.RecordedArgs[2])
+	require.Equal(t, []any{traceID2, lookedUpStart2.UnixNano(), lookedUpEnd2.UnixNano()}, conn.RecordedArgs[3])
+	requireTracesEqual(t, []*dbmodel.SpanRow{span1, span3, span2}, traces)
+}
+
+// TestGetTraces_DuplicateUnboundedBounds checks that repeated unbounded entries with the same
+// trace ID share one deduplicated lookup and both receive the looked-up bounds.
+func TestGetTraces_DuplicateUnboundedBounds(t *testing.T) {
+	span1 := spanForTrace(traceID, "0000000000000001")
+	span2 := spanForTrace(traceID, "0000000000000002")
+	lookedUpStart := now.Add(-5 * time.Hour)
+	lookedUpEnd := now.Add(-4 * time.Hour)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{{traceIDHex1, lookedUpStart, lookedUpEnd}},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
+		},
+		QuerySequences: map[string][]*clickhousetest.QueryResponse{
+			nestedSelectSpansByTraceID: {
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span1},
+					ScanFn: scanSpanRowFn(),
+				}},
+				{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   []*dbmodel.SpanRow{span2},
+					ScanFn: scanSpanRowFn(),
+				}},
+			},
+		},
+	}
+
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	getTracesIter := reader.GetTraces(context.Background(),
+		tracestore.GetTraceParams{TraceID: traceID},
+		tracestore.GetTraceParams{TraceID: traceID},
+	)
+	traces, err := jiter.FlattenWithErrors(getTracesIter)
+
+	require.NoError(t, err)
+	require.Len(t, conn.RecordedQueries, 3)
+	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+	require.Len(t, conn.RecordedArgs, 3)
+	// The repeated ID is looked up once.
+	require.Equal(t, []any{[]string{traceIDHex1}}, conn.RecordedArgs[0])
+	// Both entries use the looked-up bounds.
+	require.Equal(t, []any{traceID, lookedUpStart.UnixNano(), lookedUpEnd.UnixNano()}, conn.RecordedArgs[1])
+	require.Equal(t, []any{traceID, lookedUpStart.UnixNano(), lookedUpEnd.UnixNano()}, conn.RecordedArgs[2])
+	requireTracesEqual(t, []*dbmodel.SpanRow{span1, span2}, traces)
+}
+
+// TestGetTraces_DoesNotMutateCallerEntries checks that inferred bounds stay out of the
+// caller's slice, which QueryService reuses for its archive fallback.
+func TestGetTraces_DoesNotMutateCallerEntries(t *testing.T) {
+	lookedUpStart := now.Add(-5 * time.Hour)
+	lookedUpEnd := now.Add(-4 * time.Hour)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectTraceIDTimestamps: {
+				Rows: &clickhousetest.Rows[[]any]{
+					Data:   [][]any{{traceIDHex1, lookedUpStart, lookedUpEnd}},
+					ScanFn: scanTraceIDFn(),
+				},
+			},
+			nestedSelectSpansByTraceID: {
+				Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+					Data:   singleSpan,
+					ScanFn: scanSpanRowFn(),
+				},
+			},
+		},
+	}
+
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+	entries := []tracestore.GetTraceParams{{TraceID: traceID}}
+	traces, err := jiter.FlattenWithErrors(reader.GetTraces(context.Background(), entries...))
+
+	require.NoError(t, err)
+	require.Len(t, conn.RecordedQueries, 2)
+	clickhousetest.VerifyQuerySnapshot(t, conn.RecordedQueries...)
+	require.Equal(t, []any{traceID, lookedUpStart.UnixNano(), lookedUpEnd.UnixNano()}, conn.RecordedArgs[1])
+	require.True(t, entries[0].Start.IsZero())
+	require.True(t, entries[0].End.IsZero())
 	requireTracesEqual(t, singleSpan, traces)
 }
 
