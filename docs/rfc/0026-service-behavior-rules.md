@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-21
-- **Last Updated:** 2026-12-21
+- **Last Updated:** 2026-12-22
 - **Related:** [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0018 (Streaming Responses in the API v3 HTTP Gateway)](./0018-streaming-http-api.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md)
 
 ---
@@ -91,16 +91,9 @@ Jaeger leaves authorization to the deployment, which is the proxy or the platfor
 |---|---|---|
 | R14 | The service must limit the work that it accepts at one time: the number of requests in progress and the length of every queue. It must refuse a request that arrives while the service is at the limit, with `UNAVAILABLE` or HTTP 503 (R9). The documentation of the service must say whether the service also limits the rate of one client, or leaves that to the deployment. As a result, under load the service refuses requests that it could have queued, and one client can hold every place under the limit, because the limit does not tell clients apart. | [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for a limit on how often one client can call the API. This RFC derives the limit on requests in progress from that item, because a service can enforce such a limit without knowing its clients. |
 
-### 3.6 Command-line tools
+### 3.6 What the rules do not cover
 
-A command-line tool, such as `es-rollover`, is not a service, but it calls a storage backend or a service.
-
-| # | Rule | Source |
-|---|---|---|
-| R15 | A command-line tool must set a time limit on every remote call that it makes, and must retry a call only as R11 says. | The same sources as R6 and R11. |
-
-### 3.7 What the rules do not cover
-
+- A program that is only a client, such as the command-line tool `es-rollover`. R6 and R11 cover the calls that a service makes to a storage backend or to another service, because those calls are part of how the service answers a request.
 - Naming, field casing, comments, file layout, the shape of a URI and "resource-oriented design", the design of the AIPs in which every method acts on a named resource. The maintainers of Jaeger made their own choices there, and section 5 shows what it would cost to change them.
 - The limits that OWASP API4 places on the process, such as file descriptors. The deployment sets them.
 - How a service performs under load. R14 requires a limit and states what the service does at the limit. It sets no target for throughput or latency.
@@ -109,7 +102,7 @@ A command-line tool, such as `es-rollover`, is not a service, but it calls a sto
 
 ## 4. How the rules are applied
 
-A change that adds a method to a service is reviewed against the rules. The rules on the retries that a service makes (R11) and on limits across requests (R14) apply to a change that adds a service, or that changes how a service retries a call or admits a request. Every other rule of sections 3.1 to 3.5 applies to the method. A change to a command-line tool is reviewed against R15. The description of the change must name the rules that apply and say how the change satisfies each.
+A change that adds a method to a service is reviewed against the rules. The rules on the retries that a service makes (R11) and on limits across requests (R14) apply to a change that adds a service, or that changes how a service retries a call or admits a request. Every other rule of sections 3.1 to 3.5 applies to the method. The description of the change must name the rules that apply and say how the change satisfies each.
 
 A change to an existing method is held to the rules for the behavior that it changes, and not for the rest of the method. The rules make no claim about the code that exists: a method that predates this RFC may not satisfy a rule, and a check of the existing services against the rules is work of its own, outside this RFC.
 
@@ -142,7 +135,7 @@ This RFC recommends its own rules. The first row decides against both options th
 
 ## 6. Implementation Plan
 
-- **M1 — Review guidance.** M1 adds a reference to the rules to [`REVIEW.md`](../../REVIEW.md), so that a reviewer holds a change to a service or to a command-line tool against them. It adds to [`AGENTS.md`](../../AGENTS.md) the request that the description of such a change names the rules that apply, as `AGENTS.md` already asks for operational risk.
+- ✅ **M1 — Review guidance.** M1 adds a reference to the rules to [`REVIEW.md`](../../REVIEW.md), so that a reviewer holds a change to a service against them. It adds to [`AGENTS.md`](../../AGENTS.md) the request that the author reads the rules before writing such a change and that its description names the rules that apply, as `AGENTS.md` already asks for operational risk. Delivered in [#10623](https://github.com/jaegertracing/jaeger/pull/10623).
 
 ---
 
