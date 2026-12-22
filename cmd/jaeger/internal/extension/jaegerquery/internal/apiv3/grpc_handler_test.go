@@ -34,6 +34,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var matchContext = mock.Anything
@@ -425,6 +426,18 @@ func TestFindTracesRefusesSearchDepthOutOfRange(t *testing.T) {
 			assert.Nil(t, recv)
 		})
 	}
+}
+
+func TestFindTracesDisabledByGate(t *testing.T) {
+	testutils.SetFeatureGate(t, disableFindTracesGate, true)
+	tsc := newTestServerClient(t)
+	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{})
+	require.NoError(t, err)
+	recv, err := responseStream.Recv()
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, errFindTracesDisabled.Error(), status.Convert(err).Message())
+	assert.Nil(t, recv)
+	assert.Empty(t, tsc.qs.Calls)
 }
 
 func TestFindTracesQueryNil(t *testing.T) {

@@ -307,6 +307,22 @@ func TestHTTPGatewayFindTracesEmptyResponse(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "No traces found")
 }
 
+func TestHTTPGatewayFindTracesDisabledByGate(t *testing.T) {
+	testutils.SetFeatureGate(t, disableFindTracesGate, true)
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?query.durationMin=invalid", http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+
+	gw := setupHTTPGatewayNoServer(t, "")
+	gw.router.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	var response api_v3.GRPCGatewayError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	assert.Equal(t, int32(http.StatusNotImplemented), response.Error.HttpCode)
+	assert.Equal(t, errFindTracesDisabled.Error(), response.Error.Message)
+	assert.Empty(t, gw.qs.Calls)
+}
+
 // TestHTTPGatewayFindTracesDeprecatedParams verifies that deprecated snake_case query params
 // are accepted as fallbacks for the canonical camelCase params.
 func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {

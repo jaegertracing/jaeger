@@ -227,6 +227,10 @@ func (h *HTTPGateway) getTrace(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTPGateway) findTraces(w http.ResponseWriter, r *http.Request) {
+	if disableFindTracesGate.IsEnabled() {
+		h.tryHandleError(w, errFindTracesDisabled, http.StatusNotImplemented)
+		return
+	}
 	queryParams, err := parseFindTracesQuery(r.URL.Query())
 	if h.tryHandleError(w, err, http.StatusBadRequest) {
 		return
