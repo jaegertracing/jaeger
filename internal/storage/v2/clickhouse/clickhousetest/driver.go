@@ -6,6 +6,8 @@ package clickhousetest
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -56,34 +58,41 @@ func (d *Driver) Query(_ context.Context, query string, args ...any) (driver.Row
 
 	// Normalize whitespace so substring matching works regardless of indentation. When
 	// several keys match, the longest one wins, so a more specific query text (e.g. one
-	// with extra predicates) can be given its own response deterministically.
+	// with extra predicates) can be given its own response deterministically. Ties between
+	// equal-length matches are broken by key order, so map iteration order never decides.
 	normalized := strings.Join(strings.Fields(query), " ")
 	best := -1
 	var matched *QueryResponse
-	for querySubstring, response := range d.QueryResponses {
+	for _, querySubstring := range slices.Sorted(maps.Keys(d.QueryResponses)) {
 		normalizedSubstring := strings.Join(strings.Fields(querySubstring), " ")
 		if strings.Contains(normalized, normalizedSubstring) && len(normalizedSubstring) > best {
 			best = len(normalizedSubstring)
-			matched = response
+			matched = d.QueryResponses[querySubstring]
 		}
 	}
 	var sequenceKey string
-	for querySubstring, responses := range d.QuerySequences {
+	sequenceMatched := false
+	for _, querySubstring := range slices.Sorted(maps.Keys(d.QuerySequences)) {
+		responses := d.QuerySequences[querySubstring]
 		normalizedSubstring := strings.Join(strings.Fields(querySubstring), " ")
 		if len(responses) > 0 && strings.Contains(normalized, normalizedSubstring) && len(normalizedSubstring) > best {
 			best = len(normalizedSubstring)
 			matched = nil
 			sequenceKey = querySubstring
+			sequenceMatched = true
 		}
 	}
-	if sequenceKey != "" {
+	if sequenceMatched {
 		if d.querySequenceIndex == nil {
 			d.querySequenceIndex = map[string]int{}
 		}
 		responses := d.QuerySequences[sequenceKey]
 		i := d.querySequenceIndex[sequenceKey]
 		if i >= len(responses) {
+			// The last response repeats with a fresh cursor, so a repeated call yields its
+			// rows again instead of an exhausted row set.
 			i = len(responses) - 1
+			responses[i].Reset()
 		}
 		d.querySequenceIndex[sequenceKey] = i + 1
 		matched = responses[i]
