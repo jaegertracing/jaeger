@@ -43,11 +43,11 @@ func newChildrenByFinishTime(spanMap map[pcommon.SpanID]CPSpan, parent CPSpan) c
 // returningChildStartTime. If the time is nil, it gives back the child that
 // finished last overall. It returns nil when there is nothing left to pick.
 //
-// Each call has to pass the same time or an earlier one than the call before it,
-// and only the first call can pass nil. Children that get returned or skipped are
-// dropped and never looked at again, so a later time would give the wrong answer.
-// computeCriticalPath already works this way, since the start time it passes only
-// moves backward as it walks the trace.
+// Once a call returns a child, the next call has to pass a time no later than that
+// child's start time, and only the first call can pass nil. Children that get
+// returned or skipped are dropped and never looked at again, so a later time would
+// give the wrong answer. computeCriticalPath already works this way: when it comes
+// back to the parent, the time it passes is the start time of the child it just left.
 func (c *childrenByFinishTime) lastFinishingBefore(returningChildStartTime *uint64) *CPSpan {
 	for c.index < len(c.children) {
 		child := &c.children[c.index].span
