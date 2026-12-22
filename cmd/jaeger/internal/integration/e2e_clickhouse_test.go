@@ -28,12 +28,21 @@ func runClickHouseStorageSuite(t *testing.T, configFile string, storage string) 
 			Capabilities: capabilities.ClickHouseE2E(),
 		},
 	}
+	if integration.ClickHouseClusterName() != "" {
+		// configFile has the table engine of a single node. The overlay replaces it with the
+		// engine of the cluster, whose name the overlay reads from the environment.
+		s.ConfigOverlays = []string{"testdata/overlay-clickhouse-cluster.yaml"}
+		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
+	}
 	s.e2eInitialize(t, storage)
 	s.RunSpanStoreTests(t)
 }
 
 func TestClickHouseStorage(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
+	if integration.ClickHouseClusterName() != "" {
+		integration.RecreateClickHouseDatabase(t, "jaeger")
+	}
 	runClickHouseStorageSuite(t, "../../config-clickhouse.yaml", "clickhouse")
 }
 
