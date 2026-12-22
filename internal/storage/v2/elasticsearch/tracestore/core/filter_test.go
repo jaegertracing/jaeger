@@ -267,6 +267,14 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Event().Time.Gte("2020-01-02T03:04:05.123456500Z"),
 		},
 		{
+			name:   "gt on the event time between two microseconds leaves out the one below",
+			filter: p.Event().Time.Gt("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
+			name:   "lte on the event time between two microseconds keeps the one below",
+			filter: p.Event().Time.Lte("2020-01-02T03:04:05.123456500Z"),
+		},
+		{
 			name:   "eq on the event time between two microseconds matches no event",
 			filter: p.Event().Time.Eq("2020-01-02T03:04:05.123456500Z"),
 		},
