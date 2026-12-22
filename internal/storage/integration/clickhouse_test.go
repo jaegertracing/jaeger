@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -37,10 +38,9 @@ const (
 	textIndexSpanCount   = 25000
 	textIndexServiceName = "text-index-service"
 
-	// clickHouseHoistedAttributesOverlay is a configuration overlay that the e2e suite passes
-	// to the jaeger binary. This suite takes its hoisted attributes from the same file, so
-	// that the two suites cannot hoist different attributes.
-	clickHouseHoistedAttributesOverlay = "fixtures/overlay-clickhouse-hoisted-attributes.yaml"
+	// clickHouseHoistedAttributesOverlay is the configuration overlay that holds the hoisted
+	// attributes of the trace backend.
+	clickHouseHoistedAttributesOverlay = "../../../cmd/jaeger/internal/integration/testdata/overlay-clickhouse-hoisted-attributes.yaml"
 )
 
 type ClickHouseStorageIntegration struct {
@@ -195,9 +195,16 @@ func loadClickHouseHoistedAttributes(t *testing.T) []ch.HoistedAttribute {
 	require.NoError(t, err)
 	var cfg ch.Configuration
 	require.NoError(t, backend.Unmarshal(&cfg))
-	// A backend key that the overlay does not have yields no attributes and no error, and the
-	// suite would then pass without a hoisted column.
+	// When the overlay has no entry at this path, Sub() returns an empty configuration and no
+	// error, and the suite would then pass without a hoisted column.
 	require.NotEmpty(t, cfg.HoistedAttributes)
+	// Without a text index on a hoisted column, the fulltext cases of the suite would pass
+	// from a scan alone.
+	require.True(t,
+		slices.ContainsFunc(cfg.HoistedAttributes, func(attribute ch.HoistedAttribute) bool {
+			return attribute.TextIndex.HasValue()
+		}),
+		"no hoisted attribute in %s has a text index", clickHouseHoistedAttributesOverlay)
 	return cfg.HoistedAttributes
 }
 

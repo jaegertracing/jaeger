@@ -1,11 +1,12 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# This file is the list of attributes that the ClickHouse suites with hoisted
-# columns hoist. The direct suite (../clickhouse_test.go) reads the list from
-# it, and the e2e suite
-# (cmd/jaeger/internal/integration/e2e_clickhouse_test.go) has the jaeger
-# binary merge it over cmd/jaeger/config-clickhouse.yaml.
+# This file is the list of hoisted attributes of the ClickHouse suites that run
+# with hoisted columns. The direct suite
+# (internal/storage/integration/clickhouse_test.go) reads the list from it, and
+# the e2e suite (cmd/jaeger/internal/integration/e2e_clickhouse_test.go) has
+# the Jaeger binary merge it over cmd/jaeger/config-clickhouse.yaml, so that
+# the two suites run with the same hoisted attributes.
 
 extensions:
   jaeger_storage:
