@@ -230,7 +230,7 @@ func (c *compiler) spans(sel *parser.SelectQuery, sc *scope) (*Query, error) {
 			return nil, c.pos.at(alias, "a column alias in SELECT has no effect", "The result's field names are fixed by the query service")
 		}
 		query.Kind = KindFindTraceIDs
-	case len(sel.SelectItems) == 1 && isStar(sel.SelectItems[0].Expr):
+	case len(sel.SelectItems) == 1 && isStar(sel.SelectItems[0].Expr, sc.alias):
 		query.Kind = KindFindSpans
 	default:
 		query.Kind = KindFindSpans
@@ -431,9 +431,16 @@ func sameScope(sc *scope, node parser.Expr) bool {
 	return !ok || strings.EqualFold(path.Fields[0].Name, sc.alias)
 }
 
-func isStar(node parser.Expr) bool {
-	ident, ok := node.(*parser.Ident)
-	return ok && ident.Name == "*"
+// isStar reports whether node is the wildcard of the statement's scope: the bare `*`, or a
+// wildcard qualified by the scope's alias (`s.*`), which the parser gives as a nested identifier.
+func isStar(node parser.Expr, alias string) bool {
+	switch ref := unparenthesized(node).(type) {
+	case *parser.Ident:
+		return ref.Name == "*"
+	case *parser.NestedIdentifier:
+		return ref.DotIdent != nil && ref.DotIdent.Name == "*" && strings.EqualFold(ref.Ident.Name, alias)
+	}
+	return false
 }
 
 // order lowers ORDER BY to the span order of RFC 0016 §6.
@@ -472,7 +479,7 @@ func (c *compiler) order(clause *parser.OrderByClause, sc *scope) ([]tracestore.
 }
 
 func columnName(node parser.Expr) string {
-	switch ref := node.(type) {
+	switch ref := unparenthesized(node).(type) {
 	case *parser.Ident:
 		return ref.Name
 	case *parser.Path:
@@ -514,7 +521,7 @@ func (c *compiler) traces(sel *parser.SelectQuery, alias string) (*Query, error)
 	if sel.HasDistinct {
 		return nil, c.pos.at(sel, "DISTINCT applies to a span search", "SELECT DISTINCT trace_id FROM spans returns trace IDs; a traces query returns one row per trace already")
 	}
-	if len(sel.SelectItems) != 1 || !isStar(sel.SelectItems[0].Expr) {
+	if len(sel.SelectItems) != 1 || !isStar(sel.SelectItems[0].Expr, alias) {
 		for _, item := range sel.SelectItems {
 			if err := c.refuseSelectItem(item); err != nil {
 				return nil, err

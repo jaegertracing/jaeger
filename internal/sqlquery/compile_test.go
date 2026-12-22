@@ -738,6 +738,40 @@ func TestCompileShapes(t *testing.T) {
 			}},
 		},
 		{
+			name: "qualified star is FindSpans",
+			sql: `
+				SELECT s.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND service = 'checkout'`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter},
+		},
+		{
+			name: "parenthesized sort column is accepted",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND service = 'checkout'
+				ORDER BY ((duration)) DESC`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter, OrderBy: []tracestore.SpanSortOrder{
+				{Expression: &ast.FieldRef{Name: ast.SpanFieldDuration, Level: ast.LevelSpan}, Direction: tracestore.SortDescending},
+			}},
+		},
+		{
+			name: "qualified star over traces is FindTraces",
+			sql: `
+				SELECT t.*
+				FROM traces t
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans s
+					WHERE between(start_time, now() - '1h', now())
+						AND s.service = 'checkout'
+				)`,
+			want: Query{Kind: KindFindTraces, Filter: spanFilter},
+		},
+		{
 			name: "column list is FindSpans with a projection",
 			sql: `
 				SELECT s.span_id, duration, attributes['http.route']
