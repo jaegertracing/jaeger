@@ -166,7 +166,7 @@ func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
-	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
+	getTracesIter := qs.interceptTraceResults(ctx, stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...)))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
 			getTracesIter, yield, params.RawTraces,
@@ -181,7 +181,7 @@ func (qs QueryService) GetTraces(
 			}
 			if len(missingTraceIDs) > 0 {
 				getArchiveTracesIter := qs.interceptTraceResults(
-					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
+					ctx, stopWhenDone(ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...)),
 				)
 				qs.receiveTraces(
 					getArchiveTracesIter, yield, params.RawTraces,
@@ -226,7 +226,7 @@ func (qs QueryService) FindSpans(
 			yield(tracestore.PageChunk[ptrace.Traces]{}, err)
 			return
 		}
-		spans := qs.traceReader.FindSpans(ctx, readerQuery)
+		spans := stopWhenDone(ctx, qs.traceReader.FindSpans(ctx, readerQuery))
 		spansIter := qs.interceptSpanResults(ctx, spans)
 		if PaginationGate.IsEnabled() {
 			spansIter(yield)
@@ -446,7 +446,7 @@ func (qs QueryService) FindTraceSummaries(
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
 		}
-		for chunk, err := range qs.traceReader.FindTraceSummaries(ctx, readerQuery) {
+		for chunk, err := range stopWhenDone(ctx, qs.traceReader.FindTraceSummaries(ctx, readerQuery)) {
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) && tracestore.ErrorReason(err) == "" {
 					qs.computeSummariesFromFullTraces(ctx, readerQuery, yield)
@@ -490,7 +490,7 @@ func (qs QueryService) dispatchTraceIDSearch(
 	query tracestore.TraceQueryParams,
 ) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
 	return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
-		for chunk, err := range qs.traceReader.FindTraceIDs(ctx, query) {
+		for chunk, err := range stopWhenDone(ctx, qs.traceReader.FindTraceIDs(ctx, query)) {
 			result := PageChunk[[]tracestore.FoundTraceID]{
 				Results:       chunk.Results,
 				NextPageToken: string(chunk.NextPageToken),
@@ -541,7 +541,7 @@ func (qs QueryService) loadTracesByIDs(
 	if len(ids) == 0 {
 		return func(func([]ptrace.Traces, error) bool) {}
 	}
-	return interceptBatches(qs.traceReader.GetTraces(ctx, getTraceParamsFromIDs(ids)...), intercept)
+	return interceptBatches(stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, getTraceParamsFromIDs(ids)...)), intercept)
 }
 
 func getTraceParamsFromIDs(ids []tracestore.FoundTraceID) []tracestore.GetTraceParams {
@@ -560,7 +560,7 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		return errNoArchiveSpanStorage
 	}
 	// use primary reader only to avoid readArchive->archive cycle
-	getTracesIter := qs.traceReader.GetTraces(ctx, query)
+	getTracesIter := stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, query))
 	var (
 		found      bool
 		archiveErr error
@@ -632,4 +632,27 @@ func (qs QueryService) receiveTraces(
 	}
 
 	return foundTraceIDs, proceed
+}
+
+// stopWhenDone exists so that the query service stops processing the results of a reader
+// that ignores the context: once ctx is done, seq is not started or is not asked for more,
+// and the returned sequence ends with the context's error. A reader that blocks without
+// yielding is not interrupted.
+func stopWhenDone[T any](ctx context.Context, seq iter.Seq2[T, error]) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		var zero T
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			yield(zero, ctxErr)
+			return
+		}
+		for v, err := range seq {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				yield(zero, ctxErr)
+				return
+			}
+			if !yield(v, err) {
+				return
+			}
+		}
+	}
 }
