@@ -251,7 +251,7 @@ func (h *Handler) GetOperations(ctx context.Context, request *api_v3.GetOperatio
 		SpanKind:    request.GetSpanKind(),
 	})
 	if err != nil {
-		return nil, err
+		return nil, asStatusError(err)
 	}
 	apiOperations := make([]*api_v3.Operation, len(operations))
 	for i := range operations {

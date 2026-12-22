@@ -672,6 +672,37 @@ func TestHTTPGatewayGetOperationsErrors(t *testing.T) {
 	assert.Contains(t, w.Body.String(), assert.AnError.Error())
 }
 
+func TestHTTPGatewayGetOperationsNormalizesSpanKind(t *testing.T) {
+	gw := setupHTTPGatewayNoServer(t, "")
+	qp := tracestore.OperationQueryParams{ServiceName: "foo", SpanKind: "server"}
+	gw.reader.
+		On("GetOperations", matchContext, qp).
+		Return([]tracestore.Operation{{Name: "get_users", SpanKind: "server"}}, nil).Once()
+
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/operations?service=foo&spanKind=SERVER", http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	gw.router.ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var response api_v3.GetOperationsResponse
+	require.NoError(t, jsonpb.Unmarshal(w.Body, &response))
+	require.Len(t, response.Operations, 1)
+	assert.Equal(t, "get_users", response.Operations[0].Name)
+}
+
+func TestHTTPGatewayGetOperationsRejectsUnknownSpanKind(t *testing.T) {
+	gw := setupHTTPGatewayNoServer(t, "")
+
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/operations?service=foo&spanKind=bogus", http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	gw.router.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), `invalid span kind \"bogus\"`)
+	gw.reader.AssertNotCalled(t, "GetOperations", mock.Anything, mock.Anything)
+}
+
 func TestHTTPGatewayGetServicesEmptyResponse(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.reader.

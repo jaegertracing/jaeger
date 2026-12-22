@@ -177,3 +177,33 @@ func TestSpanKindRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeSpanKind(t *testing.T) {
+	tests := []struct {
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{in: "", want: "", wantOK: true},
+		{in: "  ", want: "", wantOK: true},
+		{in: "internal", want: "internal", wantOK: true},
+		{in: "server", want: "server", wantOK: true},
+		{in: "client", want: "client", wantOK: true},
+		{in: "producer", want: "producer", wantOK: true},
+		{in: "consumer", want: "consumer", wantOK: true},
+		{in: "SERVER", want: "server", wantOK: true},
+		{in: " Client ", want: "client", wantOK: true},
+		{in: "bogus", wantOK: false},
+		{in: "unspecified", wantOK: false},
+		{in: "SPAN_KIND_SERVER", wantOK: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.in, func(t *testing.T) {
+			got, ok := NormalizeSpanKind(tt.in)
+			require.Equal(t, tt.wantOK, ok)
+			if tt.wantOK {
+				require.Equal(t, tt.want, got)
+			}
+		})
+	}
+}
