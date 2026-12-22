@@ -541,33 +541,31 @@ func TestTraceStateHandling(t *testing.T) {
 		name        string
 		traceState  string
 		expectFound bool
-		expected    []dbmodel.KeyValue
+		expected    dbmodel.KeyValue
 	}{
 		{
 			name:        "empty trace state",
 			traceState:  "",
 			expectFound: false,
-			expected:    nil,
+			expected:    dbmodel.KeyValue{},
 		},
 		{
 			name:        "non-empty trace state",
 			traceState:  "key1=value1,key2=value2",
 			expectFound: true,
-			expected: []dbmodel.KeyValue{
-				{
-					Key:   tagW3CTraceState,
-					Value: "key1=value1,key2=value2",
-					Type:  dbmodel.StringType,
-				},
+			expected: dbmodel.KeyValue{
+				Key:   tagW3CTraceState,
+				Value: "key1=value1,key2=value2",
+				Type:  dbmodel.StringType,
 			},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			keyValues, exists := getTagsFromTraceState(tt.traceState)
+			keyValue, exists := getTagFromTraceState(tt.traceState)
 			assert.Equal(t, tt.expectFound, exists)
-			assert.Equal(t, tt.expected, keyValues)
+			assert.Equal(t, tt.expected, keyValue)
 		})
 	}
 }
