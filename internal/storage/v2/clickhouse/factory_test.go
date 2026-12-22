@@ -1109,6 +1109,22 @@ func TestCreateTraceIDTimestampsTableTemplate(t *testing.T) {
 	})
 }
 
+// TestCreateTraceIDTimestampsMaterializedViewTemplate checks that the trace end
+// leaves room for the TTL, so the table's "end + INTERVAL ttl" can't overflow.
+func TestCreateTraceIDTimestampsMaterializedViewTemplate(t *testing.T) {
+	t.Run("without TTL", func(t *testing.T) {
+		query, err := loadTemplate("test_mv", sql.CreateTraceIDTimestampsMaterializedView, schemaTemplateParams{})
+		require.NoError(t, err)
+		assert.Contains(t, query, "toInt64(9223372036854775807) - duration, 0, duration)")
+	})
+
+	t.Run("with TTL", func(t *testing.T) {
+		query, err := loadTemplate("test_mv_ttl", sql.CreateTraceIDTimestampsMaterializedView, schemaTemplateParams{TTLSeconds: 86400})
+		require.NoError(t, err)
+		assert.Contains(t, query, "toInt64(9223372036854775807) - duration - toInt64(86400) * toInt64(1000000000), 0, duration)")
+	})
+}
+
 // TestSchemaBuilder_Engines checks that every table the builder creates carries the ENGINE
 // clause the configured TableEngine renders, and that the materialized views carry none.
 func TestSchemaBuilder_Engines(t *testing.T) {
