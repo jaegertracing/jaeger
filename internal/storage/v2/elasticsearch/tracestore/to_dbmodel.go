@@ -166,13 +166,13 @@ func spanToDbSpan(span ptrace.Span, libraryTags pcommon.InstrumentationScope, pr
 }
 
 func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmodel.KeyValue {
-	scopeNameTag, scopeVersionTag, hasScopeName, hasScopeVersion := getTagsFromInstrumentationLibrary(scope)
+	ilTags := getTagsFromInstrumentationLibrary(scope)
 
 	tagsCount := span.Attributes().Len()
-	if hasScopeName {
+	if ilTags.hasName {
 		tagsCount++
 	}
-	if hasScopeVersion {
+	if ilTags.hasVersion {
 		tagsCount++
 	}
 
@@ -201,11 +201,11 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 	}
 
 	tags := make([]dbmodel.KeyValue, 0, tagsCount)
-	if hasScopeName {
-		tags = append(tags, scopeNameTag)
+	if ilTags.hasName {
+		tags = append(tags, ilTags.nameTag)
 	}
-	if hasScopeVersion {
-		tags = append(tags, scopeVersionTag)
+	if ilTags.hasVersion {
+		tags = append(tags, ilTags.versionTag)
 	}
 	tags = appendTagsFromAttributes(tags, span.Attributes())
 	if spanKindTagFound {
@@ -337,25 +337,32 @@ func getTagFromTraceState(traceState string) (dbmodel.KeyValue, bool) {
 		Type:  dbmodel.StringType,
 	}, true
 }
+type instrumentationLibraryTags struct {
+    nameTag    dbmodel.KeyValue
+    versionTag dbmodel.KeyValue
+    hasName    bool
+    hasVersion bool
+}
 
-func getTagsFromInstrumentationLibrary(il pcommon.InstrumentationScope) (nameTag, versionTag dbmodel.KeyValue, hasName, hasVersion bool) {
-	if ilName := il.Name(); ilName != "" {
-		nameTag = dbmodel.KeyValue{
-			Key:   conventions.AttributeOtelScopeName,
-			Type:  dbmodel.StringType,
-			Value: ilName,
-		}
-		hasName = true
-	}
-	if ilVersion := il.Version(); ilVersion != "" {
-		versionTag = dbmodel.KeyValue{
-			Key:   conventions.AttributeOtelScopeVersion,
-			Type:  dbmodel.StringType,
-			Value: ilVersion,
-		}
-		hasVersion = true
-	}
-	return nameTag, versionTag, hasName, hasVersion
+func getTagsFromInstrumentationLibrary(il pcommon.InstrumentationScope) instrumentationLibraryTags {
+    var res instrumentationLibraryTags
+    if ilName := il.Name(); ilName != "" {
+        res.nameTag = dbmodel.KeyValue{
+            Key:   conventions.AttributeOtelScopeName,
+            Type:  dbmodel.StringType,
+            Value: ilName,
+        }
+        res.hasName = true
+    }
+    if ilVersion := il.Version(); ilVersion != "" {
+        res.versionTag = dbmodel.KeyValue{
+            Key:   conventions.AttributeOtelScopeVersion,
+            Type:  dbmodel.StringType,
+            Value: ilVersion,
+        }
+        res.hasVersion = true
+    }
+    return res
 }
 
 func refTypeFromLink(link ptrace.SpanLink) dbmodel.ReferenceType {
