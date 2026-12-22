@@ -300,11 +300,27 @@ func TestHTTPGatewayFindTracesEmptyResponse(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	mockFindTraces(gw.qs, qp, nil)
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), "No traces found")
+}
+
+func TestHTTPGatewayFindTracesRefusedByDefault(t *testing.T) {
+	q, _ := mockHTTPFindQueries()
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+
+	gw := setupHTTPGatewayNoServer(t, "")
+	gw.router.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	var response api_v3.GRPCGatewayError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	assert.Equal(t, int32(http.StatusNotImplemented), response.Error.HttpCode)
+	assert.Equal(t, querysvc.ErrFindTracesDisabled.Error(), response.Error.Message)
+	assert.Empty(t, gw.qs.Calls)
 }
 
 // TestHTTPGatewayFindTracesDeprecatedParams verifies that deprecated snake_case query params
@@ -328,7 +344,7 @@ func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	mockFindTraces(gw.qs, qp, nil)
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -347,7 +363,7 @@ func TestHTTPGatewayFindTracesDeprecatedNumTraces(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	mockFindTraces(gw.qs, qp, nil)
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -448,6 +464,7 @@ func mockHTTPFindQueries() (url.Values, querysvc.TraceQueryParams) {
 }
 
 func TestHTTPGatewayFindTracesErrors(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("missing time range returns 400", func(t *testing.T) {
 		// The refusal comes from the query service, not the parser; the gateway has to report it
 		// as a bad request rather than a server fault.
@@ -490,7 +507,7 @@ func TestHTTPGatewayFindTracesAttributes(t *testing.T) {
 	q.Set(paramAttributes, `{"http.status_code":"200","error":"true"}`)
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	mockFindTraces(gw.qs,
+	mockFindTraces(t, gw.qs,
 		mock.MatchedBy(func(qp querysvc.TraceQueryParams) bool {
 			v1, ok1 := qp.Attributes.Get("http.status_code")
 			v2, ok2 := qp.Attributes.Get("error")

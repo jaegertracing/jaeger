@@ -849,6 +849,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 // into the query service, where it decides whether a search may omit the service name.
 // The three cases are the three answers a reader can give.
 func TestServerStartWiresSearchCapability(t *testing.T) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	tests := []struct {
 		name        string
 		store       string
