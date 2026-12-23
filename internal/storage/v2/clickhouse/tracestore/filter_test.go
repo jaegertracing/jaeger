@@ -868,6 +868,46 @@ func TestBuildFindTraceIDsQuery_SQLStatusAndErrorAttribute(t *testing.T) {
 	assert.Equal(t, []any{"Error", "Error"}, args[:2])
 }
 
+func TestErrorStatusFingerprint(t *testing.T) {
+	fingerprint := []byte("0123456789abcdef")
+	tests := []struct {
+		name     string
+		filter   *expression.Call
+		isScoped bool
+	}{
+		{name: "no filter", filter: nil},
+		{name: "another attribute", filter: p.Span().Attr("http.method").Eq("GET")},
+		{name: "resource error", filter: p.Resource().Attr("error").Eq("true")},
+		{name: "span error inequality", filter: p.Span().Attr("error").Ne("true")},
+		{name: "span error equality", filter: p.Span().Attr("error").Eq("true"), isScoped: true},
+		{
+			name: "unqualified error equality nested in a conjunction and a negation",
+			filter: p.And(
+				p.Resource().Service.Eq("cart"),
+				p.Not(p.Attr("error").Eq("false")),
+			),
+			isScoped: true,
+		},
+		{
+			name:     "span error equality inside some",
+			filter:   p.Some(p.Event(), p.Span().Attr("error").Eq("true")),
+			isScoped: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := errorStatusFingerprint(fingerprint, tt.filter)
+			assert.Len(t, got, len(fingerprint))
+			if tt.isScoped {
+				assert.NotEqual(t, fingerprint, got)
+			} else {
+				assert.Equal(t, fingerprint, got)
+			}
+		})
+	}
+	assert.Equal(t, []byte("0123456789abcdef"), fingerprint, "the query's own fingerprint is not modified")
+}
+
 func TestUntypedAttributeCandidates_MultipleCandidateTypesAreOred(t *testing.T) {
 	driver := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{

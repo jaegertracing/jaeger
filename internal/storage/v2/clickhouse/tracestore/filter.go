@@ -5,6 +5,7 @@ package tracestore
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -408,6 +409,47 @@ func errorAttributeValue(valueExpr expression.Expression) (value bool, valid boo
 	default:
 		return false, false
 	}
+}
+
+// errorStatusFingerprintTag marks the fingerprint of a query whose filter tests the legacy error
+// attribute for equality, which this reader matches against the span status. A reader that read
+// the attribute literally matched other spans for the same query, so a cursor taken from one of
+// its pages does not continue this reader's order, and the other way round.
+const errorStatusFingerprintTag = "clickhouse:error-attribute-is-status"
+
+// errorStatusFingerprint returns the fingerprint a page token of the query is bound to. It is the
+// query's own fingerprint unless filter tests the legacy error attribute for equality; then it is
+// a hash of that fingerprint and errorStatusFingerprintTag, so that a token minted by a reader
+// that read the attribute literally is refused as one for another query, and a token minted
+// here is refused by such a reader, instead of resuming after a cursor of a different result set.
+func errorStatusFingerprint(fingerprint []byte, filter *expression.Call) []byte {
+	if !hasErrorAttributeEquality(filter) {
+		return fingerprint
+	}
+	tagged := make([]byte, 0, len(errorStatusFingerprintTag)+len(fingerprint))
+	tagged = append(tagged, errorStatusFingerprintTag...)
+	tagged = append(tagged, fingerprint...)
+	sum := sha256.Sum256(tagged)
+	return sum[:len(fingerprint)]
+}
+
+// hasErrorAttributeEquality reports whether predicate holds an equality on the legacy error
+// attribute anywhere in its tree.
+func hasErrorAttributeEquality(predicate *expression.Call) bool {
+	if predicate == nil {
+		return false
+	}
+	if predicate.Op == expression.OpEq && len(predicate.Args) == 2 {
+		if ref, ok := predicate.Args[0].(*expression.AttributeRef); ok && isErrorAttribute(*ref) {
+			return true
+		}
+	}
+	for _, arg := range predicate.Args {
+		if child, ok := arg.(*expression.Call); ok && hasErrorAttributeEquality(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // attributeLevelsToSearch returns the levels ref.Level names. An unqualified reference searches

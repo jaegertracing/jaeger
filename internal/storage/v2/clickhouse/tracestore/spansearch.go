@@ -142,6 +142,7 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	if err != nil {
 		return none, err
 	}
+	fingerprint = errorStatusFingerprint(fingerprint, query.Filter)
 	var after spanCursor
 	if query.Pagination.PageToken != "" {
 		raw, err := query.Pagination.PageToken.Cursor(fingerprint)
