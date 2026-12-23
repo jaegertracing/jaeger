@@ -58,7 +58,7 @@ A rule states the behavior that a service is held to. It does not ask Jaeger to 
 - **R5 (time).** The service must stop the work on a request when its configured time limit passes or the client cancels, and must pass the earlier of that limit and the client's deadline to every remote call. The service may also stop a stream when the client reads nothing for a configured time. A request or a stream that the service stops at the time limit must return `DEADLINE_EXCEEDED` (R8).
   - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists execution timeouts. The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes a timeout on every remote call as a best practice. [RFC 0018](./0018-streaming-http-api.md), section 6.4, defines the error at the end of an HTTP stream.*
 
-A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor: the client paces it (R1), the service holds a buffer of a fixed size (R4), and the time limit ends it (R5).
+A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor: the client paces it (R1), the service holds a buffer of a fixed size (R4), and the time limit stops it (R5).
 
 ### 3.2 Results
 
