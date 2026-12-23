@@ -6,6 +6,7 @@ package core
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,19 +15,46 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
+	conventions "github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
-// eventNameKey is the logs.fields key the write path stores a span event's name under
-// (spanEventsToDbSpanLogs), which is what makes the event.name built-in field readable.
-const eventNameKey = "event"
+const (
+	// eventNameKey is the logs.fields key the write path stores a span event's name under
+	// (spanEventsToDbSpanLogs), which is what makes the event.name built-in field readable.
+	eventNameKey = "event"
+
+	// traceStateTag is the tag key the write path stores W3C trace state under (to_dbmodel.go).
+	traceStateTag = "w3c.tracestate"
+
+	// tagTypeField is the nested tag field holding dbmodel.ValueType.
+	tagTypeField = "type"
+)
 
 // eventNameAsAttribute reads event.name as the logs.fields entry it is stored in, so the
 // built-in field and an event attribute share one lowering.
-var eventNameAsAttribute = reference{
-	name:      eventNameKey,
-	level:     expression.LevelEvent,
-	attribute: true,
-}
+var (
+	eventNameAsAttribute = reference{
+		name:      eventNameKey,
+		level:     expression.LevelEvent,
+		attribute: true,
+	}
+	statusMessageAsAttribute = reference{
+		name:      conventions.OtelStatusDescription,
+		level:     expression.LevelSpan,
+		attribute: true,
+	}
+	statusCodeAsAttribute = reference{
+		name:      conventions.OtelStatusCode,
+		level:     expression.LevelSpan,
+		attribute: true,
+	}
+	traceStateAsAttribute = reference{
+		name:      traceStateTag,
+		level:     expression.LevelSpan,
+		attribute: true,
+	}
+)
 
 // reference is what a lowering needs to know about a reference term: the level it names, the key or
 // field name under it, and whether it is an attribute. The AST has a distinct type per kind
@@ -307,8 +335,16 @@ func (s *SpanReader) buildComparison(
 		return buildTextComparison(traceIDField, op, ref, lowercaseHex(op, text))
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return buildTextComparison(spanIDField, op, ref, lowercaseHex(op, text))
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
+		return s.buildSpanKindComparison(op, ref, text)
+	case ref.isField(expression.LevelSpan, expression.SpanFieldStatus):
+		return s.buildSpanStatusComparison(op, ref, text)
+	case ref.isField(expression.LevelSpan, expression.SpanFieldStatusMessage):
+		return s.buildSpanStatusMessageComparison(op, ref, text)
+	case ref.isField(expression.LevelSpan, expression.SpanFieldTraceState):
+		return s.buildNonEmptyTextAttributeComparison(expression.LevelSpan, op, ref, traceStateTag, text)
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
-		return s.buildEventNameComparison(op, ref, text)
+		return s.buildTextAttributeComparison(eventNameAsAttribute.level, op, ref, eventNameKey, text)
 	default:
 		return nil, errUnsupportedField(ref)
 	}
@@ -416,6 +452,13 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return esquery.NewExistsQuery(traceIDField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind),
+		ref.isField(expression.LevelSpan, expression.SpanFieldStatus):
+		return esquery.NewExistsQuery(spanIDField), nil
+	case ref.isField(expression.LevelSpan, expression.SpanFieldStatusMessage):
+		return s.buildSpanStatusMessageExists()
+	case ref.isField(expression.LevelSpan, expression.SpanFieldTraceState):
+		return s.buildNonEmptyAttributeExists(traceStateAsAttribute)
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
@@ -450,19 +493,214 @@ func (s *SpanReader) buildAttributeComparison(
 	return s.attributeQuery(locations, ref.name, match), nil
 }
 
-// buildEventNameComparison compares the event name stored in the nested event attributes. Unlike
-// an attribute, an event name is declared as text, so its keyword representation can be ordered
-// lexicographically.
-func (s *SpanReader) buildEventNameComparison(
+// buildTextAttributeComparison compares a built-in field stored as a text attribute at the
+// given level (such as event.name).
+func (s *SpanReader) buildTextAttributeComparison(
+	level expression.Level,
 	op expression.Operator,
 	ref reference,
+	key string,
 	value string,
 ) (esquery.Query, error) {
 	match, err := textValueMatch(op, ref, value)
 	if err != nil {
 		return nil, err
 	}
-	return s.attributeQuery(attributeLocations[eventNameAsAttribute.level], eventNameKey, match), nil
+	return s.attributeQuery(attributeLocations[level], key, match), nil
+}
+
+// buildNonEmptyTextAttributeComparison compares a built-in field stored as a text attribute
+// (such as span.statusMessage or span.traceState) that treats "" as absent, requiring each
+// matching attribute location to hold a non-empty value.
+func (s *SpanReader) buildNonEmptyTextAttributeComparison(
+	level expression.Level,
+	op expression.Operator,
+	ref reference,
+	key string,
+	value string,
+) (esquery.Query, error) {
+	match, err := textValueMatch(op, ref, value)
+	if err != nil {
+		return nil, err
+	}
+	return s.nonEmptyAttributeQuery(attributeLocations[level], key, match), nil
+}
+
+// buildSpanStatusMessageComparison lowers span.statusMessage to otel.status_description
+// only when the span also carries status presence (error=true or otel.status_code), matching
+// from_dbmodel.go where status_description on an unset span stays a plain attribute.
+func (s *SpanReader) buildSpanStatusMessageComparison(
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	descQuery, err := s.buildNonEmptyTextAttributeComparison(expression.LevelSpan, op, ref, conventions.OtelStatusDescription, value)
+	if err != nil {
+		return nil, err
+	}
+	statusPresent, err := s.buildSpanStatusPresent()
+	if err != nil {
+		return nil, err
+	}
+	return allOf([]esquery.Query{descQuery, statusPresent}), nil
+}
+
+func (s *SpanReader) buildSpanStatusMessageExists() (esquery.Query, error) {
+	descExists, err := s.buildNonEmptyAttributeExists(statusMessageAsAttribute)
+	if err != nil {
+		return nil, err
+	}
+	statusPresent, err := s.buildSpanStatusPresent()
+	if err != nil {
+		return nil, err
+	}
+	return allOf([]esquery.Query{descExists, statusPresent}), nil
+}
+
+// buildNonEmptyAttributeExists requires at least one attribute location to be present with a
+// non-empty value, matching built-in fields such as traceState and statusMessage that treat ""
+// as absent without letting an empty tag in one location hide a non-empty value in another.
+func (s *SpanReader) buildNonEmptyAttributeExists(ref reference) (esquery.Query, error) {
+	locations, ok := attributeLocations[ref.level]
+	if !ok {
+		return nil, errUnsupportedLevel(ref.level)
+	}
+	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
+	for _, field := range locations.object {
+		attrField := s.objectAttributeField(field, ref.name)
+		queries = append(queries, esquery.NewBoolQuery().
+			Must(esquery.NewExistsQuery(attrField)).
+			MustNot(esquery.NewTermQuery(attrField, "")))
+	}
+	for _, path := range locations.nested {
+		queries = append(queries, esquery.NewNestedQuery(path, esquery.NewBoolQuery().
+			Must(
+				esquery.NewTermQuery(nestedField(path, tagKeyField), ref.name),
+				esquery.NewTermQuery(nestedField(path, tagTypeField), string(dbmodel.StringType)),
+			).
+			MustNot(esquery.NewTermQuery(nestedField(path, tagValueField), ""))))
+	}
+	return anyOf(queries), nil
+}
+
+func (s *SpanReader) buildSpanStatusPresent() (esquery.Query, error) {
+	codeExists, err := s.buildAttributeExists(statusCodeAsAttribute)
+	if err != nil {
+		return nil, err
+	}
+	errorTagQuery := s.attributeQuery(attributeLocations[expression.LevelSpan], errorTag, termMatch("true"))
+	return anyOf([]esquery.Query{errorTagQuery, codeExists}), nil
+}
+
+// concreteSpanKinds lists the five non-unspecified span.kind tag values
+// recognized by from_dbmodel.go; any missing or unrecognized value decodes as unspecified.
+var concreteSpanKinds = []string{
+	string(model.SpanKindClient),
+	string(model.SpanKindServer),
+	string(model.SpanKindProducer),
+	string(model.SpanKindConsumer),
+	string(model.SpanKindInternal),
+}
+
+// buildSpanKindComparison lowers span.kind against the span.kind tag written by
+// getTagFromSpanKind and read by from_dbmodel.go. Any span lacking a recognized
+// concrete kind (missing tag, "unspecified", or unrecognized value) decodes as "unspecified".
+func (s *SpanReader) buildSpanKindComparison(
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	spanLoc := attributeLocations[expression.LevelSpan]
+	switch op {
+	case expression.OpEq:
+		if value == "unspecified" {
+			return s.unspecifiedSpanKindQuery(spanLoc), nil
+		}
+		return s.attributeQuery(spanLoc, model.SpanKindKey, termMatch(value)), nil
+	case expression.OpRegex:
+		match, err := forThisEngine(value)
+		if err != nil {
+			return nil, err
+		}
+		stored := s.attributeQuery(spanLoc, model.SpanKindKey, match)
+		re, err := regexp.Compile(value)
+		if err == nil && re.MatchString("unspecified") {
+			return anyOf([]esquery.Query{stored, s.unspecifiedSpanKindQuery(spanLoc)}), nil
+		}
+		return stored, nil
+	default:
+		return nil, errUnorderedValue(op, ref)
+	}
+}
+
+func (s *SpanReader) unspecifiedSpanKindQuery(spanLoc attributeLocation) esquery.Query {
+	concrete := make([]esquery.Query, 0, len(concreteSpanKinds))
+	for _, kind := range concreteSpanKinds {
+		concrete = append(concrete, s.attributeQuery(spanLoc, model.SpanKindKey, termMatch(kind)))
+	}
+	return esquery.NewBoolQuery().MustNot(concrete...)
+}
+
+// buildSpanStatusComparison lowers span.status against the error=true and otel.status_code tags
+// written by to_dbmodel.go and read by from_dbmodel.go: error=true takes precedence over
+// otel.status_code, and otel.status_code is matched case-insensitively. An "unset" status
+// matches neither representation.
+func (s *SpanReader) buildSpanStatusComparison(
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	if op != expression.OpEq {
+		if ordersValues(op) {
+			return nil, errUnorderedValue(op, ref)
+		}
+		return nil, fmt.Errorf("%w: it does not support the operator %q on %q",
+			tracestore.ErrFilterUnsupported, op, ref.name)
+	}
+	spanLoc := attributeLocations[expression.LevelSpan]
+	errorTagQuery := s.attributeQuery(spanLoc, errorTag, termMatch("true"))
+	errorCodeQuery := anyOf([]esquery.Query{
+		s.attributeQuery(spanLoc, conventions.OtelStatusCode, termMatch("ERROR")),
+		s.attributeQuery(spanLoc, conventions.OtelStatusCode, termMatch("error")),
+	})
+	okCodeQuery := anyOf([]esquery.Query{
+		s.attributeQuery(spanLoc, conventions.OtelStatusCode, termMatch("OK")),
+		s.attributeQuery(spanLoc, conventions.OtelStatusCode, termMatch("ok")),
+	})
+
+	switch value {
+	case "ok":
+		return esquery.NewBoolQuery().Must(okCodeQuery).MustNot(errorTagQuery), nil
+	case "error":
+		return anyOf([]esquery.Query{errorTagQuery, errorCodeQuery}), nil
+	case "unset":
+		return esquery.NewBoolQuery().MustNot(okCodeQuery, errorTagQuery, errorCodeQuery), nil
+	default:
+		return nil, fmt.Errorf("%w: %q is not a span.status word", tracestore.ErrFilterInvalid, value)
+	}
+}
+
+// nonEmptyAttributeQuery matches an attribute in any of its locations where the value
+// satisfies match and is not empty-string, so an empty attribute in one location does
+// not match or mask a non-empty value in another.
+func (s *SpanReader) nonEmptyAttributeQuery(locations attributeLocation, key string, match valueMatch) esquery.Query {
+	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
+	for _, field := range locations.object {
+		attrField := s.objectAttributeField(field, key)
+		queries = append(queries, esquery.NewBoolQuery().
+			Must(match(attrField)).
+			MustNot(esquery.NewTermQuery(attrField, "")))
+	}
+	for _, path := range locations.nested {
+		queries = append(queries, esquery.NewNestedQuery(path, esquery.NewBoolQuery().
+			Must(
+				esquery.NewTermQuery(nestedField(path, tagKeyField), key),
+				esquery.NewTermQuery(nestedField(path, tagTypeField), string(dbmodel.StringType)),
+				match(nestedField(path, tagValueField)),
+			).
+			MustNot(esquery.NewTermQuery(nestedField(path, tagValueField), ""))))
+	}
+	return anyOf(queries)
 }
 
 // attributeQuery matches an attribute in every field its level keeps attributes in.
