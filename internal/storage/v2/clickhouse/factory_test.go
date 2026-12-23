@@ -1109,8 +1109,9 @@ func TestCreateTraceIDTimestampsTableTemplate(t *testing.T) {
 	})
 }
 
-// TestCreateTraceIDTimestampsMaterializedViewTemplate checks that the trace end
-// leaves room for the TTL, so the table's "end + INTERVAL ttl" can't overflow.
+// TestCreateTraceIDTimestampsMaterializedViewTemplate checks that, with a TTL, a trace
+// end too close to the DateTime64 maximum is capped below it by the TTL, so the table's
+// "end + INTERVAL ttl" can't overflow, while other representable ends are kept.
 func TestCreateTraceIDTimestampsMaterializedViewTemplate(t *testing.T) {
 	t.Run("without TTL", func(t *testing.T) {
 		query, err := loadTemplate("test_mv", sql.CreateTraceIDTimestampsMaterializedView, schemaTemplateParams{})
@@ -1121,7 +1122,9 @@ func TestCreateTraceIDTimestampsMaterializedViewTemplate(t *testing.T) {
 	t.Run("with TTL", func(t *testing.T) {
 		query, err := loadTemplate("test_mv_ttl", sql.CreateTraceIDTimestampsMaterializedView, schemaTemplateParams{TTLSeconds: 86400})
 		require.NoError(t, err)
-		assert.Contains(t, query, "toInt64(9223372036854775807) - duration - toInt64(86400) * toInt64(1000000000), 0, duration)")
+		assert.Contains(t, query, "toInt64(9223372036854775807) - duration, 0, if(")
+		assert.Contains(t, query, "toInt64(9223372036854775807) - duration - toInt64(86400) * toInt64(1000000000), "+
+			"greatest(0, toInt64(9223372036854775807) - toInt64(86400) * toInt64(1000000000) - toUnixTimestamp64Nano(start_time)), duration)")
 	})
 }
 

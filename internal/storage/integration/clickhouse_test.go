@@ -173,21 +173,27 @@ func (s *ClickHouseStorageIntegration) testTraceIDTimestamps(t *testing.T) {
 			}
 			require.NoError(t, writer.WriteTraces(ctx, td))
 
+			// With the Distributed layout, inserts reach the shards asynchronously,
+			// so wait until every span of the trace is counted.
 			var found []tracestore.FoundTraceID
-			for chunk, err := range reader.FindTraceIDs(ctx, tracestore.TraceQueryParams{
-				ServiceName:  service,
-				Attributes:   pcommon.NewMap(),
-				StartTimeMin: base.Add(-time.Minute),
-				StartTimeMax: base.Add(time.Minute),
-				SearchDepth:  10,
-			}) {
-				require.NoError(t, err)
-				for _, id := range chunk.Results {
-					if id.TraceID == tt.traceID {
-						found = append(found, id)
+			s.waitForCondition(t, func(t *testing.T) bool {
+				found = nil
+				for chunk, err := range reader.FindTraceIDs(ctx, tracestore.TraceQueryParams{
+					ServiceName:  service,
+					Attributes:   pcommon.NewMap(),
+					StartTimeMin: base.Add(-time.Minute),
+					StartTimeMax: base.Add(time.Minute),
+					SearchDepth:  10,
+				}) {
+					require.NoError(t, err)
+					for _, id := range chunk.Results {
+						if id.TraceID == tt.traceID {
+							found = append(found, id)
+						}
 					}
 				}
-			}
+				return len(found) == 1 && found[0].End.UTC().Equal(base.Add(tt.end))
+			})
 			require.Len(t, found, 1)
 			assert.Equal(t, base, found[0].Start.UTC())
 			assert.Equal(t, base.Add(tt.end), found[0].End.UTC())

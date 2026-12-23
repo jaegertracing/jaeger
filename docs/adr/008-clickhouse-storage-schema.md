@@ -306,7 +306,7 @@ Verify that the restore succeeded before resuming ingestion. Operation names abs
 
 ### `trace_id_timestamps`
 
-Stores the earliest span start (`min(start_time)`) and the latest span end per `trace_id`, keyed on `trace_id`. The end is `start_time + duration`, computed in `Int64` nanoseconds. A span with a negative duration, or one whose end doesn't fit in `DateTime64(9)`, contributes its start instead of failing the insert.
+Stores the earliest span start (`min(start_time)`) and the latest span end per `trace_id`, keyed on `trace_id`. The end is `start_time + duration`, computed in `Int64` nanoseconds. A span with a negative duration, or one whose end doesn't fit in `DateTime64(9)`, contributes its start instead of failing the insert. With a TTL configured, an end that is within the TTL of that maximum is capped at the maximum minus the TTL, so the table's `end + INTERVAL ttl` still fits.
 
 DDL: [`create_trace_id_timestamps_table.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_table.sql), populated by [`create_trace_id_timestamps_mv.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_mv.sql).
 
