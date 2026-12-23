@@ -372,10 +372,10 @@ func isErrorAttribute(ref expression.AttributeRef) bool {
 	return ref.Key == errorAttributeKey && (ref.Level == "" || ref.Level == expression.LevelSpan)
 }
 
-// buildErrorAttributeComparison lowers the legacy error attribute to the status column. The
-// accepted values deliberately mirror the memory store: an untyped boolean spelling or an
-// explicitly boolean constant. A malformed value matches nothing instead of being read as a
-// literal attribute.
+// buildErrorAttributeComparison lowers an equality on the legacy error attribute to the status
+// column. The accepted values deliberately mirror the memory store: an untyped boolean spelling or
+// an explicitly boolean constant. Any other value, such as a malformed spelling or an explicitly
+// string constant, matches nothing instead of being read as a literal attribute.
 func (q *sqlBuilder) buildErrorAttributeComparison(
 	indent int,
 	args []any,
@@ -395,6 +395,9 @@ func (q *sqlBuilder) buildErrorAttributeComparison(
 	return append(args, "Error"), nil
 }
 
+// errorAttributeValue reads the constant compared with the legacy error attribute as a bool,
+// and reports through valid whether it could. An untyped constant is read with strconv.ParseBool,
+// as the memory store reads one compared with a bool value.
 func errorAttributeValue(valueExpr expression.Expression) (value bool, valid bool) {
 	switch v := valueExpr.(type) {
 	case *expression.BoolValue:
