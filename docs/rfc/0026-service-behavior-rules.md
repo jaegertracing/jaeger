@@ -48,7 +48,7 @@ A rule states the behavior that a service is held to. It does not ask Jaeger to 
 
 - **R1 (response size).** A method that returns a collection, which includes the spans of one trace, must return it in pages, as a stream that the client paces, or with a documented maximum number of items.
   - *Source: [AIP-158](https://google.aip.dev/158): "RPCs returning collections of data must provide pagination at the outset". The documented maximum follows [AIP-144](https://google.aip.dev/144). The stream is this RFC's own.*
-- **R2 (query).** The service must enforce a documented maximum on every size that a client controls in a query, such as the number of trace IDs or the width of the time range, and must reject a query above it (R8). A page size above its maximum is reduced to the maximum instead.
+- **R2 (query).** The service must enforce a documented maximum on every size that a client controls in a query, such as the number of trace IDs or the width of the time range, and must reject (R8) a query above it. A page size above its maximum is reduced to the maximum instead.
   - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for an enforced maximum on every incoming parameter and payload. [AIP-158](https://google.aip.dev/158) reduces the page size.*
 - **R3 (ingestion).** The service must enforce a documented maximum on every size inside a span, such as the length of an attribute value. It must drop or truncate what is above the maximum, store the rest of the request, and report what it did not store.
   - *Source: The same item of [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) as R2, and the [partial success](https://opentelemetry.io/docs/specs/otlp/#partial-success) of OTLP.*
@@ -77,7 +77,7 @@ A stream needs no limit on its total size, for the same reason that a database c
 
 ### 3.4 Page tokens and tenants
 
-- **R11 (page tokens).** A page token must be opaque to the client. The service must reject a token that a different query produced (R8), and must take the tenant and the identity of the client from the request and never from the token.
+- **R11 (page tokens).** A page token must be opaque to the client. The service must reject (R8) a token that a different query produced, and must take the tenant and the identity of the client from the request and never from the token.
   - *Source: [AIP-158](https://google.aip.dev/158), which lets the page size change between pages.*
 - **R12 (tenants).** The service must authenticate the client and check the tenant, when each is configured, before it validates the rest of the request. It must answer a request for a trace of another tenant exactly as it answers a request for a trace that does not exist.
   - *Source: Adapted from [AIP-211](https://google.aip.dev/211), which states the rule for authorization. Tenancy is [RFC 0024](./0024-multi-tenancy.md).*
