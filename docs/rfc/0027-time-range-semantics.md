@@ -587,11 +587,11 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: no comment on the two bounds.
   - Change: gains the comment of the api_v3 definition.
   - Size S. The result is the same.
-- **6.6.3 Definitions of the dependency request and of the remote storage API, in jaeger-idl**: `GetDependenciesRequest` in `proto/api_v3/query_service.proto:276-281` and in `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto`.
+- **6.6.3 Definitions of the dependency request and of the remote storage API, in jaeger-idl**: `GetDependenciesRequest` in `proto/api_v2/query.proto`, in `proto/api_v3/query_service.proto:276-281` and in `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto`.
   - Before: name the two instants without saying whether a bound is in the range.
   - Change: state the half-open range.
   - Size S. The result is the same.
-- **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`.
+- **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`, with the requests that carry the same pair in jaeger-idl: `GetTraceRequest` in api_v2 and api_v3, and `ArchiveTraceRequest` in api_v2.
   - Before: "Start of the time interval to search for trace ID".
   - Change: state the two rules of section 3.8.
   - Size S. The result is the same.
@@ -663,7 +663,7 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository.
+- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
 - **M2 — Tests that pin the bounds.** Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend, and a backend that does not yet meet them opts out in `internal/storage/integration/capabilities` until its milestone. The fixtures sit next to the search over a range inside one second that PR #10586 adds to the same corpus.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the opt-out of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
 - **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
