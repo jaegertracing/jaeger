@@ -153,6 +153,37 @@ func TestCompareAndSwapExpired(t *testing.T) {
 	assert.Len(t, evicted, 1, "the insert must not evict anything")
 }
 
+func TestPutExpired(t *testing.T) {
+	clk := &simulatedClock{}
+	var evicted []struct {
+		key   string
+		value any
+	}
+	cache := NewLRUWithOptions(5, &Options{
+		TTL:     time.Millisecond * 100,
+		TimeNow: clk.Now,
+		OnEvict: func(key string, value any) {
+			evicted = append(evicted, struct {
+				key   string
+				value any
+			}{key, value})
+		},
+	})
+	cache.Put("A", "Foo")
+	clk.Elapse(time.Millisecond * 200)
+
+	// A is expired but was never Get, so nothing has evicted it yet. Put
+	// has to notice that itself: the expired value must not be returned
+	// as the previous value, and OnEvict must fire for it exactly once.
+	assert.Nil(t, cache.Put("A", "Bar"))
+	if assert.Len(t, evicted, 1, "the expired entry must be evicted, and only once") {
+		assert.Equal(t, "A", evicted[0].key)
+		assert.Equal(t, "Foo", evicted[0].value)
+	}
+	assert.Equal(t, "Bar", cache.Get("A"))
+	assert.Len(t, evicted, 1, "the insert must not evict anything")
+}
+
 func TestLRUClear(t *testing.T) {
 	var evicted []string
 	cache := NewLRUWithOptions(5, &Options{
