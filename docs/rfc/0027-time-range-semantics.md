@@ -1,0 +1,583 @@
+# RFC 0027: The Meaning of a Time Range in a Query
+
+- **Status:** Draft
+- **Author:** Yuri Shkuro
+- **Created:** 2026-12-23
+- **Last Updated:** 2026-12-23
+- **Issue:** [#9002](https://github.com/jaegertracing/jaeger/issues/9002)
+- **Related:** [RFC 0005](./0005-structured-query-filters.md), [RFC 0014](./0014-search-result-pagination.md), [RFC 0016](./0016-span-search.md), [RFC 0019](./0019-sql-query-surface.md), [RFC 0028](./0028-entity-search-api.md)
+
+---
+
+## Abstract
+
+Every search in Jaeger takes a time range, and so does every request for the dependency graph. A trace is a set of spans, and each span has a `start_time` and an end time, so a range of two instants does not say which timestamp is compared with it, or whether a timestamp equal to a bound is in the range. In the code that exists before this RFC, every storage backend compares the range of a trace search with the `start_time` of a span. Trace search applies two different pairs of operators to the two bounds, depending on the backend, and neither is the pair that the API definition documents.
+
+This RFC defines the meaning once, as rules that every query must follow.
+
+- A time range must be half-open `[start, end)`: it contains its lower bound and does not contain its upper bound.
+- A search must compare the range with the `start_time` of a span, as one more condition on the span that satisfies the rest of the query.
+- An aggregate query, such as the dependency graph, must assign each item that it counts to a range by one timestamp of that item, so that adjacent ranges count every item once.
+- A caller that asks about another timestamp, such as which spans were running at an instant, must write that as an explicit condition of the query, because the range has no second meaning.
+
+The RFC gives the reasons for each rule, surveys how other tracing systems answer the same two questions, and lists the changes that bring the Jaeger implementations in line with the rules.
+
+## 1. Motivation
+
+### 1.1 The two questions that a range leaves open
+
+A user interface for trace search asks for one time range, a "from" and a "to". A query language leaves nothing open, because the user writes each comparison: `start_time >= a AND end_time < b` says which timestamp and which operator. A time picker gives two instants and nothing else, and the system that receives the two instants has to decide two things.
+
+1. **Which timestamp is compared.** A span has a `start_time` and an end time. A trace has an earliest span start and a latest span end. A record also has the time at which it was written. Each of these timestamps is a defensible answer, and section 2 shows that each is in use.
+2. **Whether a bound is in the range.** A span that starts exactly at "to" is in the range `[from, to]` and is not in the range `[from, to)`.
+
+The second question looks academic for a timestamp in nanoseconds. It stops being academic in three situations. A client that pages through a long period one hour at a time asks for adjacent ranges, and a span on a boundary is returned twice or not at all. An aggregate query over adjacent ranges counts that span twice, so that the hourly counts do not add up to the daily count. A backend that stores the `start_time` in milliseconds or in seconds puts many spans exactly on a boundary.
+
+### 1.2 What Jaeger does today
+
+All five storage backends compare the range with the `start_time` of a span, and a trace matches when one of its spans matches. The backends differ in the bounds, and the documents disagree with the code and with each other.
+
+| Source | Lower bound | Upper bound |
+| --- | --- | --- |
+| api_v3 definition, `proto/api_v3/query_service.proto:122-131` in [jaeger-idl](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) [\[1\]](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) | inclusive | exclusive |
+| [RFC 0019](./0019-sql-query-surface.md), section 4.2, "Time window" | inclusive | inclusive |
+| Elasticsearch and OpenSearch, `internal/storage/v2/elasticsearch/tracestore/core/reader.go:544-550` | `>=` | `<=` |
+| ClickHouse, `internal/storage/v2/clickhouse/tracestore/query_builder.go:200-206` | `>=` | `<=` |
+| Badger, `internal/storage/v1/badger/spanstore/reader.go:194` | `>=` | `<=` |
+| Memory, `internal/storage/v2/memory/tenant.go:299-308` | `>=` | `<=` |
+| Cassandra, `internal/storage/v1/cassandra/spanstore/reader.go:55-74` | `>` | `<` |
+
+The api_v3 handler passes `start_time_max` to the storage unchanged, so no trace search applies the exclusive upper bound that the definition documents. The OpenAPI file and the Python SDK repeat the definition. The SQL compiler in `internal/sqlquery` follows RFC 0019 and treats both bounds as inclusive.
+
+Three more differences are in the unit of the comparison:
+
+- Elasticsearch and OpenSearch compare a trace search in milliseconds and a span search in microseconds.
+- Cassandra and Badger compare in microseconds, and Memory in nanoseconds.
+- ClickHouse stores the `start_time` in nanoseconds, but the trace search, the dependency reader and the metrics reader pass each bound to the driver as a positional `time.Time` argument, which the driver renders in whole seconds. A search on ClickHouse over a range inside one second, such as 10.4 s to 10.8 s, therefore matches nothing. [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) fixes this defect: it binds every bound in nanoseconds and adds a search over a range inside one second to the shared integration tests. The defect is independent of the operators, and this RFC leaves it to that pull request.
+
+The dependency graph and the metrics queries apply a time range as well, and they do not agree with trace search or with each other:
+
+| Query | Backend | Compared timestamp | Lower bound | Upper bound |
+| --- | --- | --- | --- | --- |
+| Dependency graph | Elasticsearch and OpenSearch | timestamp of a stored dependency record | `>=` | `<=` |
+| Dependency graph | Cassandra | timestamp of a stored dependency record | `>=` | `<` |
+| Dependency graph | ClickHouse | timestamp of a stored dependency record | `>=` | `<` |
+| Dependency graph | Badger | `start_time` of a span; a matching span selects the whole trace | `>=` | `<=` |
+| Dependency graph | Memory | `start_time` of a span; a matching span selects the whole trace | `>` | `<` |
+| Service metrics | Elasticsearch and OpenSearch | `start_time` of a span | `>=` | `<=` |
+| Service metrics | ClickHouse | `start_time` of a span | `>=` | `<` |
+
+Badger and Memory compute the dependency graph when it is requested. Each of them selects the traces that have a span in the range and counts every call of each selected trace. A trace that crosses a bound is selected by both adjacent ranges, so each of its calls is counted twice. [Issue #9002](https://github.com/jaegertracing/jaeger/issues/9002) [\[2\]](https://github.com/jaegertracing/jaeger/issues/9002) reports a different symptom of the same code in the Memory backend, that a span exactly on a bound does not select its trace, and proposes inclusive bounds. Inclusive bounds do not stop the double count.
+
+Section 6 lists every place that applies a time range, with its location in the code.
+
+### 1.3 Goals and non-goals
+
+The RFC has three goals:
+
+- One written contract for the time range of every query, which a storage backend, an API handler and a client can be checked against.
+- The same result for the same query on every storage backend, for a span exactly on a bound as well as for any other span, when the bounds are whole units of the backend (section 3.6).
+- Adjacent ranges that count every span once, so that a client can page through time and can sum the totals of an aggregate query over adjacent ranges.
+
+The RFC does not change which queries Jaeger can answer. It adds no parameter to an API, and it leaves the choice of a time range in Jaeger UI as it is.
+
+## 2. Industry analysis
+
+The survey covers thirteen systems. Nine are open source and were studied in their source code, at the commits in the table below. Four are closed products and were studied in their public documentation. Appendix A lists the code that backs each statement about an open-source system.
+
+| System | Repository | Commit | Commit date |
+| --- | --- | --- | --- |
+| Tempo | [grafana/tempo](https://github.com/grafana/tempo) [\[3\]](https://github.com/grafana/tempo) | `27bf2f5e6` | 2026-07-09 |
+| Grafana, Tempo data source | [grafana/grafana](https://github.com/grafana/grafana) [\[4\]](https://github.com/grafana/grafana) | `d97210055` | 2026-05-08 |
+| Zipkin | [openzipkin/zipkin](https://github.com/openzipkin/zipkin) [\[5\]](https://github.com/openzipkin/zipkin) | `942bbe9b3` | 2026-12-05 |
+| Zipkin API definition | [openzipkin/zipkin-api](https://github.com/openzipkin/zipkin-api) [\[6\]](https://github.com/openzipkin/zipkin-api) | `069ec8d1c` | 2024-01-17 |
+| OpenSearch Trace Analytics | [opensearch-project/dashboards-observability](https://github.com/opensearch-project/dashboards-observability) [\[7\]](https://github.com/opensearch-project/dashboards-observability) | `9dc32b3c` | 2026-06-19 |
+| Langfuse | [langfuse/langfuse](https://github.com/langfuse/langfuse) [\[8\]](https://github.com/langfuse/langfuse) | `bc4f4d80a` | 2026-08-21 |
+| MLflow | [mlflow/mlflow](https://github.com/mlflow/mlflow) [\[9\]](https://github.com/mlflow/mlflow) | `12a058aeb` | 2026-11-12 |
+| OpenLIT | [openlit/openlit](https://github.com/openlit/openlit) [\[10\]](https://github.com/openlit/openlit) | `24224bdf` | 2026-08-13 |
+| Opik | [comet-ml/opik](https://github.com/comet-ml/opik) [\[11\]](https://github.com/comet-ml/opik) | `70ed188ef4` | 2026-08-21 |
+| Phoenix | [Arize-ai/phoenix](https://github.com/Arize-ai/phoenix) [\[12\]](https://github.com/Arize-ai/phoenix) | `c08877f47` | 2026-08-21 |
+| Braintrust Python SDK | [braintrustdata/braintrust-sdk-python](https://github.com/braintrustdata/braintrust-sdk-python) [\[13\]](https://github.com/braintrustdata/braintrust-sdk-python) | `fff5bd26d` | 2026-07-21 |
+
+Several commits are months older than this RFC, so a statement about one of those systems describes the system at its commit date. The closed products are Braintrust, Datadog, Honeycomb and LangSmith. The API references of AWS X-Ray and Google Cloud Trace are cited for one point each.
+
+### 2.1 What each system does
+
+The table groups the systems as general-purpose tracing systems, open-source GenAI tools and commercial products, alphabetically within a group. The "From / to" column gives the operator that the system applies to the lower and to the upper bound of the range.
+
+| System | Timestamp compared with the range | What the range selects | From / to |
+| --- | --- | --- | --- |
+| Tempo, trace search | start and end of the trace: earliest span start, latest span end | a trace whose extent overlaps the range | `trace_end >= from` / `trace_start <= to`, in whole seconds |
+| Tempo, TraceQL metrics | `start_time` of a span | each span, assigned to one time bucket of the metrics query | `>` / `<=` |
+| Zipkin | `start_time` of a span | on Elasticsearch, a trace with at least one span in the range | `>=` / `<=` |
+| OpenSearch Trace Analytics | `start_time` of a span | a trace with at least one span in the range | `>=` / `<=` |
+| Langfuse | `timestamp` of a trace, `start_time` of an observation (Langfuse's name for a span) | a trace or an observation, by its own row | user interface `>=` / `<=`; public API `>=` / `<` |
+| MLflow | `start_time` of the trace, which is the earliest span start | a trace, by its own row | trace list of the user interface `>` / `<`; trace metrics queries `>=` / `<=` |
+| OpenLIT | `Timestamp` of a span | each span | `>=` / `<=` |
+| Opik | time encoded in the UUIDv7 id of a trace or span | a trace or a span, by its own id | `>=` / `<=` |
+| Phoenix | `start_time` of a span; `start_time` of a trace, which is the earliest span start | a span or a trace; a session by overlap | `>=` / `<` |
+| Braintrust | `created` of a span | a trace with at least one span in the range | `>=` / `<=` in the "Created between" filter |
+| Datadog | end time of a span | a span | not documented |
+| Honeycomb | `start_time` of a span; end time on request | a span | not documented |
+| LangSmith | `start_time` of a run (LangSmith's name for a span) | a run | not documented |
+
+### 2.2 Which timestamp is compared
+
+Most of the systems compare a `start_time` valuestamp and do not look at the end time in their default query. They apply the following rules.
+
+**The `start_time` of each span, where the range selects spans.** OpenLIT lists spans and compares the `Timestamp` column of each. Honeycomb does the same by default. LangSmith compares the `start_time` of each run. Tempo's TraceQL metrics assign each span to a time bucket by the `start_time` of the span.
+
+**A timestamp of each span, where one matching span selects the trace.** OpenSearch Trace Analytics and Zipkin on Elasticsearch compare the `start_time` of every span, as Jaeger does. Each of them filters spans, collects the trace IDs of the spans that match, and returns those traces whole, including the spans that are outside the range. A long trace therefore appears in every range that contains the `start_time` of one of its spans. Braintrust applies the same rule to the `created` field of every span, and its documentation states it: a "Created between" filter "is equivalent to `any_span(created >= '…' AND created <= '…')`" ([Braintrust knowledge base](https://docs.braintrust.dev/kb/traces-vs-spans-created-filter-and-date-discrepancies.md) [\[14\]](https://docs.braintrust.dev/kb/traces-vs-spans-created-filter-and-date-discrepancies.md)).
+
+**One timestamp for the trace.** Langfuse stores a `timestamp` on the trace row. Phoenix stores the earliest span start on the trace row and lowers it when an earlier span arrives. MLflow does the same, unless the client created the trace with the `start_trace()` call, in which case MLflow keeps the timestamp that the client sent. With one timestamp for the trace, a trace appears in one range, unless the timestamp is equal to a bound that two adjacent ranges both include.
+
+**Overlap of the trace with the range.** Tempo's trace search keeps a trace when the trace ends at or after "from" and starts at or before "to". Tempo stores the earliest span start and the latest span end as two columns of the trace in each parquet block, and the search compares those columns, not the spans. Phoenix applies the same test to sessions only. A session is a group of traces that share a session id, and the code comment states the rule: "a session is included iff [start_time, end_time] intersects [time_range.start, time_range.end)".
+
+**The end time of the span.** Datadog's Spans Search API compares the range with the end time of a span. Its reference says so in the description of the `sort` parameter, where it names `end_timestamp` as "the same time that `filter.from` and `filter.to` apply to" ([Datadog Search spans API](https://docs.datadoghq.com/api/latest/spans/search-spans.md) [\[15\]](https://docs.datadoghq.com/api/latest/spans/search-spans.md)).
+
+**The time at which the client created the record.** Braintrust's documentation describes `created` as "the time a span was ingested" ([Braintrust SQL charts](https://docs.braintrust.dev/observe/dashboards/sql-charts.md) [\[16\]](https://docs.braintrust.dev/observe/dashboards/sql-charts.md)), but the Python SDK sets the field from the clock of the client when it builds the span object. Opik has no timestamp column in its filter. It compares the UUIDv7 id of the trace or span with two ids that it builds from the bounds of the range. The first 48 bits of a UUIDv7 are a time in milliseconds, and the Opik Python SDK takes that time from the clock of the client, or from a timestamp that the caller supplies.
+
+None of the user interfaces that were studied in source asks for more than one range, and none offers a choice of timestamp next to the time picker. Two APIs offer the choice as a parameter:
+
+- Honeycomb's query specification has a `time_basis` field. By default "the time range applies to span start times". The only supported value of the field, `EVENT_END_TIMESTAMP()`, compares the range with "the end time of each span (its start time plus its duration)" ([Honeycomb Query Specification](https://docs.honeycomb.io/api/query-specification/) [\[17\]](https://docs.honeycomb.io/api/query-specification/)).
+- The `GetTraceSummaries` call of AWS X-Ray takes a `TimeRangeType` parameter with three values: "TraceId (trace start time), Event (trace update time), or Service (trace segment end time)" ([AWS X-Ray GetTraceSummaries](https://docs.aws.amazon.com/xray/latest/api/API_GetTraceSummaries.html) [\[18\]](https://docs.aws.amazon.com/xray/latest/api/API_GetTraceSummaries.html)).
+
+MLflow and Braintrust offer the choice only in their query languages, where the user writes the comparison.
+
+### 2.3 Whether the bounds are inclusive
+
+**Closed on both sides, `[from, to]`.** Tempo's trace search, Zipkin, OpenSearch Trace Analytics, OpenLIT, Opik, the Langfuse user interface and Braintrust's "Created between" filter. Of the vendor documentation that was read, two sources state the bounds: the Braintrust knowledge base, in the expression that section 2.2 quotes, and Google Cloud Trace v1, in words: "Start of the time interval (inclusive)", and the same wording for the end ([Cloud Trace traces.list](https://docs.cloud.google.com/trace/docs/reference/v1/rest/v1/projects.traces/list) [\[19\]](https://docs.cloud.google.com/trace/docs/reference/v1/rest/v1/projects.traces/list)).
+
+**Closed at the lower bound and open at the upper bound, `[from, to)`.** Phoenix, in every query, with the GraphQL input field documented as "Right exclusive", and the Langfuse public API.
+
+**Open at the lower bound and closed at the upper bound, `(from, to]`.** Tempo's TraceQL metrics. A metrics query splits the range into buckets, and each span has to fall in exactly one bucket. Tempo's code comment states that "intervals are right-closed", and a bucket carries the timestamp of its upper edge. Before version 2.9 Tempo used `[from, to)` and a bucket carried the timestamp of its lower edge. [PR 5366](https://github.com/grafana/tempo/pull/5366) [\[23\]](https://github.com/grafana/tempo/pull/5366) changed both, and states two goals: "Align behaviour with Prometheus" and "Solve problem with the last bucket that is always empty". The trace search of Tempo was not changed and stays closed on both sides.
+
+**Open on both sides, `(from, to)`.** The trace list of the MLflow user interface.
+
+**Not documented.** Datadog, Honeycomb and LangSmith. The LangSmith API reference names the compared field ("the lower bound for run start_time") without saying whether the bound is inclusive ([LangSmith runs query](https://reference.langchain.com/python/langsmith/_openapi_client/resources/runs/AsyncRunsResource/query_v2) [\[20\]](https://reference.langchain.com/python/langsmith/_openapi_client/resources/runs/AsyncRunsResource/query_v2)).
+
+A system that rounds a bound to a coarser unit changes which traces match, whatever the operator is. Tempo's search API takes whole seconds, and Grafana drops the fraction of a second from the value of the time picker. Tempo compares the truncated bound with a column in nanoseconds. A "to" of 12:00:00.200 becomes 12:00:00, so a trace that starts at 12:00:00.100 is not found.
+
+### 2.4 What the survey shows
+
+Three observations from the survey shape the rules of section 3.
+
+- **A system that needs each item in exactly one range uses a half-open range.** Tempo's metrics have to put each span in one bucket, and Phoenix documents its upper bound as exclusive. The systems with two closed bounds are the ones that only list results, where a span on a boundary that is listed twice costs nothing visible.
+- **A system that matches spans and lists traces has a mismatch to explain.** Braintrust documents it: its filter selects a trace when one span is in the range, while the "Created" column of the list shows the time of the root span, so a filter for August can list a trace whose column shows a date in July [\[14\]](https://docs.braintrust.dev/kb/traces-vs-spans-created-filter-and-date-discrepancies.md). Jaeger has the same property, and section 3.4 states it as intended behavior.
+- **A system that loads a matched trace with the range of the search loses spans.** Honeycomb documents the failure. Its trace view "is backed by a query for all spans with a particular trace ID within a time range. […] If any spans have a starting timestamp outside that time range, then the database would not return them" ([Honeycomb troubleshooting](https://docs.honeycomb.io/troubleshoot/common-issues/data-in-honeycomb) [\[21\]](https://docs.honeycomb.io/troubleshoot/common-issues/data-in-honeycomb)). Langfuse, Grafana and Jaeger on Elasticsearch avoid it by loading the trace with a second, wider range.
+
+## 3. Design
+
+### 3.1 Terms
+
+- A **time range** is the pair of instants that a query carries: `start_time_min` and `start_time_max` in a trace search, and the instants that a request for the dependency graph or for service metrics derives from its end time and its lookback. The first instant is the **lower bound** and the second is the **upper bound**.
+- A **search** is a query that selects spans by conditions and returns spans, traces, trace IDs or trace summaries: `FindTraces`, `FindTraceIDs`, the trace summaries of [RFC 0011](./0011-trace-summary-api.md), the span search of [RFC 0016](./0016-span-search.md) and the `FindSpans` method of [RFC 0028](./0028-entity-search-api.md).
+- An **aggregate query** is a query that counts or sums over many spans and returns the totals and not the spans. The storage backends answer three: the query for the dependency graph, the query for the service metrics of the Monitor tab on the backends that compute them from spans, and the `Query` method of RFC 0028, which returns one row for each key of a `group_by` or one row for all spans.
+- A **time series** is the result of an aggregate query that computes its totals once for each step of the time range and not once for the whole range. The service metrics are the one time series that the storage backends compute from spans.
+- A **bucket** is one of the consecutive time ranges, each one step long, into which a query for a time series cuts its time range. A bucket is itself a time range, so the rule of section 3.2 for the bounds applies to it.
+- A **data point** is the total that an aggregate query computes for one bucket, together with the one timestamp that stands for the bucket in the time series. The bucket has two bounds and the data point has one timestamp, so a rule has to say which instant of the bucket the data point carries.
+- The **compared timestamp** is the timestamp of a stored item that a backend compares with the time range: the `start_time` of a span, or the timestamp of a stored dependency record.
+
+### 3.2 A time range is half-open
+
+This RFC defines a time range as the set of instants `t` with `lower bound <= t < upper bound`. The lower bound is in the range and the upper bound is not.
+
+- A storage backend must select an item whose compared timestamp is equal to the lower bound of the range.
+- A storage backend that stores the compared timestamp in nanoseconds must not select an item whose compared timestamp is equal to the upper bound of the range. A backend that stores it in a coarser unit must follow section 3.6.
+- An API handler must pass both bounds to the storage backend as the caller sent them. It must not move a bound to turn one kind of range into another. The SQL compiler is not such a handler: it receives operators and not bounds, and section 3.9 states how it must translate them.
+
+Two ranges where the upper bound of the first is the lower bound of the second then have no instant in common and no instant between them. As a result, a client that pages through time gets every span once, and the counts of an aggregate query over adjacent ranges add up to the count over their union. Section 4.2 compares the half-open range with the other choices of bounds.
+
+### 3.3 A search compares the `start_time` of a span
+
+Jaeger defines a search as a set of conditions that one span has to satisfy together: a trace matches when it has a span of the requested service, with the requested operation, the requested attributes and a duration within the requested limits. This RFC makes the time range one more condition on that span.
+
+- A storage backend must compare the time range of a search with the `start_time` of a span.
+- A storage backend that evaluates all conditions of a search on one span must evaluate the time range on that span. A trace must not match because one of its spans satisfies the other conditions and a different span starts in the range.
+- A storage backend that answers a search with one index query for each condition must apply the time range in each of those queries.
+
+The third rule covers Cassandra and Badger. Each of them looks up the service, the operation and each tag in a separate index and intersects the results by trace ID, so two conditions of one search can be satisfied by two spans of the trace. Those backends do not declare the `SameSpanConjunction` capability, and this RFC does not change that. With the third rule, every span that satisfies a condition also starts in the range.
+
+The `start_time` is the compared timestamp for two reasons. The first is the definition of a search above: the range has to be a condition that the backend can evaluate on the span that it is already testing, and not a condition on the trace as a whole. The second is cost. Every persistent backend partitions, sorts or indexes its spans by `start_time`, so a condition on the `start_time` also bounds how much of the storage a search scans. A test of whether a span overlaps the range compares two timestamps with two bounds, and one of the two, the end time, is the sum of the `start_time` and the duration, which no backend can use to skip storage. Section 4.1 compares the `start_time` with the end time and with two overlap tests.
+
+### 3.4 A matched trace is returned whole
+
+The time range selects traces. It does not select which spans of a selected trace are returned.
+
+- A search for traces must return every span of each trace that matched, including the spans that start outside the time range.
+- A storage backend must not apply the time range of the search when it loads the spans of a trace that matched.
+- A storage backend that needs a time range to bound the load must use a range that is wider than the range of the search by the longest trace that it supports.
+
+As a result, the list of results can show a trace whose own `start_time` is before the lower bound of the range: the trace matched through a later span, and the list shows the `start_time` of the trace. This is intended. A long trace appears in every range in which one of its spans matches.
+
+### 3.5 An aggregate query assigns each item to one range
+
+An aggregate query counts items, and each item must be counted in exactly one of two adjacent ranges.
+
+- A storage backend that answers an aggregate query must assign each item to a time range by one timestamp of that item, and must compare that timestamp as section 3.2 defines.
+- A storage backend must not test whether a whole trace lies inside the range, or whether a trace overlaps the range, to decide whether the items of that trace are counted.
+
+For the dependency graph the item is a call between two services, which [RFC 0023](./0023-service-hops.md) names a "hop" between two nodes.
+
+- A storage backend that computes the dependency graph from spans must count a hop in the range that contains the `start_time` of the entry span of the callee node.
+- When the callee reported no spans, the backend must use the `start_time` of the span of the caller that made the call.
+
+As a result, a trace that crosses a bound contributes each of its calls to the range in which that call starts. No call is lost and none is counted in two ranges. Badger and Memory compute the dependency graph from spans when it is requested, and this rule changes what they count. Elasticsearch, OpenSearch, Cassandra and ClickHouse read dependency records that a job outside this repository computed in advance, each with one timestamp that the job wrote. Such a backend must assign each record to a range by the timestamp of the record. How the job assigns calls to a record is outside this RFC.
+
+The query for the service metrics that a backend computes from spans is an aggregate query of the same kind. A backend that computes service metrics from spans must assign each span to a step of the metrics query by the `start_time` of the span. The metrics that Jaeger reads from Prometheus are computed by Prometheus from samples, and the rules of this RFC do not apply to them.
+
+For the `Query` method of RFC 0028 the item is a span. `QueryRequest` carries the time range in `start_time_min` and `start_time_max`, and RFC 0028 states neither the bounds nor the compared timestamp.
+
+- A storage backend that answers a `Query` request must assign each span to the time range of the request by the `start_time` of the span.
+
+As a result, a row of an entity whose spans start on both sides of a bound covers only the spans that start in the range, and the rows of that entity in two adjacent ranges add up to its row over their union for the aggregate functions that are sums or counts. The rule covers both values of `aggregate_over`: with `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` the backend aggregates the spans that have the key and start in the range. RFC 0028 lets a backend return rows that it computed at ingestion from every span of an entity. Those rows are not bounded by the range, and RFC 0028 owns that exception. A `Query` request cannot group spans by a part of a timestamp, so it returns no time series, and the second part of section 4.2 does not apply to it.
+
+### 3.6 A backend with a coarser unit must not lose spans
+
+Some storage backends store the compared timestamp in a unit that is coarser than the nanosecond of the API. Elasticsearch stores the `start_time` of a span in milliseconds for a trace search, and Cassandra stores it in microseconds. The rule covers the timestamp of a dependency record as well as the `start_time` of a span.
+
+- A storage backend with a coarser unit must round the stored timestamp and the lower bound down to its unit, and must round the upper bound up to its unit.
+
+As a result, a range whose bounds are whole units of the backend selects exactly the items that the nanosecond values select. A range whose bounds are not whole units selects those items, and it can also select an item that is less than one unit outside a bound. No item inside the range is lost. Section 4.3 compares this rule with rounding both bounds down. For the stored value `s` in the unit of the backend, the condition that the backend must apply is `floor(lower bound) <= s < ceil(upper bound)`.
+
+### 3.7 Other questions about time are explicit conditions
+
+Two questions about spans cannot be asked through the time range: which spans ended in a period, and which spans were running at an instant. [RFC 0005](./0005-structured-query-filters.md) defines `span.startTime` and `span.endTime` as built-in fields of a filter, and [RFC 0019](./0019-sql-query-surface.md) exposes them in SQL. A caller asks such a question with a condition on those fields, for example `span.startTime < b AND span.endTime >= a` for the spans that were running at some instant of `[a, b)`.
+
+- The query service must not add a parameter that changes which timestamp the time range is compared with.
+
+The time range stays mandatory for such a query, and it still bounds the `start_time`. A caller that looks for spans running at an instant therefore sets the lower bound of the range earlier than that instant by the longest duration it expects.
+
+A third question, which traces were in progress during a period, is about the trace as a whole. No filter can ask it, because RFC 0005 defines no field at the level of the trace, and this RFC does not add one.
+
+### 3.8 The two instants of a request for one trace
+
+A request for a trace by its ID carries two optional instants, `Start` and `End` in `GetTraceParams`. The comment on `GetTraceParams` calls the pair "the time interval to search for trace ID" and does not say whether a bound is in the interval. A search can return the same pair for each trace that it finds, in the `FoundTraceID` type, whose comment calls the pair "a rough boundary". The ClickHouse reader fills the pair with the earliest and the latest `start_time` of the spans of the trace, and the other readers leave it empty. [PR #9864](https://github.com/jaegertracing/jaeger/pull/9864) proposes to fill `End` with the latest end time of a span instead.
+
+The pair exists to let a backend skip storage when it loads a trace by its ID. A backend can skip storage by an instant only when it placed the span by the same instant:
+
+- ClickHouse places a span in the partition of the day of its `start_time`, and Elasticsearch with periodic indices places a span in the index of the day of its `start_time`. The time at which the span arrives plays no part. For these stores the earliest and the latest `start_time` of the trace are the narrowest pair that still finds every span, and a pair that ends at the latest end time finds the same spans and scans more.
+- Elasticsearch with a rollover alias or with a data stream places a span in the index that is being written when the span arrives. No pair of `start_time` values selects those indices, and the reader searches every index behind the alias.
+
+This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `Start` is at or before the earliest `start_time`, and `End` is at or after the latest. The definition holds for the value that the ClickHouse reader returns and for the value that PR #9864 proposes. The pair is not a time range in the sense of section 3.1. `End` can be the `start_time` of the last span of the trace, so a rule that excluded `End` would drop that span.
+
+- A storage backend must return every span of the trace whose `start_time` `t` satisfies `Start <= t <= End`.
+- A storage backend must not treat the absence of a span outside the pair as an error. It is free to skip storage that cannot hold a span between the two instants, and it is free to return spans of the trace outside them.
+
+Elasticsearch and ClickHouse bound the load by the pair, Elasticsearch after it widens the pair by the `max_trace_duration` setting on both sides. Cassandra, Badger and Memory ignore the pair. All five backends follow the first rule in the code that exists before this RFC.
+
+### 3.9 Clients
+
+Jaeger UI sends the current time, in milliseconds, as the upper bound of a relative range such as "last hour", and the chosen minute as the upper bound of a custom range. Under section 3.2 a span that starts exactly at that instant is not in the range. For a relative range no user can observe the difference, and for a custom range the span belongs to the range that starts at that minute. Jaeger UI needs no change for a search.
+
+For the dependency graph Jaeger UI sends the current time and a lookback of seven days, and for the Monitor tab it sends the current time, a lookback and a step. Neither the page of the dependency graph nor the Monitor tab needs a change.
+
+- The query service must turn an end time and a lookback into the range `[end - lookback, end)`.
+
+A caller that writes SQL states its own operators, and the SQL compiler turns them into the two bounds of the request.
+
+- The SQL compiler must pass the instants of `start_time >= a` and of `start_time < b` unchanged, as the lower bound `a` and the upper bound `b`.
+- The SQL compiler must turn `start_time > a` into the lower bound `a + 1ns`, and must turn `start_time <= b` and the upper end of `BETWEEN` into the upper bound `b + 1ns`.
+
+One nanosecond is the resolution of a `start_time`.
+
+## 4. Alternatives considered
+
+Legend: 🟢 good · 🟨 partial or with a caveat · ❌ poor.
+
+### 4.1 Which timestamp a search compares
+
+| Criterion | `start_time` of the span (proposed) | End time of the span | Overlap of the span with the range | Overlap of the trace with the range |
+| --- | --- | --- | --- | --- |
+| The condition is on the same span as the other conditions | 🟢 | 🟢 | 🟢 | ❌¹ |
+| Every backend can skip storage by its partition or sort key | 🟢 | 🟨² | 🟨² | ❌¹ |
+| A span is in exactly one of two adjacent ranges | 🟢 | 🟢 | ❌ | ❌ |
+| The search finds a trace that started before the range and is still running | 🟨³ | 🟨³ | 🟨³ | 🟢 |
+| A range that is in the past gains no spans later | ❌⁴ | 🟨⁴ | ❌⁴ | ❌⁴ |
+| Agrees with the existing behavior of every backend | 🟢 | ❌ | ❌ | ❌ |
+
+- ¹ The overlap of a trace needs the earliest span start and the latest span end of the trace. Jaeger stores spans, the spans of a trace arrive at different times, and no backend keeps both values for a trace. The test would also be a condition on the trace and not on the span that satisfies the rest of the query, which is a different kind of search from the one that Jaeger defines.
+- ² Every persistent backend partitions, sorts or indexes spans by `start_time`. The end time of the span and the overlap of the span both keep the condition `start < upper bound`, which bounds the scan on one side. The other condition of each of the two options is on the end time, `start + duration >= lower bound`, which gives no lower bound on the `start_time` unless the backend assumes a longest duration and scans that much more. The overlap test also costs more for each span: it compares two timestamps with two bounds, where the `start_time` needs one timestamp.
+- ³ An OpenTelemetry SDK exports a span when the span ends ([OpenTelemetry trace SDK specification](https://opentelemetry.io/docs/specs/otel/trace/sdk/#span-processor) [\[22\]](https://opentelemetry.io/docs/specs/otel/trace/sdk/#span-processor)). A span that is still running is therefore not in the storage, and no condition on spans finds it. A condition on spans finds the trace when another of its spans is in the range.
+- ⁴ A span that starts in a range and ends after it arrives in the storage after the range is in the past. With the end time as the compared timestamp, a past range changes only by the delay of the ingestion pipeline. This matters to an alert that evaluates a range once, and not to a search.
+
+This RFC recommends the `start_time` of the span. The first three rows decide it: the `start_time` is the only choice that keeps the range a condition on the matching span, lets every backend bound its scan, and puts each span in one range. The `start_time` loses the fourth row to the overlap of the trace, and footnote ³ limits what that row is worth: the spans that an overlap test would add are mostly not in the storage yet. It loses the fifth row to the end time, which matters to alerting and not to the searches and the dependency graph that Jaeger serves.
+
+### 4.2 Which bound of a time range is closed
+
+Every query that carries a time range needs this decision, a search as much as an aggregate query.
+
+The decision also fixes the buckets of a time series. An aggregate query produces a time series when it rounds the `start_time` of each span to a multiple of the step, for example to the minute or to the hour, and groups the spans by the rounded value. A query that rounds down puts the spans of `[T, T + step)` in one group, and a query that rounds up puts the spans of `(T - step, T]` in one group. Each group forms a bucket, and a bucket is a time range (section 3.1). The buckets therefore cover the range of the query exactly only when the query rounds toward the closed bound of the range. The last two rows of the table are about a time series for that reason, and the first three are about every query.
+
+With `[from, to]` a span on the shared bound of two adjacent ranges would be in both ranges, and with `(from, to)` it would be in neither, so adjacent ranges would not count each span once. Two choices remain.
+
+| Criterion | `[from, to)` (proposed) | `(from, to]` |
+| --- | --- | --- |
+| A span that starts on the first instant of a calendar period is in that period | 🟢 | ❌¹ |
+| A range of whole days reads only the partitions of those days | 🟢 | 🟨² |
+| The rounding function of the storage engine produces the buckets | 🟢 | 🟨³ |
+| An API can show a time series that lines up with a series from an SQL or Elasticsearch data source | 🟢 | 🟨⁴ |
+| An API can show a time series that lines up with a series from Prometheus or Tempo | 🟨⁴ | 🟢 |
+
+- ¹ A span that starts at 00:00:00.000 of December 24 would be in the range of December 23. A `start_time` in nanoseconds from a real clock is rarely a round instant. A `start_time` from a coarse clock, from a scheduled job or from test data often is.
+- ² ClickHouse places a span in the partition of the day of its `start_time`, and Elasticsearch with periodic indices places it in the index of that day. The range of one day would include the first instant of the next day, so a query for whole days would read one more partition or index than the days it covers. Tempo has the same cost at the edges of its blocks, where it moves the lower bound by one nanosecond and the upper bound by one second (`pkg/traceql/engine_metrics.go:90-96`).
+- ³ `toStartOfInterval`, `date_histogram` and `date_trunc` round a timestamp down. A backend would move each timestamp by one unit before the function and move the result back by one step after it.
+- ⁴ The API can show each data point at the bound that the other series uses. The two series then differ only for a span that starts exactly on the bound of a bucket, which the two systems count in adjacent data points.
+
+This RFC recommends `[from, to)`. The first three rows decide it: they hold for every query, a search included, and at every step. `[from, to)` loses the last row by one instant for each bucket, and footnote ¹ says how rare a `start_time` on a round instant is. Section 4.4 compares the two instants that a data point of a time series can carry.
+
+### 4.2 (old) Which bounds a range has, and which instant a data point carries
+
+A bucket is a time range (section 3.1). One rule for the bounds therefore covers the range of the query and each of its buckets, and the buckets cover the range of the query exactly. The decision has two parts: which bound of a range is closed, and whether a data point carries the instant at which its bucket starts or the instant at which it ends.
+
+Two choices of bounds are ruled out before the comparison. With `[from, to]` a span on the shared bound of two adjacent ranges would be in both ranges, and with `(from, to)` it would be in neither, so adjacent ranges would not count each span once. This leaves only half-open bounds for consideration, `[from, to)` and `(from, to]`.
+
+The two half-open choices of bounds and the two instants that a data point can carry give four options:
+
+- **Option 1: `[from, to)`, and a data point at `from`.** ClickHouse `toStartOfInterval`, the `date_histogram` of Elasticsearch ([date histogram aggregation](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-aggregations-bucket-datehistogram-aggregation.html) [\[25\]](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-aggregations-bucket-datehistogram-aggregation.html)) and the time-group macros of Grafana for SQL data sources work this way.
+- **Option 2: `(from, to]`, and a data point  at `to`.** Prometheus ([Prometheus querying basics](https://prometheus.io/docs/prometheus/latest/querying/basics/) [\[24\]](https://prometheus.io/docs/prometheus/latest/querying/basics/)) and the TraceQL metrics of Tempo since version 2.9 work this way.
+- **Option 3: `[from, to)`, and a data point at `to`.** No surveyed system works this way.
+- **Option 4: `(from, to]`, and a data point at `from`.** No surveyed system works this way.
+
+| Criterion | Option 1 (proposed)<br>`[from, to)`<br>data point at `from` | Option 2<br>`(from, to]`<br>data point at `to` | Option 3<br>`[from, to)`<br>data point at `to` | Option 4<br>`(from, to]`<br>data point at `from` |
+| --- | --- | --- | --- | --- |
+| The instant that a data point carries is inside its bucket | 🟢 | 🟢 | ❌¹ | ❌¹ |
+| A span that starts on the first instant of a calendar period is in that period | 🟢 | ❌² | 🟢 | ❌² |
+| A data point for a calendar period carries the date or the hour of that period | 🟢 | ❌³ | ❌³ | 🟢 |
+| A range of whole days reads only the partitions of those days | 🟢 | 🟨⁴ | 🟢 | 🟨⁴ |
+| The bucketing function of the storage engine produces the buckets | 🟢 | 🟨⁵ | 🟢 | 🟨⁵ |
+| A series lines up with a series from Prometheus or Tempo in one chart | ❌⁶ | 🟢 | 🟨⁷ | ❌⁶ |
+| A series lines up with a series from a SQL or Elasticsearch data source in one chart | 🟢 | ❌⁸ | ❌⁸ | 🟨⁷ |
+| A value over a window that ends "now" carries the current time | 🟨⁹ | 🟢 | 🟢 | 🟨⁹ |
+| A user knows the convention from another system | 🟢 | 🟢 | ❌ | ❌ |
+
+- ¹ The data point carries the one instant that its bucket excludes. In option 3 the data point at 10:01 covers `[10:00, 10:01)`, and a span that starts at exactly 10:01:00.000 is counted in the data point at 10:02. In option 4 the data point at 10:00 covers `(10:00, 10:01]`, and a span that starts at exactly 10:00:00.000 is counted in the data point at 9:59.
+- ² A span that starts at 00:00:00.000 of December 24 is in the range of December 23. A `start_time` in nanoseconds from a real clock is rarely a round instant. A `start_time` from a coarse clock, from a scheduled job or from test data often is.
+- ³ The daily data point that carries December 24, 00:00 holds the spans of December 23.
+- ⁴ ClickHouse places a span in the partition of the day of its `start_time`, and Elasticsearch with periodic indices places it in the index of that day. The range of one day would include the first instant of the next day, so a query for whole days would read one more partition or index than the days it covers. Tempo has the same cost at the edges of its blocks, where it moves the lower bound by one nanosecond and the upper bound by one second (`pkg/traceql/engine_metrics.go:90-96`).
+- ⁵ `toStartOfInterval`, `date_histogram` and `date_trunc` round a timestamp down. A backend would move each timestamp by one unit before the function and move the result back by one step after it.
+- ⁶ The same event appears one step earlier than in the other series. The difference is a few pixels at a step of seconds, and one whole bar at a step of one hour or one day. For the service metrics that Jaeger reads from Prometheus the difference is hidden at a step of one minute or less: the spanmetrics connector stamps a sample when it flushes, every 60 s by default, and not at the `start_time` of the span ([opentelemetry-collector-contrib](https://github.com/open-telemetry/opentelemetry-collector-contrib) [\[26\]](https://github.com/open-telemetry/opentelemetry-collector-contrib), `connector/spanmetricsconnector/connector.go`). Tempo assigns a span to a bucket by its `start_time`, so a comparison with Tempo has no such limit.
+- ⁷ The series differ only for a span that starts exactly on the bound of a bucket.
+- ⁸ The functions of footnote ⁵ and the macros of Grafana round down, so the series of such a data source appears one step earlier.
+- ⁹ The data point would carry the instant at which the window starts. A window that is longer than the step, such as a rate over five minutes at each minute, has the same property.
+
+Two properties are not criteria: what the api_v3 definition says, and what the storage backends do in the code that exists before this RFC. Section 7 describes what each of them means for a user.
+
+This RFC recommends option 1. The first five rows decide it. They hold at every step and for every kind of query, and rows two to five apply to a search and to the dependency graph as much as to a time series, while the last four rows apply to a time series only. Option 1 loses the sixth row, which is the row that Tempo changed its bounds for ([PR 5366](https://github.com/grafana/tempo/pull/5366) [\[23\]](https://github.com/grafana/tempo/pull/5366)). As a result, a series from Jaeger that is drawn in one chart with a series from Prometheus or Tempo shows the same event one step earlier. That row matters less than the first five for two reasons. The seventh row is its mirror image, so no option lines up with every data source of a dashboard. And an API that returns a series in the form of Prometheus can add one step to each timestamp, which changes no rule for the range.
+
+### 4.3 How a backend with a coarser unit rounds the bounds
+
+A backend that stores the compared timestamp in a coarser unit rounds the stored value down. It has two ways to round an upper bound that is not a whole unit.
+
+| Criterion | Lower bound down, upper bound up (proposed) | Both bounds down |
+| --- | --- | --- |
+| No item inside the range is left out | 🟢 | ❌¹ |
+| Adjacent ranges count each item once, for bounds that are whole units | 🟢 | 🟢 |
+| Adjacent ranges count each item once, for bounds that are not whole units | ❌² | 🟢 |
+
+- ¹ With a unit of one millisecond and an upper bound of 12:00:00.0009, an item at 12:00:00.0007 is stored as 12:00:00.000 and the bound becomes 12:00:00.000, so the item is left out of a range that contains it.
+- ² With the same bound, an item at 12:00:00.0007 is selected by the range that ends at 12:00:00.0009 and by the range that starts there.
+
+This RFC recommends rounding the upper bound up. The first row decides it: a search that leaves out a span inside its range gives a wrong answer that the user cannot detect, while a span that two adjacent ranges both return is visible and harmless in a list. The option loses the third row, and a client that sums the totals of an aggregate query over adjacent ranges avoids that loss by using bounds that are whole units of the backend, which every bound that Jaeger UI sends for an aggregate query already is on a backend with a unit of one millisecond.
+
+### 4.4 Which instant a data point of a time series carries
+
+This decision concerns only a query that returns a time series, and it changes no bound and no row. A row of an aggregate query identifies its bucket, and the API that turns rows into a time series chooses the timestamp that it shows. With the `[from, to)` of section 4.2, a data point can carry the lower bound of its bucket, which is in the bucket, or the upper bound, which is not.
+
+| Criterion | The lower bound | The upper bound |
+| --- | --- | --- |
+| The instant that a data point carries is inside its bucket | 🟢 | ❌¹ |
+| A data point for a calendar period carries the date or the hour of that period | 🟢 | ❌² |
+| The time series lines up with a series from a SQL or Elasticsearch data source in one chart | 🟢 | ❌³ |
+| The time series lines up with a series from Prometheus or Tempo in one chart | ❌³ | 🟨⁴ |
+| A value over a window that ends now carries the current time | 🟨⁵ | 🟢 |
+
+- ¹ The data point at 10:01 covers `[10:00, 10:01)`. A span that starts at exactly 10:01:00.000 is counted in the data point at 10:02.
+- ² The daily data point that carries December 24, 00:00 holds the spans of December 23.
+- ³ The same event appears one step apart in the two series. The difference is a few pixels at a step of seconds, and one whole bar at a step of one hour or one day. Prometheus ([Prometheus querying basics](https://prometheus.io/docs/prometheus/latest/querying/basics/) [\[24\]](https://prometheus.io/docs/prometheus/latest/querying/basics/)) and Tempo since version 2.9 ([PR 5366](https://github.com/grafana/tempo/pull/5366) [\[23\]](https://github.com/grafana/tempo/pull/5366)) show a data point at the upper bound. The `date_histogram` of Elasticsearch ([date histogram aggregation](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-aggregations-bucket-datehistogram-aggregation.html) [\[25\]](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-aggregations-bucket-datehistogram-aggregation.html)) and the time-group macros of Grafana for SQL data sources show it at the lower bound.
+- ⁴ The two series differ only for a span that starts exactly on the bound of a bucket.
+- ⁵ The data point would carry the instant at which the window starts. A window that is longer than the step, such as a rate over five minutes at each minute, has the same property.
+
+No choice wins for every consumer, so this RFC recommends one choice for each of the two places where a bucket leaves a storage backend.
+
+- **A row of an aggregate query identifies its bucket by the lower bound.** The lower bound is the rounded `start_time` that the query grouped the spans by, and it is inside the bucket, and a caller that reads rows gets calendar periods under their own dates.
+- **A data point of the service metrics carries the upper bound.** The same API returns service metrics that Prometheus computed, and those data points carry the end of their window. A chart of the Monitor tab then does not move by one step when an operator changes the metrics backend. The cost is the first row of the table: a span that starts exactly on the bound of a bucket is counted in the next data point.
+
+## 5. Binding decisions
+
+1. A time range must contain its lower bound and must not contain its upper bound, in every search, in every aggregate query and in every storage backend that stores the compared timestamp in nanoseconds.
+2. A search must compare the time range with the `start_time` of a span. A backend that evaluates the conditions of a search on one span must evaluate the time range on that span.
+3. A search for traces must return every span of a matched trace, and a backend must not apply the time range of the search to the load of those spans.
+4. An aggregate query must assign each item that it counts to a time range by one timestamp of that item, and must not decide by a test on the trace as a whole.
+5. A storage backend with a unit coarser than a nanosecond must not exclude an item that is inside the range. The only items outside the range that it selects are less than one unit outside a bound.
+6. The time range must have one meaning. An API parameter must not change which timestamp it is compared with; a question about another timestamp is a condition of the filter.
+7. The `Start` and `End` of a request for one trace describe the trace and are not a time range. A backend must return every span of the trace that starts at or between them.
+
+## 6. Inventory of changes
+
+The tables list every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that applies a time range to traces, spans, dependencies or service metrics, at commit `ec4563fef` of `jaeger`. Paths are relative to the root of `jaeger` unless the row names another repository. A row whose last column is "none" already follows section 3 and is listed so that the inventory is complete.
+
+### 6.1 Search
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Elasticsearch and OpenSearch, trace search: `buildStartTimeQuery` in `internal/storage/v2/elasticsearch/tracestore/core/reader.go:544-551` | `gte` / `lte` on `startTimeMillis`; the bounds and the stored value are rounded down to milliseconds | the upper bound becomes `lt` on the bound rounded up to milliseconds (sections 3.2 and 3.6) |
+| Elasticsearch and OpenSearch, span search: `core/spansearch.go:187-192` | `gte` / `lte` on `startTime` in microseconds, with the millisecond condition beside it | the upper bound becomes `lt` on the bound rounded up to microseconds |
+| Elasticsearch and OpenSearch, load of matched traces and of trace summaries: `core/multiread.go:150`, `core/summary.go:146` | the range of the search, widened by `max_trace_duration` on both sides, `gte` / `lte`, built by the same `buildStartTimeQuery` function as the search | none (section 3.4); the load keeps `lte`, so the function gains a separate form for the search |
+| Elasticsearch and OpenSearch, selection of indices: `timeRangeIndices` in `internal/storage/elasticsearch/indices/time_range.go:76-89` | every index from the one of the lower bound to the one of the upper bound | none; an index that the half-open range no longer needs is read and returns nothing |
+| ClickHouse, trace search: `internal/storage/v2/clickhouse/tracestore/query_builder.go:199-207` | `>=` / `<=` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | the upper bound becomes `<`; the unit of the bounds is the change of PR #10586 and not of this RFC |
+| ClickHouse, span search: `appendTimeRange` in `query_builder.go:131-141` | `>=` / `<=` in nanoseconds | the upper bound becomes `<` |
+| ClickHouse, load of matched traces: `query_builder.go:166-173` | `>=` / `<=` on the earliest and the latest span start of the trace, from the `trace_id_timestamps` table | none (section 3.8) |
+| Cassandra, index queries: `internal/storage/v1/cassandra/spanstore/reader.go:52-76` | `start_time > ? AND start_time < ?` in four queries | the lower bound becomes `>=` in all four |
+| Cassandra, duration index without the `jaeger.cassandra.duration.timeWindow` feature gate: `reader.go:77-83` | no condition on the `start_time`; the hour buckets of the range are the only bound, so the query does not follow the third rule of section 3.3 | none in this RFC; the feature gate of ADR 001 replaces this query (section 9) |
+| Badger, scan without a service: `internal/storage/v1/badger/spanstore/reader.go:194` | `>=` / `<=` in microseconds | the upper bound becomes `<` |
+| Badger, index scan: `scanIndexKeys` in `reader.go:525-577` | seeks from the upper bound and stops at the lower bound, both inclusive | the upper bound becomes exclusive |
+| Badger, duration index: `scanRangeIndex` in `reader.go:580-610` | checks the upper bound for each key with `<=`; the lower bound is only the position at which the scan starts | the upper bound becomes `<`, and the lower bound is checked for each key |
+| Memory, trace search and span search: `spanStartsWithin` in `internal/storage/v2/memory/tenant.go:299-308` | `>=` / `<=` in nanoseconds | the upper bound becomes `<` |
+| Remote storage over gRPC: `internal/storage/v2/grpc/tracereader.go`, `handler.go`; the adapter to the v1 storage API: `internal/storage/v2/v1adapter` | pass both bounds unchanged | none |
+| Filter conditions on `span.startTime` and `span.endTime` | apply the operator that the filter states | none (section 3.7) |
+
+### 6.2 Request for one trace
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Elasticsearch and OpenSearch: `core/reader.go:230-250`, `core/multiread.go:139-171` | `Start` and `End`, widened by `max_trace_duration`, `gte` / `lte` | none (section 3.8) |
+| ClickHouse: `query_builder.go:148-155` | `>=` / `<=` in nanoseconds, each bound applied only when it is set | none |
+| Cassandra, Badger, Memory | ignore `Start` and `End` | none |
+
+### 6.3 Dependency graph
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Elasticsearch and OpenSearch: `internal/storage/v2/elasticsearch/depstore/storage.go:74-97` | `gte` / `lte` on the `timestamp` of a stored record | the upper bound becomes `lt` |
+| Cassandra: `internal/storage/v1/cassandra/dependencystore/storage.go:39-40` | `>=` / `<` on the timestamp of a stored record | none |
+| ClickHouse: `internal/storage/v2/clickhouse/sql/queries.go:493-500` | `>=` / `<` on the `timestamp` of a stored snapshot; the driver renders each bound in whole seconds until PR #10586 merges | none |
+| Badger: `internal/storage/v1/badger/dependencystore/storage.go:30-60` | runs a trace search over the range and counts every call of each trace that it finds | counts a call in the range that section 3.5 assigns it to |
+| Memory: `traceIsBetweenStartAndEnd` in `internal/storage/v2/memory/tenant.go:61-74` | selects a trace when one of its spans starts strictly inside the range, and counts every call of the trace | counts a call in the range that section 3.5 assigns it to, with the bounds of section 3.2 |
+| Reference implementation of RFC 0023: `AddTrace` of `DependencyGraph` in `internal/servicehops/dependencies.go:50`, and the older code path that Badger and Memory use while the feature gate of RFC 0023 is off | takes a whole trace and counts every hop of it | takes the time range as well, and counts the hops that section 3.5 assigns to it |
+| Query service: `cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go:600-605` | builds the range `end - lookback` to `end` | none |
+
+### 6.4 Service metrics
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Elasticsearch and OpenSearch: `internal/storage/metricstore/elasticsearch/query_builder.go:68-71` | `gte` / `lte` on `startTimeMillis` | the upper bound becomes `lt` |
+| ClickHouse: six queries in `internal/storage/v2/clickhouse/sql/queries.go:516-611` | `>=` / `<` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | none |
+| Prometheus: `internal/storage/metricstore/prometheus/metricstore/reader.go:307-311` | passes the start, the end and the step to Prometheus | none (section 3.5) |
+
+### 6.5 API handlers and clients
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Query service, validation of a search: `querysvc/conversion.go:33-38`, `:95-100` | refuses a range whose lower bound is not before its upper bound | none; a half-open range with equal bounds is empty |
+| api_v2 and api_v3 handlers, the HTTP gateway of api_v3: `cmd/jaeger/internal/extension/jaegerquery/internal/grpc_handler.go`, `apiv3/grpc_handler.go`, `apiv3/query_parser.go` | pass both bounds unchanged, in nanoseconds | none |
+| SQL compiler: `internal/sqlquery/compile.go:338-386` | treats the bounds of the request as inclusive: `>` adds one nanosecond to the lower bound, and `<` subtracts one nanosecond from the upper bound | treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9) |
+| Legacy HTTP handler, `/api/dependencies` and `/api/metrics/*`: `cmd/jaeger/internal/extension/jaegerquery/internal/http_handler.go`, `query_parser.go` | parses an end time and a lookback in milliseconds and passes them on | none |
+| MCP tools `find_traces` and `find_spans`: `mcptools/internal/handlers` | pass a SQL statement to the SQL compiler | none; the change is in the compiler |
+| MCP tool `get_service_dependencies`: `mcptools/internal/handlers/get_dependencies.go` | builds the `start_time` and the `end_time` of the dependency request and passes them on | none |
+| Python SDK: `sdk/python/src/jaeger_query/query.py:122-158` | documents "start inclusive, end exclusive" | none |
+| Jaeger UI, search, dependency graph and Monitor tab | sends the current time as the upper bound of a relative range, and the chosen minute as the upper bound of a custom range | none (section 3.9) |
+
+### 6.6 Definitions and documents
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| api_v3 definition and OpenAPI file, in jaeger-idl: `proto/api_v3/query_service.proto:122-136` | documents the lower bound as inclusive and the upper bound as exclusive | none |
+| api_v2 definition, in jaeger-idl: `proto/api_v2/query.proto:102-109` | no comment on the two bounds | gains the comment of the api_v3 definition |
+| Definitions of the dependency request and of the remote storage API, in jaeger-idl: `GetDependenciesRequest`, `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto` | name the two instants without saying whether a bound is in the range | state the half-open range |
+| `GetTraceParams` and `FoundTraceID`, in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go` | "Start of the time interval to search for trace ID" | state the two rules of section 3.8 |
+| `TraceQueryParams` in `internal/storage/v2/api/tracestore/reader.go:170-181`; `QueryParameters` in `internal/storage/v2/api/depstore/reader.go:13-17` | no comment on the bounds | state the rules of sections 3.2, 3.3 and 3.5 |
+| RFC 0019, section 4.2, "Time window"; `internal/sqlquery/README.md:71-77` | state that both bounds of the request are inclusive | state the half-open range and the mapping of section 3.9 |
+
+### 6.7 Tests
+
+| Place | Before this RFC | Change |
+| --- | --- | --- |
+| Shared corpus of `internal/storage/integration` | no search has a span exactly on a bound; `testGetDependencies` puts a record exactly on the lower bound and none on the upper bound | gains a span exactly on each bound of a search, a record exactly on the upper bound of a dependency request, and a trace that crosses a bound of a dependency request |
+| `testGetTraceWithBounds` in `internal/storage/integration/integration.go:295-311` | sets `Start` to the first span start and `End` to the last span start, and expects every span | none; it tests section 3.8 |
+| `internal/storage/v2/memory/pagination_test.go:65-75` | expects a span search with equal bounds to return the span at that instant | expects no span |
+| `internal/storage/v1/badger/spanstore/read_write_test.go:258-266` | expects a trace exactly on the upper bound | expects the trace to be left out |
+| `internal/sqlquery/compile_test.go:651-703` | expects the one-nanosecond moves of the inclusive range | expects the moves of section 3.9 |
+| Unit tests and snapshots that hold the text of a query: `core/reader_test.go:2040-2062` and `core/testdata/find_spans.json` for Elasticsearch, `spanstore/reader_test.go:502-534` for Cassandra, `tracestore/query_builder_test.go` and its snapshots for ClickHouse, `depstore/testdata/get_dependencies.json`, `metricstore/elasticsearch/testdata` | hold the operators of the first column of the tables above | hold the new operators |
+
+## 7. Compatibility and operational risk
+
+The rules change the result of a query in the following cases.
+
+- **A span exactly on the upper bound** is no longer selected by a search on ClickHouse, Badger and Memory. A client that repeats a query with adjacent ranges stops receiving that span twice.
+- **On Elasticsearch and OpenSearch**, a trace search whose upper bound is a whole millisecond no longer selects the spans that start in the millisecond that begins at the bound. The same holds for a dependency record and for a span that the service metrics count.
+- **A span exactly on the lower bound** is now selected by a search on Cassandra, and it now selects its trace for the dependency graph on Memory, which is the symptom that issue #9002 reports.
+- **A search by duration on Badger** no longer matches through a span that starts before the lower bound.
+- **A dependency request on Badger and Memory** no longer counts the calls of a selected trace that start outside the range. The counts of a request over a range that traces cross become smaller, and the counts of adjacent ranges add up.
+
+No change writes data or changes a stored format, so a rollback to the previous version restores the previous results and loses nothing. No change adds a configuration option, because the purpose of the RFC is one behavior on every backend. A change to a search adds no storage that a query scans, so it adds no load.
+
+## 8. Implementation plan
+
+Each milestone is one or more pull requests that can merge on their own.
+
+- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019 and of the `internal/sqlquery` README.
+- **M2 — Tests that pin the bounds.** Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend, and a backend that does not yet meet them opts out in `internal/storage/integration/capabilities` until its milestone. The fixtures sit next to the search over a range inside one second that PR #10586 adds to the same corpus.
+- **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the opt-out of M2 for that backend.
+- **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5. It merges after M3, because the compiler and the backends have to agree on the upper bound.
+- **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count.
+
+## 9. Limitations
+
+- The rules do not make a past range stable. A span that starts in a range and ends later arrives after the range is in the past, so two identical queries at different times can return different results (section 4.1, footnote ⁴).
+- A search does not find a trace of which every stored span started before the range, even when a span of that trace is still running. Section 3.7 gives the explicit condition for the spans that are stored.
+- A backend with a coarser unit selects spans that are less than one unit outside a bound that is not a whole unit (section 3.6). A client that needs adjacent ranges to count each span once on such a backend uses bounds that are whole units of that backend.
+- On Cassandra and Badger, two conditions of one search can be satisfied by two spans of a trace, each of which starts in the range (section 3.3). The RFC does not make those backends evaluate a search on one span.
+- On Cassandra with the `jaeger.cassandra.duration.timeWindow` feature gate off, a search by duration bounds the `start_time` only by the hour buckets of the range, and so returns spans outside the range. The feature gate of ADR 001 removes that query, and this RFC leaves it as it is.
+- The RFC does not define how the job that writes dependency records for Elasticsearch, OpenSearch, Cassandra and ClickHouse assigns a call to a record. That job is outside this repository.
+
+### Not tested
+
+- The statements of section 2 about open-source systems rest on their source code at the listed commits, and the statements about closed products rest on their documentation. No surveyed system was run. The survey could not determine the bounds of Datadog, Honeycomb and LangSmith.
+- The difference of one step between a series whose data points carry the start of a bucket and a series whose data points carry the end (section 4.2) follows from the definitions. No dashboard was rendered to measure how visible it is. The survey did not determine which instant a data point carries in Honeycomb, Datadog and Loki.
+- Two statements of section 6.1 about Badger rest on the comparisons of key bytes in the code and on no test: that the index scan treats the upper bound as inclusive, and that the duration index checks the lower bound only as the position at which the scan starts.
+
+## Appendix A: Code that backs the survey
+
+Each entry names the code that applies the time range, in the repository of that system and at the commit of section 2.
+
+- **Tempo, trace search**: `tempodb/encoding/vparquet4/block_traceql.go:2579-2588` builds the two conditions, `pkg/parquetquery/predicates.go:326` makes them inclusive, and `tempodb/encoding/vparquet4/schema.go:448-452` fills the two columns of the trace. `pkg/traceql/engine.go:108-109` converts seconds to nanoseconds.
+- **Tempo, TraceQL metrics**: `pkg/traceql/engine_metrics.go:1460-1464` drops the spans outside the range, and `:1949-1979` assigns a span to a bucket.
+- **Grafana**: `pkg/tsdb/tempo/search_stream.go:60-61` drops the fraction of a second, and `public/app/plugins/datasource/tempo/datasource.ts:842-856` widens a request for a trace by its ID.
+- **Zipkin**: `zipkin2-api.yaml:129-143` in zipkin-api; `zipkin/src/main/java/zipkin2/storage/QueryRequest.java:283-300`; `zipkin-storage/elasticsearch/src/main/java/zipkin2/elasticsearch/ElasticsearchSpanStore.java:57-96`.
+- **OpenSearch Trace Analytics**: `public/components/trace_analytics/components/common/helper_functions.tsx:454-461` builds the range filter, and `public/components/trace_analytics/requests/queries/traces_queries.ts:60-196` aggregates the matching spans by trace ID.
+- **Langfuse**: `web/src/components/table/use-cases/traces.tsx:254,262` for the user interface, `packages/shared/src/server/queries/public-api-filter-builder.ts:101-110` for the public API, and `packages/shared/src/server/services/traces-ui-table-service.ts:276-327` for the wider range of the load.
+- **MLflow**: `mlflow/server/js/src/shared/web-shared/genai-traces-table/hooks/useMlflowTraces.tsx:973,976` for the user interface, `mlflow/store/tracking/sqlalchemy_store.py:6298-6304` for the earliest span start, and `mlflow/store/tracking/utils/sql_trace_metrics_utils.py:796,801` for the trace metrics queries.
+- **OpenLIT**: `src/client/src/helpers/server/platform.ts:215`.
+- **Opik**: `apps/opik-backend/src/main/java/com/comet/opik/domain/TraceDAO.java:916-919` and `apps/opik-backend/src/main/java/com/comet/opik/api/InstantToUUIDMapper.java:10-18,60-67` for the filter, and `sdks/python/src/opik/id_helpers.py:9-14` for the id.
+- **Phoenix**: `src/phoenix/server/api/types/Project.py:637-641` for spans and `:209-222` for sessions, `src/phoenix/server/api/input_types/TimeRange.py:15` for the documented bound, and `src/phoenix/db/insertion/span.py:42-45` for the `start_time` of a trace.
+- **Braintrust Python SDK**: `py/src/braintrust/logger.py:4610-4616` sets `created`.
+
+## References
+
+1. [jaeger-idl: api_v3 query_service.proto](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto)
+2. [Issue #9002: Inconsistent time-bound semantics in in-memory storage GetDependencies query](https://github.com/jaegertracing/jaeger/issues/9002)
+3. [grafana/tempo](https://github.com/grafana/tempo)
+4. [grafana/grafana](https://github.com/grafana/grafana)
+5. [openzipkin/zipkin](https://github.com/openzipkin/zipkin)
+6. [openzipkin/zipkin-api](https://github.com/openzipkin/zipkin-api)
+7. [opensearch-project/dashboards-observability](https://github.com/opensearch-project/dashboards-observability)
+8. [langfuse/langfuse](https://github.com/langfuse/langfuse)
+9. [mlflow/mlflow](https://github.com/mlflow/mlflow)
+10. [openlit/openlit](https://github.com/openlit/openlit)
+11. [comet-ml/opik](https://github.com/comet-ml/opik)
+12. [Arize-ai/phoenix](https://github.com/Arize-ai/phoenix)
+13. [braintrustdata/braintrust-sdk-python](https://github.com/braintrustdata/braintrust-sdk-python)
+14. [Braintrust knowledge base: traces vs. spans, the created filter and date discrepancies](https://docs.braintrust.dev/kb/traces-vs-spans-created-filter-and-date-discrepancies.md)
+15. [Datadog API reference: Search spans](https://docs.datadoghq.com/api/latest/spans/search-spans.md)
+16. [Braintrust documentation: SQL charts](https://docs.braintrust.dev/observe/dashboards/sql-charts.md)
+17. [Honeycomb documentation: Query Specification](https://docs.honeycomb.io/api/query-specification/)
+18. [AWS X-Ray API reference: GetTraceSummaries](https://docs.aws.amazon.com/xray/latest/api/API_GetTraceSummaries.html)
+19. [Cloud Trace API v1: projects.traces.list](https://docs.cloud.google.com/trace/docs/reference/v1/rest/v1/projects.traces/list)
+20. [LangSmith Python reference: runs query v2](https://reference.langchain.com/python/langsmith/_openapi_client/resources/runs/AsyncRunsResource/query_v2)
+21. [Honeycomb documentation: Common issues with data in Honeycomb](https://docs.honeycomb.io/troubleshoot/common-issues/data-in-honeycomb)
+22. [OpenTelemetry specification: Trace SDK, Span Processor](https://opentelemetry.io/docs/specs/otel/trace/sdk/#span-processor)
+23. [grafana/tempo PR 5366: Calculate Metrics based on data in the past](https://github.com/grafana/tempo/pull/5366)
+24. [Prometheus documentation: Querying basics](https://prometheus.io/docs/prometheus/latest/querying/basics/)
+25. [Elasticsearch reference: Date histogram aggregation](https://www.elastic.co/guide/en/elasticsearch/reference/current/search-aggregations-bucket-datehistogram-aggregation.html)
+26. [open-telemetry/opentelemetry-collector-contrib](https://github.com/open-telemetry/opentelemetry-collector-contrib)
