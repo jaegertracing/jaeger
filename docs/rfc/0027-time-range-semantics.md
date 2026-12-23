@@ -36,17 +36,17 @@ The second question looks academic for a timestamp in nanoseconds. It stops bein
 
 ### 1.2 What Jaeger does today
 
-All five storage backends compare the range with the `start_time` of a span, and a trace matches when one of its spans matches. The backends differ in the bounds, and the documents disagree with the code and with each other.
+All five storage backends compare the range with the `start_time` of a span, and a trace matches when one of its spans matches. The backends differ in the bounds, and the documents disagree with the code and with each other. In the table, a long path is written in parts that form one path, so that the column can wrap.
 
 | Source | Lower bound | Upper bound |
 | --- | --- | --- |
-| api_v3 definition, `proto/api_v3/query_service.proto:122-136` in [jaeger-idl](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) [\[1\]](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) | inclusive | exclusive |
+| api_v3 definition, `proto/api_v3/` `query_service.proto:122-136` in [jaeger-idl](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) [\[1\]](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) | inclusive | exclusive |
 | [RFC 0019](./0019-sql-query-surface.md), section 4.2, "Time window" | inclusive | inclusive |
-| Elasticsearch and OpenSearch, `internal/storage/v2/elasticsearch/tracestore/core/reader.go:544-551` | `>=` | `<=` |
-| ClickHouse, `internal/storage/v2/clickhouse/tracestore/query_builder.go:199-207` | `>=` | `<=` |
-| Badger, `internal/storage/v1/badger/spanstore/reader.go:194` | `>=` | `<=` |
-| Memory, `internal/storage/v2/memory/tenant.go:299-308` | `>=` | `<=` |
-| Cassandra, `internal/storage/v1/cassandra/spanstore/reader.go:52-76` | `>` | `<` |
+| Elasticsearch and OpenSearch, `internal/storage/v2/` `elasticsearch/tracestore/core/` `reader.go:544-551` | `>=` | `<=` |
+| ClickHouse, `internal/storage/v2/` `clickhouse/tracestore/` `query_builder.go:199-207` | `>=` | `<=` |
+| Badger, `internal/storage/v1/` `badger/spanstore/` `reader.go:194` | `>=` | `<=` |
+| Memory, `internal/storage/v2/` `memory/` `tenant.go:299-308` | `>=` | `<=` |
+| Cassandra, `internal/storage/v1/` `cassandra/spanstore/` `reader.go:52-76` | `>` | `<` |
 
 The api_v3 handler passes `start_time_max` to the storage unchanged, so no backend applies the pair of bounds that the definition documents: four backends include the upper bound, and Cassandra excludes the lower bound. The OpenAPI file and the Python SDK repeat the definition. The SQL compiler in `internal/sqlquery` follows RFC 0019 and treats both bounds as inclusive.
 
@@ -172,8 +172,8 @@ Three observations from the survey shape the rules of section 3.
 ### 3.1 Terms
 
 - A **time range** is the pair of instants that a query carries: `start_time_min` and `start_time_max` in a trace search, and the instants that a request for the dependency graph or for service metrics derives from its end time and its lookback. The first instant is the **lower bound** and the second is the **upper bound**.
-- A **search** is a query that selects spans by conditions and returns spans, traces, trace IDs or trace summaries: `FindTraces`, `FindTraceIDs`, the trace summaries of [RFC 0011](./0011-trace-summary-api.md), the span search of [RFC 0016](./0016-span-search.md) and the `FindSpans` method of [RFC 0028](./0028-entity-search-api.md).
-- An **aggregate query** is a query that counts or sums over many spans and returns the totals and not the spans. The storage backends answer three: the query for the dependency graph, the query for the service metrics of the Monitor tab on the backends that compute them from spans, and the `Query` method of RFC 0028, which returns one row for each key of a `group_by` or one row for all spans.
+- A **search** is a query that selects spans by conditions and returns spans, traces, trace IDs or trace summaries: `FindTraces`, `FindTraceIDs`, the trace summaries of [RFC 0011](./0011-trace-summary-api.md), the `FindSpans` method of [RFC 0016](./0016-span-search.md), and a `Query` request of [RFC 0028](./0028-entity-search-api.md) that has no `group_by` and no aggregate function, which returns one row for each matching span.
+- An **aggregate query** is a query that counts or sums over many spans and returns the totals and not the spans. The storage backends answer three: the query for the dependency graph, the query for the service metrics of the Monitor tab on the backends that compute them from spans, and a `Query` request of RFC 0028 that has a `group_by` or an aggregate function, which returns one row for each key or one row for all spans.
 - A **time series** is the result of an aggregate query that computes its totals once for each step of the time range and not once for the whole range. The service metrics are the one time series that the storage backends compute from spans.
 - A **bucket** is a time range that is one step long and whose lower bound is a multiple of the step. A query for a time series assigns each span of its time range to one bucket. A bucket is itself a time range, so the rule of section 3.2 for the bounds applies to it. When a bound of the query is not a multiple of the step, the first or the last bucket extends outside the time range of the query and holds only the spans that are also in that time range.
 - A **data point** is the total that an aggregate query computes for one bucket, or for several consecutive buckets, together with the one timestamp that stands for those buckets in the time series. The buckets have bounds and the data point has one timestamp, so a rule has to say which instant the data point carries.
@@ -398,26 +398,26 @@ The rules of section 3 that are not in this list are binding as well. The list n
 
 ## 6. Inventory of changes
 
-The tables list every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that applies a time range to traces, spans, dependencies or service metrics, at commit `ec4563fef` of `jaeger`. Paths are relative to the root of `jaeger` unless the row names another repository. A row whose last column is "none" already follows section 3, or is left as it is for the reason that the row gives, and is listed so that the inventory is complete. For a backend that stores the compared timestamp in a unit coarser than a nanosecond, a change of the upper bound to `<` or `lt` includes the rounding of section 3.6: the backend rounds the upper bound up to its unit.
+The tables list every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that applies a time range to traces, spans, dependencies or service metrics, at commit `ec4563fef` of `jaeger`. Paths are relative to the root of `jaeger` unless the row names another repository. A long path is written in parts that form one path, such as `internal/storage/v2/` `memory/` `tenant.go`, so that a column of a table can wrap. A row whose last column is "none" already follows section 3, or is left as it is for the reason that the row gives, and is listed so that the inventory is complete. For a backend that stores the compared timestamp in a unit coarser than a nanosecond, a change of the upper bound to `<` or `lt` includes the rounding of section 3.6: the backend rounds the upper bound up to its unit.
 
 ### 6.1 Search
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
-| Elasticsearch and OpenSearch, trace search: `buildStartTimeQuery` in `internal/storage/v2/elasticsearch/tracestore/core/reader.go:544-551` | `gte` / `lte` on `startTimeMillis`; the bounds and the stored value are rounded down to milliseconds | the upper bound becomes `lt` on the bound rounded up to milliseconds (sections 3.2 and 3.6) |
+| Elasticsearch and OpenSearch, trace search: `buildStartTimeQuery` in `internal/storage/v2/` `elasticsearch/tracestore/core/` `reader.go:544-551` | `gte` / `lte` on `startTimeMillis`; the bounds and the stored value are rounded down to milliseconds | the upper bound becomes `lt` on the bound rounded up to milliseconds (sections 3.2 and 3.6) |
 | Elasticsearch and OpenSearch, span search: `core/spansearch.go:187-192` | `gte` / `lte` on `startTime` in microseconds, with the millisecond condition beside it | the upper bound becomes `lt` on the bound rounded up to microseconds |
 | Elasticsearch and OpenSearch, load of matched traces and of trace summaries: `core/multiread.go:150`, `core/summary.go:146` | the range of the search, widened by `max_trace_duration` on both sides, `gte` / `lte`, built by the same `buildStartTimeQuery` function as the search | none (section 3.4); the load keeps `lte`, so the function gains a separate form for the search |
-| Elasticsearch and OpenSearch, selection of indices: `timeRangeIndices` in `internal/storage/elasticsearch/indices/time_range.go:76-89` | every index from the one of the lower bound to the one of the upper bound | none; an index that the half-open range no longer needs is read and returns nothing |
-| ClickHouse, trace search: `internal/storage/v2/clickhouse/tracestore/query_builder.go:199-207` | `>=` / `<=` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | the upper bound becomes `<`; the unit of the bounds is the change of PR #10586 and not of this RFC |
+| Elasticsearch and OpenSearch, selection of indices: `timeRangeIndices` in `internal/storage/elasticsearch/indices/` `time_range.go:76-89` | every index from the one of the lower bound to the one of the upper bound | none; an index that the half-open range no longer needs is read and returns nothing |
+| ClickHouse, trace search: `internal/storage/v2/` `clickhouse/tracestore/` `query_builder.go:199-207` | `>=` / `<=` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | the upper bound becomes `<`; the unit of the bounds is the change of PR #10586 and not of this RFC |
 | ClickHouse, span search: `appendTimeRange` in `query_builder.go:131-141` | `>=` / `<=` in nanoseconds | the upper bound becomes `<` |
 | ClickHouse, load of matched traces: `query_builder.go:166-173` | `>=` / `<=` on the earliest and the latest span start of the trace, from the `trace_id_timestamps` table | none (section 3.8) |
-| Cassandra, index queries: `internal/storage/v1/cassandra/spanstore/reader.go:52-76` | `start_time > ? AND start_time < ?` in four queries | the lower bound becomes `>=` in all four |
+| Cassandra, index queries: `internal/storage/v1/` `cassandra/spanstore/` `reader.go:52-76` | `start_time > ? AND start_time < ?` in four queries | the lower bound becomes `>=` in all four |
 | Cassandra, duration index without the `jaeger.cassandra.duration.timeWindow` feature gate: `reader.go:77-83` | no condition on the `start_time`; the hour buckets of the range are the only bound, so the query does not follow the third rule of section 3.3 | none in this RFC; the feature gate of ADR 001 replaces this query (section 9) |
-| Badger, scan without a service: `internal/storage/v1/badger/spanstore/reader.go:194` | `>=` / `<=` in microseconds | the upper bound becomes `<` |
+| Badger, scan without a service: `internal/storage/v1/` `badger/spanstore/` `reader.go:194` | `>=` / `<=` in microseconds | the upper bound becomes `<` |
 | Badger, index scan: `scanIndexKeys` in `reader.go:525-577` | seeks from the upper bound and stops at the lower bound, both inclusive | the upper bound becomes exclusive |
 | Badger, duration index: `scanRangeIndex` in `reader.go:580-610` | checks the upper bound for each key with `<=`; the lower bound is only the position at which the scan starts | the upper bound becomes `<`, and the lower bound is checked for each key |
-| Memory, trace search and span search: `spanStartsWithin` in `internal/storage/v2/memory/tenant.go:299-308` | `>=` / `<=` in nanoseconds | the upper bound becomes `<` |
-| Remote storage over gRPC: `internal/storage/v2/grpc/tracereader.go`, `handler.go`; the adapter to the v1 storage API: `internal/storage/v2/v1adapter` | pass both bounds unchanged | none |
+| Memory, trace search and span search: `spanStartsWithin` in `internal/storage/v2/` `memory/` `tenant.go:299-308` | `>=` / `<=` in nanoseconds | the upper bound becomes `<` |
+| Remote storage over gRPC: `internal/storage/v2/` `grpc/` `tracereader.go`, `handler.go`; the adapter to the v1 storage API: `internal/storage/v2/` `v1adapter` | pass both bounds unchanged | none |
 | Filter conditions on `span.startTime` and `span.endTime` | apply the operator that the filter states | none (section 3.7) |
 
 ### 6.2 Request for one trace
@@ -432,60 +432,60 @@ The tables list every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that appli
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
-| Elasticsearch and OpenSearch: `internal/storage/v2/elasticsearch/depstore/storage.go:74-97` | `gte` / `lte` on the `timestamp` of a stored record | the upper bound becomes `lt` |
-| Cassandra: `internal/storage/v1/cassandra/dependencystore/storage.go:39-40` | `>=` / `<` on the timestamp of a stored record | none |
-| ClickHouse: `internal/storage/v2/clickhouse/sql/queries.go:493-500` | `>=` / `<` on the `timestamp` of a stored dependency record; the driver renders each bound in whole seconds until PR #10586 merges | none |
-| Badger: `internal/storage/v1/badger/dependencystore/storage.go:30-60` | runs a trace search over the range and counts every call of each trace that it finds | counts a call in the range that section 3.5 assigns it to |
-| Memory: `traceIsBetweenStartAndEnd` in `internal/storage/v2/memory/tenant.go:61-74` | selects a trace when one of its spans starts strictly inside the range, and counts every call of the trace | counts a call in the range that section 3.5 assigns it to, with the bounds of section 3.2 |
-| Reference implementation of RFC 0023: `AddTrace` of `DependencyGraph` in `internal/servicehops/dependencies.go:50`, and the older code path that Badger and Memory use while the feature gate of RFC 0023 is off | takes a whole trace and counts every hop of it | takes the time range as well, and counts the hops that section 3.5 assigns to it |
-| Query service: `cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go:600-605` | builds the range `end - lookback` to `end` | none |
+| Elasticsearch and OpenSearch: `internal/storage/v2/` `elasticsearch/depstore/` `storage.go:74-97` | `gte` / `lte` on the `timestamp` of a stored record | the upper bound becomes `lt` |
+| Cassandra: `internal/storage/v1/` `cassandra/dependencystore/` `storage.go:39-40` | `>=` / `<` on the timestamp of a stored record | none |
+| ClickHouse: `internal/storage/v2/` `clickhouse/sql/` `queries.go:493-500` | `>=` / `<` on the `timestamp` of a stored dependency record; the driver renders each bound in whole seconds until PR #10586 merges | none |
+| Badger: `internal/storage/v1/` `badger/dependencystore/` `storage.go:30-60` | runs a trace search over the range and counts every call of each trace that it finds | counts a call in the range that section 3.5 assigns it to |
+| Memory: `traceIsBetweenStartAndEnd` in `internal/storage/v2/` `memory/` `tenant.go:61-74` | selects a trace when one of its spans starts strictly inside the range, and counts every call of the trace | counts a call in the range that section 3.5 assigns it to, with the bounds of section 3.2 |
+| Reference implementation of RFC 0023: `AddTrace` of `DependencyGraph` in `internal/servicehops/` `dependencies.go:50`, and the older code path that Badger and Memory use while the feature gate of RFC 0023 is off | takes a whole trace and counts every hop of it | takes the time range as well, and counts the hops that section 3.5 assigns to it |
+| Query service: `cmd/jaeger/internal/extension/` `jaegerquery/querysvc/` `service.go:600-605` | builds the range `end - lookback` to `end` | none |
 
 ### 6.4 Service metrics
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
-| Elasticsearch and OpenSearch: `internal/storage/metricstore/elasticsearch/query_builder.go:68-71` | `gte` / `lte` on `startTimeMillis` | the upper bound becomes `lt` |
+| Elasticsearch and OpenSearch: `internal/storage/metricstore/` `elasticsearch/` `query_builder.go:68-71` | `gte` / `lte` on `startTimeMillis` | the upper bound becomes `lt` |
 | Elasticsearch and OpenSearch: `buildTimeSeriesAggQuery` in `query_builder.go:92-108` | extends the bounds of the `date_histogram` to the upper bound of the range, which adds a bucket that starts at the upper bound when the upper bound is a multiple of the step | ends the extended bounds before the upper bound |
-| Elasticsearch and OpenSearch: `bucketsToPoints` in `internal/storage/metricstore/elasticsearch/reader.go:181-200` | returns a data point with the key of its bucket, which is the lower bound | adds one step to the timestamp |
-| ClickHouse: six queries in `internal/storage/v2/clickhouse/sql/queries.go:516-611` | `>=` / `<` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | none |
-| ClickHouse: the same six queries, and the rows that `internal/storage/v2/clickhouse/metricstore/reader.go` reads from them | return a data point with `toStartOfInterval(start_time, …)`, which is the lower bound of its bucket | adds one step to the timestamp |
-| Prometheus: `internal/storage/metricstore/prometheus/metricstore/reader.go:307-311` | passes the start, the end and the step to Prometheus | none (section 3.5) |
+| Elasticsearch and OpenSearch: `bucketsToPoints` in `internal/storage/metricstore/` `elasticsearch/` `reader.go:181-200` | returns a data point with the key of its bucket, which is the lower bound | adds one step to the timestamp |
+| ClickHouse: six queries in `internal/storage/v2/` `clickhouse/sql/` `queries.go:516-611` | `>=` / `<` on `start_time`; the driver renders each bound in whole seconds until PR #10586 merges | none |
+| ClickHouse: the same six queries, and the rows that `internal/storage/v2/` `clickhouse/metricstore/` `reader.go` reads from them | return a data point with `toStartOfInterval(start_time, …)`, which is the lower bound of its bucket | adds one step to the timestamp |
+| Prometheus: `internal/storage/metricstore/` `prometheus/metricstore/` `reader.go:307-311` | passes the start, the end and the step to Prometheus | none (section 3.5) |
 
 ### 6.5 API handlers and clients
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
 | Query service, validation of a search: `querysvc/conversion.go:33-38`, `:95-100` | refuses a range whose lower bound is not before its upper bound | none; a half-open range with equal bounds is empty |
-| api_v2 and api_v3 handlers, the HTTP gateway of api_v3: `cmd/jaeger/internal/extension/jaegerquery/internal/grpc_handler.go`, `apiv3/grpc_handler.go`, `apiv3/query_parser.go` | pass both bounds unchanged, in nanoseconds | none |
-| SQL compiler: `internal/sqlquery/compile.go:338-386` | treats the bounds of the request as inclusive: `>` adds one nanosecond to the lower bound, and `<` subtracts one nanosecond from the upper bound | treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9) |
-| Legacy HTTP handler, `/api/dependencies` and `/api/metrics/*`: `cmd/jaeger/internal/extension/jaegerquery/internal/http_handler.go`, `query_parser.go` | parses an end time and a lookback in milliseconds and passes them on | none |
-| MCP tools `find_traces` and `find_spans`: `mcptools/internal/handlers` | pass a SQL statement to the SQL compiler | none; the change is in the compiler |
-| MCP tool `get_service_dependencies`: `mcptools/internal/handlers/get_dependencies.go` | builds the `start_time` and the `end_time` of the dependency request and passes them on | none |
-| Python SDK: `sdk/python/src/jaeger_query/query.py:122-158` | documents "start inclusive, end exclusive" | none |
+| api_v2 and api_v3 handlers, the HTTP gateway of api_v3: `cmd/jaeger/internal/extension/` `jaegerquery/internal/` `grpc_handler.go`, `apiv3/grpc_handler.go`, `apiv3/query_parser.go` | pass both bounds unchanged, in nanoseconds | none |
+| SQL compiler: `internal/sqlquery/` `compile.go:338-386` | treats the bounds of the request as inclusive: `>` adds one nanosecond to the lower bound, and `<` subtracts one nanosecond from the upper bound | treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9) |
+| Legacy HTTP handler, `/api/dependencies` and `/api/metrics/*`: `cmd/jaeger/internal/extension/` `jaegerquery/internal/` `http_handler.go`, `query_parser.go` | parses an end time and a lookback in milliseconds and passes them on | none |
+| MCP tools `find_traces` and `find_spans`: `mcptools/internal/` `handlers` | pass a SQL statement to the SQL compiler | none; the change is in the compiler |
+| MCP tool `get_service_dependencies`: `mcptools/internal/handlers/` `get_dependencies.go` | builds the `start_time` and the `end_time` of the dependency request and passes them on | none |
+| Python SDK: `sdk/python/src/jaeger_query/` `query.py:122-158` | documents "start inclusive, end exclusive" | none |
 | Jaeger UI, search, dependency graph and Monitor tab | sends the current time as the upper bound of a relative range, and the chosen minute as the upper bound of a custom range | none (section 3.9) |
 
 ### 6.6 Definitions and documents
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
-| api_v3 definition and OpenAPI file, in jaeger-idl: `proto/api_v3/query_service.proto:122-136` | documents the lower bound as inclusive and the upper bound as exclusive | none |
-| api_v2 definition, in jaeger-idl: `proto/api_v2/query.proto:102-109` | no comment on the two bounds | gains the comment of the api_v3 definition |
-| Definitions of the dependency request and of the remote storage API, in jaeger-idl: `GetDependenciesRequest`, `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto` | name the two instants without saying whether a bound is in the range | state the half-open range |
-| `GetTraceParams` and `FoundTraceID`, in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go` | "Start of the time interval to search for trace ID" | state the two rules of section 3.8 |
-| `TraceQueryParams` in `internal/storage/v2/api/tracestore/reader.go:170-181`; `QueryParameters` in `internal/storage/v2/api/depstore/reader.go:13-17` | no comment on the bounds | state the rules of sections 3.2, 3.3 and 3.5 |
-| RFC 0019, section 4.2, "Time window"; `internal/sqlquery/README.md:71-77` | state that both bounds of the request are inclusive | state the half-open range and the mapping of section 3.9 |
-| [RFC 0028](./0028-entity-search-api.md): `QueryRequest` and `FindSpans` | name `start_time_min` and `start_time_max` without the bounds or the compared timestamp | state the half-open range and the `start_time` of a span (section 3.5) |
+| api_v3 definition and OpenAPI file, in jaeger-idl: `proto/api_v3/` `query_service.proto:122-136` | documents the lower bound as inclusive and the upper bound as exclusive | none |
+| api_v2 definition, in jaeger-idl: `proto/api_v2/` `query.proto:102-109` | no comment on the two bounds | gains the comment of the api_v3 definition |
+| Definitions of the dependency request and of the remote storage API, in jaeger-idl: `GetDependenciesRequest`, `proto/storage/v2/` `dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/` `trace_storage.proto` | name the two instants without saying whether a bound is in the range | state the half-open range |
+| `GetTraceParams` and `FoundTraceID`, in jaeger-idl and in `internal/storage/v2/` `api/tracestore/` `reader.go` | "Start of the time interval to search for trace ID" | state the two rules of section 3.8 |
+| `TraceQueryParams` in `internal/storage/v2/` `api/tracestore/` `reader.go:170-181`; `QueryParameters` in `internal/storage/v2/` `api/depstore/` `reader.go:13-17` | no comment on the bounds | state the rules of sections 3.2, 3.3 and 3.5 |
+| RFC 0019, section 4.2, "Time window"; `internal/sqlquery/` `README.md:71-77` | state that both bounds of the request are inclusive | state the half-open range and the mapping of section 3.9 |
+| [RFC 0028](./0028-entity-search-api.md): `QueryRequest` | name `start_time_min` and `start_time_max` without the bounds or the compared timestamp | state the half-open range and the `start_time` of a span (section 3.5) |
 
 ### 6.7 Tests
 
 | Place | Before this RFC | Change |
 | --- | --- | --- |
-| Shared corpus of `internal/storage/integration` | no search has a span exactly on a bound; `testGetDependencies` puts a record exactly on the lower bound and none on the upper bound | gains a span exactly on each bound of a search, a record exactly on the upper bound of a dependency request, and a trace that crosses a bound of a dependency request |
-| `testGetTraceWithBounds` in `internal/storage/integration/integration.go:295-311` | sets `Start` to the first span start and `End` to the last span start, and expects every span | none; it tests section 3.8 |
-| `internal/storage/v2/memory/pagination_test.go:65-75` | expects a span search with equal bounds to return the span at that instant | expects no span |
-| `internal/storage/v1/badger/spanstore/read_write_test.go:258-266` | expects a trace exactly on the upper bound | expects the trace to be left out |
-| `internal/sqlquery/compile_test.go:651-703` | expects the one-nanosecond moves of the inclusive range | expects the moves of section 3.9 |
-| Unit tests and snapshots that hold the text of a query: `core/reader_test.go:2040-2062` and `core/testdata/find_spans.json` for Elasticsearch, `spanstore/reader_test.go:502-534` for Cassandra, `tracestore/query_builder_test.go` and its snapshots for ClickHouse, `depstore/testdata/get_dependencies.json`, `metricstore/elasticsearch/testdata` | hold the operators of the "Before this RFC" column of the tables above | hold the new operators |
+| Shared corpus of `internal/storage/` `integration` | no search has a span exactly on a bound; `testGetDependencies` puts a record exactly on the lower bound and none on the upper bound | gains a span exactly on each bound of a search, a record exactly on the upper bound of a dependency request, and a trace that crosses a bound of a dependency request |
+| `testGetTraceWithBounds` in `internal/storage/integration/` `integration.go:295-311` | sets `Start` to the first span start and `End` to the last span start, and expects every span | none; it tests section 3.8 |
+| `internal/storage/v2/` `memory/` `pagination_test.go:65-75` | expects a span search with equal bounds to return the span at that instant | expects no span |
+| `internal/storage/v1/` `badger/spanstore/` `read_write_test.go:258-266` | expects a trace exactly on the upper bound | expects the trace to be left out |
+| `internal/sqlquery/` `compile_test.go:651-703` | expects the one-nanosecond moves of the inclusive range | expects the moves of section 3.9 |
+| Unit tests and snapshots that hold the text of a query: `core/reader_test.go:2040-2062` and `core/testdata/` `find_spans.json` for Elasticsearch, `spanstore/reader_test.go:502-534` for Cassandra, `tracestore/query_builder_test.go` and its snapshots for ClickHouse, `depstore/testdata/` `get_dependencies.json`, `metricstore/elasticsearch/` `testdata` | hold the operators of the "Before this RFC" column of the tables above | hold the new operators |
 
 ## 7. Compatibility and operational risk
 
