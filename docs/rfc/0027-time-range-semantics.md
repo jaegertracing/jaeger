@@ -188,7 +188,7 @@ This RFC defines a time range as the set of instants `t` with `lower bound <= t 
 - A storage backend that stores the compared timestamp in nanoseconds must not select an item whose compared timestamp is equal to the upper bound of the range. A backend that stores it in a coarser unit must follow section 3.6.
 - An API handler must pass both bounds to the storage backend as the caller sent them. It must not move a bound to turn one kind of range into another. The SQL compiler is not such a handler: it receives operators and not bounds, and section 3.9 states how it must translate them.
 
-Two ranges where the upper bound of the first is the lower bound of the second then have no instant in common and no instant between them. As a result, a client that pages through time gets every span once, and the counts of an aggregate query over adjacent ranges add up to the count over their union. Section 4.2 compares the half-open range with the other choices of bounds.
+Two ranges where the upper bound of the first is the lower bound of the second then have no instant in common and no instant between them. As a result, a span search that pages through time returns every span once, and the counts of an aggregate query over adjacent ranges add up to the count over their union. A trace search returns a matched trace whole (section 3.4), so a trace that has a matching span in each of two adjacent ranges is in the result of both, and a client that pages through time with a trace search must drop the traces that it has already received. Section 4.2 compares the half-open range with the other choices of bounds.
 
 ### 3.3 A search compares the `start_time` of a span
 
@@ -234,7 +234,7 @@ An aggregate query that returns a time series assigns each span to a bucket, and
 The query for the service metrics that a backend computes from spans is such an aggregate query, and the API of the service metrics turns its buckets into data points. The window of a data point is one bucket, or `n` consecutive buckets for a rate over `n` steps.
 
 - A storage backend that computes service metrics from spans must return each data point with the upper bound of the last bucket of its window.
-- A storage backend must compute a data point from every span that starts in its window, including a span that starts before the lower bound of the time range of the request.
+- A storage backend must compute a data point from every span that starts in its window and before the upper bound of the time range of the request, including a span that starts before the lower bound of that time range.
 
 The second rule is the one place where a query counts spans outside its time range. For the service metrics, the time range selects the data points that the request returns, and the window of each data point selects the spans that the data point counts. Without the rule, the first data points of a rate over five steps would count fewer than five buckets.
 
@@ -392,7 +392,7 @@ No choice wins for every consumer, so this RFC recommends one choice for each of
 6. The time range must have one meaning. An API parameter must not change which timestamp it is compared with; a question about another timestamp is a condition of the filter.
 7. The `Start` and `End` of a request for one trace describe the trace and are not a time range. A backend must return every span of the trace that starts at or between them.
 8. An aggregate query that returns a time series must round the `start_time` of a span down to a multiple of the step, and a row must identify its bucket by the lower bound.
-9. A data point of the service metrics that a backend computes from spans must carry the upper bound of the last bucket of its window, and must count every span that starts in its window.
+9. A data point of the service metrics that a backend computes from spans must carry the upper bound of the last bucket of its window, and must count every span that starts in its window and before the upper bound of the request.
 
 The rules of section 3 that are not in this list are binding as well. The list names the decisions that a later change is most likely to reverse.
 
@@ -489,8 +489,9 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: the upper bound becomes `lt`.
   - Size S. The result changes.
 - **6.3.2 Cassandra**: `internal/storage/v1/cassandra/dependencystore/storage.go:39-40`.
-  - Before: `>=` / `<` on the timestamp of a stored record.
-  - Change: none.
+  - Before: `>=` / `<` on the timestamp of a stored record, which the `ts` column holds in milliseconds. The driver converts each bound to milliseconds by rounding down.
+  - Change: rounds the upper bound up to milliseconds (section 3.6).
+  - Size S. The result changes.
 - **6.3.3 ClickHouse**: `internal/storage/v2/clickhouse/sql/queries.go:493-500`.
   - Before: `>=` / `<` on the `timestamp` of a stored dependency record. The driver renders each bound in whole seconds until PR #10586 merges.
   - Change: none.
@@ -532,8 +533,8 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: `>=` / `<` on `start_time`. The driver renders each bound in whole seconds until PR #10586 merges.
   - Change: none.
 - **6.4.6 ClickHouse, timestamp of a data point**: the same six queries, and the rows that `internal/storage/v2/clickhouse/metricstore/reader.go` reads from them.
-  - Before: return a data point with `toStartOfInterval(start_time, …)`, which is the lower bound of its bucket.
-  - Change: adds one step to the timestamp.
+  - Before: return a data point with `toStartOfInterval(start_time, …)`, which is the lower bound of its bucket. The reader does not use the `RatePer` parameter of the request, so the window of every data point is one bucket.
+  - Change: adds one step to the timestamp. The window stays one bucket (section 9).
   - Size S. The result changes.
 - **6.4.7 Prometheus**: `internal/storage/metricstore/prometheus/metricstore/reader.go:307-311`.
   - Before: passes the start, the end and the step to Prometheus.
@@ -650,7 +651,7 @@ The rules change the result of a query in the following cases.
 - **A span exactly on the lower bound** is now selected by a search on Cassandra. On Memory, a hop whose callee entry span starts exactly on the lower bound is now counted in the dependency graph, which removes the symptom that issue #9002 reports.
 - **The service metrics on Elasticsearch and OpenSearch** no longer return the data point of the bucket that starts at the upper bound of the request, so a time series whose upper bound is a multiple of the step has one data point fewer.
 - **A search by duration on Badger** no longer matches through a span that starts before the lower bound.
-- **A search on Cassandra or Badger whose upper bound is not a whole microsecond** now selects the spans that start in the microsecond that contains the bound, because the backend rounds the upper bound up (section 3.6).
+- **A search on Cassandra or Badger whose upper bound is not a whole microsecond** now selects the spans that start in the microsecond that contains the bound, because the backend rounds the upper bound up (section 3.6). In the same way, a dependency request on Cassandra whose upper bound is not a whole millisecond now selects the records of the millisecond that contains the bound.
 - **A request for call rates or error rates on Elasticsearch and OpenSearch** whose lower bound is not a multiple of the step returns one more data point, for the bucket that contains the lower bound.
 - **A SQL statement on a remote storage backend that still includes the upper bound** selects a span that starts exactly at `b` for the condition `start_time < b`, until that backend excludes the upper bound.
 - **A data point of the service metrics on Elasticsearch, OpenSearch and ClickHouse** carries a timestamp that is one step later than before, and its value does not change. A chart of the Monitor tab moves to the right by one step.
@@ -676,6 +677,7 @@ Each milestone is one or more pull requests that can merge on their own.
 - On Cassandra and Badger, two conditions of one search can be satisfied by two spans of a trace, each of which starts in the range (section 3.3). The RFC does not make those backends evaluate a search on one span.
 - On Cassandra with the `jaeger.cassandra.duration.timeWindow` feature gate off, a search by duration bounds the `start_time` only by the hour buckets of the range, and so returns spans outside the range. The feature gate of ADR 001 removes that query, and this RFC leaves it as it is.
 - A request for the service metrics whose upper bound is not a multiple of the step returns a last data point that covers less than one step and carries a timestamp after the upper bound of the request (section 3.5).
+- On ClickHouse, the reader of the service metrics does not use the `RatePer` parameter of a request, so a data point is a rate over one bucket whatever window the request asks for. This RFC states which timestamp that data point carries and does not add the longer window.
 - The shared corpus of `internal/storage/integration` has no test of the service metrics, and this RFC adds none. The unit tests of each reader are therefore the only tests of the changes of section 6.4, and no test compares the data points of two backends.
 - The RFC does not define whether a bucket with no spans has a row or a data point. Elasticsearch returns a data point for such a bucket, and a query that groups rows returns none.
 - The RFC does not define how the job that writes dependency records for Elasticsearch, OpenSearch, Cassandra and ClickHouse assigns a call to a record. That job is outside this repository.
