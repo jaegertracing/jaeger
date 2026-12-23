@@ -11,6 +11,9 @@ import (
 )
 
 // QueryParameters contains the parameters that can be used to query dependencies.
+//
+// StartTime is inclusive and EndTime is exclusive. RFC 0027 §3.5 and §3.6 say how a Reader
+// assigns a call to a range.
 type QueryParameters struct {
 	StartTime time.Time
 	EndTime   time.Time

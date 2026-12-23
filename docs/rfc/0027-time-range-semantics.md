@@ -268,19 +268,14 @@ A third question, which traces were in progress during a period, is about the tr
 
 ### 3.8 The two instants of a request for one trace
 
-A request for a trace by its ID carries two optional instants, `Start` and `End` in `GetTraceParams`. The comment on `GetTraceParams` calls the pair "the time interval to search for trace ID" and does not say whether a bound is in the interval. A search can return the same pair for each trace that it finds, in the `FoundTraceID` type, whose comment calls the pair "a rough boundary". The ClickHouse reader fills the pair with the earliest and the latest `start_time` of the spans of the trace, and the other readers leave it empty.
+A request for a trace by its ID carries two optional instants. The storage API names them `Start` and `End`, in the `GetTraceParams` type, and the `GetTraceRequest` message of api_v3 names them `start_time` and `end_time`. They are not the `start_time_min` and `start_time_max` of a search. The comment on `GetTraceParams` calls the pair "the time interval to search for trace ID" and does not say whether a bound is in the interval. A search can return the same pair for each trace that it finds, in the `FoundTraceID` type, whose comment calls the pair "a rough boundary". The ClickHouse reader fills the pair with the earliest and the latest `start_time` of the spans of the trace, and the other readers leave it empty.
 
-The pair exists to let a backend skip storage when it loads a trace by its ID. A backend can skip storage by an instant only when it placed the span by the same instant:
-
-- ClickHouse places a span in the partition of the day of its `start_time`, and Elasticsearch with periodic indices places a span in the index of the day of its `start_time`. The time at which the span arrives plays no part. For these stores the earliest and the latest `start_time` of the trace are the narrowest pair that still finds every span, and a pair that ends at the latest end time finds the same spans and scans more.
-- Elasticsearch with a rollover alias or with a data stream places a span in the index that is being written when the span arrives. No pair of `start_time` values selects those indices, and the reader searches every index behind the alias.
-
-This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `Start` is at or before the earliest `start_time`, and `End` is at or after the latest. The value that the ClickHouse reader returns is the narrowest pair that the definition allows. The pair is not a time range in the sense of section 3.1. `End` can be the `start_time` of the last span of the trace, so a rule that excluded `End` would drop that span.
+A request for one trace returns the whole trace. The pair exists to make that load cheaper: it is a hint by which a backend can prune the data that it reads, and it is not a condition on the spans of the response. This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `Start` is at or before the earliest `start_time`, and `End` is at or after the latest. The value that the ClickHouse reader returns is the narrowest pair that the definition allows. The pair is not a time range in the sense of section 3.1. `End` can be the `start_time` of the last span of the trace, so a rule that excluded `End` would drop that span.
 
 - A storage backend must return every span of the trace whose `start_time` `t` satisfies `Start <= t <= End`.
 - A storage backend must not treat the absence of a span outside the pair as an error.
 
-As a result, a backend follows the rules when it skips storage that cannot hold a span between the two instants, and also when it returns spans of the trace outside them.
+As a result, a backend follows the rules when it prunes a partition or an index that cannot hold a span between the two instants, and also when it returns spans of the trace outside them.
 
 Elasticsearch and ClickHouse bound the load by the pair, Elasticsearch after it widens the pair by the `max_trace_duration` setting on both sides. Cassandra, Badger and Memory ignore the pair. All five backends follow the first rule in the code that exists before this RFC.
 
@@ -550,7 +545,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: none.
 - **6.5.3 SQL compiler**: `internal/sqlquery/compile.go:338-386`.
   - Before: treats the bounds of the request as inclusive: `>` adds one nanosecond to the lower bound, and `<` subtracts one nanosecond from the upper bound.
-  - Change: treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9).
+  - Change: treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9). The same change updates `internal/sqlquery/README.md:71-77`, which documents what the compiler does, and removes from section 4.2 of RFC 0019 the two sentences that say the compiler follows the mapping from M4.
   - Size S. Together with the change of the backend in section 6.1, the result of a statement is the same as before this RFC, which is why the two ship in one release (section 8). On a backend that still includes the upper bound, such as a remote storage backend behind gRPC, the result changes: `start_time < b` selects a span that starts exactly at `b`.
 - **6.5.4 Legacy HTTP handler, `/api/dependencies` and `/api/metrics/*`**: `http_handler.go` and `query_parser.go` in `cmd/jaeger/internal/extension/jaegerquery/internal`.
   - Before: parses an end time and a lookback in milliseconds and passes them on.
@@ -587,11 +582,11 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: no comment on the two bounds.
   - Change: gains the comment of the api_v3 definition.
   - Size S. The result is the same.
-- **6.6.3 Definitions of the dependency request and of the remote storage API, in jaeger-idl**: `GetDependenciesRequest` in `proto/api_v3/query_service.proto:276-281` and in `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto`.
+- **6.6.3 Definitions of the dependency request and of the remote storage API, in jaeger-idl**: `GetDependenciesRequest` in `proto/api_v2/query.proto`, in `proto/api_v3/query_service.proto:276-281` and in `proto/storage/v2/dependency_storage.proto`, and `TraceQueryParameters` in `proto/storage/v2/trace_storage.proto`.
   - Before: name the two instants without saying whether a bound is in the range.
   - Change: state the half-open range.
   - Size S. The result is the same.
-- **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`.
+- **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`, with the requests that carry the same pair in jaeger-idl: `GetTraceRequest` in api_v2 and api_v3, and `ArchiveTraceRequest` in api_v2.
   - Before: "Start of the time interval to search for trace ID".
   - Change: state the two rules of section 3.8.
   - Size S. The result is the same.
@@ -599,9 +594,9 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: no comment on the bounds.
   - Change: state the rules of sections 3.2, 3.3 and 3.5.
   - Size S. The result is the same.
-- **6.6.6 RFC 0019, section 4.2, "Time window", and `internal/sqlquery/README.md:71-77`**.
-  - Before: state that both bounds of the request are inclusive.
-  - Change: state the half-open range and the mapping of section 3.9.
+- **6.6.6 RFC 0019, section 4.2, "Time window"**.
+  - Before: states that both bounds of the request are inclusive.
+  - Change: states the half-open range and the mapping of section 3.9, and says that the compiler follows the mapping from M4.
   - Size S. The result is the same.
 - **6.6.7 ADR 001**: `docs/adr/001-cassandra-find-traces-duration.md:86`, `:162`.
   - Before: quotes `start_time > ? AND start_time < ?` from the Cassandra query.
@@ -663,10 +658,10 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019 and of the `internal/sqlquery` README.
+- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
 - **M2 — Tests that pin the bounds.** Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend, and a backend that does not yet meet them opts out in `internal/storage/integration/capabilities` until its milestone. The fixtures sit next to the search over a range inside one second that PR #10586 adds to the same corpus.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the opt-out of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
-- **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
+- **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining opt-outs of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
 
 ## 9. Limitations
