@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -26,6 +27,25 @@ import (
 // errorInfoDomain is the ErrorInfo domain under which the API v3 server marks ordering and
 // pagination refusals, so a client can tell them apart from other InvalidArgument answers.
 const errorInfoDomain = "jaeger.api_v3"
+
+// disableFindTracesGate retires FindTraces, which returns whole traces for a search and
+// cannot page them. It is off by default, so that an upgrade changes nothing until an
+// operator enables it.
+var disableFindTracesGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.query.disableFindTraces",
+	featuregate.StageAlpha,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled, the jaeger_query extension does not serve FindTraces of "+
+			"jaeger.api_v3.QueryService: the gRPC call fails with the status Unimplemented "+
+			"and the HTTP endpoint GET /api/v3/traces answers 501. A client searches for "+
+			"trace summaries or for spans instead, and then requests the traces by ID.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10618"),
+)
+
+var errFindTracesDisabled = errors.New("FindTraces is disabled by the feature gate " +
+	disableFindTracesGate.ID() + "; search for trace summaries or spans and request the traces by ID")
 
 // Handler implements api_v3.QueryServiceServer
 type Handler struct {
@@ -70,6 +90,9 @@ func (h *Handler) GetTrace(request *api_v3.GetTraceRequest, stream api_v3.QueryS
 
 // FindTraces implements api_v3.QueryServiceServer's FindTraces
 func (h *Handler) FindTraces(request *api_v3.FindTracesRequest, stream api_v3.QueryService_FindTracesServer) error {
+	if disableFindTracesGate.IsEnabled() {
+		return status.Error(codes.Unimplemented, errFindTracesDisabled.Error())
+	}
 	return h.internalFindTraces(stream.Context(), request, stream.Send)
 }
 
