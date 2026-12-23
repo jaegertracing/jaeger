@@ -115,10 +115,8 @@ type Reader interface {
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know the approximate time range of the trace.
 //
-// GetTraces returns the whole trace. Start and End are hints and not search conditions:
-// the caller states that every span of the trace started at or after Start and at or
-// before End, and a Reader may use them to skip the storage that holds no span in that
-// interval. An instant that is not set gives no hint on its side (RFC 0027 §3.8).
+// Start and End are hints and not search conditions, and both are inclusive: End can be
+// the start timestamp of the last span of the trace (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
