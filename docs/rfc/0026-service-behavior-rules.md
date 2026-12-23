@@ -70,9 +70,9 @@ A stream needs no limit on its total size, for the same reason that a database c
 
 - **R8 (error codes).** The service must return a canonical gRPC status code with every failure, or the matching HTTP status. The code must tell a request that the client has to change (`INVALID_ARGUMENT`, `NOT_FOUND`, `UNIMPLEMENTED`) from a time limit that passed (`DEADLINE_EXCEEDED`) and from an outage or an overload that may pass (`UNAVAILABLE`). A service that reports failures inside a successful response of its protocol, as the MCP server does, must separate the same cases there.
   - *Source: [AIP-193](https://google.aip.dev/193). [AIP-194](https://google.aip.dev/194) has clients retry a request that failed with `UNAVAILABLE`, and not one that failed with `INVALID_ARGUMENT`.*
-- **R9 (idempotency).** When the service receives a request that changes state a second time, it must leave the stored data as if the request had arrived once.
-  - *Source: The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes idempotent APIs as a best practice. [AIP-155](https://google.aip.dev/155).*
-- **R10 (retries).** The service must not retry a call to a storage backend or to another service more than a documented number of times, and must wait between the attempts with capped exponential backoff and jitter. It must not retry an invalid request or a call that is not idempotent, and must not add retries to those of its client library.
+- **R9 (idempotency).** A client can safely repeat a request that changes state. The repeat may store a span twice.
+  - *Source: The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes idempotent APIs as a best practice. The [OTLP specification](https://opentelemetry.io/docs/specs/otlp/), section "Duplicate Data", accepts duplicates after a retry as the right trade-off for telemetry.*
+- **R10 (retries).** The service must not retry a call to a storage backend or to another service more than a documented number of times, and must wait between the attempts with capped exponential backoff and jitter. It must not retry an invalid request, and must not add retries to those of its client library.
   - *Source: The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/), sections "Retries and backoff" and "Jitter".*
 
 ### 3.4 Page tokens and tenants
