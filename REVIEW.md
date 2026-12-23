@@ -48,7 +48,7 @@ When no item applies, the review says nothing about risk.
 
 A change that adds or changes a method of a service, or changes how a service retries a call or admits a request, is reviewed against the rules. [How the rules are applied](./docs/rfc/0026-service-behavior-rules.md#4-how-the-rules-are-applied) says which rules apply to which change. Flag behavior that the change adds or changes and that breaks a rule, and name the rule by its number.
 
-If the PR description does not name the rules that apply and say how the change satisfies each, ask the author to add that. A change may depart from a rule only when it records the departure and its reason where How the rules are applied says. Flag a departure that is not recorded; a maintainer decides whether a recorded one is accepted.
+If the PR description does not name the rules that apply and say how the change satisfies each, ask the author to add that. A change may depart from a rule only when it records the departure and its reason in the RFC's inventory of deviations. Flag a departure that is not recorded; a maintainer decides whether a recorded one is accepted.
 
 When no rule applies to the behavior that the change adds or changes, the review says nothing about the rules, and the description need not mention them.
 
