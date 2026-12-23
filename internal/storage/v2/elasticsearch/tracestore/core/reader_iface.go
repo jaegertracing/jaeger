@@ -33,9 +33,6 @@ type Reader interface {
 	FindSpans(ctx context.Context, spanQuery dbmodel.SpanQueryParameters) (dbmodel.SpanPage, error)
 	// FindTraceIDs retrieves traces IDs that match the traceQuery
 	FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.TraceID, error)
-	// FindTraces finds the traces that match the traceQuery and yields their spans in
-	// batches, in the same way as GetTraces.
-	FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) iter.Seq2[[]dbmodel.Span, error]
 	// GetOperations returns all operations for a specific service traced by Jaeger
 	GetOperations(ctx context.Context, query dbmodel.OperationQueryParameters) ([]dbmodel.Operation, error)
 	// GetServices returns all services traced by Jaeger, ordered by frequency

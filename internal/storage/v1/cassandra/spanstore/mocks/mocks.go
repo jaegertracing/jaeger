@@ -11,7 +11,6 @@ package mocks
 
 import (
 	"context"
-	"iter"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -109,65 +108,6 @@ func (_c *CoreSpanReader_FindTraceIDs_Call) Return(traceIDs []dbmodel.TraceID, e
 }
 
 func (_c *CoreSpanReader_FindTraceIDs_Call) RunAndReturn(run func(ctx context.Context, traceQuery *tracestore.TraceQueryParams) ([]dbmodel.TraceID, error)) *CoreSpanReader_FindTraceIDs_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// FindTraces provides a mock function for the type CoreSpanReader
-func (_mock *CoreSpanReader) FindTraces(ctx context.Context, traceQuery *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error] {
-	ret := _mock.Called(ctx, traceQuery)
-
-	if len(ret) == 0 {
-		panic("no return value specified for FindTraces")
-	}
-
-	var r0 iter.Seq2[dbmodel.Trace, error]
-	if returnFunc, ok := ret.Get(0).(func(context.Context, *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error]); ok {
-		r0 = returnFunc(ctx, traceQuery)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(iter.Seq2[dbmodel.Trace, error])
-		}
-	}
-	return r0
-}
-
-// CoreSpanReader_FindTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindTraces'
-type CoreSpanReader_FindTraces_Call struct {
-	*mock.Call
-}
-
-// FindTraces is a helper method to define mock.On call
-//   - ctx context.Context
-//   - traceQuery *tracestore.TraceQueryParams
-func (_e *CoreSpanReader_Expecter) FindTraces(ctx interface{}, traceQuery interface{}) *CoreSpanReader_FindTraces_Call {
-	return &CoreSpanReader_FindTraces_Call{Call: _e.mock.On("FindTraces", ctx, traceQuery)}
-}
-
-func (_c *CoreSpanReader_FindTraces_Call) Run(run func(ctx context.Context, traceQuery *tracestore.TraceQueryParams)) *CoreSpanReader_FindTraces_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 *tracestore.TraceQueryParams
-		if args[1] != nil {
-			arg1 = args[1].(*tracestore.TraceQueryParams)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *CoreSpanReader_FindTraces_Call) Return(seq2 iter.Seq2[dbmodel.Trace, error]) *CoreSpanReader_FindTraces_Call {
-	_c.Call.Return(seq2)
-	return _c
-}
-
-func (_c *CoreSpanReader_FindTraces_Call) RunAndReturn(run func(ctx context.Context, traceQuery *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error]) *CoreSpanReader_FindTraces_Call {
 	_c.Call.Return(run)
 	return _c
 }

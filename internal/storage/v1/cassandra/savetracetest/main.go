@@ -95,20 +95,19 @@ func main() {
 }
 
 func queryAndPrint(ctx context.Context, spanReader *cspanstore.SpanReader, tqp *tracestore.TraceQueryParams) {
-	var traces []dbmodel.Trace
-	var err error
-	for trace, inerr := range spanReader.FindTraces(ctx, tqp) {
-		if inerr != nil {
-			err = inerr
-			break
-		}
-		traces = append(traces, trace)
-	}
+	traceIDs, err := spanReader.FindTraceIDs(ctx, tqp)
 	if err != nil {
 		logger.Fatal("Failed to query", zap.Error(err))
-	} else {
-		logger.Info("Found trace(s)", zap.Any("traces", traces))
 	}
+	var traces [][]dbmodel.Span
+	for _, traceID := range traceIDs {
+		spans, err := spanReader.GetTrace(ctx, traceID)
+		if err != nil {
+			logger.Fatal("Failed to read", zap.Error(err))
+		}
+		traces = append(traces, spans)
+	}
+	logger.Info("Found trace(s)", zap.Any("traces", traces))
 }
 
 func getSomeProcess() dbmodel.Process {

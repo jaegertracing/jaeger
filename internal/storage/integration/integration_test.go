@@ -52,16 +52,21 @@ func TestGetServicesUnexpectedServiceDiagnostic(t *testing.T) {
 		Return([]string{corpusService}, nil)
 
 	var queries []tracestore.TraceQueryParams
-	reader.EXPECT().FindTraces(mock.Anything, mock.Anything).RunAndReturn(
-		func(_ context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
+	foundID := tracestore.FoundTraceID{TraceID: pcommon.TraceID{1}}
+	reader.EXPECT().FindTraceIDs(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
 			// Reading Attributes is the first thing the Cassandra and Elasticsearch readers do
 			// with a query, and a zero-value pcommon.Map panics there rather than reading as
 			// empty, so this stands in for them.
 			require.Equal(t, 0, query.Attributes.Len())
 			queries = append(queries, query)
-			return func(func([]ptrace.Traces, error) bool) {}
+			return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{foundID}}, nil)
+			}
 		},
 	)
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{tracestore.GetTraceParams(foundID)}).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(func([]ptrace.Traces, error) bool) {})).Twice()
 
 	s := &StorageIntegration{
 		TraceReader: reader,
@@ -70,6 +75,7 @@ func TestGetServicesUnexpectedServiceDiagnostic(t *testing.T) {
 	s.testGetServices(t)
 
 	require.Len(t, queries, 2, "the diagnostic searches once per reported service")
+	reader.AssertExpectations(t)
 	for _, query := range queries {
 		assert.Positive(t, query.SearchDepth, "the memory store rejects a non-positive search depth")
 		assert.LessOrEqual(t, query.SearchDepth, maxSearchDepth, "the search depth must stay under every backend's ceiling")

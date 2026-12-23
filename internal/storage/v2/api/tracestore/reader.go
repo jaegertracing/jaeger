@@ -50,7 +50,7 @@ type Reader interface {
 
 	// FindSpans returns an iterator over pages of spans matching the query.
 	//
-	// Unlike FindTraces, a yielded ptrace.Traces may hold spans from many traces:
+	// Unlike GetTraces, a yielded ptrace.Traces may hold spans from many traces:
 	// the result is a set of spans, not a set of traces. Spans are returned as
 	// stored, with no query-time adjustment (RFC 0016 §7).
 	//
@@ -59,10 +59,8 @@ type Reader interface {
 	// UnsupportedSpanSearch.
 	FindSpans(ctx context.Context, query SpanQueryParams) iter.Seq2[PageChunk[ptrace.Traces], error]
 
-	// FindTraces returns an iterator that retrieves traces matching query parameters.
+	// FindTraceIDs returns an iterator that retrieves IDs of traces matching query parameters.
 	// The iterator is single-use: once consumed, it cannot be used again.
-	//
-	// The chunking rules is the same as for GetTraces.
 	//
 	// If no matching traces are found, the function returns an empty iterator.
 	// If an error is encountered, the iterator returns the error and stops.
@@ -70,18 +68,6 @@ type Reader interface {
 	// There's currently an implementation-dependent ambiguity whether all query filters
 	// (such as multiple tags) must apply to the same span within a trace, or can be satisfied
 	// by different spans.
-	FindTraces(ctx context.Context, query TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]
-
-	// FindTraceIDs returns an iterator that retrieves IDs of traces matching query parameters.
-	// The iterator is single-use: once consumed, it cannot be used again.
-	//
-	// If no matching traces are found, the function returns an empty iterator.
-	// If an error is encountered, the iterator returns the error and stops.
-	//
-	// This function behaves identically to FindTraces, except that it returns only the list
-	// of matching trace IDs. This is useful in some contexts, such as batch jobs, where a
-	// large list of trace IDs may be queried first and then the full traces are loaded
-	// in batches.
 	FindTraceIDs(ctx context.Context, query TraceQueryParams) iter.Seq2[PageChunk[[]FoundTraceID], error]
 
 	// FindTraceSummaries returns an iterator over lightweight summaries of the traces

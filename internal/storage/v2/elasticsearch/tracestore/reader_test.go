@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
-	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 
 	builder "github.com/jaegertracing/jaeger/internal/expression"
@@ -163,57 +162,34 @@ func TestTraceReader_YieldsEachBatchAsChunk(t *testing.T) {
 		{{TraceID: traceID, SpanID: "0000000000000001"}, {TraceID: traceID, SpanID: "0000000000000002"}},
 		{{TraceID: traceID, SpanID: "0000000000000003"}},
 	}
-	tests := []struct {
-		coreMethod   string
-		actualTraces func(r TraceReader) iter.Seq2[[]ptrace.Traces, error]
-	}{
-		{
-			coreMethod: "GetTraces",
-			actualTraces: func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
-				return r.GetTraces(context.Background(), tracestore.GetTraceParams{})
-			},
-		},
-		{
-			coreMethod: "FindTraces",
-			actualTraces: func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
-				return r.FindTraces(context.Background(), tracestore.TraceQueryParams{
-					Attributes: pcommon.NewMap(),
-				})
-			},
-		},
-	}
-	for _, test := range tests {
-		t.Run(test.coreMethod, func(t *testing.T) {
-			batchesYielded := 0
-			coreReader := &mocks.Reader{}
-			coreReader.On(test.coreMethod, mock.Anything, mock.Anything).Return(iter.Seq2[[]dbmodel.Span, error](
-				func(yield func([]dbmodel.Span, error) bool) {
-					for _, batch := range batches {
-						batchesYielded++
-						if !yield(batch, nil) {
-							return
-						}
-					}
-				},
-			))
-			reader := TraceReader{spanReader: coreReader}
-
-			var spanCounts []int
-			for chunk, err := range test.actualTraces(reader) {
-				require.NoError(t, err)
-				require.Len(t, chunk, 1)
-				spanCounts = append(spanCounts, chunk[0].SpanCount())
+	batchesYielded := 0
+	coreReader := &mocks.Reader{}
+	coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(iter.Seq2[[]dbmodel.Span, error](
+		func(yield func([]dbmodel.Span, error) bool) {
+			for _, batch := range batches {
+				batchesYielded++
+				if !yield(batch, nil) {
+					return
+				}
 			}
-			assert.Equal(t, []int{2, 1}, spanCounts)
+		},
+	))
+	reader := TraceReader{spanReader: coreReader}
 
-			batchesYielded = 0
-			for _, err := range test.actualTraces(reader) {
-				require.NoError(t, err)
-				break
-			}
-			assert.Equal(t, 1, batchesYielded, "the second batch must not be requested after the consumer stopped")
-		})
+	var spanCounts []int
+	for chunk, err := range reader.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
+		require.NoError(t, err)
+		require.Len(t, chunk, 1)
+		spanCounts = append(spanCounts, chunk[0].SpanCount())
 	}
+	assert.Equal(t, []int{2, 1}, spanCounts)
+
+	batchesYielded = 0
+	for _, err := range reader.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
+		require.NoError(t, err)
+		break
+	}
+	assert.Equal(t, 1, batchesYielded, "the second batch must not be requested after the consumer stopped")
 }
 
 func spanBatches(err error, batches ...[]dbmodel.Span) iter.Seq2[[]dbmodel.Span, error] {
@@ -229,14 +205,7 @@ func spanBatches(err error, batches ...[]dbmodel.Span) iter.Seq2[[]dbmodel.Span,
 	}
 }
 
-// testTraceReaderGetTracesAndFindTracesErrors runs the error cases that GetTraces and FindTraces
-// share. mockResult makes the core reader answer the tested method with the given spans or error,
-// in the form that the method returns.
-func testTraceReaderGetTracesAndFindTracesErrors(
-	t *testing.T,
-	mockResult func(m *mocks.Reader, spans []dbmodel.Span, err error),
-	actualTraces func(r TraceReader) iter.Seq2[[]ptrace.Traces, error],
-) {
+func TestTraceReader_GetTraces_Errors(t *testing.T) {
 	tests := []struct {
 		name        string
 		expectedErr string
@@ -262,63 +231,17 @@ func testTraceReaderGetTracesAndFindTracesErrors(
 		t.Run(tt.name, func(t *testing.T) {
 			coreReader := &mocks.Reader{}
 			reader := TraceReader{spanReader: coreReader}
-			mockResult(coreReader, tt.spans, tt.err)
-			traces := actualTraces(reader)
-			for trace, err := range traces {
+			if tt.err != nil {
+				coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(tt.err))
+			} else {
+				coreReader.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, tt.spans))
+			}
+			for trace, err := range reader.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
 				require.Nil(t, trace)
 				require.ErrorContains(t, err, tt.expectedErr)
 			}
 		})
 	}
-}
-
-func TestTraceReader_GetTraces_Errors(t *testing.T) {
-	mockResult := func(m *mocks.Reader, spans []dbmodel.Span, err error) {
-		if err != nil {
-			m.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(err))
-			return
-		}
-		m.On("GetTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, spans))
-	}
-	testTraceReaderGetTracesAndFindTracesErrors(t, mockResult, func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
-		return r.GetTraces(context.Background(), tracestore.GetTraceParams{})
-	})
-}
-
-func TestTraceReader_FindTraces(t *testing.T) {
-	coreReader := &mocks.Reader{}
-	reader := TraceReader{spanReader: coreReader}
-	tracesStr, spanStr := loadFixtures(t, 1)
-	var span dbmodel.Span
-	require.NoError(t, json.Unmarshal(spanStr, &span))
-	batch := []dbmodel.Span{span}
-	span.TraceID = "00000000000000020000000000000000"
-	batch2 := []dbmodel.Span{span}
-	coreReader.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, batch, batch2))
-	traces := reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
-	})
-	for td, err := range traces {
-		require.NoError(t, err)
-		assert.Len(t, td, 1)
-		testTraces(t, tracesStr, td[0])
-		break
-	}
-}
-
-func TestTraceReader_FindTraces_Errors(t *testing.T) {
-	mockResult := func(m *mocks.Reader, spans []dbmodel.Span, err error) {
-		if err != nil {
-			m.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(err))
-			return
-		}
-		m.On("FindTraces", mock.Anything, mock.Anything).Return(spanBatches(nil, spans))
-	}
-	testTraceReaderGetTracesAndFindTracesErrors(t, mockResult, func(r TraceReader) iter.Seq2[[]ptrace.Traces, error] {
-		return r.FindTraces(context.Background(), tracestore.TraceQueryParams{
-			Attributes: pcommon.NewMap(),
-		})
-	})
 }
 
 func TestTraceReader_FindTraceIDs(t *testing.T) {

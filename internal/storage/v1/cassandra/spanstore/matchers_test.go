@@ -5,8 +5,6 @@
 package spanstore
 
 import (
-	"strings"
-
 	"github.com/stretchr/testify/mock"
 )
 
@@ -26,12 +24,4 @@ func matchOnceWithSideEffect(fn func(v []any)) any {
 		}
 		return true
 	})
-}
-
-// stringMatcher can match a string argument when it contains a specific substring q
-func stringMatcher(q string) any {
-	matchFunc := func(s string) bool {
-		return strings.Contains(s, q)
-	}
-	return mock.MatchedBy(matchFunc)
 }

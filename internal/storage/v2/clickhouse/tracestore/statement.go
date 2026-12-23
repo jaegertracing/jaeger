@@ -16,7 +16,6 @@ var statements []statement
 var (
 	statementTraceIDs          = declareStatement("trace_ids", "trace IDs", "trace ID")
 	statementTraceBounds       = declareStatement("trace_bounds", "trace timestamps", "trace timestamp")
-	statementTraceSpans        = declareStatement("trace_spans", "traces", "span")
 	statementTrace             = declareStatement("trace", "trace", "span")
 	statementSpans             = declareStatement("spans", "spans", "span")
 	statementAttributeMetadata = declareStatement("attribute_metadata", "attribute metadata", "attribute metadata")

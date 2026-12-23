@@ -188,32 +188,28 @@ func TestSpanReaderGetTrace_TraceNotFound(t *testing.T) {
 	})
 }
 
-func TestSpanReaderFindTracesBadRequest(t *testing.T) {
+func TestSpanReaderFindTraceIDsBadRequest(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		for _, err := range r.reader.FindTraces(context.Background(), nil) {
-			require.Error(t, err)
-		}
+		_, err := r.reader.FindTraceIDs(context.Background(), nil)
+		require.Error(t, err)
 		require.Empty(t, r.traceBuffer.GetSpans(), "Spans Not recorded")
 	})
 }
 
-func TestSpanReaderFindTraces(t *testing.T) {
+func TestSpanReaderFindTraceIDs(t *testing.T) {
 	testCases := []struct {
 		caption                           string
 		numTraces                         uint32
 		queryTags                         bool
 		queryOperation                    bool
 		queryDuration                     bool
-		emptyTrace                        bool
 		mainQueryError                    error
 		tagsQueryError                    error
 		serviceNameAndOperationQueryError error
 		durationQueryError                error
-		loadQueryError                    error
 		expectedCount                     int
 		expectedError                     string
 		expectedLogs                      []string
-		breakIter                         bool
 	}{
 		{
 			caption:       "main query",
@@ -298,27 +294,6 @@ func TestSpanReaderFindTraces(t *testing.T) {
 				"duration query error",
 			},
 		},
-		{
-			caption:       "empty trace skipped",
-			emptyTrace:    true,
-			expectedCount: 0,
-		},
-		{
-			caption:        "load trace error",
-			loadQueryError: errors.New("load query error"),
-			expectedCount:  0,
-			expectedLogs: []string{
-				"Failure to read trace",
-				"error reading traces from storage: load query error",
-				`"trace_id":"0000000000000001"`,
-				`"trace_id":"0000000000000002"`,
-			},
-		},
-		{
-			caption:       "break iter",
-			expectedCount: 1,
-			breakIter:     true,
-		},
 	}
 	for _, tc := range testCases {
 		testCase := tc // capture loop var
@@ -367,21 +342,6 @@ func TestSpanReaderFindTraces(t *testing.T) {
 				operationQuery := mockQuery(testCase.serviceNameAndOperationQueryError)
 				durationQuery := mockQuery(testCase.durationQueryError)
 
-				makeLoadQuery := func() *mocks.Query {
-					loadQueryIter := &mocks.Iterator{}
-					if !testCase.emptyTrace {
-						loadQueryIter.On("Scan", scanMatcher("loadIter")).Return(true)
-					}
-					loadQueryIter.On("Scan", mock.Anything).Return(false)
-					loadQueryIter.On("Close").Return(testCase.loadQueryError)
-
-					loadQuery := &mocks.Query{}
-					loadQuery.On("Consistency", cassandra.One).Return(loadQuery)
-					loadQuery.On("Iter").Return(loadQueryIter)
-					loadQuery.On("PageSize", mock.Anything).Return(loadQuery)
-					return loadQuery
-				}
-
 				r.session.On("Query",
 					queryByServiceName,
 					mock.Anything).Return(mainQuery)
@@ -394,12 +354,6 @@ func TestSpanReaderFindTraces(t *testing.T) {
 				r.session.On("Query",
 					queryByDuration,
 					mock.Anything).Return(durationQuery)
-				r.session.On("Query",
-					stringMatcher("SELECT trace_id"),
-					matchOnce()).Return(makeLoadQuery())
-				r.session.On("Query",
-					stringMatcher("SELECT trace_id"),
-					mock.Anything).Return(makeLoadQuery())
 
 				queryParams := &tracestore.TraceQueryParams{
 					ServiceName:  "service-a",
@@ -420,18 +374,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 					queryParams.DurationMin = time.Minute
 					queryParams.DurationMax = time.Minute * 3
 				}
-				var res []dbmodel.Trace
-				var err error
-				for tr, inerr := range r.reader.FindTraces(context.Background(), queryParams) {
-					if inerr != nil {
-						err = inerr
-						break
-					}
-					res = append(res, tr)
-					if testCase.breakIter {
-						break
-					}
-				}
+				res, err := r.reader.FindTraceIDs(context.Background(), queryParams)
 				if testCase.expectedError == "" {
 					require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 					require.NoError(t, err)
