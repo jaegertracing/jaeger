@@ -4,7 +4,7 @@
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-22
 - **Last Updated:** 2026-12-22
-- **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), RFC 0025 (Limits on Query Responses, a draft that is not yet in the repository), RFC 0026 (Behavioral Rules for Jaeger Services, [#10623](https://github.com/jaegertracing/jaeger/pull/10623))
+- **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), RFC 0025 (Limits on Query Responses, a draft that is not yet in the repository), RFC 0026 (Behavioral Rules for Jaeger Services, [#10623](https://github.com/jaegertracing/jaeger/pull/10623)), [RFC 0027 (The Meaning of a Time Range in a Query)](./0027-time-range-semantics.md)
 
 ---
 
@@ -129,7 +129,8 @@ service QueryService {
 
 // The request has the clauses of a SELECT statement over spans.
 message QueryRequest {
-  // The time range of the spans that the query covers.
+  // The time range of the spans that the query covers: a span is in the
+  // range when start_time_min <= its start_time < start_time_max (RFC 0027).
   google.protobuf.Timestamp start_time_min = 1;
   google.protobuf.Timestamp start_time_max = 2;
 
@@ -220,6 +221,8 @@ message Row {
 ```
 
 `Query` has a request message of its own and does not extend `SpanQueryParameters`, the request of `FindSpans`. `FindSpans` returns spans in OTLP and `Query` returns rows, so the two requests differ in every clause that describes the result: the columns, the key, the condition on a row and the order of the rows. They share what describes the spans to read: the time range, the `filter` and its expression language, and the `Pagination` message. RFC 0016 reserves `projection`, `group_by` and `having` in `SpanQueryParameters` (§5.1) for a row-returning RPC that takes the same message (§4.4 and §5.2). This RFC does not use that reservation for `group_by` and `having`. RFC 0016 §5.2 also reserves a `projection` of plain references for `FindSpans`, which would return spans with fewer fields. No code serves it, and this RFC leaves that reservation as it is: a caller that wants a few values of each span asks `Query` for rows.
+
+RFC 0027 defines the time range, and this RFC adds no rule to it. The range is half-open: `Query` must read a span when `start_time_min <= start_time < start_time_max`, where `start_time` is the start time of the span, and must not compare any other timestamp of the span with the range. The rule holds for both values of `aggregate_over`: with `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, an aggregate covers the spans with the key that start in the range, and not every span with the key. Section 5.5 states the one exception, a row that a backend computed at ingestion.
 
 The same method with the same messages is added to `tracestore.Reader` and to the remote storage API.
 
