@@ -12,9 +12,11 @@ import (
 
 // QueryParameters contains the parameters that can be used to query dependencies.
 //
-// StartTime and EndTime are the half-open time range [StartTime, EndTime). A Reader assigns
-// each call between two services to a range by one timestamp, of the call or of the stored
-// record that holds it, so that adjacent ranges count every call once (RFC 0027 §3.5).
+// A Reader must treat StartTime and EndTime as the half-open time range [StartTime, EndTime).
+// A Reader that returns stored records must count a record in the range that holds its
+// timestamp. A Reader that computes the graph from spans must count a call in the range that
+// holds the start timestamp of the entry span of the callee, or of the span of the caller
+// when the callee reported no span (RFC 0027 §3.5).
 type QueryParameters struct {
 	StartTime time.Time
 	EndTime   time.Time

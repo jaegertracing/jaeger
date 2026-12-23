@@ -116,8 +116,9 @@ type Reader interface {
 // if they know the approximate time range of the trace.
 //
 // Start and End are not a half-open time range. A Reader must return every span of the
-// trace whose start_time is at or between them, End included. A Reader may skip the
-// storage outside them or return spans from it, and neither is an error (RFC 0027 §3.8).
+// trace whose start timestamp is at or between them, End included, and an instant that is
+// not set bounds nothing. A Reader may also return spans of the trace that start outside
+// them, and must not fail when it finds none there (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
@@ -146,9 +147,10 @@ type PageChunk[T any] struct {
 // definition of each field in this message, refer to `SpanQueryParameters` in `jaeger.api_v3`
 // (https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto).
 type SpanQueryParams struct {
-	// StartTimeMin and StartTimeMax are the half-open time range [StartTimeMin, StartTimeMax)
-	// of the search. A span matches only when its start_time is in the range
-	// (RFC 0027 §3.2, §3.3).
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax) and must compare it with the start timestamp of a span.
+	// A Reader that stores the timestamp in a coarser unit rounds StartTimeMax up to that
+	// unit (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	Filter       *expression.Call // RFC 0005
@@ -182,9 +184,10 @@ type TraceQueryParams struct {
 	OperationName string
 	// Attributes must initialized with pcommon.NewMap() before use.
 	Attributes pcommon.Map
-	// StartTimeMin and StartTimeMax are the half-open time range [StartTimeMin, StartTimeMax)
-	// of the search. A Reader compares the range with the start_time of a span, as one more
-	// condition on the span that it tests against the rest of the query (RFC 0027 §3.2, §3.3).
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax). A trace matches only through a span whose start timestamp
+	// is in the range, and a Reader that tests all conditions on one span must test the range
+	// on that span (RFC 0027 §3.2, §3.3).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	DurationMin  time.Duration
@@ -255,9 +258,9 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
 //
-// When a Reader sets them, Start is at or before the earliest start_time of the spans of
-// the trace and End is at or after the latest, so that a GetTraces call with the same
-// values returns every span (RFC 0027 §3.8).
+// When a Reader sets them, Start is at or before the earliest start timestamp of the spans
+// of the trace and End is at or after the latest, so that a GetTraces call with the same
+// values returns every span that the Reader held when it set them (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID pcommon.TraceID
 	Start   time.Time

@@ -550,7 +550,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: none.
 - **6.5.3 SQL compiler**: `internal/sqlquery/compile.go:338-386`.
   - Before: treats the bounds of the request as inclusive: `>` adds one nanosecond to the lower bound, and `<` subtracts one nanosecond from the upper bound.
-  - Change: treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9).
+  - Change: treats the upper bound as exclusive: `<` passes its instant unchanged, and `<=` and `BETWEEN` add one nanosecond to it (section 3.9). The same change updates `internal/sqlquery/README.md:71-77`, which documents what the compiler does, and removes from section 4.2 of RFC 0019 the two sentences that say the compiler follows the mapping from M4.
   - Size S. Together with the change of the backend in section 6.1, the result of a statement is the same as before this RFC, which is why the two ship in one release (section 8). On a backend that still includes the upper bound, such as a remote storage backend behind gRPC, the result changes: `start_time < b` selects a span that starts exactly at `b`.
 - **6.5.4 Legacy HTTP handler, `/api/dependencies` and `/api/metrics/*`**: `http_handler.go` and `query_parser.go` in `cmd/jaeger/internal/extension/jaegerquery/internal`.
   - Before: parses an end time and a lookback in milliseconds and passes them on.
@@ -599,9 +599,9 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: no comment on the bounds.
   - Change: state the rules of sections 3.2, 3.3 and 3.5.
   - Size S. The result is the same.
-- **6.6.6 RFC 0019, section 4.2, "Time window", and `internal/sqlquery/README.md:71-77`**.
-  - Before: state that both bounds of the request are inclusive.
-  - Change: state the half-open range and the mapping of section 3.9.
+- **6.6.6 RFC 0019, section 4.2, "Time window"**.
+  - Before: states that both bounds of the request are inclusive.
+  - Change: states the half-open range and the mapping of section 3.9, and says that the compiler follows the mapping from M4.
   - Size S. The result is the same.
 - **6.6.7 ADR 001**: `docs/adr/001-cassandra-find-traces-duration.md:86`, `:162`.
   - Before: quotes `start_time > ? AND start_time < ?` from the Cassandra query.
@@ -663,10 +663,10 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019 and of the `internal/sqlquery` README.
+- **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019.
 - **M2 — Tests that pin the bounds.** Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend, and a backend that does not yet meet them opts out in `internal/storage/integration/capabilities` until its milestone. The fixtures sit next to the search over a range inside one second that PR #10586 adds to the same corpus.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the opt-out of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
-- **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
+- **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining opt-outs of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
 
 ## 9. Limitations
