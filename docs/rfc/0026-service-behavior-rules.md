@@ -68,7 +68,7 @@ A stream needs no limit on its total size, for the same reason that a database c
 
 ### 3.3 Errors and retries
 
-- **R8 (error codes).** The service must return a canonical gRPC status code with every failure, or the matching HTTP status. The code must tell a request that the client has to change (`INVALID_ARGUMENT`, `NOT_FOUND`, `UNIMPLEMENTED`) from a time limit that passed (`DEADLINE_EXCEEDED`) and from an outage or an overload that may pass (`UNAVAILABLE`). A service that reports failures inside a successful response of its protocol, as the MCP server does, must separate the same cases there.
+- **R8 (error codes).** The service must return a canonical gRPC status code with every failure, or the matching HTTP status. The code must tell a request that the client has to change (`INVALID_ARGUMENT`, `NOT_FOUND`, `UNIMPLEMENTED`) from a time limit that passed (`DEADLINE_EXCEEDED`), from a rate limit that the client exceeded (`RESOURCE_EXHAUSTED`) and from an outage or an overload that may pass (`UNAVAILABLE`). A service that reports failures inside a successful response of its protocol, as the MCP server does, must separate the same cases there.
   - *Source: [AIP-193](https://google.aip.dev/193). [AIP-194](https://google.aip.dev/194) has clients retry a request that failed with `UNAVAILABLE`, and not one that failed with `INVALID_ARGUMENT`.*
 - **R9 (idempotency).** A client can safely repeat a request that changes state. The repeat may store a span twice, and a query may return it twice. A query should remove such duplicates when that is feasible.
   - *Source: The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes idempotent APIs as a best practice. The [OTLP specification](https://opentelemetry.io/docs/specs/otlp/), section "Duplicate Data", accepts duplicates after a retry as the right trade-off for telemetry.*
@@ -86,8 +86,10 @@ Jaeger has no authentication of its own: an operator may configure a standard au
 
 ### 3.5 Limits across requests
 
-- **R13 (overload).** The service must set a documented limit on the number of requests in progress and on the length of every queue, and must refuse a request above the limit with `UNAVAILABLE` or HTTP 503 (R8). Its documentation must say whether it also limits the rate of one client or leaves that to the deployment.
+- **R13 (overload).** The service must set a documented limit on the number of requests in progress and on the length of every queue, and must refuse a request above the limit with `UNAVAILABLE` or HTTP 503 (R8).
   - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for a limit on how often one client can call the API. This RFC derives the limit on requests in progress from that item, because a service can enforce such a limit without knowing its clients.*
+- **R14 (rate limits).** The service must be able to limit the rate of requests from one client, and must refuse a request above that limit with `RESOURCE_EXHAUSTED` or HTTP 429 (R8).
+  - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/), "Implement a limit on how often a client can interact with the API within a defined timeframe". The article [Fairness in multi-tenant systems](https://aws.amazon.com/builders-library/fairness-in-multi-tenant-systems/) of the Amazon Builders' Library describes quotas per tenant.*
 
 ### 3.6 What the rules do not cover
 
@@ -100,7 +102,7 @@ Jaeger has no authentication of its own: an operator may configure a standard au
 
 ## 4. How the rules are applied
 
-A change that adds a method to a service is reviewed against the rules. The rules on the retries that a service makes (R10) and on limits across requests (R13) apply to a change that adds a service, or that changes how a service retries a call or admits a request. Every other rule of sections 3.1 to 3.5 applies to the method. The description of the change must name the rules that apply and say how the change satisfies each.
+A change that adds a method to a service is reviewed against the rules. The rules on the retries that a service makes (R10) and on limits across requests (R13 and R14) apply to a change that adds a service, or that changes how a service retries a call or admits a request. Every other rule of sections 3.1 to 3.5 applies to the method. The description of the change must name the rules that apply and say how the change satisfies each.
 
 A change to an existing method is held to the rules for the behavior that it changes, and not for the rest of the method. The rules make no claim about the code that exists: a method that predates this RFC may not satisfy a rule, and a check of the existing services against the rules is work of its own, outside this RFC.
 
@@ -143,4 +145,4 @@ This RFC recommends its own rules. The first row decides against both options th
 - **No tool enforces the rules.** They depend on review, because none of the options of section 5 comes with a tool that reads the memory, the time or the failures of a service from its code.
 - **The sources change.** The RFC links to the AIPs and to the AWS article as living pages and does not pin a version of them, so a rule can come to differ from the page that it links. Footnote ⁴ of section 5 names the work that this leaves to Jaeger.
 - **R13 rests on a derivation.** Its source states a rate limit per client, and the limit on requests in progress is this RFC's reading of it. The article [Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) of the Amazon Builders' Library covers the subject directly, and this RFC does not compare R13 with it.
-- **The position on rate limiting per client is open.** R13 asks only that the documentation states it, because whether Jaeger limits the rate itself or leaves it to a proxy is a decision of the project that this RFC does not make.
+- **No service satisfies R14 today.** A search of the code found no limit on the rate of requests. R14 also does not say what identifies a client. The tenant and the identity that a configured authenticator provides are the two that a service has.
