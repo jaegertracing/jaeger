@@ -565,7 +565,7 @@ Each entry names the code that applies the time range, in the repository of that
 17. [Honeycomb documentation: Query Specification](https://docs.honeycomb.io/api/query-specification/)
 18. [AWS X-Ray API reference: GetTraceSummaries](https://docs.aws.amazon.com/xray/latest/api/API_GetTraceSummaries.html)
 19. [Cloud Trace API v1: projects.traces.list](https://docs.cloud.google.com/trace/docs/reference/v1/rest/v1/projects.traces/list)
-
+20. [grafana/tempo PR 5366: Calculate Metrics based on data in the past](https://github.com/grafana/tempo/pull/5366)
 21. [LangSmith Python reference: runs query v2](https://reference.langchain.com/python/langsmith/_openapi_client/resources/runs/AsyncRunsResource/query_v2)
 22. [Honeycomb documentation: Common issues with data in Honeycomb](https://docs.honeycomb.io/troubleshoot/common-issues/data-in-honeycomb)
 23. [OpenTelemetry specification: Trace SDK, Span Processor](https://opentelemetry.io/docs/specs/otel/trace/sdk/#span-processor)
