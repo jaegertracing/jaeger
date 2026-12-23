@@ -826,3 +826,81 @@ func TestFindTraces_UnservableFilterIsRefusedBeforeStorage(t *testing.T) {
 		})
 	}
 }
+
+// TestFindTraces_DoesNotLoadTracesWhenContextIsDoneAfterTheSearch covers a reader whose
+// search for trace IDs ends without an error when the request is canceled.
+func TestFindTraces_DoesNotLoadTracesWhenContextIsDoneAfterTheSearch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(itemsThenCancel(
+			cancel,
+			tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: testTraceID}}},
+		)).Once()
+	loadStarted := false
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			loadStarted = true
+			yield([]ptrace.Traces{makeTestTrace()}, nil)
+		})).Maybe()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	batches, err := collectTraces(FindTraces(ctx, qs, searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, batches)
+	assert.False(t, loadStarted)
+}
+
+func TestFindTraces_StopsWhenContextIsDone(t *testing.T) {
+	var (
+		traceA      = pcommon.TraceID([16]byte{0xa})
+		traceB      = pcommon.TraceID([16]byte{0xb})
+		firstBatch  = []ptrace.Traces{traceWithSpans(traceA, 1)}
+		secondBatch = []ptrace.Traces{traceWithSpans(traceB, 1)}
+	)
+	tests := []struct {
+		name string
+		// mockReader sets what the reader returns; one of the returned sequences calls cancel.
+		mockReader          func(reader *tracestoremocks.Reader, cancel context.CancelFunc)
+		want                [][]ptrace.Traces
+		wantResultHookCalls int
+	}{
+		{
+			name: "during the search for trace IDs",
+			mockReader: func(reader *tracestoremocks.Reader, cancel context.CancelFunc) {
+				reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+					Return(itemsWithCancelBetween(
+						cancel,
+						tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceA}}},
+						tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceB}}},
+					)).Once()
+			},
+		},
+		{
+			name: "while the traces are loaded",
+			mockReader: func(reader *tracestoremocks.Reader, cancel context.CancelFunc) {
+				reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+					Return(foundTraceIDs([]tracestore.FoundTraceID{{TraceID: traceA}, {TraceID: traceB}})).Once()
+				reader.On("GetTraces", mock.Anything, mock.Anything).
+					Return(itemsWithCancelBetween(cancel, firstBatch, secondBatch)).Once()
+			},
+			want:                [][]ptrace.Traces{firstBatch},
+			wantResultHookCalls: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			reader := new(tracestoremocks.Reader)
+			tt.mockReader(reader, cancel)
+			resultHookCalls := 0
+			qs := interceptedService(reader, resultCountingInterceptor(&resultHookCalls))
+
+			batches, err := collectTraces(FindTraces(ctx, qs, searchQuery(TraceQueryParams{ServiceName: "svc"})))
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, tt.want, batches)
+			assert.Equal(t, tt.wantResultHookCalls, resultHookCalls)
+			reader.AssertExpectations(t)
+		})
+	}
+}
