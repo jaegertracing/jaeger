@@ -78,7 +78,7 @@ A stream needs no limit on its total size, for the same reason that a database c
 
 ### 3.4 Page tokens and tenants
 
-- **R11 (page tokens).** A page token must be opaque to the client and must remain valid when only the page size changes. The service must reject (R8) a token that a different query produced, and must take the tenant and the identity of the client from the request and never from the token.
+- **R11 (page tokens).** A page token must be opaque to the client. The service must reject (R8) a token that a different query produced, and must take the tenant and the identity of the client from the request and never from the token.
   - *Source: [AIP-158](https://google.aip.dev/158) requires an opaque token and rejects a token when an argument other than the page size differs. Taking the tenant from the request is this RFC's own.*
 - **R12 (tenants).** The service must authenticate the client and check the tenant, when each is configured, before it validates the rest of the request. It must answer a request for a trace of another tenant exactly as it answers a request for a trace that does not exist.
   - *Source: Adapted from [AIP-211](https://google.aip.dev/211), which states the rule for authorization and returns `PERMISSION_DENIED`. Answering as for a missing trace, so that a client cannot learn that the trace exists, is this RFC's own. Tenancy is [RFC 0024](./0024-multi-tenancy.md).*
