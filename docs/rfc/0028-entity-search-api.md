@@ -1,0 +1,438 @@
+# RFC 0028: Search over Spans, Traces, Sessions and Other Entities
+
+- **Status:** Draft
+- **Author:** Yuri Shkuro
+- **Created:** 2026-12-22
+- **Last Updated:** 2026-12-22
+- **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), RFC 0025 (Limits on Query Responses, a draft that is not yet in the repository), RFC 0026 (Behavioral Rules for Jaeger Services, [#10623](https://github.com/jaegertracing/jaeger/pull/10623))
+
+---
+
+## Abstract
+
+Jaeger searches for spans and for traces, and it has to search for further kinds of entity: a GenAI session, a turn of a session, and the result of a `SELECT` statement with aggregates. RFC 0026 states the rules that a service is held to at its limits. This RFC states the objectives of the search API and the principles that follow from those rules, weighs four shapes for the API, and proposes one.
+
+The proposed API has two search methods. `FindSpans` returns spans. `Query`, the row-returning RPC that RFC 0016 leaves for later, has a request with the clauses of a `SELECT` statement and returns rows. Without a `GROUP BY` or an aggregate, a row is computed from one matching span. With a `GROUP BY`, the columns that it names are the key, and the method returns one row per value of the key, which holds the key and the aggregates that the caller lists: a caller asks for traces with the trace ID as the key, and for sessions with the attribute that names the conversation as the key and, for example, a sum of tokens. A list of trace IDs is a request whose response holds only the key. `FindTraceSummaries`, `FindTraceIDs` and `FindTraces` are deprecated and served on top of the two methods until they are removed.
+
+---
+
+## 1. Motivation
+
+"The storage API" in this RFC is the Go interface `tracestore.Reader` together with the remote storage API (`jaeger.storage.v2`), which serves that interface over gRPC.
+
+A search in API v3 returns one of three things: whole traces (`FindTraces`), one summary per trace (`FindTraceSummaries`), or spans (`FindSpans`). The storage API has these three methods and a fourth, `FindTraceIDs`, which returns the IDs of the matching traces. Each method has its own request checks, and each method of API v3 has its own HTTP route.
+
+Three requirements do not fit this set:
+
+- **`FindTraces` is on its way out.** Its response has no field for a page token, and one response holds every span of every matching trace. A search for trace IDs followed by a request for the traces returns the same spans. RFC 0025 removes the method from the storage API and from the query service.
+- **A caller wants to state how much detail a trace search returns.** A caller that needs only the IDs of the matching traces has no method for that in API v3. The storage API has three methods for one trace search: `FindTraceIDs`, `FindTraceSummaries` and `FindTraces`.
+- **New kinds of entity are coming.** A GenAI application records a session, which holds many traces, and a turn, which is one exchange inside a session. An evaluation UI asks for a `SELECT` over spans with aggregates ([RFC 0019](./0019-sql-query-surface.md)). A method per kind of entity repeats the request checks, the capability, the route and the MCP tool each time.
+
+RFC 0026 is the standard that a new or changed method is reviewed against. It makes no claim about the methods that exist. Appendix A compares them with its rules.
+
+### 1.1 Objectives
+
+- **O1.** Every search method that this RFC adds satisfies the rules of RFC 0026 on limits, results and page tokens (R1, R2, R4 to R7, R11).
+- **O2.** One method serves a trace search at each level of detail. The caller lists the values that it wants for each trace, and a list of trace IDs is the request whose response holds only the trace ID.
+- **O3.** A search for a new kind of entity needs no new RPC, no new method of the storage API, no new HTTP route and no new MCP tool.
+- **O4.** A SQL statement of RFC 0019 compiles to the same methods, aggregates and `GROUP BY` included.
+- **O5.** No method returns the spans of an entity, as `FindTraces` does.
+- **O6.** The API has a small set of primary search methods. Every other search method is deprecated and served on top of the primary ones.
+
+---
+
+## 2. Principles
+
+Each principle names the rule of RFC 0026 that it follows from. Section 5 holds the design to them.
+
+1. **A result item has a bounded size.** A search returns spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans asks for them in a second request, in pages. (R1, R4)
+2. **The response is a message that Jaeger defines.** It holds the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two. (R6, R11)
+3. **The limits are on the work, not only on the response.** A page size limits what a response holds. An aggregate reads every matching span of its time range to return ten rows, so the width of the time range has a maximum and the request has a time limit. (R2, R5)
+4. **The RPC decides the type of the response.** A field of the request selects which values an item holds. It never selects a different message. [RFC 0011](./0011-trace-summary-api.md) rejected a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 rejected a `oneof` result that the request chooses, both for this reason.
+5. **A kind of entity is a key and a set of aggregates.** The result of an entity search is one row per value of the key, and not the spans. A new kind of entity is a new key and new aggregates in a request, and not a new method. Section 3 defines the model.
+6. **The primitive comes first.** The request states the key and the aggregates as expressions. A name for a kind of entity, a name for one of its values, and a preset list of values are each a shorthand for such a request. The design adds none of them (section 5.8).
+7. **A row is computed by the storage backend where it can be.** A backend computes a row when the query runs, or when the spans are written. Where the query service computes it, the query service reads at most a configured number of spans for each row and marks a row that it computed from a part of the spans. (R4, R6)
+8. **A request message fits its result.** `FindSpans` returns spans and `Query` returns rows, so each has a request of its own. The two share the parts that describe the spans to read: the time range, the filter and the pagination. The maxima of R2 on those parts are enforced by one function.
+
+---
+
+## 3. An entity is a row of aggregates
+
+Jaeger stores spans, and no record of a trace, a session or a turn. The spans of one entity share a key. An entity search does not return those spans, which is what `FindSpans` does. It returns one row for the entity, and the row holds the key and aggregates that are computed over the spans. A trace summary is such a row.
+
+A kind of entity is therefore defined by two things: its key, and the aggregates of its row. Each kind has its own aggregates:
+
+| Kind of entity | Key | Aggregates of the row |
+|---|---|---|
+| Trace | The trace ID. | The fields of `TraceSummary`: the earliest start and the latest end time, the number of spans and of spans with an error, the name and the service of the root span, the services. |
+| Session | An attribute that names the conversation. The OpenTelemetry attribute registry defines `session.id` and `gen_ai.conversation.id`. | For example the start and the end time, the number of traces, and the sum of `gen_ai.usage.input_tokens` and of `gen_ai.usage.output_tokens`. |
+| Turn | The key of the session together with an attribute that names the turn in the instrumentation of the deployment. | For example the start time, the duration, the number of model calls and of tool calls, and the same sums of tokens. |
+
+A search for an entity runs in two phases, as `FindTraceSummaries` does for a trace today. The first phase finds the spans that match the filter and takes the key of each. The second phase returns one row per key, and computes each aggregate over every span of the time range that has that key.
+
+For example, a trace has 100 spans and the filter matches 3 of them. The search returns one row for the trace, and its span count is 100.
+
+Two things follow.
+
+- **A list of trace IDs is the same row with the key alone.** The level of detail that a caller asks for is a list of aggregates, and it never includes the spans (principle 1).
+- **A search for an entity is not the `GROUP BY` of SQL.** A `GROUP BY` over spans computes each aggregate over the matching spans only, and returns a span count of 3 in the example. An entity search and a `GROUP BY` both return rows, so one method serves both, and its request states which spans the aggregates cover (section 5.2).
+
+---
+
+## 4. Options
+
+Four shapes of the search API were weighed.
+
+- **A method per entity and per level of detail.** This is the shape of today: `FindTraceIDs`, `FindTraceSummaries` and `FindSpans`, to which `FindSessions`, `FindTurns` and the row-returning RPC of RFC 0016 would be added.
+- **A typed method per entity, with a view.** `FindTraceSummaries` would take a view, which is a preset list of fields, and its ID view would replace `FindTraceIDs`. `FindSessions` and `FindTurns` would each return a summary message of their own, with a view. The row-returning RPC would be added for the aggregates of SQL.
+- **`FindSpans` and one method for rows.** `FindSpans` returns spans. One row-returning RPC returns rows, for every key and for the aggregates of SQL. Every other search method is deprecated and served on top of these two.
+- **One `Search` method.** The request would name the entity and the level of detail, and the response would hold a `oneof` of spans, summaries and rows.
+
+| Criterion | A method per entity and per level of detail | A typed method per entity, with a view | `FindSpans` and one method for rows | One `Search` method |
+|---|:-:|:-:|:-:|:-:|
+| The RPC decides the type of the response (principle 4) | 🟢 | 🟢 | 🟢 | ❌ |
+| Trace IDs need no method of their own (O2) | ❌ | 🟢 | 🟢 | 🟢 |
+| A new entity needs no new RPC, storage method, route and MCP tool (O3) | ❌ | ❌ | 🟢 | 🟢 |
+| An entity can have aggregates that differ by deployment¹ | ❌ | ❌ | 🟢 | 🟢 |
+| Serves `SELECT` with aggregates (O4) | 🟨² | 🟨² | 🟢 | 🟢 |
+| The maxima of R2 are stated in few places (principle 8) | ❌ | 🟨³ | 🟢 | 🟢 |
+| The existing clients need no new decoder | 🟢 | 🟢 | 🟨⁴ | ❌ |
+| Little work before the first use | 🟢 | 🟢 | ❌⁵ | ❌⁵ |
+
+🟢 good, 🟨 partial, ❌ poor.
+
+- ¹ The attribute that names a session differs between instrumentations, and the values that a GenAI deployment computes for a session, such as tokens, cost and scores, are not a closed set. A typed summary message fixes both in the IDL.
+- ² The row-returning RPC is still needed, beside the typed methods.
+- ³ Each typed method has its own request message, but one view replaces the methods per level of detail.
+- ⁴ The UI and the MCP tools decode `TraceSummary` today. The deprecated methods keep answering until those clients decode rows.
+- ⁵ A row needs an encoding of a typed value and the metadata of a column, and neither exists.
+
+This RFC recommends **`FindSpans` and one method for rows**. Two criteria decide against the two shapes with a method per entity: "a new entity needs no new RPC" and "an entity can have aggregates that differ by deployment". A session has no fixed message, and each typed method repeats the request checks, the capability, the route and the tool. The criterion on the type of the response decides against one `Search` method. RFC 0011 and RFC 0016 §4.4 each rejected a response whose type the request selects.
+
+The recommended shape accepts three costs. Nothing new is served until the row result is built. `FindTraceSummaries`, which RFC 0011 delivered and the UI calls, is deprecated, and the UI and the MCP tools have to move to rows. The query service needs code that computes aggregates from spans, for a backend that cannot (section 5.5). The two criteria that the recommended shape loses are costs of the migration, which end when the clients have moved. The criteria that the other shapes lose are properties of the API, which stay.
+
+---
+
+## 5. Design
+
+### 5.1 The two methods
+
+```proto
+service QueryService {
+  // Exists (RFC 0016). Returns the spans that match.
+  rpc FindSpans(FindSpansRequest) returns (stream FindSpansResponse);
+
+  // New. Returns rows. A row is computed from one matching span, or from
+  // a group of spans when the request has a GROUP BY or an aggregate.
+  rpc Query(QueryRequest) returns (stream QueryResponse);
+}
+
+// The request has the clauses of a SELECT statement over spans.
+message QueryRequest {
+  // The time range of the spans that the query covers.
+  google.protobuf.Timestamp start_time_min = 1;
+  google.protobuf.Timestamp start_time_max = 2;
+
+  // WHERE: a condition on a span, in the expression language of FindSpans.
+  jaeger.expression.v1.Call filter = 3;
+
+  // SELECT: the columns of a row, in the order of the response.
+  repeated Column select = 4;
+
+  // GROUP BY: the columns to group the spans by. Each entry is the alias of
+  // an entry of `select`, and no other value is accepted. These columns are
+  // "the key": one row is returned for each distinct value of them.
+  repeated string group_by = 5;
+
+  // HAVING: a condition on a row, evaluated after the spans are grouped.
+  // It compares entries of `select`, each named by a ColumnReference, with
+  // constants and with each other. It must not refer to a span field or
+  // attribute; a condition on a span belongs in filter.
+  jaeger.expression.v1.Call having = 6;
+
+  // ORDER BY: the order of the rows.
+  repeated RowSortOrder order_by = 7;
+
+  // The spans that an aggregate covers.
+  AggregateOver aggregate_over = 8;
+
+  Pagination pagination = 9; // the message of FindSpans
+}
+
+message Column {
+  jaeger.expression.v1.Expression expression = 1;
+
+  // The name of the column. group_by, having and order_by refer to the
+  // column by it, and the response names the column with it.
+  string alias = 2;
+
+  // A hidden column is left out of the response. It exists for group_by,
+  // having or order_by to refer to.
+  bool hidden = 3;
+
+  // FILTER (WHERE …): the aggregate of this column reads only the spans
+  // that satisfy this condition. Accepted only on a column whose expression
+  // is a call of an aggregate function.
+  jaeger.expression.v1.Call filter = 4;
+}
+
+message RowSortOrder {
+  string column = 1;    // the alias of an entry of `select`
+  string direction = 2; // "asc" or "desc"; an empty value means "asc"
+}
+
+// A new term of jaeger.expression.v1.Expression, next to attr, field, nested,
+// scalar, list and call:
+//   ColumnReference column = 7;
+// It stands for the value of the entry of `select` that has this alias.
+// It is accepted only in having.
+message ColumnReference {
+  string alias = 1;
+}
+
+enum AggregateOver {
+  // The same as AGGREGATE_OVER_MATCHING_SPANS.
+  AGGREGATE_OVER_UNSPECIFIED = 0;
+
+  // The spans that match the filter.
+  AGGREGATE_OVER_MATCHING_SPANS = 1;
+
+  // Every span that has the key of a matching span, matched or not.
+  AGGREGATE_OVER_ALL_SPANS_WITH_KEY = 2;
+}
+
+message QueryResponse {
+  repeated ColumnInfo columns = 1; // in the first message of the stream
+  repeated Row rows = 2;
+  string next_page_token = 3;
+  bool truncated = 4;
+}
+
+message ColumnInfo {
+  string name = 1;
+  ColumnType type = 2;
+}
+
+message Row {
+  repeated opentelemetry.proto.common.v1.AnyValue values = 1; // in the order of columns
+  bool partial = 2; // computed from a part of the spans (section 5.5)
+}
+```
+
+`Query` has a request message of its own and does not extend `SpanQueryParameters`, the request of `FindSpans`. `FindSpans` returns spans in OTLP and `Query` returns rows, so the two requests differ in every clause that describes the result: the columns, the key, the condition on a row and the order of the rows. They share what describes the spans to read: the time range, the `filter` and its expression language, and the `Pagination` message. RFC 0016 reserves `projection`, `group_by` and `having` in `SpanQueryParameters` (§5.1) for a row-returning RPC that takes the same message (§4.4 and §5.2). This RFC does not use that reservation for `group_by` and `having`. RFC 0016 §5.2 also reserves a `projection` of plain references for `FindSpans`, which would return spans with fewer fields. No code serves it, and this RFC leaves that reservation as it is: a caller that wants a few values of each span asks `Query` for rows.
+
+The same method with the same messages is added to `tracestore.Reader` and to the remote storage API.
+
+Five requests show what the method serves. Each expression is written as in SQL for brevity, and `expression AS alias` is one `Column`. A client of the API sends the request message, and section 5.7 states how the SQL dialect of RFC 0019 compiles to it.
+
+| The caller wants | Request |
+|---|---|
+| The name and the duration of each span of service `checkout` with an error, as a table | `select`: `name AS name`, `duration AS duration`. `filter`: service is `checkout` and status is error. |
+| The IDs of the traces that have a span of service `checkout` with an error, the latest first | `select`: `trace_id AS trace_id`, and `max(start_time) AS latest` as a hidden column. `group_by`: `trace_id`. `filter`: service is `checkout` and status is error. `order_by`: `latest`, `desc`. |
+| A summary of each of those traces | `select`: `trace_id AS trace_id`, `min(start_time) AS start`, `max(end_time) AS end`, `count() AS spans`, and `count() AS errors` with the column `filter` "status is error". `group_by`: `trace_id`. The same `filter`. `aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. |
+| The sessions that called the model `m1`, with their tokens, the largest first | `select`: `attributes['gen_ai.conversation.id'] AS session`, `min(start_time) AS start`, `sum(attributes['gen_ai.usage.input_tokens']) AS input`. `group_by`: `session`. `filter`: `attributes['gen_ai.request.model']` is `m1`. `order_by`: `input`, `desc`. `aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. |
+| The number of spans with an error, by service | `select`: `service AS service`, `count() AS errors`. `group_by`: `service`. `filter`: status is error. `aggregate_over`: `AGGREGATE_OVER_MATCHING_SPANS`. |
+
+### 5.2 The request
+
+- **Columns.** `select` lists every column of a row, and each column has an expression and an alias. The alias is the name of the column in the response, and `group_by`, `having` and `order_by` refer to a column by it and by nothing else. The aliases of a request must differ from one another. The service therefore never has to decide whether two expressions are equal. The service must reject a request with an empty `select`.
+- **Hidden columns.** A request that groups, filters or orders by a value that the caller does not want back marks the column as `hidden`, and the response leaves it out. "The ten sessions with the most tokens, IDs only" has the sum of tokens as a hidden column that `order_by` names.
+- **What a row is.** A request has one of three forms, as a `SELECT` statement does:
+  - *No `group_by` and no aggregate.* The method returns one row for each span that matches the filter, and each column is computed on that span. This is the search of `FindSpans` with a table as the result.
+  - *A `group_by`.* Each entry of `group_by` is the alias of an entry of `select`, so a request can group only by a column that `select` lists. The columns that `group_by` names are the key. The method returns one row for each distinct value of the key. The expression of a key column is computed on one span and must not hold a call of an aggregate function, and the expression of every other column must be such a call.
+  - *An aggregate and no `group_by`.* Every column must be a call of an aggregate function, and the method returns one row over all the spans that match, as `SELECT count(*) FROM spans` does.
+- **Aggregates.** The functions are the `op` values that RFC 0016 §5.1 names (`count`, `sum`, `avg`, `min`, `max`, `quantile`), and three more. A count of distinct values gives the number of traces of a session. The other two fill fields of `TraceSummary`: the value of an expression on the span of the row that started first, and a count of the spans whose parent is not among the spans of the row.
+- **A condition on one aggregate.** An aggregate reads every span of its row. The `filter` of a column makes the aggregate of that column read only the spans of the row that satisfy a condition, as `FILTER (WHERE …)` does in SQL. A trace summary needs it: the number of spans and the number of spans with an error are two counts over one trace, and the second has the column `filter` "status is error". The service of the root span is the value of the service on the span that started first, with the column `filter` "the span has no parent". The name of the root span has the same function and the same `filter`, so both values come from one span. The `filter` of the request cannot state any of these, because it applies to every column. A reader declares in `SearchCapabilities` whether it serves a column `filter`, and must refuse a request that has one when it does not. Section 5.5 states one exception, for the columns of a trace summary.
+- **The spans that the aggregates cover.** With `AGGREGATE_OVER_MATCHING_SPANS`, each aggregate covers the spans that match the filter, which is the `GROUP BY` of SQL. With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, the filter selects the keys, and each aggregate covers every span of the time range that has one of those keys. This is the two-phase search of section 3. SQL writes it with a subquery, `SELECT k, … FROM spans WHERE k IN (SELECT k FROM spans WHERE …) GROUP BY k`. The request has no subquery, and `aggregate_over` stands for this one. The service must reject `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` with an empty `group_by`, because the request has no key. A span has no key when the expression of a key column has no value on it, and such a span is counted in no row. SQL would put those spans into one group with a null key.
+- **Two levels of condition.** `filter` is a condition on a span, and `having` is a condition on the columns of a row, the key columns included. An entity search can carry both: "the sessions that called the model `m1` and used more than a million tokens" has the model in `filter` and the sum of tokens in `having`. The trace search of today has only the first level, because every field of `TraceQueryParameters` is a condition on a span. Section 7 lists what is open about the two levels.
+- **Order.** `order_by` names columns by alias, so a row is ordered by a value that the row holds. With an empty `order_by`, a request with no `group_by` and no aggregate returns the rows in the default order of `FindSpans`, and a request with a `group_by` returns them in an order that the reader chooses and must keep from one page to the next. The service must reject an `order_by` in a request that has an aggregate and no `group_by`, because that request returns one row. A reader that cannot return rows in the requested order must refuse the request and must not return them in another order.
+- **What `having` refers to.** `having` is evaluated on a row, after the spans are grouped. A span field or attribute has no single value over a group, so `having` must not refer to one, and a condition on a span belongs in `filter`. `having` compares columns of the row with constants and with each other. An expression has no term that names a column, so this RFC adds one, `ColumnReference`, which holds the alias of an entry of `select`. "More than a million input tokens" is a comparison of the column `input` with a constant. SQL also accepts in `HAVING` an aggregate that is not selected. A request states such an aggregate as a hidden column.
+
+  The service must reject a `having` in a request that has no `group_by` and no aggregate, because such a request has no groups. It must reject a `ColumnReference` in `filter` and in `select`, and in a request of `FindSpans`.
+- **Invalid requests.** The service must reject with `InvalidArgument` a request in which `group_by`, `order_by` or `having` names an alias that no column has, two columns have one alias, a column breaks the rule of the key or of the aggregates, a column that is not an aggregate has a `filter`, or `having` holds a reference to a span field or attribute or a call of an aggregate function.
+- **Pages.** `pagination` is the message of `FindSpans`. The page token must hold a fingerprint that covers every field of the request except `pagination`, so that a caller can change the page size between pages, as RFC 0014 §3.2 allows (R11).
+
+### 5.3 The response
+
+- **Columns.** The columns of a row are those of `select` that are not hidden, in their order. `ColumnInfo` gives each its alias as the name, and a type. The type distinguishes a timestamp and a duration from other integers, because `AnyValue` does not.
+- **Rows.** A row holds one `AnyValue` per column. The number of values in a row is bounded by the number of columns, which the request limits (section 5.4). The size of one value is not bounded (section 8).
+- **Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). `Row.partial` marks a row whose aggregates cover a part of the spans (section 5.5).
+
+### 5.4 Limits
+
+Each rule binds the service that receives the request, which is the query service or the remote storage server. Both must run the same request checks for `FindSpans` and for `Query`, each through one function that the two services share, so that a direct client of the remote storage server is held to the same maxima (R2). Appendix A shows that most checks of today's searches run only in the query service.
+
+- The service must reject a request whose time range is wider than a configured maximum, or whose `select` is longer than a documented maximum (R2). RFC 0025 §6 leaves a maximum on the time range out of its scope, because the deadline of a request already ends a search that runs too long, and a maximum also rejects a wide search that the backend answers quickly. This RFC requires the maximum for `Query` all the same: R2 of RFC 0026 names the width of the time range, and an operator who wants no maximum sets a high one.
+- The service must reduce a `page_size` above its maximum to the maximum (R2).
+- The service must end the request at its time limit and report `DEADLINE_EXCEEDED` (R5). For the query service, M10 of RFC 0025 adds the limit as `request_timeout` in the HTTP and gRPC servers of the query extension, off by default, and leaves the status of such a request open (its question 4). The remote storage server has no time limit, and M2 adds one.
+- The reader must take the tenant from the context of the request, and must not compute a row over the spans of another tenant (R12).
+
+### 5.5 The storage API and backends that cannot aggregate
+
+`tracestore.Reader` ends with two search methods, `FindSpans` and `Query`. 
+
+A request with no `group_by` and no aggregate returns one row per span, and needs no code in a reader that serves `FindSpans`. The query service calls `FindSpans` of the reader with the same filter and page, and computes the columns of each row from one span. It must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
+
+For a request that groups spans, a reader declares how much of `Query` it serves in a new field of `SearchCapabilities`, which has one of three values:
+
+- **Trace IDs.** The trace ID is the key and the only column that the response holds. The rows are ordered by the latest start time of the matching spans of each trace, descending, and then by the trace ID, which is the order of RFC 0014 §3.3. The request states that order with a hidden column, as the second example of section 5.1 does. Every reader must serve this search, with the code that backs its `FindTraceIDs`. `FoundTraceID` also holds a start and an end time, as hints that a reader may leave empty, and the memory reader leaves them empty. This level therefore does not include them as columns. The query service prepares the filter for such a reader as it does for `FindTraceIDs` today: it rewrites the filter into the fields that the reader supports, or refuses the request.
+- **Rows of traces.** The first column of the key is the trace ID and `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. A reader that computes trace summaries today, such as the Elasticsearch/OpenSearch reader, serves this with the code that backs its `FindTraceSummaries`. Such a reader must serve the columns of a trace summary that have a column `filter`, which are the number of spans with an error and the name and the service of the root span, whether or not it declares that it serves a column `filter` in general. It must also serve the request that fills the `services` of a trace summary (section 5.6), whose key is the trace ID and the service.
+- **Every request.** M3 implements it in the ClickHouse reader.
+
+**Rows computed when spans are written.** A backend that cannot aggregate when a query runs can still serve rows. Its writer keeps one record per key and updates the aggregates of that record with each span that it stores, as the per-trace document of RFC 0014 §11 would for a trace. Its reader then serves an entity search in two steps: it runs `filter` over the spans to find the keys, and reads the row of each key from the records. `having` and `order_by` run over the records and need no span.
+
+Such a backend differs from one that aggregates at query time in three ways, and the reader must state each in its capabilities:
+
+- The key, the aggregates and the `filter` of each aggregate are fixed when the spans are written, so the configuration of the storage defines them. The reader must refuse a key or an aggregate that it has no record for.
+- A row covers every span of the entity, and not only the spans of the time range of the request.
+- `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` only.
+
+The definition of an entity that section 5.8 leaves out of the API therefore exists for such a backend, as a setting of its writer. It stays out of the request: a client still sends the key and the aggregates as expressions.
+
+For a reader that declares "trace IDs", the query service computes the rows of traces itself. It asks the reader for a page of trace IDs, loads those traces with `GetTraces`, and computes the aggregates from the loaded spans, as it computes a trace summary for a request with pagination today. Five rules bind the query service on this path:
+
+- It must stop reading a trace at `max_trace_size` spans and must set `Row.partial` on the rows of that trace (principle 7). M3 of RFC 0025 passes that limit to the reader.
+- It must leave out of the aggregates a loaded span that started outside the time range of the request, so that a row holds the same values as the row of a reader that aggregates.
+- It must fail the request when it cannot load a trace of the page, and must not return the page without the row of that trace (R7).
+- It must add a fingerprint of the whole request to the page token of the reader, and must reject a token whose fingerprint differs, because the reader sees only the search for trace IDs (R11).
+- It must refuse every other request that groups spans with `Unimplemented`, because the reader cannot aggregate and the query service must not load every matching span.
+
+### 5.6 The existing search methods
+
+Each existing search method is deprecated and served on top of the two methods, first in the query service and then removed from the storage API.
+
+| Method | API v3 | Storage API | Served by |
+|---|---|---|---|
+| `FindTraceIDs` | Does not exist. | Deprecated in the remote storage API, then removed from `tracestore.Reader`. | `Query` with the trace ID as the key and the only column, in the order of RFC 0014 §3.3. |
+| `FindTraceSummaries` | Deprecated. | Deprecated in the remote storage API, then removed from `tracestore.Reader`. | `Query` with the trace ID as the key, a fixed list of aggregates and `aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. The query service fills a `TraceSummary` from each row. |
+| `FindTraces` | Deprecated. | RFC 0025 §3.6 removes it. | The search for trace IDs through `Query`, followed by `GetTraces`. RFC 0025 §3.6 defines the function of the query service that does this. That function, and Jaeger's client of remote storage, call `FindTraceIDs` in RFC 0025. With this RFC both call `Query`. |
+
+- **The request.** `FindTraceSummaries` and `FindTraces` take `TraceQueryParameters`. The query service converts it into a `QueryRequest`: the fields for the service, the operation, the attributes and the duration become a `filter`, and `search_depth` becomes the page size.
+- **`services` needs a second request.** It is a list of counts per service, and a row has one value per column. For a reader that serves rows of traces or every request, the query service fills it with a second `Query` request whose key is the trace ID and the service and whose filter names the trace IDs of the page. The number of those IDs is at most the maximum page size (R2). The query service reads at most a documented number of rows of that request and cuts the list there, and `TraceSummary` has no field that says so. For a reader that declares "trace IDs", the query service has loaded the traces of the page and counts the services from the loaded spans.
+- **A summary covers the spans of the time range.** `FindTraceSummaries` of today computes a summary over the whole trace where the query service loads it. Served on top of `Query`, the summary of a trace that has spans outside the time range of the request counts only the spans inside it.
+- **`orphan_span_count` needs a function of its own.** It counts the spans whose parent is not in the trace. Section 5.2 adds that function to the aggregates, and every reader that serves rows of traces has to implement it.
+- **A partial row is not marked.** `TraceSummary` has no field for `Row.partial`, and a deprecated message gains none, so a summary of a cut trace does not say so, as in RFC 0025 §3.4.
+- **A method is removed from a reader when `Query` of that reader serves the same request.** Until then the query service keeps calling the method of the reader.
+- **A method is removed from API v3 when its last client is gone.** The UI and the MCP tools call `FindTraceSummaries` today, and M6 moves them to `Query`.
+
+### 5.7 SQL
+
+RFC 0019 §4.4 selects a method from the shape of a statement. With this RFC the compiler selects between `FindSpans` and `Query`:
+
+| Statement shape | Method | Compiled fields |
+|---|---|---|
+| `SELECT * FROM spans WHERE …` | `FindSpans` | As in RFC 0019. |
+| `SELECT a, b FROM spans WHERE …` | `Query` | `select`: `a`, `b`. The result is a table with one row per span. The compiler of today builds a projection for `FindSpans` from a list of columns, and the query service refuses the request. |
+| `SELECT DISTINCT trace_id FROM spans WHERE …` | `Query` | `select` and `group_by`: `trace_id`. RFC 0019 maps it to `FindTraceIDs`. The MCP tools are the only callers of the compiler today, and the tool `find_traces` answers this statement with `FindTraceSummaries`. |
+| `SELECT … FROM spans WHERE … GROUP BY …`, or an aggregate with no `GROUP BY` | `Query` | Each clause compiles to the field of its name, with `aggregate_over`: `AGGREGATE_OVER_MATCHING_SPANS`. RFC 0019 refuses it. |
+| `SELECT a, b FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE …)` | `Query` | `select`: `trace_id` and the aggregates. `group_by`: `trace_id`. The inner `WHERE` is the `filter`, and `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. RFC 0019 §4.1 defines the relation `traces` and its columns. Each column is a name for an aggregate, and the compiler replaces the name with the expression. The column `duration` is the exception: it is the difference of two aggregates, which a column cannot hold (section 8), so the compiler refuses it. The compiler of today accepts only `SELECT *` on `traces` and maps it to `FindTraces`, and the MCP tool `find_traces` answers it with `FindTraceSummaries`. |
+| `SELECT k, … FROM spans WHERE k IN (SELECT k FROM spans WHERE …) GROUP BY k` | `Query` | The same for another key `k`, such as the attribute of a session. |
+
+Three rules of the compiler follow from the request.
+
+- **The nested statement is the SQL form of `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`.** It is standard SQL, and the compiler of today parses it for `traces`. The dialect gains no keyword and no setting for `aggregate_over`. A relation without the nesting, `FROM traces WHERE` followed by conditions on spans, would be ambiguous, because `start_time`, `duration` and `trace_id` are columns of both `spans` and `traces`.
+- **The compiler writes the aliases.** A statement names a column only where it has `AS`. The compiler gives every other column an alias, and matches an expression in `GROUP BY`, `HAVING` or `ORDER BY` with a column of the `SELECT` list. Where no column matches, it adds a hidden column.
+- **`aggregate(…) FILTER (WHERE …)` compiles to the `filter` of the column.**
+
+### 5.8 What the design leaves out
+
+Each item below is a shorthand for a `Query` request that a client can write today. Each can be added later in the query service, which would replace the shorthand with the expressions before it calls the reader, with no change to `Query`. This RFC adds none of them, because the primitive has to be right first (principle 6), and whether they are needed is not known.
+
+- **A view**, which is a preset list of values such as "IDs" or "summary". The list of columns in `select` answers the same question for any list.
+- **A named kind of entity**, such as a relation `sessions` or `turns` in the SQL dialect, whose key the configuration of the query service would define.
+- **A named value of an entity**, such as `input_tokens` for a sum over an attribute. The SQL dialect of RFC 0019 has one such shorthand already, the relation `traces` with its columns, and section 5.7 keeps it as a matter of the compiler.
+- **A typed message per kind of entity**, such as a `SessionSummary`.
+
+### 5.9 Binding decisions
+
+1. API v3 and the storage API must have two search methods, `FindSpans` and `Query`. Every other search method is deprecated and is served on top of them.
+2. A search must return spans or rows, and must not return the spans of an entity.
+3. A request must state the key and the aggregates as expressions. A reader that aggregates when the query runs must not depend on a kind of entity.
+4. A field of a request must select the values of a row, and must not select a different message.
+5. A new kind of entity must not add a method or a message. It adds a capability only in a reader that computes rows when spans are written (section 5.5).
+6. A row that was computed from a part of the spans must say so in `Row.partial`.
+7. The query service must compute aggregates only for rows of traces, from at most `max_trace_size` spans of a trace.
+8. The service that receives a search request must enforce its limits, the remote storage server included.
+
+---
+
+## 6. Implementation Plan
+
+Each milestone is one or more PRs and leaves `main` working. M5 follows M1 of RFC 0025, which removes `FindTraces` from the storage API and from the query service.
+
+- **M1 — IDL and storage interface.** M1 defines the messages of section 5.1 in the IDL of API v3 and of the remote storage API, corrects the comment of `SpanQueryParameters` that keeps fields 6 to 15 for `group_by` and `having`, and adds `Query` and the capability of section 5.5 to `tracestore.Reader`. Every reader serves the search for trace IDs through `Query`: M1 adds shared code that converts the request and calls the `FindTraceIDs` of the reader, as a step that M7 removes.
+- **M2 — Query service and API v3.** M2 adds `Query` to the query service and to the gRPC and HTTP handlers of API v3, with the limits of section 5.4, the shared request checks, and a time limit in the remote storage server. It also serves the request with no `group_by` and no aggregate from `FindSpans` of the reader (section 5.5).
+- **M3 — Readers that aggregate.** M3 implements every request of `Query` in the ClickHouse reader, and rows of traces in the Elasticsearch/OpenSearch reader.
+- **M4 — Rows of traces for a reader that cannot aggregate.** M4 adds the computation of section 5.5 to the query service. It depends on M2, and on M3 of RFC 0025 for the limit on the spans of a loaded trace.
+- **M5 — The existing methods on top.** M5 serves `FindTraceSummaries` and the trace-ID search of `FindTraces` through `Query` in the query service, as section 5.6 describes, and marks both as deprecated in API v3. It depends on M4.
+- **M6 — Clients.** M6 moves the search page of the UI and the MCP tools to `Query`, adds the SQL mappings of section 5.7, and adds one MCP tool that returns rows. It depends on M5.
+- **M7 — Removal.** In each reader, M7 moves the code of `FindTraceIDs` and of `FindTraceSummaries` under `Query`, and then removes both methods from `tracestore.Reader`. It marks their RPCs in the remote storage API as deprecated, and puts `FindTraceSummaries` and `FindTraces` of API v3 behind a feature gate. It depends on M6.
+
+---
+
+## 7. Open questions
+
+Each question states the answer that this RFC recommends.
+
+1. **Which conditions does an entity search take?** A condition is on a span (`filter`) or on the aggregates of a row (`having`). Three kinds of request follow:
+   - *A span condition only*, such as the trace search of today. Every backend that searches spans can find the keys.
+   - *Both*, as in the example of section 5.2.
+   - *An entity condition only*, such as "the sessions with more than a million tokens". A backend that aggregates at query time has to read every span of the time range for it. A backend with records written at ingestion answers it from the records.
+
+   Recommended: `Query` accepts all three, and a reader declares whether it serves `having` and a request without `filter`. The limit on the time range and the time limit of section 5.4 bound the third kind on a backend that aggregates at query time.
+2. **Does a span condition have to hold on one span?** With two conditions in `filter`, "the model is `m1`" and "the tool is `search`", a session can match because one span satisfies both, or because one span satisfies the first and another span the second. `filter` is a condition on one span, so only the first reading is expressible. The trace search has the same question, and the capability `SameSpanConjunction` records which reading a reader implements for `TraceQueryParameters`. Recommended: `Query` has the one-span reading only. The second reading is a condition on the entity. A client writes it as two hidden columns, each a count with a column `filter`, and a `having` that requires both above zero.
+3. **Which backends compute rows at ingestion?** Section 5.5 describes the mechanism and no milestone builds it. Recommended: a later RFC for each backend that needs it, because the record, its update on a late span, and its retention are storage design. The Elasticsearch/OpenSearch reader is the first candidate, since such records also give it pages of rows in the order of an aggregate (section 8).
+4. **Where is the definition of an entity for a backend that computes rows at ingestion?** Recommended: in the configuration of that storage backend, next to its other schema settings, and not in the query service.
+
+---
+
+## 8. Limitations
+
+- **Nothing new is served before M2, and sessions need a backend that aggregates.** In M3 only the ClickHouse reader serves every request. On every other backend `Query` serves traces and nothing else.
+- **Every reader that serves rows of traces has to implement two functions and a column `filter` for `TraceSummary`.** Section 5.2 lists them. The count of spans without a parent in the row exists only to fill `orphan_span_count`.
+- **A column is a reference or one aggregate.** The expression language has no scalar function and no arithmetic. A request cannot group spans by a part of a timestamp, such as the minute, and cannot return the duration of a trace as the difference of two aggregates. Both need an extension of the expression language, which is left to a later RFC and needs no change to the request.
+- **`filter` and `having` are joined by "and".** "The sessions that called the model `m1`, or that used more than a million tokens" has no `filter`: both conditions go into `having`, the first as a count with a column `filter`. A backend that aggregates at query time then reads every span of the time range.
+- **`filter` selects by the whole key.** With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, a request cannot select traces by a condition and return one row per trace and service. Section 5.6 fills `services` with a second request for this reason.
+- **An aggregate of aggregates is not expressible**, such as the average number of spans per trace. The request has no subquery.
+- **The ClickHouse reader returns trace IDs in no stated order.** Section 5.5 requires the order of RFC 0014 §3.3. The Elasticsearch/OpenSearch and memory readers return it from `FindTraceIDs` today. The ClickHouse reader selects distinct trace IDs with no `ORDER BY`, and M3 adds the order. The Cassandra and Badger readers were not checked.
+- **The size of a value in a row has no maximum.** A column that returns an attribute returns its whole value, and Appendix A shows that ingestion sets no maximum on the size of an attribute (R1).
+- **The query service gains code that evaluates aggregates over spans.** Section 5.5 needs it for a reader that cannot aggregate, and it is a second implementation of what a backend such as ClickHouse does.
+- **The order of pages of rows on Elasticsearch/OpenSearch is not designed.** RFC 0014 §7.2 pages the trace search with field collapse on the trace ID and `search_after`, sorted by start time. Whether that mechanism pages another key in the order of the latest span was not tested. The Elasticsearch documentation of field collapse states that `search_after` is supported only when the search sorts and collapses on the same field, which would rule it out.
+- **A row covers the time range of the request.** A session that began before the range gets a row over a part of its spans, and the row does not say so.
+- **A session row covers the spans that have the key.** A deployment that sets the attribute of the session on the root span only gets rows over one span per trace. A row over the whole traces of a session needs a third phase that reads every span of every such trace.
+- **A caller has to know the key.** With no named kind of entity (section 5.8), a client that searches for sessions has to know which attribute names a session in the deployment. The OpenTelemetry attribute registry defines `session.id` and `gen_ai.conversation.id`. It was not searched for an attribute that names a turn, and neither were the semantic conventions for GenAI.
+- **A row of a trace can still be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row (R4).
+- **The tenant rule has no reader that satisfies it.** Appendix A shows that only the memory store and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
+- **`FindSpans` keeps a gap of R2.** It has no maximum on the width of the time range.
+- **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12) and the limit on requests in progress (R13).
+- **RFC 0025 and RFC 0026 are not merged.** This RFC names sections and rules of both, and it has to follow them if they change.
+
+---
+
+## Appendix A. The existing methods compared with RFC 0026
+
+The comparison covers two services: the query service behind API v3, which has a gRPC handler and an HTTP gateway, and the remote storage server with the `tracestore.Reader` that it serves. A storage backend is named in a cell only where its code was read for that cell.
+
+| Rule | API v3 | Remote storage API |
+|---|---|---|
+| R1 response size | ❌ `GetServices`, `GetOperations` and `GetDependencies` return one message with no pages and no maximum. 🟨 `GetTrace` returns a stream, but the query service sends a whole trace as one message unless the request sets `raw_traces`. 🟨 `FindTraces` limits the number of traces (`search_depth`, default 100, maximum 10,000) and not the number of spans. 🟢 `FindTraceSummaries` and `FindSpans` return pages. | ❌ The same three methods. 🟨 `FindTraceIDs` is unary, and `search_depth` or `page_size` limits it. |
+| R2 query sizes | 🟨 The query service rejects a `search_depth` above 10,000 and a filter nested deeper than 20 levels or ordered by more than 4 terms, and reduces a `page_size` above 10,000. It sets no maximum on the width of the time range, on the number of attributes, or on the length of a list inside a filter. | ❌ The reduction of `page_size`, the checks of the pagination fields and the validation of `order_by` run only in the query service, so a direct client of the remote storage server is not held to them. `GetTraces` accepts any number of trace IDs. |
+| R3 ingestion | Not applicable. | ❌ `Export` enforces no maximum inside a span and reports no partial success: the list of rejected spans that a writer returns does not reach the client. |
+| R4 memory | ❌ The query service collects each trace whole unless `raw_traces` is set, and `max_trace_size` is 0 by default, which means no limit. The HTTP gateway collects every trace of a response before it writes one. For a reader that cannot compute summaries, the query service loads every span of each matching trace to compute one summary (`computeSummaries`). | 🟨 A stream sends one chunk of the reader at a time, and the interface sets no maximum on a chunk. The handler of `FindTraceIDs` collects every ID before it answers. |
+| R5 time | 🟨 The query service has no time limit of its own and passes the deadline of the client to the reader. A request that reaches that deadline fails with `DEADLINE_EXCEEDED` over gRPC when the error of the backend wraps the error of the context, and with status 500 over HTTP. | 🟨 The server has no time limit. Jaeger's client sets 5 s on a unary call and nothing on a stream. |
+| R6 truncation | 🟨 A trace that `max_trace_size` cut carries a warning attribute on its first span. No response has a field for it. | ❌ Neither `PageChunk` nor a response message has a field for it. |
+| R7 partial results | 🟨 A `FindTraces` search that matches nothing returns status 404 over HTTP. A page of summaries that the query service computes does not name a trace ID whose spans it could not load. | 🟨 `GetTraces` skips a trace ID that it does not find and does not name an ID that failed to load. |
+| R8 error codes | 🟨 A refused request maps to `InvalidArgument`, `Unimplemented` or `PermissionDenied`. Every other error is status 500 over HTTP. Over gRPC such an error keeps the code of a gRPC status or of a context error that it wraps, and is `Unknown` otherwise. The handlers of the three unary methods do not apply the mapping. | 🟨 The same. Neither service maps an outage of a backend to `UNAVAILABLE` itself. |
+| R9 idempotency | Not applicable. | 🟨 The `Writer` interface states that a write is idempotent, and whether it is depends on the backend. |
+| R10 retries | 🟢 The query service retries nothing. | 🟢 Neither the client nor the server retries a call. |
+| R11 page tokens | 🟢 A token is opaque, holds a fingerprint of the query that produced it, and holds no tenant. The reader checks the fingerprint. | 🟢 The same. |
+| R12 tenants | 🟨 Over gRPC, authentication and the tenancy check run before the handler. Of the readers, only the memory store and the client of remote storage use the tenant. | 🟨 The same check. The standalone `remote-storage` binary cannot load an authenticator extension, so mutual TLS is its only means of authentication. |
+| R13 overload | ❌ No limit on the requests in progress. | ❌ No limit. |
+
+🟢 satisfied, 🟨 satisfied in part, ❌ not satisfied.
+
+The comparison produced two further findings. API v3 has no method that returns trace IDs. The HTTP gateway registers no route for `GetDependencies` and none of the `POST` bindings that the `.proto` file declares.
+
+Three cells rest on a part of the code. The comparison did not read how each backend reports a timeout and an outage (R5, R8); the readers under `internal/storage/v2/` settle that. It read only the Elasticsearch/OpenSearch reader for a limit on the list methods, and that reader passes a maximum number of documents. It did not read in which order the HTTP server of the query service runs authentication and the tenancy check (R12).
+
+RFC 0025 proposes a limit on the spans of a trace that is loaded by ID, a field that marks a cut trace, a time limit on a request in the query service, and the removal of `FindTraces` from the storage API and from the query service.
