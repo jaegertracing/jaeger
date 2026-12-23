@@ -147,8 +147,8 @@ type PageChunk[T any] struct {
 type SpanQueryParams struct {
 	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
 	// [StartTimeMin, StartTimeMax) and must compare it with the start timestamp of a span.
-	// A Reader that stores the timestamp in a coarser unit rounds StartTimeMax up to that
-	// unit (RFC 0027 §3.2, §3.3, §3.6).
+	// A Reader that stores the timestamp in a unit coarser than a nanosecond rounds
+	// StartTimeMin down and StartTimeMax up to that unit (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	Filter       *expression.Call // RFC 0005
@@ -185,7 +185,7 @@ type TraceQueryParams struct {
 	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
 	// [StartTimeMin, StartTimeMax). A trace matches only through a span whose start timestamp
 	// is in the range, and a Reader that tests all conditions on one span must test the range
-	// on that span (RFC 0027 §3.2, §3.3).
+	// on that span. The bounds are rounded as on SpanQueryParams (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	DurationMin  time.Duration

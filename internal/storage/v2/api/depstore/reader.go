@@ -14,7 +14,9 @@ import (
 //
 // StartTime is inclusive and EndTime is exclusive. A Reader must count each call between
 // two services in one such range only, so that the counts of adjacent ranges add up.
-// RFC 0027 §3.5 says which timestamp of a call decides its range.
+// RFC 0027 §3.5 says which timestamp of a call decides its range, and §3.6 says how a
+// Reader with a coarser unit of time rounds the bounds, which lets two adjacent ranges
+// with unaligned bounds share a record.
 type QueryParameters struct {
 	StartTime time.Time
 	EndTime   time.Time
