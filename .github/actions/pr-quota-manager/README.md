@@ -108,6 +108,8 @@ The script applies the following quota rules:
 | 2 | 3 |
 | 3+ | 10 |
 
+The quota does not apply to the authors listed in [`EXEMPT_AUTHORS`](./pr-quota-manager.js); the action exits without labelling their pull requests.
+
 ## How It Works
 
 1. **Fetches PRs** by the target author (all open PRs + up to 3 merged PRs for quota calculation)
