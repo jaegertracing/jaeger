@@ -242,7 +242,7 @@ When the upper bound of the request is not a multiple of the step, the last buck
 
 The service metrics that Jaeger reads from Prometheus are computed by Prometheus from samples, and the rules of this RFC do not apply to them. Prometheus returns a data point with the end of its window, so the first rule gives the data points of the three metrics backends the same meaning. Section 4.4 compares the two instants that a data point can carry.
 
-For the `Query` method of RFC 0028 the item is a span. `QueryRequest` carries the time range in `start_time_min` and `start_time_max`, and RFC 0028 defers to this RFC for the bounds and for the compared timestamp.
+For the `Query` method of RFC 0028 the item is a span. `QueryRequest` carries the time range in `start_time_min` and `start_time_max`.
 
 - A storage backend that answers a `Query` request must assign each span to the time range of the request by the `start_time` of the span.
 
@@ -474,8 +474,6 @@ The tables list every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that appli
 | `GetTraceParams` and `FoundTraceID`, in jaeger-idl and in `internal/storage/v2/` `api/tracestore/` `reader.go` | "Start of the time interval to search for trace ID" | state the two rules of section 3.8 |
 | `TraceQueryParams` in `internal/storage/v2/` `api/tracestore/` `reader.go:170-181`; `QueryParameters` in `internal/storage/v2/` `api/depstore/` `reader.go:13-17` | no comment on the bounds | state the rules of sections 3.2, 3.3 and 3.5 |
 | RFC 0019, section 4.2, "Time window"; `internal/sqlquery/` `README.md:71-77` | state that both bounds of the request are inclusive | state the half-open range and the mapping of section 3.9 |
-| [RFC 0028](./0028-entity-search-api.md): `QueryRequest` | defers to this RFC for the bounds and the compared timestamp of `start_time_min` and `start_time_max` | none |
-
 ### 6.7 Tests
 
 | Place | Before this RFC | Change |
