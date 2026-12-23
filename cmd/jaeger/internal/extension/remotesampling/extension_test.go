@@ -248,16 +248,88 @@ func TestStartAdaptiveProvider(t *testing.T) {
 }
 
 func TestStartAdaptiveStrategyProviderErrors(t *testing.T) {
-	host := storagetest.NewStorageHost()
-	ext := &rsExtension{
-		cfg: &Config{
-			Adaptive: configoptional.Some(AdaptiveConfig{
-				SamplingStore: "foobar",
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	tests := []struct {
+		name             string
+		host             component.Host
+		storageExtension component.ID
+		expectedErr      string
+	}{
+		{
+			name:        "no storage extension",
+			host:        storagetest.NewStorageHost(),
+			expectedErr: "cannot find extension 'jaeger_storage' (make sure it's defined earlier in the config)",
+		},
+		{
+			name:             "storage extension with another ID",
+			host:             makeStorageExtension(t, "foobar"),
+			storageExtension: idA,
+			expectedErr: "cannot find extension 'jaeger_storage/a' named by storage_extension " +
+				"(make sure it's defined in the config)",
+		},
+		{
+			name:        "storage that the extension does not declare",
+			host:        makeStorageExtension(t, "other"),
+			expectedErr: "failed to obtain sampling store factory: storage 'foobar' not declared",
+		},
+		{
+			name: "storage without a sampling store",
+			host: storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, &fakeStorageExtensionForTest{
+				storageName: "foobar",
+				failOn:      "SamplingStoreFactory",
 			}),
+			expectedErr: "failed to obtain sampling store factory: storage 'foobar' does not support sampling store",
 		},
 	}
-	err := ext.startAdaptiveStrategyProvider(host)
-	require.ErrorContains(t, err, "failed to obtain sampling store factory")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ext := &rsExtension{
+				cfg: &Config{
+					Adaptive: configoptional.Some(AdaptiveConfig{
+						SamplingStore:      "foobar",
+						StorageExtensionID: test.storageExtension,
+					}),
+				},
+			}
+			err := ext.startAdaptiveStrategyProvider(test.host)
+			require.ErrorContains(t, err, test.expectedErr)
+		})
+	}
+}
+
+// The adaptive provider takes its sampling store from the extension that
+// adaptive.storage_extension names, in a host that has two jaeger_storage
+// extensions.
+func TestStartAdaptiveStrategyProviderUsesNamedStorageExtension(t *testing.T) {
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	idB := component.MustNewIDWithName("jaeger_storage", "b")
+	host := storagetest.NewStorageHost().
+		WithExtension(idA, &fakeStorageExtensionForTest{storageName: "store-a"}).
+		WithExtension(idB, &fakeStorageExtensionForTest{storageName: "store-b"})
+	newTestExtension := func(storageID component.ID) *rsExtension {
+		return &rsExtension{
+			cfg: &Config{
+				Adaptive: configoptional.Some(AdaptiveConfig{
+					SamplingStore:      "store-b",
+					StorageExtensionID: storageID,
+					Options:            adaptive.DefaultOptions(),
+				}),
+			},
+			telemetry: componenttest.NewNopTelemetrySettings(),
+		}
+	}
+
+	ext := newTestExtension(idB)
+	require.NoError(t, ext.startAdaptiveStrategyProvider(host))
+	t.Cleanup(func() {
+		require.NoError(t, ext.Shutdown(context.Background()))
+	})
+
+	require.ErrorContains(t, newTestExtension(idA).startAdaptiveStrategyProvider(host), "storage not found")
+	require.ErrorContains(t,
+		newTestExtension(component.ID{}).startAdaptiveStrategyProvider(host),
+		"set storage_extension on each component that uses storage",
+	)
 }
 
 func TestStartAdaptiveStrategyProviderCreateStoreError(t *testing.T) {
@@ -331,13 +403,16 @@ type fakeStorageExtensionForTest struct {
 	failOn      string
 }
 
-func (*fakeStorageExtensionForTest) SetTenancyOptions(tenancy.Options, ...string) error { return nil }
+func (*fakeStorageExtensionForTest) TenancyOptions() tenancy.Options { return tenancy.Options{} }
 
 func (*fakeStorageExtensionForTest) Start(context.Context, component.Host) error { return nil }
 func (*fakeStorageExtensionForTest) Shutdown(context.Context) error              { return nil }
 
 func (f *fakeStorageExtensionForTest) TraceStorageFactory(name string) (tracestore.Factory, error) {
 	if name == f.storageName {
+		if f.failOn == "SamplingStoreFactory" {
+			return &tracestoremocks.Factory{}, nil
+		}
 		return &fakeSamplingStoreFactory{failOn: f.failOn}, nil
 	}
 	return nil, errors.New("storage not found")
@@ -423,7 +498,17 @@ func TestDependencies(t *testing.T) {
 		TelemetrySettings: componenttest.NewNopTelemetrySettings(),
 	}, cfg)
 	require.NoError(t, err)
+
+	cfg.File = configoptional.Some(FileConfig{Path: "strategies.json"})
+	assert.Empty(t, ext.(*rsExtension).Dependencies(), "the file mode uses no storage")
+
+	cfg.File = configoptional.None[FileConfig]()
+	cfg.Adaptive = configoptional.Some(AdaptiveConfig{SamplingStore: "some-storage"})
 	assert.Equal(t, []component.ID{jaegerstorage.ID}, ext.(*rsExtension).Dependencies())
+
+	storageID := component.MustNewIDWithName("jaeger_storage", "a")
+	cfg.Adaptive = configoptional.Some(AdaptiveConfig{SamplingStore: "some-storage", StorageExtensionID: storageID})
+	assert.Equal(t, []component.ID{storageID}, ext.(*rsExtension).Dependencies())
 }
 
 // TestStartFileBasedProviderError tests error handling in file-based provider startup

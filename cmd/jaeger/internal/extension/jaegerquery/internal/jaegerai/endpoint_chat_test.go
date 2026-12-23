@@ -435,8 +435,8 @@ func TestTurnServerHeaders(t *testing.T) {
 	t.Run("bearer token and forwarded headers", func(t *testing.T) {
 		ctx := bearertoken.ContextWithBearerToken(t.Context(), "tok-user")
 		ctx = headerforwarding.ContextWithCaptured(ctx, []headerforwarding.CapturedHeader{
-			{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User", HTTPOutboundName: "X-Forwarded-User"}, Value: "alice"},
-			{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-Identity-Token"}, Value: "id-123"},
+			{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User", HTTPOutboundName: "X-Forwarded-User"}, Values: []string{"alice"}},
+			{Header: &headerforwarding.ForwardedHeader{HTTPName: "X-Identity-Token"}, Values: []string{"id-123"}},
 		})
 		got := turnServerHeaders(ctx, grant)
 		assert.Equal(t, []acp.HttpHeader{
@@ -445,6 +445,64 @@ func TestTurnServerHeaders(t *testing.T) {
 			{Name: turnTokenHeader, Value: "tok-turn"},
 			{Name: "X-User", Value: "alice"},
 		}, got, "a renamed header keeps its inbound name, which is the name the query server's middleware reads when the request comes back")
+	})
+
+	t.Run("repeated forwarded header", func(t *testing.T) {
+		ctx := headerforwarding.ContextWithCaptured(t.Context(), []headerforwarding.CapturedHeader{
+			{
+				Header: &headerforwarding.ForwardedHeader{HTTPName: "X-User"},
+				Values: []string{"mallory", "alice"},
+			},
+		})
+		got := turnServerHeaders(ctx, grant)
+		assert.Equal(t, []acp.HttpHeader{
+			{
+				Name:  turnTokenHeader,
+				Value: "tok-turn",
+			},
+			{
+				Name:  "X-User",
+				Value: "mallory",
+			},
+			{
+				Name:  "X-User",
+				Value: "alice",
+			},
+		}, got, "each value is its own entry, in the order received")
+	})
+
+	t.Run("two entries share an inbound name", func(t *testing.T) {
+		ctx := headerforwarding.ContextWithCaptured(t.Context(), []headerforwarding.CapturedHeader{
+			{
+				Header: &headerforwarding.ForwardedHeader{
+					HTTPName:         "X-User",
+					HTTPOutboundName: "X-Forwarded-User",
+				},
+				Values: []string{"mallory", "alice"},
+			},
+			{
+				Header: &headerforwarding.ForwardedHeader{
+					HTTPName:         "X-User",
+					HTTPOutboundName: "X-Original-User",
+				},
+				Values: []string{"mallory", "alice"},
+			},
+		})
+		got := turnServerHeaders(ctx, grant)
+		assert.Equal(t, []acp.HttpHeader{
+			{
+				Name:  turnTokenHeader,
+				Value: "tok-turn",
+			},
+			{
+				Name:  "X-User",
+				Value: "mallory",
+			},
+			{
+				Name:  "X-User",
+				Value: "alice",
+			},
+		}, got, "the inbound header is listed once, however many entries forward it")
 	})
 }
 

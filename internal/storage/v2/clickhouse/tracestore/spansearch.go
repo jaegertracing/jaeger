@@ -16,6 +16,10 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
+// unixNanoPlaceholderSQL is the placeholder of a timestamp, which binds as Unix nanoseconds
+// because clickhouse-go truncates a time.Time argument to seconds.
+const unixNanoPlaceholderSQL = "fromUnixTimestamp64Nano(?)"
+
 // spanSortColumn is a column of the spans table that a span search can order by.
 type spanSortColumn string
 
@@ -40,11 +44,10 @@ type sortTerm struct {
 	descending bool
 }
 
-// placeholder is the bound parameter the term's column compares against. A start time binds
-// as Unix nanoseconds, because clickhouse-go truncates a time.Time argument to seconds.
+// placeholder is the bound parameter the term's column compares against.
 func (c sortTerm) placeholder() string {
 	if c.column == columnStartTime {
-		return "fromUnixTimestamp64Nano(?)"
+		return unixNanoPlaceholderSQL
 	}
 	return "?"
 }
@@ -159,12 +162,18 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	if err != nil {
 		return none, fmt.Errorf("failed to build query: %w", err)
 	}
-	rows, err := r.conn.Query(ctx, q, args...)
-	if err != nil {
-		return none, fmt.Errorf("failed to query spans: %w", err)
-	}
-	// One row beyond the page tells whether another page exists.
-	found, err := readSpanRows(rows)
+	// One row beyond the page tells whether another page exists. The statement's LIMIT bounds
+	// the result, so the rows are read to the end and the iteration and close errors are
+	// checked on every page.
+	var found []*dbmodel.SpanRow
+	err = r.runStatement(ctx, statementSpans, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
+		row, err := dbmodel.ScanRow(rows)
+		if err != nil {
+			return fmt.Errorf("failed to scan span row: %w", err)
+		}
+		found = append(found, row)
+		return nil
+	})
 	if err != nil {
 		return none, err
 	}
@@ -189,14 +198,15 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 
 // buildFindSpansQuery selects the span rows the query matches, after the cursor's key when
 // there is one, ordered by the sort terms. It fetches one row beyond the page, which tells
-// whether another page exists.
+// whether another page exists. It returns the builder, which holds the statement and its
+// attribute comparisons.
 func (r *Reader) buildFindSpansQuery(
 	ctx context.Context,
 	query tracestore.SpanQueryParams,
 	sort []sortTerm,
 	after spanCursor,
 	pageSize uint32,
-) (string, []any, error) {
+) (*sqlBuilder, []any, error) {
 	q := r.newSQLBuilder()
 	q.appendSelectSpans()
 	q.appendClause("WHERE 1=1")
@@ -204,7 +214,7 @@ func (r *Reader) buildFindSpansQuery(
 	if query.Filter != nil {
 		var err error
 		if args, err = r.appendFilter(ctx, q, args, query.Filter); err != nil {
-			return "", nil, err
+			return nil, nil, err
 		}
 	}
 	if after != nil {
@@ -214,7 +224,7 @@ func (r *Reader) buildFindSpansQuery(
 	q.appendOrderBy(sort)
 	q.appendClause("LIMIT ?")
 	args = append(args, uint64(pageSize)+1)
-	return q.String(), args, nil
+	return q, args, nil
 }
 
 // appendOrderBy writes the ORDER BY clause of the sort terms, each column in its direction.
@@ -252,23 +262,4 @@ func (q *sqlBuilder) appendContinuation(args []any, sort []sortTerm, key []any) 
 	args = q.appendContinuation(args, sort[1:], key[1:])
 	q.WriteString("))")
 	return args
-}
-
-// readSpanRows scans every row of the result set into a span row. The statement's LIMIT bounds
-// the result, so the rows are read to the end and the iteration and close errors are checked
-// on every page.
-func readSpanRows(rows driver.Rows) ([]*dbmodel.SpanRow, error) {
-	var found []*dbmodel.SpanRow
-	err := readRows(rows, "span", func(rows driver.Rows) error {
-		row, err := dbmodel.ScanRow(rows)
-		if err != nil {
-			return fmt.Errorf("failed to scan span row: %w", err)
-		}
-		found = append(found, row)
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return found, nil
 }
