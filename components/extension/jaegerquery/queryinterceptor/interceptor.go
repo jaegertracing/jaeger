@@ -20,8 +20,8 @@
 // component ID and invokes them on the read path. OnTraceQuery runs before every
 // trace search, FindTraces and FindTraceSummaries alike, to reject or constrain it.
 // OnTraceResult runs on every batch of whole traces before it is returned: the
-// batches of FindTraces and GetTraces, and of the FindTraces fallback that serves
-// FindTraceSummaries when the reader cannot compute summaries natively. A summary
+// batches of FindTraces and GetTraces, and of any whole traces that
+// QueryService.FindTraceSummaries loads. A summary
 // the reader computes itself carries no trace and does not pass through it, so a
 // policy that must hold on summaries has to be expressed in OnTraceQuery. A span
 // search (FindSpans, RFC 0016) runs through OnSpanQuery and OnSpanResult the same

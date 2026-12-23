@@ -40,8 +40,7 @@ var (
 
 // Store is an in-memory store of traces
 type Store struct {
-	// The in-memory store does not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// The in-memory store does not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 
 	mu sync.RWMutex

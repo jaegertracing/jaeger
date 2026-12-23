@@ -193,7 +193,7 @@ func Memory() Capabilities {
 	return Capabilities{
 		skipList: []string{
 			spanAttributeOrderingTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
+			// The reader does not compute trace summaries.
 			summaryPaginationTest,
 			findTraceSummariesTest,
 		},
@@ -226,7 +226,7 @@ func Cassandra() Capabilities {
 			// The reader goes through the v1 span model, which has no scope or link attributes.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
+			// The reader does not compute trace summaries.
 			findTraceSummariesTest,
 			// The reader declares no filter levels or operators.
 			structuredFilterTest,
@@ -257,7 +257,7 @@ func ClickHouse() Capabilities {
 		pagingDropsTiedSpans: true,
 		skipList: append(
 			clickHouseSkipList(),
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
+			// The reader does not compute trace summaries.
 			findTraceSummariesTest,
 			// The direct suite has no sampling store for ClickHouse.
 			"GetThroughput",
@@ -290,7 +290,7 @@ func Badger() Capabilities {
 			// The reader goes through the v1 span model, which has no scope or link attributes.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
+			// The reader does not compute trace summaries.
 			findTraceSummariesTest,
 			// The reader declares no filter levels or operators.
 			structuredFilterTest,
