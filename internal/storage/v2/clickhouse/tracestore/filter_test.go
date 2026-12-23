@@ -837,6 +837,46 @@ func TestBuildFilterCondition_ErrorAttributeAlongsideStatus(t *testing.T) {
 	assert.Equal(t, []any{"Error", "Error"}, args)
 }
 
+// TestBuildFilterCondition_ErrorAttributeUnderNot pins that a negated legacy error equality
+// behaves as on the memory store: the negation of error=true matches every span whose status is
+// not Error, and the negation of a value that matches nothing matches every span.
+func TestBuildFilterCondition_ErrorAttributeUnderNot(t *testing.T) {
+	tests := []struct {
+		name     string
+		filter   *expression.Call
+		wantSQL  string
+		wantArgs []any
+	}{
+		{
+			name:     "not true",
+			filter:   p.Not(p.Span().Attr("error").Eq("true")),
+			wantSQL:  "NOT ( s.status_code = ? )",
+			wantArgs: []any{"Error"},
+		},
+		{
+			name:     "not false",
+			filter:   p.Not(p.Attr("error").Eq("false")),
+			wantSQL:  "NOT ( s.status_code != ? )",
+			wantArgs: []any{"Error"},
+		},
+		{
+			name:    "not a malformed value",
+			filter:  p.Not(p.Span().Attr("error").Eq("maybe")),
+			wantSQL: "NOT ( 1 = 0 )",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestReader()
+			q := newNestedSQLBuilder()
+			args, err := lowerFilter(t, r, &q, tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSQL, strings.Join(strings.Fields(q.String()), " "))
+			assert.Equal(t, tt.wantArgs, args)
+		})
+	}
+}
+
 func TestBuildFilterCondition_ResourceErrorAttributeIsLiteral(t *testing.T) {
 	r := newTestReader()
 	q := newNestedSQLBuilder()
