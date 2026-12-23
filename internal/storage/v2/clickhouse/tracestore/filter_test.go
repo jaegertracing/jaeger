@@ -812,7 +812,7 @@ func TestBuildFilterCondition_ErrorAttribute(t *testing.T) {
 					sql.SelectAttributeMetadata: {Err: assert.AnError},
 				},
 			}
-			r := NewReader(driver, NestedLayout{}, testReaderConfig)
+			r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 			q := newNestedSQLBuilder()
 			args, err := lowerFilter(t, r, &q, tt.predicate)
 			require.NoError(t, err)
@@ -863,8 +863,8 @@ func TestBuildFindTraceIDsQuery_SQLStatusAndErrorAttribute(t *testing.T) {
 		StartTimeMax: compiled.StartTimeMax,
 	})
 	require.NoError(t, err)
-	assert.Contains(t, query, "s.status_code = ?")
-	assert.Contains(t, query, "s.status_code != ?")
+	assert.Contains(t, query.String(), "s.status_code = ?")
+	assert.Contains(t, query.String(), "s.status_code != ?")
 	assert.Equal(t, []any{"Error", "Error"}, args[:2])
 }
 

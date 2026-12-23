@@ -283,6 +283,9 @@ func (q *sqlBuilder) buildComparisonCondition(
 	case *expression.FieldRef:
 		return q.buildFieldComparison(indent, args, predicate.Op, *ref, predicate.Args[1])
 	case *expression.AttributeRef:
+		// Only an equality on the legacy error attribute is lowered to the status column, as the
+		// Elasticsearch reader's asErrorTagEquality does; every other operator on it reads the
+		// span's literal attribute.
 		if predicate.Op == expression.OpEq && isErrorAttribute(*ref) {
 			return q.buildErrorAttributeComparison(indent, args, predicate.Args[1])
 		}
