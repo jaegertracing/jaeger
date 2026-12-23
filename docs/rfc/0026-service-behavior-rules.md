@@ -82,7 +82,7 @@ A stream needs no limit on its total size, for the same reason that a database c
 - **R12 (tenants).** The service must authenticate the client and check the tenant, when each is configured, before it validates the rest of the request. It must answer a request for a trace of another tenant exactly as it answers a request for a trace that does not exist.
   - *Source: Adapted from [AIP-211](https://google.aip.dev/211), which states the rule for authorization. Tenancy is [RFC 0024](./0024-multi-tenancy.md).*
 
-Jaeger leaves authorization to the deployment, which is the proxy or the platform that an operator runs in front of Jaeger ([security review](../security/security-review-2026.md)), so R12 covers authentication and tenancy only.
+Jaeger has no authentication of its own: an operator may configure a standard authenticator. Jaeger leaves authorization to the deployment, which is the proxy or the platform that an operator runs in front of Jaeger ([security review](../security/security-review-2026.md)). R12 therefore covers a configured authenticator and tenancy only.
 
 ### 3.5 Limits across requests
 
