@@ -326,6 +326,10 @@ func TestGetServicesHandler_Success_NoMatchingPattern(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, output.Services)
+	assert.NotNil(t, output.Services)
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"services":[]`)
 }
 
 func TestGetServicesHandler_Success_CaseInsensitivePattern(t *testing.T) {
