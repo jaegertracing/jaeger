@@ -312,5 +312,6 @@ jobs:
       # Ceiling for actions/cache save in the called summary workflow.
       actions: write
       contents: read
+      pull-requests: read  # the coverage gate reads the waiver label
     uses: ./.github/workflows/ci-summary-report.yml
     secrets: inherit
