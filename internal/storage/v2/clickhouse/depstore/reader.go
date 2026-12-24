@@ -33,7 +33,12 @@ type dependencyKey struct {
 }
 
 func (r *Reader) GetDependencies(ctx context.Context, query depstore.QueryParameters) ([]model.DependencyLink, error) {
-	rows, err := r.conn.Query(ctx, sql.SelectDependencies, query.StartTime, query.EndTime)
+	rows, err := r.conn.Query(
+		ctx,
+		sql.SelectDependencies,
+		sql.TimeBoundUnixNano(query.StartTime),
+		sql.TimeBoundUnixNano(query.EndTime),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query dependencies: %w", err)
 	}

@@ -44,6 +44,13 @@ type Corpus struct {
 	// lookup that carries Start and End.
 	Bounded ptrace.Traces
 
+	// SubSecondWindow is two one-span traces of one service that start within the same second,
+	// the earlier trace first, for the searches whose time window begins and ends inside that
+	// second.
+	SubSecondWindow []ptrace.Traces
+	// SubSecondWindowBase is the start of that second, which the search windows are offset from.
+	SubSecondWindowBase time.Time
+
 	// CrossService is two traces from different services that share a marker attribute, for the
 	// RFC 0013 search that carries no service name.
 	CrossService []ptrace.Traces
@@ -87,6 +94,7 @@ const (
 	nonFiniteTest      = "GetTraceWithNonFiniteDoubles"
 
 	largeTraceService      = "large-trace-service"
+	subSecondWindowService = "subsecond-window-service"
 	nonFiniteService       = "non-finite-service"
 	duplicateSpansService  = "duplicate-spans-service"
 	largeTraceSpanCount    = 10008
@@ -139,6 +147,8 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 		c.Duplicates = buildSyntheticTrace(t, duplicateTraceSpans, duplicateSpanFrequency, duplicateSpansService, 0xD1)
 	}
 	c.Bounded = buildBoundedTrace()
+	c.SubSecondWindowBase = time.Now().Add(-time.Hour).Truncate(time.Second)
+	c.SubSecondWindow = buildSubSecondWindowTraces(c.SubSecondWindowBase)
 	c.CrossService = buildCrossServiceTraces()
 	c.hasNonFinite = !skipsTest(caps, nonFiniteTest)
 	if c.hasNonFinite {
@@ -213,6 +223,27 @@ func buildBoundedTrace() ptrace.Traces {
 		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
 	}
 	return trace
+}
+
+// buildSubSecondWindowTraces are two one-span traces of one service that start 100 ms and 600 ms
+// into the second that starts at base, so that a search window inside that second can hold either
+// trace alone. The offsets are whole milliseconds, because some backends compare start times in
+// milliseconds.
+func buildSubSecondWindowTraces(base time.Time) []ptrace.Traces {
+	traces := make([]ptrace.Traces, 0, 2)
+	for i, offset := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond} {
+		trace := ptrace.NewTraces()
+		rs := trace.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, subSecondWindowService)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{0x5B, byte(i + 1)})
+		span.SetSpanID(pcommon.SpanID{0x5B, byte(i + 1)})
+		span.SetName("subsecond-window-operation")
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(offset)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(offset + time.Millisecond)))
+		traces = append(traces, trace)
+	}
+	return traces
 }
 
 // buildCrossServiceTraces are two traces of different services carrying one shared attribute, so
@@ -314,6 +345,7 @@ func (c *Corpus) All() []ptrace.Traces {
 	if c.Bounded != (ptrace.Traces{}) {
 		all = append(all, c.Bounded)
 	}
+	all = append(all, c.SubSecondWindow...)
 	all = append(all, c.CrossService...)
 	if c.hasNonFinite {
 		all = append(all, c.NonFinite)
