@@ -257,7 +257,6 @@ func (c Capabilities) WithNumericAttributesEnabledAtUpgrade() Capabilities {
 // Memory returns the capabilities for the in-process memory storage backend.
 func Memory() Capabilities {
 	return Capabilities{
-		searchIncludesUpperBound: true,
 		skipList: []string{
 			spanAttributeOrderingTest,
 		},
