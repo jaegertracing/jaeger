@@ -331,7 +331,6 @@ func TestGetCallRates(t *testing.T) {
 		Value        float64
 	}{
 		{
-			{1749894840, math.NaN()},
 			{1749894900, math.NaN()},
 			{1749894960, math.NaN()},
 			{1749895020, math.NaN()},
@@ -341,8 +340,9 @@ func TestGetCallRates(t *testing.T) {
 			{1749895260, math.NaN()},
 			{1749895320, math.NaN()},
 			{1749895380, math.NaN()},
-			{1749895440, 0.92},
-			{1749895500, math.NaN()},
+			{1749895440, math.NaN()},
+			{1749895500, 0.92},
+			{1749895560, math.NaN()},
 		},
 	}
 	tests := []metricsTestCase{
@@ -387,10 +387,9 @@ func TestGetCallRates(t *testing.T) {
 				Value        float64
 			}{
 				{
-					{1749894840, math.NaN()},
+					{1749894900, math.NaN()},
 				},
 				{
-					{1749894840, math.NaN()},
 					{1749894900, math.NaN()},
 					{1749894960, math.NaN()},
 					{1749895020, math.NaN()},
@@ -400,7 +399,8 @@ func TestGetCallRates(t *testing.T) {
 					{1749895260, math.NaN()},
 					{1749895320, math.NaN()},
 					{1749895380, math.NaN()},
-					{1749895440, 0.92},
+					{1749895440, math.NaN()},
+					{1749895500, 0.92},
 				},
 				expectedPoints[0],
 			},
@@ -486,9 +486,9 @@ func TestGetLatencies(t *testing.T) {
 				TimestampSec int64
 				Value        float64
 			}{{
-				{1749894900, 0.2},
-				{1749894960, 0.21},
-				{1749895020, math.NaN()},
+				{1749894960, 0.2},
+				{1749895020, 0.21},
+				{1749895080, math.NaN()},
 			}},
 		},
 		{
@@ -509,8 +509,8 @@ func TestGetLatencies(t *testing.T) {
 				TimestampSec int64
 				Value        float64
 			}{{
-				{1749894900, 0.2},
-				{1749894960, 0.21},
+				{1749894960, 0.2},
+				{1749895020, 0.21},
 			}},
 		},
 		{
@@ -589,17 +589,17 @@ func TestGetLatencies_WithDifferentQuantiles(t *testing.T) {
 				TimestampSec int64
 				Value        float64
 			}{{
-				{1749894840, math.NaN()},
-				{1749894900, 0.15},
-				{1749894960, 0.16},
-				{1749895020, 0.17},
-				{1749895080, 0.18},
-				{1749895140, 0.19},
-				{1749895200, math.NaN()},
-				{1749895260, 0.2},
-				{1749895320, 0.21},
-				{1749895380, 0.22},
-				{1749895440, 0.23},
+				{1749894900, math.NaN()},
+				{1749894960, 0.15},
+				{1749895020, 0.16},
+				{1749895080, 0.17},
+				{1749895140, 0.18},
+				{1749895200, 0.19},
+				{1749895260, math.NaN()},
+				{1749895320, 0.2},
+				{1749895380, 0.21},
+				{1749895440, 0.22},
+				{1749895500, 0.23},
 			}},
 		},
 		{
@@ -617,17 +617,17 @@ func TestGetLatencies_WithDifferentQuantiles(t *testing.T) {
 				TimestampSec int64
 				Value        float64
 			}{{
-				{1749894840, math.NaN()},
-				{1749894900, 0.25},
-				{1749894960, 0.26},
-				{1749895020, 0.27},
-				{1749895080, 0.28},
-				{1749895140, 0.29},
-				{1749895200, math.NaN()},
-				{1749895260, 0.3},
-				{1749895320, 0.31},
-				{1749895380, 0.32},
-				{1749895440, 0.33},
+				{1749894900, math.NaN()},
+				{1749894960, 0.25},
+				{1749895020, 0.26},
+				{1749895080, 0.27},
+				{1749895140, 0.28},
+				{1749895200, 0.29},
+				{1749895260, math.NaN()},
+				{1749895320, 0.3},
+				{1749895380, 0.31},
+				{1749895440, 0.32},
+				{1749895500, 0.33},
 			}},
 		},
 		{
@@ -645,17 +645,17 @@ func TestGetLatencies_WithDifferentQuantiles(t *testing.T) {
 				TimestampSec int64
 				Value        float64
 			}{{
-				{1749894840, math.NaN()},
-				{1749894900, 0.45},
-				{1749894960, 0.46},
-				{1749895020, 0.47},
-				{1749895080, 0.48},
-				{1749895140, 0.49},
-				{1749895200, math.NaN()},
-				{1749895260, 0.50},
-				{1749895320, 0.51},
-				{1749895380, 0.52},
-				{1749895440, 0.53},
+				{1749894900, math.NaN()},
+				{1749894960, 0.45},
+				{1749895020, 0.46},
+				{1749895080, 0.47},
+				{1749895140, 0.48},
+				{1749895200, 0.49},
+				{1749895260, math.NaN()},
+				{1749895320, 0.50},
+				{1749895380, 0.51},
+				{1749895440, 0.52},
+				{1749895500, 0.53},
 			}},
 		},
 	}
@@ -739,8 +739,9 @@ func TestGetLatenciesBucketsToPoints_ErrorCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := bucketsToLatencies(tt.buckets, tt.percentileValue)
+			result := bucketsToLatencies(tt.buckets, time.Minute, tt.percentileValue)
 			assert.True(t, math.IsNaN(result[0].Value))
+			assert.Equal(t, tt.buckets[0].Key+time.Minute.Milliseconds(), result[0].TimeStamp)
 		})
 	}
 }
@@ -751,7 +752,6 @@ func TestGetErrorRates(t *testing.T) {
 		Value        float64
 	}{
 		{
-			{1749894840, math.NaN()},
 			{1749894900, math.NaN()},
 			{1749894960, math.NaN()},
 			{1749895020, math.NaN()},
@@ -761,8 +761,9 @@ func TestGetErrorRates(t *testing.T) {
 			{1749895260, math.NaN()},
 			{1749895320, math.NaN()},
 			{1749895380, math.NaN()},
-			{1749895440, 0.75},
-			{1749895500, math.NaN()},
+			{1749895440, math.NaN()},
+			{1749895500, 0.75},
+			{1749895560, math.NaN()},
 		},
 	}
 
@@ -815,10 +816,9 @@ func TestGetErrorRates(t *testing.T) {
 					Value        float64
 				}{
 					{ // FindCar Expected Points
-						{1749894840, math.NaN()},
+						{1749894900, math.NaN()},
 					},
 					{ // FindDriverIDS Expected Points
-						{1749894840, math.NaN()},
 						{1749894900, math.NaN()},
 						{1749894960, math.NaN()},
 						{1749895020, math.NaN()},
@@ -828,7 +828,8 @@ func TestGetErrorRates(t *testing.T) {
 						{1749895260, math.NaN()},
 						{1749895320, math.NaN()},
 						{1749895380, math.NaN()},
-						{1749895440, 0.8},
+						{1749895440, math.NaN()},
+						{1749895500, 0.8},
 					},
 					expectedPoints[0], // FindNearest Expected Points
 				},
@@ -954,8 +955,9 @@ func TestGetCallRateBucketsToPoints_ErrorCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := bucketsToCallRate(tt.buckets)
+			result := bucketsToCallRate(tt.buckets, time.Minute)
 			assert.True(t, math.IsNaN(result[0].Value))
+			assert.Equal(t, tt.buckets[0].Key+time.Minute.Milliseconds(), result[0].TimeStamp)
 		})
 	}
 }

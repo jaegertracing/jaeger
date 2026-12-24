@@ -91,7 +91,9 @@ func TestProcessCallRates(t *testing.T) {
 					createMetricPoint(now, 30.0),
 				}),
 			}),
-			expectedPoints: 2,
+			// The point at now-1m is on the lower bound, so it belongs to the
+			// bucket that ends there and is trimmed.
+			expectedPoints: 1,
 			isNaN:          true,
 		},
 		{
@@ -279,6 +281,24 @@ func TestTrimMetricPointsBefore(t *testing.T) {
 
 	result := trimMetricPointsBefore(input, now.Add(-90*time.Second).UnixMilli())
 	assert.Len(t, result.Metrics[0].MetricPoints, 2)
+}
+
+func TestTrimMetricPointsBeforeLowerBound(t *testing.T) {
+	start := time.UnixMilli(1749894900000)
+	input := createMetricFamily("test_metrics", []*metrics.Metric{
+		createMetric([]*metrics.MetricPoint{
+			createMetricPoint(start.Add(-time.Millisecond), 10.0),
+			createMetricPoint(start, 20.0),
+			createMetricPoint(start.Add(time.Millisecond), 30.0),
+		}),
+	})
+
+	result := trimMetricPointsBefore(input, start.UnixMilli())
+	points := result.Metrics[0].MetricPoints
+	if assert.Len(t, points, 1) {
+		ts := points[0].Timestamp
+		assert.Equal(t, start.Add(time.Millisecond).UnixMilli(), ts.Seconds*1000+int64(ts.Nanos)/1000000)
+	}
 }
 
 func TestZeroValue(t *testing.T) {

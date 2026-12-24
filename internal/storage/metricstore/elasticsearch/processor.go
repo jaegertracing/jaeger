@@ -212,16 +212,17 @@ func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParamete
 	return applySlidingWindow(mf, lookback+1, rateCalculator)
 }
 
-// trimMetricPointsBefore removes metric points older than startMillis from each metric in the MetricFamily.
+// trimMetricPointsBefore removes the metric points at or before startMillis from each metric in the MetricFamily.
+// A point at startMillis belongs to the bucket that ends there, which is outside the time range.
 func trimMetricPointsBefore(mf *metrics.MetricFamily, startMillis int64) *metrics.MetricFamily {
 	for _, metric := range mf.Metrics {
 		points := metric.MetricPoints
-		// Find first index where point >= startMillis
+		// Find first index where point > startMillis
 		cutoff := 0
 		for ; cutoff < len(points); cutoff++ {
 			point := points[cutoff]
 			pointMillis := point.Timestamp.Seconds*1000 + int64(point.Timestamp.Nanos)/1000000
-			if pointMillis >= startMillis {
+			if pointMillis > startMillis {
 				break
 			}
 		}

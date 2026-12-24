@@ -67,7 +67,7 @@ func (q *QueryBuilder) BuildBoolQuery(params metricstore.BaseQueryParameters, ti
 
 	rangeQuery := esquery.NewRangeQuery("startTimeMillis").
 		Gte(timeRange.extendedStartTimeMillis).
-		Lte(timeRange.endTimeMillis).
+		Lt(timeRange.endTimeMillis).
 		Format("epoch_millis")
 	boolQuery.Filter(rangeQuery)
 
@@ -96,7 +96,9 @@ func (*QueryBuilder) buildTimeSeriesAggQuery(params metricstore.BaseQueryParamet
 		Field("startTimeMillis").
 		FixedInterval(fixedIntervalString).
 		MinDocCount(0).
-		ExtendedBounds(timeRange.extendedStartTimeMillis, timeRange.endTimeMillis).
+		// The upper bound of the range is excluded (RFC 0027), so the last bucket
+		// is the one that holds the instant just before it.
+		ExtendedBounds(timeRange.extendedStartTimeMillis, timeRange.endTimeMillis-1).
 		SubAggregation(subAggName, subAgg)
 
 	if params.GroupByOperation {
