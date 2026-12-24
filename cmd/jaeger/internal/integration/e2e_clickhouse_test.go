@@ -34,6 +34,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 		// environment.
 		s.ConfigOverlays = append(s.ConfigOverlays, "config-overlays/clickhouse-cluster.yaml")
 		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
+		s.Capabilities = s.Capabilities.WithoutRepeatableReads()
 	}
 	s.ConfigOverlays = append(s.ConfigOverlays, configOverlays...)
 	s.e2eInitialize(t, storage)
