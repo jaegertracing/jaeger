@@ -2,18 +2,58 @@
 # SPDX-License-Identifier: Apache-2.0
 
 name: 'Setup Go'
-description: 'Setup Go toolchain with module cache keyed on both go.sum files'
+description: 'Setup Go toolchain and restore the Go module and build caches that the Warm Go Cache workflow saves on main'
+inputs:
+  restore-cache:
+    description: 'Restore the Go module and build caches. The Warm Go Cache workflow passes false, so that the entry it saves holds only what it compiled.'
+    default: 'true'
+outputs:
+  cache-key:
+    description: 'Key of the cache entry for the runner OS, the Go version and the go.sum files of this checkout'
+    value: ${{ steps.go-cache.outputs.key }}
+  cache-paths:
+    description: 'The Go module cache and build cache directories, one per line'
+    value: ${{ steps.go-cache.outputs.paths }}
 runs:
   using: "composite"
   steps:
     - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      id: go
       with:
         # This is the only place CI names a Go version;
         # scripts/lint/check-go-version.sh keeps it in sync with go.mod.
         go-version: 1.27.x
-        cache-dependency-path: |
-          ./go.sum
-          ./internal/tools/go.sum
+        # The cache of actions/setup-go is saved by whichever job misses first, pull requests
+        # included, so it holds one job's packages. The steps below restore the entry that
+        # .github/workflows/ci-warm-go-cache.yml saves on main, and save nothing.
+        cache: false
+    - name: Compute the Go cache key and paths
+      id: go-cache
+      shell: bash
+      env:
+        GO_VERSION: ${{ steps.go.outputs.go-version }}
+        GO_SUM_HASH: ${{ hashFiles('go.sum', 'internal/tools/go.sum') }}
+      run: |
+        prefix="go-cache-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
+        {
+          echo "prefix=${prefix}"
+          echo "key=${prefix}${GO_SUM_HASH}"
+          echo 'paths<<EOF'
+          go env GOMODCACHE
+          go env GOCACHE
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+    - name: Restore the Go module and build caches
+      if: inputs.restore-cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.go-cache.outputs.paths }}
+        key: ${{ steps.go-cache.outputs.key }}
+        # A pull request that changes go.sum has no entry of its own, so it takes the newest
+        # entry for the same OS and Go version. It compiles the dependencies that changed and
+        # the packages that import them.
+        restore-keys: |
+          ${{ steps.go-cache.outputs.prefix }}
     - name: Download Go module dependencies
       shell: bash
       # proxy.golang.org and sum.golang.org drop streams often enough to fail an

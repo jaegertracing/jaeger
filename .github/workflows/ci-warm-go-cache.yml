@@ -1,0 +1,81 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Saves the Go module and build caches, which every job that uses .github/actions/setup-go
+# restores. Only this workflow saves them, and only on main, so that the entry holds the packages
+# of the storage integration tests in full and a pull request saves no copy of its own, which
+# would count against the 10 GB cache quota of the repository.
+
+name: Warm Go Cache
+
+on:
+  push:
+    branches: [main]
+  # Saves the entry again after GitHub evicted it or the runners moved to another Go version.
+  workflow_dispatch:
+
+# A new push to main does not cancel a run that is saving.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  warm-go-cache:
+    # Only main saves the shared Go cache, so a manual run on another branch does nothing.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      with:
+        egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+    - uses: ./.github/actions/setup-go
+      id: setup-go
+      with:
+        restore-cache: false
+
+    # The key changes only with the runner OS, the Go version and the go.sum files. The compiled
+    # packages of the dependencies are reused across commits that keep all three, so the job
+    # builds nothing when an entry with this key exists.
+    - name: Look for the entry of this key
+      id: lookup
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup-go.outputs.cache-paths }}
+        key: ${{ steps.setup-go.outputs.cache-key }}
+        lookup-only: true
+
+    # The targets are the two storage test targets, the tools that the test targets build first,
+    # and the two binaries that scripts/e2e/elasticsearch.sh builds. Each compiles with the flags
+    # of a CI job, because a differing flag gives a package another entry in the build cache.
+    - name: Compile what the storage integration jobs compile
+      if: steps.lookup.outputs.cache-hit != 'true'
+      run: >-
+        make
+        build-jaeger-v2-storage-integration-test
+        build-storage-integration-test
+        install-test-tools
+        install-coverage-tools
+        build-es-index-cleaner
+        build-es-rollover
+
+    # The binary size check, the SPM tests and the UI reverse-proxy test build the jaeger binary
+    # for linux/amd64 with the flags of a release. The option -o build-ui skips the UI assets,
+    # which need the jaeger-ui submodule and Node.js, so those jobs compile again the package
+    # that embeds the assets and the packages that import it.
+    - name: Compile the jaeger binary
+      if: steps.lookup.outputs.cache-hit != 'true'
+      run: make -o build-ui build-jaeger
+
+    - name: Save the Go module and build caches
+      if: steps.lookup.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup-go.outputs.cache-paths }}
+        key: ${{ steps.setup-go.outputs.cache-key }}
