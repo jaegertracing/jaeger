@@ -91,6 +91,7 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 			ClickHouseE2E().
 			WithoutNativeFilters().
 			WithoutPagination().
-			WithoutSpanSorting(),
+			WithoutSpanSorting().
+			WithoutWriteIdempotency(),
 	})
 }

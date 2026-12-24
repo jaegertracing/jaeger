@@ -310,6 +310,35 @@ func (s *StorageIntegration) testGetTraceWithBounds(t *testing.T) {
 	})
 }
 
+// testWriteIdempotency reads back the trace WriteCorpus wrote several times
+// in different batch boundaries, and requires each span stored once: the two
+// spans that share a span ID but differ in kind stay distinct. The shared
+// pair is counted by name and kind, not by span ID: in e2e mode jaegerquery's
+// client/server span-ID adjuster renumbers the server span of such a pair on
+// read, so its ID is not the one that was written.
+func (s *StorageIntegration) testWriteIdempotency(t *testing.T) {
+	s.assertTraceByID(t, s.Corpus.Idempotency, func(t *testing.T, actual ptrace.Traces) {
+		require.Equal(t, 3, actual.SpanCount(), "each span must be stored once")
+
+		type spanKey struct {
+			name string
+			kind ptrace.SpanKind
+		}
+		seen := map[spanKey]int{}
+		for _, span := range jptrace.SpanIter(actual) {
+			seen[spanKey{name: span.Name(), kind: span.Kind()}]++
+			if span.Name() == "unique" {
+				require.Equal(t, pcommon.SpanID{7: 2}, span.SpanID())
+			}
+		}
+		require.Equal(t, map[spanKey]int{
+			{name: "shared", kind: ptrace.SpanKindServer}:   1,
+			{name: "shared", kind: ptrace.SpanKindClient}:   1,
+			{name: "unique", kind: ptrace.SpanKindInternal}: 1,
+		}, seen)
+	})
+}
+
 func (s *StorageIntegration) testGetLargeTrace(t *testing.T) {
 	s.assertTraceByID(t, s.Corpus.Large, nil)
 }
@@ -927,6 +956,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetLargeTrace", s.testGetLargeTrace)
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
 	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)
+	t.Run("WriteIdempotency", s.testWriteIdempotency)
 	t.Run("FindTraces", s.testFindTraces)
 	t.Run("FindTracesWithSubSecondWindow", s.testFindTracesWithSubSecondWindow)
 	t.Run("FindCompleteTraces", s.testFindCompleteTraces)

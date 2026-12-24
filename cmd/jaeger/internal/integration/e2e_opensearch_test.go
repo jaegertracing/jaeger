@@ -103,14 +103,14 @@ func TestOpenSearchStorage_BackwardCompatibility(t *testing.T) {
 			NewGates:     paginationGates,
 			OldEnv:       map[string]string{numericAttributesEnvVar: "false"},
 			NewEnv:       map[string]string{numericAttributesEnvVar: "false"},
-			Capabilities: capabilities.OpenSearch().WithoutNumericAttributes().WithoutNonFiniteDoubles(),
+			Capabilities: capabilities.OpenSearch().WithoutNumericAttributes().WithoutNonFiniteDoubles().WithoutWriteIdempotency(),
 		},
 		compatScenario{
 			Name:         "numeric attributes turned on at upgrade, over indices written without them",
 			NewGates:     paginationGates,
 			OldEnv:       map[string]string{numericAttributesEnvVar: "false"},
 			NewEnv:       map[string]string{numericAttributesEnvVar: "true"},
-			Capabilities: capabilities.OpenSearch().WithNumericAttributesEnabledAtUpgrade().WithoutNonFiniteDoubles(),
+			Capabilities: capabilities.OpenSearch().WithNumericAttributesEnabledAtUpgrade().WithoutNonFiniteDoubles().WithoutWriteIdempotency(),
 		},
 	)
 }

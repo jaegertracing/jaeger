@@ -24,10 +24,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	builder "github.com/jaegertracing/jaeger/internal/expression"
-	"github.com/jaegertracing/jaeger/internal/jiter"
-	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	ch "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
@@ -392,9 +389,11 @@ LIMIT 1`, database, test.conditionSQLFragment).Scan(&emittedQuery))
 	}
 }
 
-// TestClickHouseWriteIdempotency checks the Writer contract: a retried write
-// stores each span once, whatever the batch boundaries, and two spans that share
-// a span ID but differ in content stay distinct.
+// TestClickHouseWriteIdempotency pins the ClickHouse-specific half of the
+// Writer contract: the rows the retries inserted collapse under FINAL. The
+// portable half — a retried trace reads back with each span once — is the
+// corpus trace buildIdempotencyTrace, asserted by testWriteIdempotency in
+// both direct and e2e modes.
 func TestClickHouseWriteIdempotency(t *testing.T) {
 	SkipUnlessEnv(t, StorageClickHouse)
 	t.Cleanup(func() {
@@ -409,42 +408,13 @@ func TestClickHouseWriteIdempotency(t *testing.T) {
 	t.Cleanup(func() { s.cleanUp(t) })
 	ctx := context.Background()
 
-	trace := idempotencyTrace()
 	// The first delivery carries the whole trace. The retries then split,
 	// reorder and recombine it, so apart from the final exact repeat no retry
 	// repeats an insert block: ClickHouse's insert-block deduplication cannot be
 	// what collapses them, only the content hash of the rows can.
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, trace))                 // [0 1 2]
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 1)))    // [1]
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 2, 0))) // [2 0]
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 0)))    // [0]
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, subTrace(trace, 2)))    // [2]
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, trace))                 // [0 1 2], the exact first batch
-	require.NoError(t, s.TraceWriter.WriteTraces(ctx, ptrace.NewTraces()))
-
-	iterTraces := s.TraceReader.GetTraces(ctx, tracestore.GetTraceParams{
-		TraceID: jptrace.GetTraceID(trace),
-	})
-	traces, err := jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
-	require.NoError(t, err)
-	require.Len(t, traces, 1)
-	actual := traces[0]
-	require.Equal(t, 3, actual.SpanCount(), "each span must be stored once")
-
-	type spanKey struct {
-		id   pcommon.SpanID
-		name string
-		kind ptrace.SpanKind
-	}
-	seen := map[spanKey]int{}
-	for _, span := range jptrace.SpanIter(actual) {
-		seen[spanKey{id: span.SpanID(), name: span.Name(), kind: span.Kind()}]++
-	}
-	require.Equal(t, map[spanKey]int{
-		{id: spanID(1), name: "shared", kind: ptrace.SpanKindServer}:   1,
-		{id: spanID(1), name: "shared", kind: ptrace.SpanKindClient}:   1,
-		{id: spanID(2), name: "unique", kind: ptrace.SpanKindInternal}: 1,
-	}, seen)
+	trace := buildIdempotencyTrace()
+	s.writeTrace(t, trace)
+	s.writeIdempotencyRetries(t, trace)
 
 	// The rows were really inserted more than once; FINAL is what collapses
 	// them. A background merge may already have collapsed some parts, so the
@@ -474,52 +444,4 @@ func (s *ClickHouseStorageIntegration) newConn(t *testing.T) driver.Conn {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	return conn
-}
-
-// subTrace returns the spans of trace at indexes, with their resource and scope.
-func subTrace(trace ptrace.Traces, indexes ...int) ptrace.Traces {
-	out := ptrace.NewTraces()
-	srcRS := trace.ResourceSpans().At(0)
-	dstRS := out.ResourceSpans().AppendEmpty()
-	srcRS.Resource().CopyTo(dstRS.Resource())
-	srcSS := srcRS.ScopeSpans().At(0)
-	dstSS := dstRS.ScopeSpans().AppendEmpty()
-	srcSS.Scope().CopyTo(dstSS.Scope())
-	for _, i := range indexes {
-		srcSS.Spans().At(i).CopyTo(dstSS.Spans().AppendEmpty())
-	}
-	return out
-}
-
-func spanID(v byte) pcommon.SpanID {
-	var id pcommon.SpanID
-	id[7] = v
-	return id
-}
-
-// idempotencyTrace builds one trace of three spans: two that share a span ID,
-// as a client and a server span of one request do, and one with its own ID.
-func idempotencyTrace() ptrace.Traces {
-	trace := ptrace.NewTraces()
-	rs := trace.ResourceSpans().AppendEmpty()
-	rs.Resource().Attributes().PutStr("service.name", "idempotency-service")
-	ss := rs.ScopeSpans().AppendEmpty()
-	ss.Scope().SetName("idempotency-scope")
-
-	var traceID pcommon.TraceID
-	traceID[15] = 0x42
-	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	add := func(id byte, name string, kind ptrace.SpanKind, offset time.Duration) {
-		span := ss.Spans().AppendEmpty()
-		span.SetTraceID(traceID)
-		span.SetSpanID(spanID(id))
-		span.SetName(name)
-		span.SetKind(kind)
-		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start.Add(offset)))
-		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(offset + time.Second)))
-	}
-	add(1, "shared", ptrace.SpanKindServer, 0)
-	add(1, "shared", ptrace.SpanKindClient, 0)
-	add(2, "unique", ptrace.SpanKindInternal, time.Second)
-	return trace
 }
