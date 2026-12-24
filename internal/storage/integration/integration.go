@@ -454,68 +454,66 @@ func (s *StorageIntegration) testFindTraces(t *testing.T) {
 func (s *StorageIntegration) testFindTraceSummaries(t *testing.T) {
 	s.skipIfNeeded(t)
 
-	trace := s.Corpus.Example
-
-	// Derive the expected trace ID, time range, and service name from the written trace.
-	expectedTraceID := jptrace.GetTraceID(trace)
-	var minStart, maxEnd time.Time
-	var serviceName string
-	for pos, span := range jptrace.SpanIter(trace) {
-		start := span.StartTimestamp().AsTime()
-		end := span.EndTimestamp().AsTime()
-		if minStart.IsZero() || start.Before(minStart) {
-			minStart = start
-		}
-		if maxEnd.IsZero() || end.After(maxEnd) {
-			maxEnd = end
-		}
-		if serviceName == "" {
-			if v, ok := pos.Resource.Resource().Attributes().Get("service.name"); ok {
-				serviceName = v.Str()
-			}
-		}
+	base := s.Corpus.SummaryBase.UTC()
+	expected := tracestore.TraceSummary{
+		TraceID:           summaryTraceID,
+		RootServiceName:   "summary-service-b",
+		RootOperationName: "summary-root",
+		MinStartTime:      base.Add(time.Second),
+		MaxEndTime:        base.Add(23 * time.Second),
+		SpanCount:         5,
+		ErrorSpanCount:    2,
+		OrphanSpanCount:   1,
+		Services: []tracestore.ServiceSummary{
+			{
+				Name:           "summary-service-a",
+				SpanCount:      2,
+				ErrorSpanCount: 1,
+			},
+			{
+				Name:      "summary-service-b",
+				SpanCount: 1,
+			},
+			{
+				Name:           "summary-service-c",
+				SpanCount:      2,
+				ErrorSpanCount: 1,
+			},
+		},
 	}
-
-	require.NotEmpty(t, serviceName, "service name must be present in trace fixture")
-	require.False(t, minStart.IsZero(), "min start time must be present in trace fixture")
-	require.False(t, maxEnd.IsZero(), "max end time must be present in trace fixture")
-
+	if s.Capabilities.SummaryOrphanCountAlwaysZero() {
+		expected.OrphanSpanCount = 0
+	}
 	query := tracestore.TraceQueryParams{
-		ServiceName:  serviceName,
+		ServiceName:  "summary-service-a",
 		Attributes:   pcommon.NewMap(),
-		StartTimeMin: minStart.Add(-time.Minute),
-		StartTimeMax: maxEnd.Add(time.Minute),
+		StartTimeMin: base.Add(-time.Minute),
+		StartTimeMax: base.Add(time.Minute),
 		SearchDepth:  10,
 	}
 
-	expectedSpanCount := trace.SpanCount()
-	var summary *tracestore.TraceSummary
-	found := s.waitForCondition(t, func(t *testing.T) bool {
+	var summaries []tracestore.TraceSummary
+	s.waitForCondition(t, func(t *testing.T) bool {
 		batches, err := jiter.CollectWithErrors(s.TraceReader.FindTraceSummaries(context.Background(), query))
 		if err != nil {
 			t.Log(err)
 			return false
 		}
-		summary = nil
+		summaries = nil
 		for _, b := range batches {
-			for i := range b.Results {
-				if b.Results[i].TraceID == expectedTraceID {
-					sm := b.Results[i]
-					summary = &sm
-				}
-			}
+			summaries = append(summaries, b.Results...)
+		}
+		// A reader may return the two instants in any time zone.
+		for i := range summaries {
+			summaries[i].MinStartTime = summaries[i].MinStartTime.UTC()
+			summaries[i].MaxEndTime = summaries[i].MaxEndTime.UTC()
 		}
 		// ES refreshes asynchronously, so an early query can observe a partially
 		// indexed trace. Wait until the summary reports the full span count.
-		return summary != nil && summary.SpanCount == expectedSpanCount
+		return len(summaries) == 1 && summaries[0].SpanCount == expected.SpanCount
 	})
-	require.True(t, found, "timed out waiting for the complete FindTraceSummaries result for trace %s", expectedTraceID)
-	require.NotNil(t, summary)
-
-	assert.Equal(t, expectedSpanCount, summary.SpanCount)
-	assert.False(t, summary.MinStartTime.IsZero(), "MinStartTime should not be zero")
-	assert.False(t, summary.MaxEndTime.IsZero(), "MaxEndTime should not be zero")
-	assert.NotEmpty(t, summary.Services, "services should not be empty")
+	// When the wait times out, the comparison reports the last result field by field.
+	assert.Equal(t, []tracestore.TraceSummary{expected}, summaries)
 }
 
 // testFindTracesWithoutServiceName is the cross-service search RFC 0013 exists for: two
