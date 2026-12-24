@@ -43,6 +43,9 @@ jobs:
     - name: Setup Go
       if: matrix.language == 'go'
       uses: ./.github/actions/setup-go
+      with:
+        # The build below uses default flags, and the test part holds the dependencies compiled with them.
+        build-cache: test
 
     - name: Initialize CodeQL
       uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1

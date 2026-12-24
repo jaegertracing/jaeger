@@ -158,7 +158,7 @@ The following workflows operate independently and are **not** part of the orches
 - **ci-release.yml** - Triggered on release events to build and publish artifacts
 
 ### Build Cache
-- **ci-warm-go-cache.yml** - Saves the Go module and build caches on `main` when the Go version, the runner OS or a `go.sum` file changes. Every job that uses `.github/actions/setup-go` restores them and saves nothing
+- **ci-warm-go-cache.yml** - Saves the Go module cache and the test and binary parts of the Go build cache on `main` when the Go version, the runner image or a `go.sum` file changes. A job that uses `.github/actions/setup-go` restores the module cache and the parts that its `build-cache` input names, and saves nothing
 
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)

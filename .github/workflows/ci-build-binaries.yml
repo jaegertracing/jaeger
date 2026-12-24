@@ -42,7 +42,10 @@ jobs:
       run: |
         git fetch --prune --unshallow --tags
 
+    # The binary part holds packages compiled for linux/amd64 and none for another platform.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: ${{ matrix.os == 'linux' && matrix.arch == 'amd64' && 'binary' || 'none' }}
 
     - name: Setup Node.js version
       uses: ./.github/actions/setup-node.js

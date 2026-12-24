@@ -20,7 +20,10 @@ jobs:
 
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+    # golangci-lint loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test
 
     - name: Print Jaeger version for no reason
       run: make echo-version
@@ -94,7 +97,10 @@ jobs:
       with:
         submodules: recursive
 
+    # mockery loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test
 
     # `make proto` generates the Python SDK's stubs alongside the Go ones, and drives
     # protoc from that package's uv environment, so this job needs uv to run it. uv
@@ -158,6 +164,8 @@ jobs:
         submodules: true
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: binary
 
     - name: Setup Node.js version
       uses: ./.github/actions/setup-node.js
