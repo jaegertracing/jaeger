@@ -357,7 +357,12 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 // start_time column, so that a span that starts in the microsecond that contains the bound is not
 // lost (RFC 0027 §3.6).
 func ceilToEpochMicroseconds(t time.Time) uint64 {
-	return model.TimeAsEpochMicroseconds(t.Add(time.Microsecond - time.Nanosecond))
+	floor := t.Truncate(time.Microsecond)
+	micros := model.TimeAsEpochMicroseconds(floor)
+	if floor.Before(t) {
+		micros++
+	}
+	return micros
 }
 
 func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -536,7 +537,9 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 
 func TestSpanReaderFindTraceIDsTimeRange(t *testing.T) {
 	const micros = 1_792_750_500_000_000
+	const lastMicros = math.MaxInt64 / 1000
 	from := time.UnixMicro(micros).UTC()
+	last := time.UnixMicro(lastMicros).UTC()
 	attributes := pcommon.NewMap()
 	attributes.PutStr("x", "y")
 
@@ -582,6 +585,12 @@ func TestSpanReaderFindTraceIDsTimeRange(t *testing.T) {
 			name:  "one nanosecond less than the next microsecond",
 			lower: from.Add(999 * time.Nanosecond), upper: from.Add(time.Minute + 999*time.Nanosecond),
 			expected: []any{uint64(micros), uint64(micros + 60_000_001)},
+		},
+		{
+			// Adding a part of a microsecond to this bound would overflow UnixNano.
+			name:  "last whole microsecond that UnixNano can hold",
+			lower: last.Add(-time.Minute), upper: last,
+			expected: []any{uint64(lastMicros - 60_000_000), uint64(lastMicros)},
 		},
 	}
 	for _, q := range queries {
