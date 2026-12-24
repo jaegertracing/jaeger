@@ -52,26 +52,26 @@ const (
 	queryByTag = `
 		SELECT trace_id
 		FROM tag_index
-		WHERE service_name = ? AND tag_key = ? AND tag_value = ? and start_time > ? and start_time < ?
+		WHERE service_name = ? AND tag_key = ? AND tag_value = ? and start_time >= ? and start_time < ?
 		ORDER BY start_time DESC
 		LIMIT ?`
 	queryByServiceName = `
 		SELECT trace_id
 		FROM service_name_index
-		WHERE bucket IN ` + bucketRange + ` AND service_name = ? AND start_time > ? AND start_time < ?
+		WHERE bucket IN ` + bucketRange + ` AND service_name = ? AND start_time >= ? AND start_time < ?
 		ORDER BY start_time DESC
 		LIMIT ?`
 	queryByServiceAndOperationName = `
 		SELECT trace_id
 		FROM service_operation_index
-		WHERE service_name = ? AND operation_name = ? AND start_time > ? AND start_time < ?
+		WHERE service_name = ? AND operation_name = ? AND start_time >= ? AND start_time < ?
 		ORDER BY start_time DESC
 		LIMIT ?`
 	queryByDuration = `
 		SELECT trace_id
 		FROM duration_index
 		WHERE bucket = ? AND service_name = ? AND operation_name = ? AND duration >= ? AND duration <= ?
-		AND start_time > ? AND start_time < ?
+		AND start_time >= ? AND start_time < ?
 		LIMIT ?
 		ALLOW FILTERING`
 	// queryByDurationLegacy ignores the requested time window. It is used when
@@ -348,6 +348,13 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 	return s.queryByService(ctx, traceQuery)
 }
 
+// ceilToEpochMicroseconds rounds the exclusive upper bound of a search up to the unit of the
+// start_time column, so that a span that starts in the microsecond that contains the bound is not
+// lost (RFC 0027 §3.6).
+func ceilToEpochMicroseconds(t time.Time) uint64 {
+	return model.TimeAsEpochMicroseconds(t.Add(time.Microsecond - time.Nanosecond))
+}
+
 func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
 	ctx, span := s.startSpanForQuery(ctx, "queryByTagsAndLogs", queryByTag)
 	defer span.End()
@@ -365,7 +372,7 @@ func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.Trac
 			k,
 			v.AsString(),
 			model.TimeAsEpochMicroseconds(tq.StartTimeMin),
-			model.TimeAsEpochMicroseconds(tq.StartTimeMax),
+			ceilToEpochMicroseconds(tq.StartTimeMax),
 			tq.SearchDepth*limitMultiple,
 		).PageSize(0)
 		t, err := s.executeQuery(childSpan, query, s.metrics.queryTagIndex)
@@ -408,7 +415,7 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 				minDurationMicros,
 				maxDurationMicros,
 				model.TimeAsEpochMicroseconds(traceQuery.StartTimeMin),
-				model.TimeAsEpochMicroseconds(traceQuery.StartTimeMax),
+				ceilToEpochMicroseconds(traceQuery.StartTimeMax),
 				traceQuery.SearchDepth*limitMultiple,
 			)
 		} else {
@@ -448,7 +455,7 @@ func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tra
 		tq.ServiceName,
 		tq.OperationName,
 		model.TimeAsEpochMicroseconds(tq.StartTimeMin),
-		model.TimeAsEpochMicroseconds(tq.StartTimeMax),
+		ceilToEpochMicroseconds(tq.StartTimeMax),
 		tq.SearchDepth*limitMultiple,
 	).PageSize(0)
 	return s.executeQuery(span, query, s.metrics.queryServiceOperationIndex)
@@ -461,7 +468,7 @@ func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQue
 		queryByServiceName,
 		tq.ServiceName,
 		model.TimeAsEpochMicroseconds(tq.StartTimeMin),
-		model.TimeAsEpochMicroseconds(tq.StartTimeMax),
+		ceilToEpochMicroseconds(tq.StartTimeMax),
 		tq.SearchDepth*limitMultiple,
 	).PageSize(0)
 	return s.executeQuery(span, query, s.metrics.queryServiceNameIndex)

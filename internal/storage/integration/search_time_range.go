@@ -71,21 +71,13 @@ func (s *StorageIntegration) assertSearchTimeRange(t *testing.T, search traceIDS
 		return len(ids) == len(traces)
 	}), "every trace of the dataset must be searchable before the bounds are tested")
 
-	var expectedForBoundOnSpan, expectedForBoundAfterSpan []string
-	if !s.Capabilities.SearchExcludesLowerBound() {
-		expectedForBoundOnSpan = append(expectedForBoundOnSpan, "on-lower")
-		expectedForBoundAfterSpan = append(expectedForBoundAfterSpan, "on-lower")
-	}
-	expectedForBoundOnSpan = append(expectedForBoundOnSpan, "inside")
-	expectedForBoundAfterSpan = append(expectedForBoundAfterSpan, "inside")
+	expectedForBoundOnSpan := []string{"on-lower", "inside"}
 	if s.Capabilities.SearchIncludesUpperBound() {
 		expectedForBoundOnSpan = append(expectedForBoundOnSpan, "on-upper")
 	}
 	// A backend whose unit is coarser than a nanosecond must round the upper bound up to its
 	// unit, so a bound one nanosecond after a span selects that span (RFC 0027 §3.6).
-	if !s.Capabilities.SearchExcludesSpanBelowUpperBound() {
-		expectedForBoundAfterSpan = append(expectedForBoundAfterSpan, "on-upper")
-	}
+	expectedForBoundAfterSpan := []string{"on-lower", "inside", "on-upper"}
 
 	// Each search below runs once. A search that is repeated until it returns the expected
 	// number of traces would pass on a backend that returns a span outside the range at first.

@@ -7,6 +7,7 @@ package dependencystore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -240,6 +241,64 @@ func TestDependencyStoreGetDependencies(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestDependencyStoreGetDependenciesTimeRange(t *testing.T) {
+	const lookback = time.Hour
+	day := time.Date(2017, time.January, 25, 0, 0, 0, 0, time.UTC)
+	testCases := []struct {
+		name     string
+		endTs    time.Time
+		expected time.Time
+		buckets  []time.Time
+	}{
+		{
+			name:     "a whole millisecond is unchanged",
+			endTs:    day,
+			expected: day,
+			buckets:  []time.Time{day.Add(-tsBucket)},
+		},
+		{
+			name:     "one nanosecond into a millisecond",
+			endTs:    day.Add(time.Nanosecond),
+			expected: day.Add(time.Millisecond),
+			buckets:  []time.Time{day.Add(-tsBucket), day},
+		},
+		{
+			name:     "the last nanosecond of a day",
+			endTs:    day.Add(-time.Nanosecond),
+			expected: day,
+			buckets:  []time.Time{day.Add(-tsBucket)},
+		},
+	}
+	for _, version := range []Version{V1, V2} {
+		for _, tc := range testCases {
+			t.Run(fmt.Sprintf("V%d/%s", version+1, tc.name), func(t *testing.T) {
+				withDepStore(version, func(s *depStorageTest) {
+					iter := &mocks.Iterator{}
+					iter.On("Scan", matchEverything()).Return(false)
+					iter.On("Close").Return(nil)
+					query := &mocks.Query{}
+					query.On("Consistency", cassandra.One).Return(query)
+					query.On("Iter").Return(iter)
+					var args []any
+					s.session.On("Query", mock.AnythingOfType("string"), mock.MatchedBy(func(v []any) bool {
+						args = v
+						return true
+					})).Return(query)
+
+					_, err := s.storage.GetDependencies(context.Background(), tc.endTs, lookback)
+					require.NoError(t, err)
+
+					expected := []any{tc.endTs.Add(-lookback), tc.expected}
+					if version == V2 {
+						expected = append([]any{tc.buckets}, expected...)
+					}
+					assert.Equal(t, expected, args)
+				})
+			})
+		}
 	}
 }
 
