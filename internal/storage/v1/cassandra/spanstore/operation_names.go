@@ -129,19 +129,19 @@ func (s *OperationNamesStorage) Write(operation dbmodel.Operation) error {
 		operation.SpanKind,
 		operation.OperationName,
 	)
-	if inCache := checkWriteCache(key, s.operationNames, s.writeCacheTTL); !inCache {
-		q := s.table.createWriteQuery(
-			s.session.Query(s.table.insertStmt),
-			operation.ServiceName,
-			operation.SpanKind,
-			operation.OperationName,
-		)
-		err := s.metrics.Exec(q, s.logger)
-		if err != nil {
-			s.operationNames.Delete(key)
-			return err
-		}
+	if isInWriteCache(key, s.operationNames, s.writeCacheTTL) {
+		return nil
 	}
+	q := s.table.createWriteQuery(
+		s.session.Query(s.table.insertStmt),
+		operation.ServiceName,
+		operation.SpanKind,
+		operation.OperationName,
+	)
+	if err := s.metrics.Exec(q, s.logger); err != nil {
+		return err
+	}
+	putInWriteCache(key, s.operationNames, s.writeCacheTTL)
 	return nil
 }
 
