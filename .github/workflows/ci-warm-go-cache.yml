@@ -1,0 +1,105 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# Saves the Go cache entries that .github/actions/setup-go restores: the module cache and each
+# part of the build cache. Only this workflow saves them, and only on main, so that a pull request
+# saves no copy of its own, which would count against the 10 GB cache quota of the repository.
+
+name: Warm Go Cache
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # Saves an entry again after GitHub evicted it or the runners moved to another Go version.
+  workflow_dispatch:
+
+# A new push to main does not cancel a run that is saving.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  warm-go-cache:
+    # Only main saves the shared Go cache, so a manual run on another branch does nothing.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        # The action restores the newest module cache when go.sum changed, so the cache is
+        # emptied first and the entry holds only the modules of this checkout.
+        - entry: modules
+          key-output: modules-key
+          path-output: modules-path
+          fill: |
+            go clean -modcache
+            go mod download
+            cd internal/tools && go mod download
+        # The test part holds what the two storage test targets compile, and the packages of the
+        # two tools that the test targets build first.
+        - entry: test
+          key-output: test-key
+          path-output: build-path
+          fill: >-
+            make
+            build-jaeger-v2-storage-integration-test
+            build-storage-integration-test
+            install-test-tools
+            install-coverage-tools
+        # The binary part holds the packages of three binaries for linux/amd64. The option
+        # -o build-ui skips the UI assets, which need the jaeger-ui submodule and Node.js, so a
+        # job compiles again the package that embeds the assets and the packages that import it.
+        - entry: binary
+          key-output: binary-key
+          path-output: build-path
+          fill: |
+            make build-es-index-cleaner build-es-rollover
+            make -o build-ui build-jaeger
+        # The tools part holds the packages of golangci-lint, gofumpt and mockery. It is a part of
+        # its own so that only the jobs that run them download it.
+        - entry: tools
+          key-output: tools-key
+          path-output: build-path
+          fill: make install-lint-tools install-mock-tools
+    name: ${{ matrix.entry }}
+    steps:
+    - name: Harden Runner
+      uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      with:
+        egress-policy: audit # TODO: change to 'egress-policy: block' after couple of runs
+
+    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+
+    # The job starts with an empty build cache, so the entry holds only what the job compiles.
+    - uses: ./.github/actions/setup-go
+      id: setup-go
+      with:
+        build-cache: none
+
+    # A key changes only with what its entry depends on: the go.sum files, and for the build
+    # cache also the Go version and the OS release of the runner. The job does nothing when an
+    # entry with this key exists.
+    - name: Look for the entry of this key
+      id: lookup
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup-go.outputs[matrix.path-output] }}
+        key: ${{ steps.setup-go.outputs[matrix.key-output] }}
+        lookup-only: true
+
+    - name: Fill the ${{ matrix.entry }} entry
+      if: steps.lookup.outputs.cache-hit != 'true'
+      run: ${{ matrix.fill }}
+
+    - name: Save the ${{ matrix.entry }} entry
+      if: steps.lookup.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup-go.outputs[matrix.path-output] }}
+        key: ${{ steps.setup-go.outputs[matrix.key-output] }}
