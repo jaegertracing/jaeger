@@ -46,6 +46,20 @@ const (
 
 var _ tracestore.Reader = (*Reader)(nil)
 
+// traceIDPageSort is the order of the traces in a trace summary search. The traces are
+// ordered by the latest start time among the spans of a trace that match the query, most
+// recent first, and then by the trace ID (RFC 0014 §3.3).
+var traceIDPageSort = []sortTerm{
+	{
+		column:         columnStartTime,
+		descending:     true,
+		isGroupMaximum: true,
+	},
+	{
+		column: columnTraceID,
+	},
+}
+
 type ReaderConfig struct {
 	// DefaultSearchDepth is the default number of trace IDs to return when searching for traces.
 	// This value is used when the SearchDepth field in TraceQueryParams is not set.
@@ -63,10 +77,6 @@ type ReaderConfig struct {
 }
 
 type Reader struct {
-	// ClickHouse does not compute trace summaries natively yet; fall back to
-	// FindTraces + client-side aggregation.
-	tracestore.UnsupportedTraceSummaries
-
 	conn          driver.Conn
 	config        ReaderConfig
 	attrMetaCache cache.Cache
@@ -280,7 +290,7 @@ func (r *Reader) FindTraces(
 	query tracestore.TraceQueryParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		traceIDs, err := r.findBoundedTraceIDs(ctx, query)
+		traceIDs, err := r.searchTracesToDepth(ctx, query)
 		if err != nil {
 			yield(nil, err)
 			return
@@ -306,7 +316,7 @@ func (r *Reader) FindTraceIDs(
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 			return
 		}
-		traceIDs, err := r.findBoundedTraceIDs(ctx, query)
+		traceIDs, err := r.searchTracesToDepth(ctx, query)
 		if err != nil {
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 			return
@@ -321,10 +331,14 @@ func (r *Reader) FindTraceIDs(
 	}
 }
 
-// findBoundedTraceIDs runs the search and attaches each trace's global bounds. FindTraces and
-// FindTraceIDs both call it.
-func (r *Reader) findBoundedTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]tracestore.FoundTraceID, error) {
-	ids, err := r.queryCandidateTraceIDs(ctx, query)
+// searchTracesToDepth returns the IDs of the traces matching query, up to the search depth and
+// in no particular order, each with its global time bounds.
+func (r *Reader) searchTracesToDepth(ctx context.Context, query tracestore.TraceQueryParams) ([]tracestore.FoundTraceID, error) {
+	q, args, err := r.buildFindTraceIDsQuery(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build query: %w", err)
+	}
+	ids, err := r.queryTraceIDs(ctx, statementTraceIDs, q, args)
 	if err != nil {
 		return nil, err
 	}
@@ -334,16 +348,38 @@ func (r *Reader) findBoundedTraceIDs(ctx context.Context, query tracestore.Trace
 	return r.attachTraceBounds(ctx, ids)
 }
 
-// queryCandidateTraceIDs runs the bounded search statement and returns IDs without bounds. The
-// candidates are materialized before any lookup table is queried, so that a Distributed table
-// never receives a nested subquery or a join.
-func (r *Reader) queryCandidateTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]tracestore.FoundTraceID, error) {
-	q, args, err := r.buildFindTraceIDsQuery(ctx, query)
+// searchTraces returns the IDs of the most recent traces matching query, at most limit of
+// them, most recent first, each with its global time bounds.
+func (r *Reader) searchTraces(
+	ctx context.Context,
+	query tracestore.TraceQueryParams,
+	limit uint32,
+) ([]tracestore.FoundTraceID, error) {
+	q, args, err := r.buildFindTraceIDPageQuery(ctx, query, limit)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
+	ids, err := r.queryTraceIDs(ctx, statementTraceIDPage, q, args)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return r.attachTraceBounds(ctx, ids)
+}
+
+// queryTraceIDs runs a statement that selects one trace ID per row and returns the IDs without
+// time bounds. The reader keeps the IDs in memory and binds them as values in the statements
+// that follow, so that no statement puts a subquery or a join on a Distributed table.
+func (r *Reader) queryTraceIDs(
+	ctx context.Context,
+	statement statement,
+	q *sqlBuilder,
+	args []any,
+) ([]tracestore.FoundTraceID, error) {
 	var traceIDs []tracestore.FoundTraceID
-	err = r.runStatement(ctx, statementTraceIDs, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statement, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		var hex string
 		if err := rows.Scan(&hex); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)

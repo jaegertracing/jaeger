@@ -155,6 +155,14 @@ func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, 
 func (r *Reader) buildFindTracesQuery(traceIDs []tracestore.FoundTraceID) (string, []any) {
 	q := r.newSQLBuilder()
 	q.appendSelectSpans()
+	args := q.appendWhereTraces(traceIDs)
+	q.appendClause("ORDER BY s.trace_id")
+	return q.String(), args
+}
+
+// appendWhereTraces writes the WHERE clause that selects every span of the given traces, each
+// trace within its own bounds.
+func (q *sqlBuilder) appendWhereTraces(traceIDs []tracestore.FoundTraceID) []any {
 	q.appendClause("WHERE ")
 	args := make([]any, 0, 3*len(traceIDs))
 	for i, trace := range traceIDs {
@@ -171,25 +179,72 @@ func (r *Reader) buildFindTracesQuery(traceIDs []tracestore.FoundTraceID) (strin
 		}
 		q.WriteString(")")
 	}
-	q.appendClause("ORDER BY s.trace_id")
-	return q.String(), args
+	return args
+}
+
+// searchDepth returns the largest number of traces that a search with query returns.
+func (r *Reader) searchDepth(query tracestore.TraceQueryParams) (uint32, error) {
+	depth := query.SearchDepth
+	if depth == 0 {
+		depth = r.config.DefaultSearchDepth
+	}
+	if depth > r.config.MaxSearchDepth {
+		return 0, fmt.Errorf("search depth %d exceeds maximum allowed %d", depth, r.config.MaxSearchDepth)
+	}
+	return depth, nil
 }
 
 func (r *Reader) buildFindTraceIDsQuery(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
 ) (*sqlBuilder, []any, error) {
-	limit := query.SearchDepth
-	if limit == 0 {
-		limit = r.config.DefaultSearchDepth
-	}
-	if limit > r.config.MaxSearchDepth {
-		return nil, nil, fmt.Errorf("search depth %d exceeds maximum allowed %d", limit, r.config.MaxSearchDepth)
+	limit, err := r.searchDepth(query)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	// Build the inner subquery that finds distinct trace IDs from spans.
 	inner := r.newSQLBuilder()
 	inner.WriteString(sql.SearchTraceIDsBase)
+	args, err := r.appendTraceSearchConditions(ctx, inner, query)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	inner.appendClause("LIMIT ?")
+	args = append(args, limit)
+
+	return inner, args, nil
+}
+
+// buildFindTraceIDPageQuery builds the statement that finds the first page of trace IDs: the
+// IDs of the most recent traces matching query, at most limit of them.
+func (r *Reader) buildFindTraceIDPageQuery(
+	ctx context.Context,
+	query tracestore.TraceQueryParams,
+	limit uint32,
+) (*sqlBuilder, []any, error) {
+	q := r.newSQLBuilder()
+	q.WriteString(sql.SelectTraceIDPage)
+	args, err := r.appendTraceSearchConditions(ctx, q, query)
+	if err != nil {
+		return nil, nil, err
+	}
+	q.appendClause("GROUP BY s.trace_id")
+	q.appendOrderBy(traceIDPageSort)
+	q.appendClause("LIMIT ?")
+	args = append(args, limit)
+	return q, args, nil
+}
+
+// appendTraceSearchConditions writes the conditions that a span must meet to match query, and
+// returns their arguments. It writes each condition as an AND clause, so the statement must
+// already have a WHERE with a predicate.
+func (r *Reader) appendTraceSearchConditions(
+	ctx context.Context,
+	q *sqlBuilder,
+	query tracestore.TraceQueryParams,
+) ([]any, error) {
 	args := []any{}
 
 	if query.Filter != nil {
@@ -198,47 +253,43 @@ func (r *Reader) buildFindTraceIDsQuery(
 		// rather than combined. A remote-storage client reaches this reader without that
 		// check, so it is repeated rather than letting the legacy fields be dropped silently.
 		if err := query.EnsureFilterStandsAlone(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		var err error
-		if args, err = r.appendFilter(ctx, inner, args, query.Filter); err != nil {
-			return nil, nil, err
+		if args, err = r.appendFilter(ctx, q, args, query.Filter); err != nil {
+			return nil, err
 		}
-		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
+		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 	} else {
 		if query.ServiceName != "" {
-			inner.appendAnd("s.service_name = ?")
+			q.appendAnd("s.service_name = ?")
 			args = append(args, query.ServiceName)
 		}
 		if query.OperationName != "" {
-			inner.appendAnd("s.name = ?")
+			q.appendAnd("s.name = ?")
 			args = append(args, query.OperationName)
 		}
 		if query.DurationMin > 0 {
-			inner.appendAnd("s.duration >= ?")
+			q.appendAnd("s.duration >= ?")
 			args = append(args, query.DurationMin.Nanoseconds())
 		}
 		if query.DurationMax > 0 {
-			inner.appendAnd("s.duration <= ?")
+			q.appendAnd("s.duration <= ?")
 			args = append(args, query.DurationMax.Nanoseconds())
 		}
-		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
+		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
 		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to get attribute metadata: %w", err)
+			return nil, fmt.Errorf("failed to get attribute metadata: %w", err)
 		}
 
-		args, err = inner.buildAttributeConditions(args, query.Attributes, attributeMetadata)
+		args, err = q.buildAttributeConditions(args, query.Attributes, attributeMetadata)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
-
-	inner.appendClause("LIMIT ?")
-	args = append(args, limit)
-
-	return inner, args, nil
+	return args, nil
 }
 
 // appendFilter lowers a structured filter as one more AND clause of a WHERE that already has a
