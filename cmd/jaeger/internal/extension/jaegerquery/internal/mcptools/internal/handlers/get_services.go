@@ -49,6 +49,9 @@ func (h *getServicesHandler) handle(
 	if err != nil {
 		return nil, types.GetServicesOutput{}, fmt.Errorf("failed to get services: %w", err)
 	}
+	if services == nil {
+		services = []string{}
+	}
 
 	// Apply pattern filter if provided
 	if input.Pattern != "" {
