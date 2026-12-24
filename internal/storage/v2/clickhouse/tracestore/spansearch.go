@@ -120,7 +120,7 @@ func lowerSpanOrder(order []tracestore.SpanSortOrder) ([]sortTerm, error) {
 // values, and a continuation reads from them onward. See RFC 0016 §6.
 func (r *Reader) FindSpans(ctx context.Context, query tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
 	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-		chunk, err := r.findSpanPage(ctx, query)
+		chunk, err := r.searchSpans(ctx, query)
 		if err != nil {
 			yield(tracestore.PageChunk[ptrace.Traces]{}, err)
 			return
@@ -129,7 +129,10 @@ func (r *Reader) FindSpans(ctx context.Context, query tracestore.SpanQueryParams
 	}
 }
 
-func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryParams) (tracestore.PageChunk[ptrace.Traces], error) {
+// searchSpans is the search behind FindSpans, which only adapts the result to the iterator of the
+// storage API. The search is a separate method so that each failure returns its error; inside the
+// iterator it would have to yield the error and then return.
+func (r *Reader) searchSpans(ctx context.Context, query tracestore.SpanQueryParams) (tracestore.PageChunk[ptrace.Traces], error) {
 	var none tracestore.PageChunk[ptrace.Traces]
 	// The fingerprint covers the effective order, so a token minted for the omitted default order
 	// continues an explicit equivalent of it, and the other way round (RFC 0016 §6.4).
@@ -138,33 +141,16 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 		return none, err
 	}
 	query.OrderBy = order
-	fingerprint, err := query.Fingerprint()
+	page, err := newPageRequest(query.Fingerprint, query.Pagination, sort, tracestore.MaxPageSize)
 	if err != nil {
 		return none, err
 	}
-	var after spanCursor
-	if query.Pagination.PageToken != "" {
-		raw, err := query.Pagination.PageToken.Cursor(fingerprint)
-		if err != nil {
-			return none, err
-		}
-		if after, err = decodeSpanCursor(raw, sort); err != nil {
-			return none, err
-		}
-	}
-	// The query service clamps the page size; a caller reaching the reader directly gets the
-	// same bound (RFC 0014 §4).
-	pageSize := min(query.Pagination.PageSize, tracestore.MaxPageSize)
-	if pageSize == 0 {
-		return none, fmt.Errorf("%w: page size must be greater than 0", tracestore.ErrPaginationInvalid)
-	}
-	q, args, err := r.buildFindSpansQuery(ctx, query, sort, after, pageSize)
+	q, args, err := r.buildFindSpansQuery(ctx, query, page)
 	if err != nil {
 		return none, fmt.Errorf("failed to build query: %w", err)
 	}
-	// One row beyond the page tells whether another page exists. The statement's LIMIT bounds
-	// the result, so the rows are read to the end and the iteration and close errors are
-	// checked on every page.
+	// The statement's LIMIT bounds the result, so the rows are read to the end and the
+	// iteration and close errors are checked on every page.
 	var found []*dbmodel.SpanRow
 	err = r.runStatement(ctx, statementSpans, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		row, err := dbmodel.ScanRow(rows)
@@ -177,16 +163,12 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 	if err != nil {
 		return none, err
 	}
-	more := uint64(len(found)) > uint64(pageSize)
-	if more {
-		found = found[:pageSize]
-	}
 	chunk := tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces()}
-	if more {
-		next := newSpanCursor(found[len(found)-1], sort)
-		if chunk.NextPageToken, err = tracestore.NewPageToken(fingerprint, next.encode()); err != nil {
-			return none, err
-		}
+	found, chunk.NextPageToken, err = cutPage(page, found, func(row *dbmodel.SpanRow) sortCursor {
+		return spanSortCursor(row, sort)
+	})
+	if err != nil {
+		return none, err
 	}
 	// Every span keeps its own ResourceSpans, so the page keeps the SQL order even where
 	// consecutive spans alternate between services.
@@ -197,15 +179,12 @@ func (r *Reader) findSpanPage(ctx context.Context, query tracestore.SpanQueryPar
 }
 
 // buildFindSpansQuery selects the span rows the query matches, after the cursor's key when
-// there is one, ordered by the sort terms. It fetches one row beyond the page, which tells
-// whether another page exists. It returns the builder, which holds the statement and its
-// attribute comparisons.
+// there is one, ordered by the sort terms. It returns the builder, which holds the statement
+// and its attribute comparisons.
 func (r *Reader) buildFindSpansQuery(
 	ctx context.Context,
 	query tracestore.SpanQueryParams,
-	sort []sortTerm,
-	after spanCursor,
-	pageSize uint32,
+	page pageRequest,
 ) (*sqlBuilder, []any, error) {
 	q := r.newSQLBuilder()
 	q.appendSelectSpans()
@@ -217,13 +196,13 @@ func (r *Reader) buildFindSpansQuery(
 			return nil, nil, err
 		}
 	}
-	if after != nil {
+	if page.after != nil {
 		q.appendAnd("")
-		args = q.appendContinuation(args, sort, after)
+		args = q.appendContinuation(args, page.sort, page.after)
 	}
-	q.appendOrderBy(sort)
+	q.appendOrderBy(page.sort)
 	q.appendClause("LIMIT ?")
-	args = append(args, uint64(pageSize)+1)
+	args = append(args, page.rowLimit())
 	return q, args, nil
 }
 

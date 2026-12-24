@@ -438,6 +438,10 @@ func (f *Factory) Close() error {
 	return f.conn.Close()
 }
 
+// Purge removes the rows of the tables that Jaeger writes and reads. Under the distributed
+// layout it truncates each Distributed table and then its storage table, because the first
+// statement removes only the rows that the Distributed table still holds in its queue for the
+// shards, and the second removes the rows that the shards already store.
 func (f *Factory) Purge(ctx context.Context) error {
 	tables := []struct {
 		name  string
@@ -452,8 +456,16 @@ func (f *Factory) Purge(ctx context.Context) error {
 	}
 
 	for _, table := range tables {
-		if err := f.conn.Exec(ctx, table.query); err != nil {
-			return fmt.Errorf("failed to purge %s: %w", table.name, err)
+		statements := []string{table.query}
+		if f.config.TableEngine.Cluster.HasValue() {
+			// Every statement ends with the public name of its table, so the suffix turns it
+			// into the statement for the storage table.
+			statements = append(statements, table.query+localTableSuffix)
+		}
+		for _, statement := range statements {
+			if err := f.conn.Exec(ctx, statement); err != nil {
+				return fmt.Errorf("failed to purge %s: %w", table.name, err)
+			}
 		}
 	}
 	return nil

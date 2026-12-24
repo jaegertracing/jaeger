@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -334,6 +335,46 @@ func TestPurge(t *testing.T) {
 			require.ErrorContains(t, err, tt.expectedError)
 		})
 	}
+}
+
+// TestPurge_DistributedLayout checks that Purge truncates each Distributed table and then its
+// storage table when the schema has Distributed tables.
+func TestPurge_DistributedLayout(t *testing.T) {
+	fakeServer := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(fakeServer.Close)
+	var mu sync.Mutex
+	var truncateStatements []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.HasPrefix(string(body), "TRUNCATE ") {
+			mu.Lock()
+			truncateStatements = append(truncateStatements, string(body))
+			mu.Unlock()
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		fakeServer.Config.Handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := DefaultConfiguration()
+	cfg.Protocol = "http"
+	cfg.Addresses = []string{srv.Listener.Addr().String()}
+	cfg.TableEngine = TableEngine{
+		Replicated: configoptional.Some(ReplicatedEngine{}),
+		Cluster: configoptional.Some(ClusterConfig{
+			Name: "my_cluster",
+		}),
+	}
+	f, err := NewFactory(context.Background(), cfg, telemetry.NoopSettings())
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, f.Close())
+	})
+
+	require.NoError(t, f.Purge(context.Background()))
+	mu.Lock()
+	defer mu.Unlock()
+	clickhousetest.VerifyQuerySnapshot(t, strings.Join(truncateStatements, "\n"))
 }
 
 func TestGetProtocol(t *testing.T) {
