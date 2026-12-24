@@ -10,6 +10,8 @@ name: Warm Go Cache
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   # Saves an entry again after GitHub evicted it or the runners moved to another Go version.
   workflow_dispatch:
 
@@ -24,7 +26,7 @@ permissions:
 jobs:
   warm-go-cache:
     # Only main saves the shared Go cache, so a manual run on another branch does nothing.
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
