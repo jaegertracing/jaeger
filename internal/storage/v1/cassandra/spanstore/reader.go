@@ -299,6 +299,11 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery *tracestore.Tr
 	if err := validateQuery(traceQuery); err != nil {
 		return nil, err
 	}
+	if traceQuery.StartTimeMin.Equal(traceQuery.StartTimeMax) {
+		// The range is empty (RFC 0027 §3.2). Rounding its upper bound up would make it one
+		// microsecond long.
+		return nil, nil
+	}
 	if traceQuery.SearchDepth == 0 {
 		traceQuery.SearchDepth = defaultNumTraces
 	}

@@ -619,6 +619,22 @@ func TestSpanReaderFindTraceIDsTimeRange(t *testing.T) {
 	}
 }
 
+func TestSpanReaderFindTraceIDsEmptyTimeRange(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		// Rounding would turn this range into the microsecond that contains the instant. The mock
+		// expects no search, so a query would fail the test.
+		instant := time.UnixMicro(1_792_750_500_000_000).Add(time.Nanosecond)
+		traceIDs, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
+			ServiceName:  "service-a",
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: instant,
+			StartTimeMax: instant,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, traceIDs)
+	})
+}
+
 func TestSpanReaderFindTraceIDsDurationWindowGateDisabled(t *testing.T) {
 	testutils.SetFeatureGate(t, DurationWindowGate, false)
 	withSpanReader(t, func(r *spanReaderTest) {

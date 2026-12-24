@@ -282,8 +282,12 @@ func TestDependencyStoreGetDependenciesTimeRange(t *testing.T) {
 					query := &mocks.Query{}
 					query.On("Consistency", cassandra.One).Return(query)
 					query.On("Iter").Return(iter)
+					statement := "SELECT ts, dependencies FROM dependencies WHERE ts_index >= ? AND ts_index < ?"
+					if version == V2 {
+						statement = "SELECT ts, dependencies FROM dependencies_v2 WHERE ts_bucket IN ? AND ts >= ? AND ts < ?"
+					}
 					var args []any
-					s.session.On("Query", mock.AnythingOfType("string"), mock.MatchedBy(func(v []any) bool {
+					s.session.On("Query", statement, mock.MatchedBy(func(v []any) bool {
 						args = v
 						return true
 					})).Return(query)
@@ -296,6 +300,23 @@ func TestDependencyStoreGetDependenciesTimeRange(t *testing.T) {
 						expected = append([]any{tc.buckets}, expected...)
 					}
 					assert.Equal(t, expected, args)
+				})
+			})
+		}
+	}
+}
+
+func TestDependencyStoreGetDependenciesEmptyTimeRange(t *testing.T) {
+	// Rounding would turn each of these ranges into the millisecond that contains the instant.
+	endTs := time.Date(2017, time.January, 25, 0, 0, 0, 1, time.UTC)
+	for _, version := range []Version{V1, V2} {
+		for _, lookback := range []time.Duration{0, -time.Nanosecond} {
+			t.Run(fmt.Sprintf("V%d/%s", version+1, lookback), func(t *testing.T) {
+				withDepStore(version, func(s *depStorageTest) {
+					deps, err := s.storage.GetDependencies(context.Background(), endTs, lookback)
+					require.NoError(t, err)
+					assert.Empty(t, deps)
+					s.session.AssertNotCalled(t, "Query", mock.Anything, mock.Anything)
 				})
 			})
 		}
