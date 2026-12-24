@@ -310,7 +310,9 @@ Each rule binds the receiving service. The query service and the remote storage 
 
 `tracestore.Reader` ends with two search methods, `FindSpans` and `Query`. Section 5.6 states when `FindTraceSummaries` leaves it.
 
-A request with no `group_by` and no aggregate returns one row per span, and needs no code in a reader that serves `FindSpans`. The query service calls `FindSpans` of the reader with the same filter and page, and computes the columns of each row from one span, arithmetic included. It must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
+A caller of `Query` always receives rows. This section states which component computes them: the reader, or the query service from spans that the reader returns.
+
+A request with no `group_by` and no aggregate returns one row per span. The query service computes these rows, so a reader that serves `FindSpans` needs no code for this request. The query service calls `FindSpans` of the reader with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. It must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
 
 For a request that groups spans, a reader declares what it serves in `SearchCapabilities`. M1 adds six fields to it:
 
