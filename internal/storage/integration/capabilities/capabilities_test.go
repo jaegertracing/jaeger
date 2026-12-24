@@ -15,10 +15,12 @@ import (
 // a new one is not added here.
 var optOuts = map[string]func(Capabilities) Capabilities{
 	"WithoutPagination":            Capabilities.WithoutPagination,
-	"WithoutTraceIDPagination":     Capabilities.WithoutTraceIDPagination,
+	"WithoutTraceIDSearch":         Capabilities.WithoutTraceIDSearch,
 	"WithoutSpanSearch":            Capabilities.WithoutSpanSearch,
+	"WithoutTraceSummaries":        Capabilities.WithoutTraceSummaries,
 	"WithoutSpanSorting":           Capabilities.WithoutSpanSorting,
 	"WithoutSpanAttributeOrdering": Capabilities.WithoutSpanAttributeOrdering,
+	"WithoutNativeFilters":         Capabilities.WithoutNativeFilters,
 	"WithoutNonFiniteDoubles":      Capabilities.WithoutNonFiniteDoubles,
 }
 
@@ -32,17 +34,15 @@ var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 
 // backends is the backend declarations, so that each is checked once and called once.
 var backends = map[string]func() Capabilities{
-	"Memory":                  Memory,
-	"GRPC":                    GRPC,
-	"Cassandra":               Cassandra,
-	"ClickHouse":              ClickHouse,
-	"ClickHouseE2E":           ClickHouseE2E,
-	"Badger":                  Badger,
-	"Elasticsearch":           Elasticsearch,
-	"ElasticsearchSmokeTest":  ElasticsearchSmokeTest,
-	"OpenSearch":              OpenSearch,
-	"Kafka":                   Kafka,
-	"E2EWithoutNativeFilters": E2EWithoutNativeFilters,
+	"Memory":                 Memory,
+	"GRPC":                   GRPC,
+	"Cassandra":              Cassandra,
+	"ClickHouse":             ClickHouse,
+	"Badger":                 Badger,
+	"Elasticsearch":          Elasticsearch,
+	"ElasticsearchSmokeTest": ElasticsearchSmokeTest,
+	"OpenSearch":             OpenSearch,
+	"Kafka":                  Kafka,
 }
 
 func TestOptOutsCopyTheSkipList(t *testing.T) {

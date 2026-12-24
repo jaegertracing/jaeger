@@ -496,8 +496,8 @@ SELECT
 FROM
     dependencies
 WHERE
-    timestamp >= ?
-    AND timestamp < ?`
+    timestamp >= fromUnixTimestamp64Nano(?)
+    AND timestamp < fromUnixTimestamp64Nano(?)`
 
 const InsertDependencies = `
 INSERT INTO
@@ -513,8 +513,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -532,8 +532,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -551,8 +551,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -570,8 +570,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -589,8 +589,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -608,8 +608,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
