@@ -312,7 +312,11 @@ Each rule binds the receiving service. The query service and the remote storage 
 
 A caller of `Query` always receives rows. This section states which component computes them: the reader, or the query service from spans that the reader returns.
 
+#### 5.5.1 Rows of spans
+
 A request with no `group_by` and no aggregate returns one row per span. The query service computes these rows, so a reader that serves `FindSpans` needs no code for this request. The query service calls `FindSpans` of the reader with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. It must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
+
+#### 5.5.2 The capabilities of a reader
 
 For a request that groups spans, a reader declares what it serves in `SearchCapabilities`. M1 adds six fields to it:
 
@@ -329,7 +333,9 @@ The three levels are:
 - **Rows of traces.** The first column of the key is the trace ID and `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. A row of a trace differs from a trace summary in the spans that it covers (section 5.6), so the code that backs `FindTraceSummaries` of a reader does not serve this level as it is. A reader of this level must serve the columns of a trace summary that have a column `filter`, which are the number of spans with an error and the name and the service of the root span, whether or not it declares that it serves a column `filter` in general. It must also serve the request that returns the services of each trace (section 5.6), whose key is the trace ID and the service.
 - **Any key.** The reader serves every key and every aggregate, within the five other fields. M3 implements it in the ClickHouse reader, with all five.
 
-**Rows computed when spans are written.** A backend that cannot aggregate when a query runs can still serve rows. Its writer keeps one record per key and updates the aggregates of that record with each span that it stores, as the per-trace document of RFC 0014 §11 would for a trace. Its reader then serves an entity search in two steps: it runs `filter` over the spans to find the keys, and reads the row of each key from the records. `having` and `order_by` run over the records and need no span.
+#### 5.5.3 Rows computed when spans are written
+
+A backend that cannot aggregate when a query runs can still serve rows. Its writer keeps one record per key and updates the aggregates of that record with each span that it stores, as the per-trace document of RFC 0014 §11 would for a trace. Its reader then serves an entity search in two steps: it runs `filter` over the spans to find the keys, and reads the row of each key from the records. `having` and `order_by` run over the records and need no span.
 
 Such a backend differs from one that aggregates at query time in three ways. None of the three levels describes it, so the RFC that adds such a reader (section 7, question 3) must add a capability that states each of the three differences. That RFC must also state which timestamp of a record the reader compares with the time range when the request has no `filter` (RFC 0027 §3.5).
 
@@ -338,6 +344,8 @@ Such a backend differs from one that aggregates at query time in three ways. Non
 - `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` only.
 
 The definition of an entity that section 5.8 leaves out of the API therefore exists for such a backend, as a setting of its writer. It stays out of the request: a client still sends the key and the aggregates as expressions.
+
+#### 5.5.4 Rows of traces from a reader that returns only trace IDs
 
 For a reader that declares "trace IDs", the query service computes the rows of traces itself. It asks the reader for a page of trace IDs, loads those traces with `GetTraces`, and computes the aggregates from the loaded spans, as it computes a trace summary for a request with pagination today. These rules bind the query service on this path:
 
