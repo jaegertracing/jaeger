@@ -34,22 +34,29 @@ jobs:
         # The action restores the newest module cache when go.sum changed, so the cache is
         # emptied first and the entry holds only the modules of this checkout.
         - entry: modules
+          key: modules-key
+          path: modules-path
           fill: |
             go clean -modcache
             go mod download
             cd internal/tools && go mod download
-        # The two storage test targets, and the tools that the test targets build first.
+        # The test part holds what the two storage test targets compile, and the two tools
+        # that the test targets build first.
         - entry: test
+          key: test-key
+          path: build-path
           fill: >-
             make
             build-jaeger-v2-storage-integration-test
             build-storage-integration-test
             install-test-tools
             install-coverage-tools
-        # The binaries that CI jobs build for linux/amd64 with the flags of a release. The option
+        # The binary part holds the packages of three binaries for linux/amd64. The option
         # -o build-ui skips the UI assets, which need the jaeger-ui submodule and Node.js, so a
         # job compiles again the package that embeds the assets and the packages that import it.
         - entry: binary
+          key: binary-key
+          path: build-path
           fill: |
             make build-es-index-cleaner build-es-rollover
             make -o build-ui build-jaeger
@@ -75,8 +82,8 @@ jobs:
       id: lookup
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.setup-go.outputs[format('{0}-path', matrix.entry)] }}
-        key: ${{ steps.setup-go.outputs[format('{0}-key', matrix.entry)] }}
+        path: ${{ steps.setup-go.outputs[matrix.path] }}
+        key: ${{ steps.setup-go.outputs[matrix.key] }}
         lookup-only: true
 
     - name: Fill the ${{ matrix.entry }} entry
@@ -87,5 +94,5 @@ jobs:
       if: steps.lookup.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.setup-go.outputs[format('{0}-path', matrix.entry)] }}
-        key: ${{ steps.setup-go.outputs[format('{0}-key', matrix.entry)] }}
+        path: ${{ steps.setup-go.outputs[matrix.path] }}
+        key: ${{ steps.setup-go.outputs[matrix.key] }}

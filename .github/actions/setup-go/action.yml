@@ -21,14 +21,11 @@ outputs:
   test-key:
     description: 'Key of the cache entry that holds the test part of the Go build cache'
     value: ${{ steps.entries.outputs.test-key }}
-  test-path:
-    description: 'The Go build cache directory'
-    value: ${{ steps.entries.outputs.build-path }}
   binary-key:
     description: 'Key of the cache entry that holds the binary part of the Go build cache'
     value: ${{ steps.entries.outputs.binary-key }}
-  binary-path:
-    description: 'The Go build cache directory'
+  build-path:
+    description: 'The Go build cache directory, which both parts are restored into'
     value: ${{ steps.entries.outputs.build-path }}
 runs:
   using: "composite"
