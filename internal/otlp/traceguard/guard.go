@@ -121,7 +121,9 @@ func newGuard(cfg HTTPConfig, limits limits) (*Guard, error) {
 	registered := map[string]bool{}
 	for _, path := range append([]string{tracesURLPath}, cfg.OtherURLPaths...) {
 		if registered[path] {
-			continue
+			// The upstream receiver registers every enabled signal route, so a
+			// path shared by two signals makes it panic during Start.
+			return nil, fmt.Errorf("invalid OTLP HTTP route %q: registered more than once", path)
 		}
 		registered[path] = true
 		if err := registerRoute(tracesMux, path); err != nil {

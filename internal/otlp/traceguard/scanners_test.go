@@ -808,3 +808,64 @@ func TestFieldSetIgnoresUntrackedFields(t *testing.T) {
 	require.False(t, known)
 	require.False(t, repeated)
 }
+
+// pdata reads the name of every repeated field occurrence, even when the
+// array is empty and adds no elements, so each occurrence after the first in
+// one message counts as a node.
+func TestValidateJSONCountsRepeatedRepeatedFields(t *testing.T) {
+	span := func(fields string) string {
+		return `{"resourceSpans":[{"scopeSpans":[{"spans":[` + fields + `]}]}]}`
+	}
+	tests := []struct {
+		name    string
+		payload string
+		nodes   int
+	}{
+		{name: "links once", payload: span(`{"links":[]}`), nodes: 4},
+		{name: "links three times", payload: span(`{"links":[],"links":[],"links":[]}`), nodes: 6},
+		{name: "links with elements", payload: span(`{"links":[{}],"links":[{}]}`), nodes: 7},
+		{name: "events twice and attributes twice", payload: span(`{"events":[],"attributes":[],"events":[],"attributes":[]}`), nodes: 6},
+		{name: "one links in each of two spans", payload: span(`{"links":[]},{"links":[]}`), nodes: 5},
+		{
+			name:    "field and its alias",
+			payload: `{"resourceSpans":[{"scopeSpans":[]}],"resource_spans":[]}`,
+			nodes:   3,
+		},
+		{
+			name:    "deprecated scope spans and its alias",
+			payload: `{"resourceSpans":[{"scopeSpans":[],"deprecatedScopeSpans":[],"deprecated_scope_spans":[]}]}`,
+			nodes:   3,
+		},
+		{
+			name:    "scope spans and deprecated scope spans are different fields",
+			payload: `{"resourceSpans":[{"scopeSpans":[],"deprecatedScopeSpans":[]}]}`,
+			nodes:   2,
+		},
+		{
+			name:    "EntityRef repeated strings by alias",
+			payload: `{"resourceSpans":[{"resource":{"entityRefs":[{"idKeys":[],"id_keys":[],"descriptionKeys":[""]}]}}]}`,
+			nodes:   5,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			limits := defaultLimits
+			limits.maxNodes = test.nodes
+			require.NoError(t, validateJSON([]byte(test.payload), limits))
+			limits.maxNodes = test.nodes - 1
+			require.ErrorIs(t, validateJSON([]byte(test.payload), limits), errMaxNodes)
+		})
+	}
+}
+
+// Copilot's example: a span with 1,999,996 empty attributes and 1,000,000
+// occurrences of "links":[] fits within the default limits unless the repeated
+// "links" names are counted.
+func TestValidateJSONRejectsReviewerEmptyRepeatedFieldPayload(t *testing.T) {
+	attributes := strings.Repeat("{},", 1_999_996)
+	attributes = attributes[:len(attributes)-1]
+	links := strings.Repeat(`"links":[],`, 1_000_000)
+	payload := `{"resourceSpans":[{"scopeSpans":[{"spans":[{"attributes":[` + attributes + `],` + links + `"name":"x"}]}]}]}`
+	require.Less(t, len(payload), int(defaultMaxRequestBodySize))
+	require.ErrorIs(t, validateJSON([]byte(payload), defaultLimits), errMaxNodes)
+}

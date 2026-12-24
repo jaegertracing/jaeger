@@ -56,7 +56,7 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		return unexpectedJSONToken(token, "message object")
 	}
 
-	var seen fieldSet
+	var seen, seenRepeated fieldSet
 	for decoder.More() {
 		nameToken, err := decoder.Token()
 		if err != nil {
@@ -68,6 +68,13 @@ func walkJSONMessage(decoder *json.Decoder, kind messageKind, budget *jsonBudget
 		}
 		singular, repeatedSingular := seen.observeJSON(kind, name)
 		if repeatedSingular {
+			if err := budget.consumeAllocation(); err != nil {
+				return err
+			}
+		}
+		// pdata allocates the name of every repeated field occurrence, even
+		// when its array is empty and adds no elements.
+		if seenRepeated.observeRepeatedJSON(kind, name) {
 			if err := budget.consumeAllocation(); err != nil {
 				return err
 			}

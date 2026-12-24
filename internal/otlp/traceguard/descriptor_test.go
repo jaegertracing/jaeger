@@ -59,6 +59,14 @@ func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
 					singularNames++
 				}
 			}
+			_, repeatedName := jsonRepeated[parentKind][field.JSONName()]
+			require.Equalf(t, field.Cardinality() == protoreflect.Repeated, repeatedName,
+				"JSON repeated-field tracking of %s", field.FullName())
+			if field.TextName() != field.JSONName() {
+				_, aliasRepeatedName := jsonRepeated[parentKind][field.TextName()]
+				require.Equalf(t, repeatedName, aliasRepeatedName, "JSON repeated-field tracking of alias %s", field.FullName())
+			}
+
 			childKind, recognized := protobufChild(parentKind, protowire.Number(field.Number()))
 			if field.Message() == nil {
 				require.Falsef(t, recognized, "scalar field %s is incorrectly mapped as a message", field.FullName())
@@ -110,6 +118,28 @@ func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
 		}
 	}
 	require.Equal(t, tableNames, singularNames)
+
+	// Every JSON name tracked as a repeated field belongs to a repeated field
+	// of that message, and repeated ids are distinct bits within a message.
+	ids := map[messageKind]map[uint8]bool{}
+	for _, field := range repeatedJSONFields {
+		require.Less(t, field.id, uint8(64))
+		if ids[field.kind] == nil {
+			ids[field.kind] = map[uint8]bool{}
+		}
+		require.Falsef(t, ids[field.kind][field.id], "duplicate repeated id %d", field.id)
+		ids[field.kind][field.id] = true
+		for _, name := range field.names {
+			if field.kind == messageResourceSpans && (name == "deprecatedScopeSpans" || name == "deprecated_scope_spans") {
+				continue
+			}
+			_, singularName := jsonSingular[field.kind][name]
+			require.Falsef(t, singularName, "%q is tracked as both singular and repeated", name)
+			_, _, known := jsonChild(field.kind, name)
+			require.Truef(t, known || jsonAllocationArray(field.kind, name), "%q is not a known repeated field", name)
+		}
+	}
+	require.Contains(t, jsonRepeated[messageResourceSpans], "deprecated_scope_spans")
 
 	// pdata temporarily accepts this migration-only field even though it is not
 	// present in the canonical OTLP descriptor.

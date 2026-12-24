@@ -58,15 +58,58 @@ var singularFields = []singularField{
 	{messageEntityRef, 2, []string{"type"}},
 }
 
+// repeatedJSONField is a repeated field. pdata appends the elements of every
+// occurrence of a repeated field's JSON name, so an empty array adds no
+// elements, but pdata's iterator still allocates the field name each time it
+// reads it. Each occurrence after the first in one message therefore counts
+// against the node budget. Protobuf has no such gap: every occurrence of a
+// repeated field there is one element, and each element is already counted.
+//
+// id is a bit index within the message, not the protobuf field number, because
+// the migration-only deprecated_scope_spans field is numbered 1000.
+type repeatedJSONField struct {
+	kind  messageKind
+	id    uint8
+	names []string
+}
+
+var repeatedJSONFields = []repeatedJSONField{
+	{messageExportRequest, 0, []string{"resourceSpans", "resource_spans"}},
+	{messageResourceSpans, 0, []string{"scopeSpans", "scope_spans"}},
+	{messageResourceSpans, 1, []string{"deprecatedScopeSpans", "deprecated_scope_spans"}},
+	{messageResource, 0, []string{"attributes"}},
+	{messageResource, 1, []string{"entityRefs", "entity_refs"}},
+	{messageScopeSpans, 0, []string{"spans"}},
+	{messageInstrumentationScope, 0, []string{"attributes"}},
+	{messageSpan, 0, []string{"attributes"}},
+	{messageSpan, 1, []string{"events"}},
+	{messageSpan, 2, []string{"links"}},
+	{messageSpanEvent, 0, []string{"attributes"}},
+	{messageSpanLink, 0, []string{"attributes"}},
+	{messageArrayValue, 0, []string{"values"}},
+	{messageKeyValueList, 0, []string{"values"}},
+	{messageEntityRef, 0, []string{"idKeys", "id_keys"}},
+	{messageEntityRef, 1, []string{"descriptionKeys", "description_keys"}},
+}
+
 // maxSingularFieldNumber bounds the field numbers tracked in a fieldSet.
 const maxSingularFieldNumber = 63
 
 var (
 	protobufSingular = map[messageKind]fieldSet{}
 	jsonSingular     = map[messageKind]map[string]protowire.Number{}
+	jsonRepeated     = map[messageKind]map[string]uint8{}
 )
 
 func init() {
+	for _, field := range repeatedJSONFields {
+		if jsonRepeated[field.kind] == nil {
+			jsonRepeated[field.kind] = map[string]uint8{}
+		}
+		for _, name := range field.names {
+			jsonRepeated[field.kind][name] = field.id
+		}
+	}
 	for _, field := range singularFields {
 		protobufSingular[field.kind] |= fieldSet(1) << field.number
 		if jsonSingular[field.kind] == nil {
@@ -78,7 +121,8 @@ func init() {
 	}
 }
 
-// fieldSet records which singular fields one message instance has seen.
+// fieldSet records which singular fields, or which repeated JSON fields, one
+// message instance has seen.
 type fieldSet uint64
 
 // observe records an occurrence of field number in a message of the given kind
@@ -101,4 +145,18 @@ func (s *fieldSet) observeJSON(kind messageKind, name string) (known, repeated b
 		return false, false
 	}
 	return true, s.observe(kind, number)
+}
+
+// observeRepeatedJSON records an occurrence of a JSON field name in a message
+// of the given kind and reports whether it repeats a repeated field already
+// seen. A field's JSON name and its proto-name alias share one bit.
+func (s *fieldSet) observeRepeatedJSON(kind messageKind, name string) bool {
+	id, ok := jsonRepeated[kind][name]
+	if !ok {
+		return false
+	}
+	bit := fieldSet(1) << id
+	repeated := *s&bit != 0
+	*s |= bit
+	return repeated
 }

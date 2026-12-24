@@ -111,7 +111,7 @@ func TestHTTPGuardMirrorsServeMuxPatterns(t *testing.T) {
 }
 
 func TestHTTPGuardSkipsMoreSpecificSignalRoutes(t *testing.T) {
-	guard := mustNewGuard(t, HTTPConfig{TracesURLPath: "/", OtherURLPaths: []string{"/v1/metrics", "/v1/logs", "/v1/metrics"}}, defaultLimits)
+	guard := mustNewGuard(t, HTTPConfig{TracesURLPath: "/", OtherURLPaths: []string{"/v1/metrics", "/v1/logs"}}, defaultLimits)
 	tests := []struct {
 		path    string
 		guarded bool
@@ -407,6 +407,9 @@ func TestNewRejectsInvalidRoutes(t *testing.T) {
 		{name: "empty other path", cfg: HTTPConfig{OtherURLPaths: []string{""}}},
 		{name: "invalid wildcard", cfg: HTTPConfig{TracesURLPath: "/v1/{traces"}},
 		{name: "conflicting wildcards", cfg: HTTPConfig{TracesURLPath: "/{a}/x", OtherURLPaths: []string{"/y/{b}"}}},
+		{name: "duplicate traces and other path", cfg: HTTPConfig{TracesURLPath: "/v1/traces", OtherURLPaths: []string{"/v1/metrics", "/v1/traces"}}},
+		{name: "duplicate default traces path", cfg: HTTPConfig{OtherURLPaths: []string{"/v1/traces"}}},
+		{name: "duplicate other paths", cfg: HTTPConfig{OtherURLPaths: []string{"/v1/metrics", "/v1/metrics"}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
