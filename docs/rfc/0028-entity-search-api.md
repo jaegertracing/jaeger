@@ -4,7 +4,7 @@
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-22
 - **Last Updated:** 2026-12-22
-- **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md), RFC 0025 (Limits on Query Responses, [#10644](https://github.com/jaegertracing/jaeger/pull/10644)), RFC 0026 (Behavioral Rules for Jaeger Services, [#10623](https://github.com/jaegertracing/jaeger/pull/10623)), [RFC 0027 (The Meaning of a Time Range in a Query)](./0027-time-range-semantics.md)
+- **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md), RFC 0025 (Limits on Query Responses, [#10644](https://github.com/jaegertracing/jaeger/pull/10644)), [RFC 0026 (Behavioral Rules for Jaeger Services)](./0026-service-behavior-rules.md), [RFC 0027 (The Meaning of a Time Range in a Query)](./0027-time-range-semantics.md)
 
 ---
 
@@ -28,11 +28,11 @@ Three requirements do not fit this set:
 - **A caller wants to state how much detail a trace search returns.** A caller that needs only the IDs of the matching traces has no method for that in API v3. The storage API has three methods for one trace search: `FindTraceIDs`, `FindTraceSummaries` and `FindTraces`.
 - **New kinds of entity are coming.** A GenAI application records a session, which holds many traces, and a turn, which is one exchange inside a session. An evaluation UI asks for a `SELECT` over spans with aggregates ([RFC 0019](./0019-sql-query-surface.md)). A method per kind of entity repeats the request checks, the capability that a reader declares, the route and the MCP tool each time.
 
-RFC 0026 is the standard that a new or changed method is reviewed against. It makes no claim about the methods that exist. Appendix A compares them with its rules.
+RFC 0026 is the standard that a new or changed method is reviewed against. It makes no claim about the methods that exist. Its section 7 lists the deviations that are known, and that list is incomplete until its milestone M2. Appendix A compares the search and storage methods with its rules.
 
 ### 1.1 Objectives
 
-- **O1.** Every search method that this RFC adds satisfies the rules of RFC 0026 on limits, results, error codes, page tokens and tenants (R1, R2, R4 to R8, R11, R12), except the departures that section 8 lists beside their rules.
+- **O1.** Every search method that this RFC adds satisfies the rules of RFC 0026 on limits, results, error codes, page tokens and tenants (R1, R2, R4 to R8, R11, R12), except the departures that section 8 lists beside their rules. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
 - **O2.** One method serves a trace search at each level of detail. The caller lists the values that it wants for each trace, and a list of trace IDs is the request whose response holds only the trace ID.
 - **O3.** A search for a new kind of entity needs no new RPC, no new method of the storage API, no new HTTP route and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 compiles to the same methods, aggregates and `GROUP BY` included.
@@ -431,8 +431,8 @@ Each question states the answer that this RFC recommends.
 - **A row of a trace can still be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row (R4).
 - **The tenant rule has no reader that satisfies it.** Appendix A shows that only the memory reader and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
 - **`FindSpans` keeps a gap of R2.** It has no maximum on the width of the time range.
-- **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12) and the limit on requests in progress (R13).
-- **RFC 0025 and RFC 0026 are not merged.** This RFC names sections and rules of both, and it has to follow them if they change.
+- **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12), the limit on requests in progress (R13) and the rate limit per client (R14).
+- **RFC 0025 is not merged.** This RFC names its sections and milestones, and it has to follow them if they change.
 
 ---
 
@@ -455,6 +455,7 @@ The comparison covers two services: the query service behind API v3, which has a
 | R11 page tokens | 🟢 A token is opaque, holds a fingerprint of the query that produced it, and holds no tenant. The reader checks the fingerprint. | 🟢 The same. |
 | R12 tenants | 🟨 Over gRPC, authentication and the tenancy check run before the handler. Of the readers, only the memory reader and the client of remote storage use the tenant. | 🟨 The same check. The standalone `remote-storage` binary cannot load an authenticator extension, so mutual TLS is its only means of authentication. |
 | R13 overload | ❌ No limit on the requests in progress. | ❌ No limit. |
+| R14 rate limits | ❌ No service can limit the rate of requests from one client (RFC 0026 §7.2.1). | ❌ The same. |
 
 🟢 satisfied, 🟨 satisfied in part, ❌ not satisfied.
 
