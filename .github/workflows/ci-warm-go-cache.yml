@@ -1,8 +1,8 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# Saves the three Go cache entries that .github/actions/setup-go restores: the module cache and
-# the test and binary parts of the build cache. Only this workflow saves them, and only on main,
+# Saves the Go cache entries that .github/actions/setup-go restores: the module cache and the
+# test, binary and tools parts of the build cache. Only this workflow saves them, and only on main,
 # so that a pull request saves no copy of its own, which would count against the 10 GB cache
 # quota of the repository.
 
@@ -60,6 +60,12 @@ jobs:
           fill: |
             make build-es-index-cleaner build-es-rollover
             make -o build-ui build-jaeger
+        # The tools part has a key and a row of its own because the tools are built in the module
+        # of internal/tools, so their packages change with that module's go.sum only.
+        - entry: tools
+          key-output: tools-key
+          path-output: build-path
+          fill: make install-lint-tools install-mock-tools
     name: ${{ matrix.entry }}
     steps:
     - name: Harden Runner

@@ -9,7 +9,8 @@ inputs:
       The part of the Go build cache that the job restores.
       `test` holds the packages that the storage test targets compile: with the race detector, with coverage, and with default flags.
       `binary` holds the packages of the jaeger, es-index-cleaner and es-rollover binaries for linux/amd64, which compile with -trimpath and without cgo.
-      `test+binary` restores both parts and `none` restores neither.
+      `tools` holds the packages of the lint and mock generation tools, which are built in the module of internal/tools.
+      A job names several parts by joining them with `+`, as in `test+binary`, and `none` restores no part.
     required: true
 outputs:
   modules-key:
@@ -24,8 +25,11 @@ outputs:
   binary-key:
     description: 'Key of the cache entry that holds the binary part of the Go build cache'
     value: ${{ steps.entries.outputs.binary-key }}
+  tools-key:
+    description: 'Key of the cache entry that holds the tools part of the Go build cache'
+    value: ${{ steps.entries.outputs.tools-key }}
   build-path:
-    description: 'The Go build cache directory, which both parts are restored into'
+    description: 'The Go build cache directory, which every part is restored into'
     value: ${{ steps.entries.outputs.build-path }}
 runs:
   using: "composite"
@@ -47,22 +51,24 @@ runs:
         BUILD_CACHE: ${{ inputs.build-cache }}
         GO_VERSION: ${{ steps.go.outputs.go-version }}
         GO_SUM_HASH: ${{ hashFiles('go.sum', 'internal/tools/go.sum') }}
+        # The tools are built in their own module, so a change to the go.sum of the root module
+        # leaves the tools part current.
+        TOOLS_GO_SUM_HASH: ${{ hashFiles('internal/tools/go.sum') }}
       run: |
         # A job that omits the input or misspells a value would otherwise compile everything
         # and still pass.
-        case "$BUILD_CACHE" in
-          none|test|binary|test+binary) ;;
-          *)
-            echo "::error::The build-cache input of .github/actions/setup-go is '${BUILD_CACHE}'; it must be none, test, binary or test+binary"
-            exit 1
-            ;;
-        esac
+        part='(test|binary|tools)'
+        if [[ ! "$BUILD_CACHE" =~ ^(none|${part}([+]${part})*)$ ]]; then
+          echo "::error::The build-cache input of .github/actions/setup-go is '${BUILD_CACHE}'; it must be none, or one or more of test, binary and tools joined with +"
+          exit 1
+        fi
         # A compiled package is kept for one Go version and one OS release of the runner. The
         # source of a module is the same for all of them, so the key of the module cache names
         # neither.
         modules_prefix="go-modules-"
         test_prefix="go-build-test-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
         binary_prefix="go-build-binary-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
+        tools_prefix="go-build-tools-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
         {
           echo "modules-prefix=${modules_prefix}"
           echo "modules-key=${modules_prefix}${GO_SUM_HASH}"
@@ -71,6 +77,8 @@ runs:
           echo "test-key=${test_prefix}${GO_SUM_HASH}"
           echo "binary-prefix=${binary_prefix}"
           echo "binary-key=${binary_prefix}${GO_SUM_HASH}"
+          echo "tools-prefix=${tools_prefix}"
+          echo "tools-key=${tools_prefix}${TOOLS_GO_SUM_HASH}"
           echo "build-path=$(go env GOCACHE)"
         } >> "$GITHUB_OUTPUT"
     # A pull request that changes go.sum has no entry of its own, so each restore-keys line below
@@ -99,6 +107,14 @@ runs:
         key: ${{ steps.entries.outputs.binary-key }}
         restore-keys: |
           ${{ steps.entries.outputs.binary-prefix }}
+    - name: Restore the tools part of the Go build cache
+      if: contains(inputs.build-cache, 'tools')
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.entries.outputs.build-path }}
+        key: ${{ steps.entries.outputs.tools-key }}
+        restore-keys: |
+          ${{ steps.entries.outputs.tools-prefix }}
     # The go command deletes the packages of the build cache that it did not use for about five
     # days, unless trim.txt says that it did so in the last 24 hours. The restored files keep
     # their times from before the entry was saved, so without this step the first build of a

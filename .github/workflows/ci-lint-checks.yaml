@@ -23,7 +23,7 @@ jobs:
     # golangci-lint loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
       with:
-        build-cache: test
+        build-cache: test+tools
 
     - name: Print Jaeger version for no reason
       run: make echo-version
@@ -100,7 +100,7 @@ jobs:
     # mockery loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
       with:
-        build-cache: test
+        build-cache: test+tools
 
     # `make proto` generates the Python SDK's stubs alongside the Go ones, and drives
     # protoc from that package's uv environment, so this job needs uv to run it. uv
