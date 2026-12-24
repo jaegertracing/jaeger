@@ -310,15 +310,18 @@ Each rule binds the receiving service. The query service and the remote storage 
 
 `tracestore.Reader` ends with two search methods, `FindSpans` and `Query`. Section 5.6 states when `FindTraceSummaries` leaves it.
 
-A caller of `Query` always receives rows. This section states which component computes them: the reader, or the query service from spans that the reader returns.
+A caller of `Query` always receives rows. Every reader has the method `Query` and declares which requests it serves (section 5.5.1). The query service must send a request to `Query` of the reader when the reader declares that it serves the request. For a request that the reader does not serve, the query service computes the rows itself from a method that the reader does serve, or refuses the request. The table states which of the three happens:
 
-#### 5.5.1 Rows of spans
+| Request | Reader of the level "any key" | Reader of the level "rows of traces" | Reader of the level "trace IDs" |
+| --- | --- | --- | --- |
+| No `group_by` and no aggregate: one row per span | The reader | The query service, from `FindSpans` of the reader (section 5.5.2) | The query service, from `FindSpans` of the reader (section 5.5.2) |
+| The trace ID is the key and the only column | The reader | The reader | The reader |
+| Rows of traces | The reader | The reader | The query service, from `GetTraces` of the reader (section 5.5.4) |
+| Any other request with a `group_by` or an aggregate | The reader | Refused | Refused |
 
-A request with no `group_by` and no aggregate returns one row per span. The query service computes these rows, so a reader that serves `FindSpans` needs no code for this request. The query service calls `FindSpans` of the reader with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. It must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
+#### 5.5.1 The capabilities of a reader
 
-#### 5.5.2 The capabilities of a reader
-
-For a request that groups spans, a reader declares what it serves in `SearchCapabilities`. M1 adds six fields to it:
+A reader declares what it serves in `SearchCapabilities`. M1 adds six fields to it:
 
 - the level of `Query` that the reader serves, which has one of the three values below;
 - whether the reader serves a column `filter` (section 5.2);
@@ -331,7 +334,11 @@ The three levels are:
 
 - **Trace IDs.** The trace ID is the key and the only column that the response holds. The request states the order of RFC 0014 §3.3 with a hidden column, as the second example of section 5.1 does. Every reader must serve this search, with the code that backs its `FindTraceIDs`. A reader that returns a page token for this search must return the rows in that order, because its token is a position in it. A reader that returns one page returns the rows in the order of its `FindTraceIDs` (section 8), which is the one exception to the rule on order of section 5.2. `FoundTraceID` also holds a start and an end time, as hints that a reader may leave empty, and the memory reader leaves them empty. This level therefore does not include them as columns. The query service prepares the filter for a reader of this level as it does for `FindTraceIDs` today: it rewrites the filter into the fields that the reader supports, or refuses the request.
 - **Rows of traces.** The first column of the key is the trace ID and `aggregate_over` is `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. A row of a trace differs from a trace summary in the spans that it covers (section 5.6), so the code that backs `FindTraceSummaries` of a reader does not serve this level as it is. A reader of this level must serve the columns of a trace summary that have a column `filter`, which are the number of spans with an error and the name and the service of the root span, whether or not it declares that it serves a column `filter` in general. It must also serve the request that returns the services of each trace (section 5.6), whose key is the trace ID and the service.
-- **Any key.** The reader serves every key and every aggregate, within the five other fields. M3 implements it in the ClickHouse reader, with all five.
+- **Any key.** The reader serves every key and every aggregate, within the five other fields. It also serves the request with no `group_by` and no aggregate, with an `order_by` on any column of `select`. M3 implements this level in the ClickHouse reader, with all five fields.
+
+#### 5.5.2 Rows of spans from a reader below the level "any key"
+
+A request with no `group_by` and no aggregate returns one row per span. A reader of the level "any key" serves it, and reads from the backend only the columns that the request names. A reader below that level has no code for this request, and the query service computes the rows from `FindSpans` of that reader. It calls `FindSpans` with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. The cost is that the backend returns every field of each span for a request that names a few columns. The query service must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by, and must refuse the request when the reader does not serve `FindSpans`. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
 
 #### 5.5.3 Rows computed when spans are written
 
