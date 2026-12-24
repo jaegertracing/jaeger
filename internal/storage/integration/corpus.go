@@ -72,6 +72,10 @@ type Corpus struct {
 	// with two spans.
 	Pagination map[string]ptrace.Traces
 
+	// SearchTimeRange holds five one-span traces under a dedicated service: one on each bound of
+	// a time range, one inside it, and one a millisecond outside each bound.
+	SearchTimeRange map[string]ptrace.Traces
+
 	// SpanOrdering holds alternating resources, tied sort fields and duplicate occurrences.
 	SpanOrdering []ptrace.Traces
 
@@ -105,6 +109,7 @@ const (
 	subSecondWindowService = "subsecond-window-service"
 	nonFiniteService       = "non-finite-service"
 	duplicateSpansService  = "duplicate-spans-service"
+	searchTimeRangeService = "search-time-range-service"
 	largeTraceSpanCount    = 10008
 	duplicateTraceSpans    = 200
 	duplicateSpanFrequency = 20
@@ -172,6 +177,7 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 	c.SummaryBase = time.Now().Add(-time.Hour).Truncate(time.Second)
 	c.Summary = buildSummaryTrace(c.SummaryBase)
 	c.Pagination = buildPaginationTraces()
+	c.SearchTimeRange = buildSearchTimeRangeTraces()
 	c.SpanOrdering = buildSpanOrderingTraces()
 
 	return c
@@ -453,6 +459,48 @@ func buildPaginationTraces() map[string]ptrace.Traces {
 	return traces
 }
 
+// buildSearchTimeRangeTraces puts the spans outside the range a millisecond from a bound, which
+// is the coarsest unit that a backend stores a start time in. Both bounds are whole seconds, so
+// each is a whole unit of every backend and no backend rounds it.
+func buildSearchTimeRangeTraces() map[string]ptrace.Traces {
+	lowerBound := time.Now().Add(-time.Hour).Truncate(time.Second)
+	upperBound := lowerBound.Add(10 * time.Second)
+	traces := make(map[string]ptrace.Traces)
+	for _, fixture := range []struct {
+		name    string
+		start   time.Time
+		traceID byte
+	}{
+		{name: "before-lower", start: lowerBound.Add(-time.Millisecond), traceID: 1},
+		{name: "on-lower", start: lowerBound, traceID: 2},
+		{name: "inside", start: lowerBound.Add(5 * time.Second), traceID: 3},
+		{name: "on-upper", start: upperBound, traceID: 4},
+		{name: "after-upper", start: upperBound.Add(time.Millisecond), traceID: 5},
+	} {
+		traces[fixture.name] = buildOneSpanTrace(
+			searchTimeRangeService,
+			"search-time-range-operation",
+			pcommon.TraceID{0xE3, fixture.traceID},
+			fixture.start,
+		)
+	}
+	return traces
+}
+
+// buildOneSpanTrace returns a trace of one span that lasts a millisecond.
+func buildOneSpanTrace(service, operation string, traceID pcommon.TraceID, start time.Time) ptrace.Traces {
+	trace := ptrace.NewTraces()
+	rs := trace.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, service)
+	span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetTraceID(traceID)
+	span.SetSpanID(pcommon.SpanID{1})
+	span.SetName(operation)
+	span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+	span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+	return trace
+}
+
 // All returns every trace in the corpus, in the order the write phase writes them.
 func (c *Corpus) All() []ptrace.Traces {
 	all := []ptrace.Traces{c.Example}
@@ -478,6 +526,9 @@ func (c *Corpus) All() []ptrace.Traces {
 	}
 	for _, name := range slices.Sorted(maps(c.Pagination)) {
 		all = append(all, c.Pagination[name])
+	}
+	for _, name := range slices.Sorted(maps(c.SearchTimeRange)) {
+		all = append(all, c.SearchTimeRange[name])
 	}
 	for _, name := range slices.Sorted(maps(c.QueryTraces)) {
 		all = append(all, c.QueryTraces[name])
