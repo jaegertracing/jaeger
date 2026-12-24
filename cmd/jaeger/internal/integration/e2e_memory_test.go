@@ -18,7 +18,7 @@ func TestMemoryStorage(t *testing.T) {
 		FeatureGates: paginationGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.Capabilities{}.WithoutSpanAttributeOrdering(),
+			Capabilities: capabilities.MemoryE2E(),
 		},
 	}
 	s.e2eInitialize(t, "memory")
