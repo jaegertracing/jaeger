@@ -160,7 +160,7 @@ message QueryRequest {
   Pagination pagination = 9; // the message of FindSpans
 
   // Asks for one more row, the totals: each aggregate column computed over
-  // the spans of all the rows of the result, on every page of it. Accepted
+  // the spans of all the rows of the result, over all its pages. Accepted
   // only with a group_by.
   bool totals = 10;
 }
@@ -176,9 +176,9 @@ message Column {
   // having or order_by to refer to.
   bool hidden = 3;
 
-  // FILTER (WHERE …): the aggregate of this column reads only the spans
-  // that satisfy this condition. Accepted only on a column whose expression
-  // is a call of an aggregate function.
+  // FILTER (WHERE …): each aggregate of this column reads only the spans
+  // that satisfy this condition. Accepted only on a column that is not part
+  // of the key.
   jaeger.expression.v1.Call filter = 4;
 }
 
@@ -216,7 +216,8 @@ message QueryResponse {
   // Set in the first message of the stream when the request asks for totals
   // and has no page token. The key columns of `totals` have no value.
   Row totals = 5;
-  // The number of rows of the result, on every page of it.
+  // The number of rows of the result, over all its pages. Set together with
+  // `totals`, in the first message only.
   uint64 total_rows = 6;
 }
 
@@ -267,17 +268,19 @@ The fields of the request follow these rules:
 - **Aggregates.** The functions are the `op` values that RFC 0016 §5.1 names, and three more:
   - `count_distinct` counts the distinct values of an expression. It gives the number of traces of a session.
   - `first` returns the value of an expression on one span: among the spans that the aggregate reads, the span with the earliest start time, and among spans with one start time the span with the lowest span ID.
-  - `orphan_count` counts the spans whose parent is not among the spans that the aggregate reads.
+  - `orphan_count` counts the spans that name a parent which is not among the spans that the aggregate reads. A span that names no parent is not counted.
+
+  The argument of an aggregate function may be an arithmetic expression over values of one span, such as `sum(add(input_tokens, output_tokens))`. A span on which an operand has no value adds nothing to that aggregate. `count` returns 0 when it reads no span or no value. Every other aggregate function then returns no value.
 
   `first` and `orphan_count` return the values that `TraceSummary` holds for the root span and for `orphan_span_count`.
-- **A condition on one aggregate.** An aggregate reads every span of its row unless its column has a `filter`. A row that holds the values of a trace summary needs the column `filter`: the number of spans and the number of spans with an error are two counts over one trace, and the second has the column `filter` "status is error". The service of the root span is `first` of the service, with the column `filter` "the span has no parent". The name of the root span is `first` of the name with the same `filter`. `first` picks one span by a rule that does not depend on the expression, so both values come from one span. The `filter` of the request cannot state any of these, because it applies to every column. A reader declares in `SearchCapabilities` whether it serves a column `filter`, and must refuse a request that has one when it does not. Section 5.5 states one exception, for the columns of a trace summary.
-- **The spans that the aggregates cover.** With `AGGREGATE_OVER_MATCHING_SPANS`, each aggregate covers the spans that match the filter, which is the `GROUP BY` of SQL. With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, the filter selects the keys, and each aggregate covers every span of the time range that has one of those keys. This is the two-phase search of section 3. SQL writes it with a subquery, `SELECT k, … FROM spans WHERE k IN (SELECT k FROM spans WHERE …) GROUP BY k`. The request has no subquery, and `aggregate_over` stands for this one. The receiving service must reject `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` with an empty `group_by`, because the request has no key. A span has no key when the expression of a key column has no value on it, and such a span is counted in no row. SQL would put those spans into one group with a null key.
+- **A condition on one aggregate.** An aggregate reads every span of its row unless its column has a `filter`. In a column that is an arithmetic expression, the `filter` applies to each aggregate call of the expression. A row that holds the values of a trace summary needs the column `filter`: the number of spans and the number of spans with an error are two counts over one trace, and the second has the column `filter` "status is error". The service of the root span is `first` of the service, with the column `filter` "the span has no parent". The name of the root span is `first` of the name with the same `filter`. `first` picks one span by a rule that does not depend on the expression, so both values come from one span. The `filter` of the request cannot state any of these, because it applies to every column. A reader declares in `SearchCapabilities` whether it serves a column `filter`, and must refuse a request that has one when it does not. Section 5.5 states one exception, for the columns of a trace summary.
+- **The spans that the aggregates cover.** With `AGGREGATE_OVER_MATCHING_SPANS`, each aggregate covers the spans that match the filter, which is the `GROUP BY` of SQL. With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, the filter selects the keys, and each aggregate covers every span of the time range that has one of those keys. This is the two-phase search of section 3. The filter applies to the first phase only. A condition that must also hold in the second phase goes into the key: with the tenant or the project of a span as a second key column, the aggregates of a session cover only the spans of that session that have the same project. SQL writes it with a subquery, `SELECT k, … FROM spans WHERE k IN (SELECT k FROM spans WHERE …) GROUP BY k`. The request has no subquery, and `aggregate_over` stands for this one. The receiving service must reject `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` with an empty `group_by`, because the request has no key. A span has no key when the expression of a key column has no value on it, and such a span is counted in no row. SQL would put those spans into one group with a null key.
 - **Two levels of condition.** `filter` is a condition on a span, and `having` is a condition on the columns of a row, the key columns included. An entity search can carry both: "the sessions that called the model `m1` and used more than a million tokens" has the model in `filter` and the sum of tokens in `having`. The trace search of today has only the first level, because every field of `TraceQueryParameters` is a condition on a span. Section 7 lists what is open about the two levels.
-- **Order.** `order_by` names columns by alias, so a row is ordered by a value that the row holds. With an empty `order_by`, a request with no `group_by` and no aggregate returns the rows in the default order of `FindSpans`, and a request with a `group_by` returns them in an order that the reader chooses and must keep from one page to the next. In a request with a `group_by`, the reader must order the rows that `order_by` leaves equal by the key columns, ascending. In a request with none, it orders equal rows as `FindSpans` does. The receiving service must reject an `order_by` in a request that has an aggregate and no `group_by`, because that request returns one row. A reader that cannot return rows in the requested order must refuse the request and must not return them in another order. Section 5.5 states one exception, for the search for trace IDs.
+- **Order.** `order_by` names columns by alias, so a row is ordered by a value that the row holds. With an empty `order_by`, a request with no `group_by` and no aggregate returns the rows in the default order of `FindSpans`, and a request with a `group_by` returns them in an order that the reader chooses and must keep from one page to the next. The reader must put a row that has no value in an `order_by` column after every row that has one, in both directions. In a request with a `group_by`, the reader must order the rows that `order_by` leaves equal by the key columns, ascending, in the order of `group_by`. In a request with none, it orders equal rows as `FindSpans` does. The receiving service must reject an `order_by` in a request that has an aggregate and no `group_by`, because that request returns one row. A reader that cannot return rows in the requested order must refuse the request and must not return them in another order. Section 5.5 states one exception, for the search for trace IDs.
 - **What `having` refers to.** A span field or attribute has no single value over a group, which is why `having` takes only columns. An expression has no term that names a column, so this RFC adds one, `ColumnReference`, which holds the alias of an entry of `select`. "More than a million input tokens" is a comparison of the column `input` with a constant. SQL also accepts in `HAVING` an aggregate that is not selected. A request states such an aggregate as a hidden column.
 
   The receiving service must reject a `having` in a request that has no `group_by` and no aggregate, because such a request has no groups. It must reject a `ColumnReference` anywhere but in `having`, a request of `FindSpans` included.
-- **Invalid requests.** The receiving service must also reject a request in which `group_by`, `order_by` or `having` names an alias that no column has, a column breaks the rule of the key or of the aggregates, a column that is not an aggregate has a `filter`, or `having` holds a reference to a span field or attribute or a call of an aggregate function.
+- **Invalid requests.** The receiving service must also reject a request in which `group_by`, `order_by` or `having` names an alias that no column has, a column breaks the rule of the key or of the aggregates, a key column has a `filter`, or `having` holds a reference to a span field or attribute or a call of an aggregate function.
 - **Pages.** `pagination` is the message of `FindSpans`. The reader must compute the fingerprint of the page token over every field of the request except `pagination` (RFC 0014 §3.2, R11).
 
 ### 5.3 The response
