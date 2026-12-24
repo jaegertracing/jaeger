@@ -1766,6 +1766,14 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
+	var releaseOnce sync.Once
+	releasePrompts := func() { releaseOnce.Do(func() { close(releaseFirstPrompt) }) }
+	// Release the held prompt and join the turns on every exit, so a failed
+	// assertion cannot leave the mock blocked or the requests queued.
+	t.Cleanup(func() {
+		releasePrompts()
+		wg.Wait()
+	})
 	codes := make([]int, len(bodies))
 	for i, body := range bodies {
 		wg.Go(func() {
@@ -1781,16 +1789,29 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the first turn never reached the agent")
 	}
-	// The first prompt is held open, so any second prompt that starts now is an
-	// overlap. Give the second request time to reach Prompt, and stop early when
-	// it does.
-	deadline := time.Now().Add(500 * time.Millisecond)
-	for agent.peakConcurrentPrompts() < 2 && time.Now().Before(deadline) {
+	// The first prompt is held open, so the second turn can only be waiting on
+	// the conversation lock. Wait for it to join the lock rather than for a fixed
+	// window: with the lock removed the second turn never queues, so this fails
+	// instead of quietly running after the first one finishes.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		held := 0
+		handler.sessions.mu.RLock()
+		for _, lock := range handler.sessions.locks {
+			held += lock.refs
+		}
+		handler.sessions.mu.RUnlock()
+		if held == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the second turn never queued on the conversation lock, %d turns held", held)
+		}
 		time.Sleep(time.Millisecond)
 	}
 	assert.Equal(t, 1, agent.peakConcurrentPrompts(), "turns on one thread must not overlap")
 
-	close(releaseFirstPrompt)
+	releasePrompts()
 	wg.Wait()
 
 	for i, code := range codes {
