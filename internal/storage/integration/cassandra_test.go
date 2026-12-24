@@ -34,7 +34,7 @@ type CassandraStorageIntegration struct {
 func newCassandraStorageIntegration() *CassandraStorageIntegration {
 	s := &CassandraStorageIntegration{
 		StorageIntegration: StorageIntegration{
-			Capabilities: capabilities.Cassandra(),
+			Capabilities: capabilities.Cassandra().WithoutTraceSummaries(),
 		},
 	}
 	s.CleanUp = s.cleanUp

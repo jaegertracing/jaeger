@@ -25,7 +25,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 		FeatureGates:    paginationGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.ClickHouseE2E(),
+			Capabilities: capabilities.ClickHouse(),
 		},
 	}
 	if integration.ClickHouseClusterName() != "" {
@@ -88,7 +88,7 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	}, compatScenario{
 		Name: "feature gates disabled on both old writer and new reader",
 		Capabilities: capabilities.
-			ClickHouseE2E().
+			ClickHouse().
 			WithoutNativeFilters().
 			WithoutPagination().
 			WithoutSpanSorting(),

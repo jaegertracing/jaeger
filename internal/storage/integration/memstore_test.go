@@ -44,7 +44,7 @@ func (s *MemStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.SamplingStore = memory.NewSamplingStore(2)
 	s.TraceReader = traceReader
 	s.TraceWriter = traceWriter
-	s.Capabilities = capabilities.Memory()
+	s.Capabilities = capabilities.Memory().WithoutTraceSummaries()
 
 	// The store computes dependencies from its traces and has no DependencyWriter.
 	s.DependencyReader, err = f.CreateDependencyReader()
