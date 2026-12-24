@@ -443,6 +443,36 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 	case <-time.After(2 * time.Second):
 		t.Fatal("lock acquisition did not reach its cancellation check")
 	}
+
+	// Queue a second turn on the same conversation while the first still holds
+	// the permit. The cancelled request has to hand that permit back: a fresh
+	// lock would hand out a new permit, but this waiter is already queued on the
+	// existing one and would wait forever without the return.
+	key := sessionKey{caller: "caller-a", threadID: "thread-race"}
+	waiterResult := make(chan func(), 1)
+	go func() {
+		waiterResult <- reg.lockTurn(context.Background(), "caller-a", "thread-race")
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		reg.mu.RLock()
+		lock := reg.locks[key]
+		refs := 0
+		if lock != nil {
+			refs = lock.refs
+		}
+		reg.mu.RUnlock()
+		if refs == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			releaseErrCheck()
+			t.Fatal("the second waiter did not join the conversation lock")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	cancel()
 	releaseErrCheck()
 	select {
@@ -452,7 +482,14 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 		t.Fatal("cancellation check did not return")
 	}
 
-	key := sessionKey{caller: "caller-a", threadID: "thread-race"}
+	select {
+	case waiterUnlock := <-waiterResult:
+		require.NotNil(t, waiterUnlock, "the queued waiter must be handed the permit")
+		waiterUnlock()
+	case <-time.After(2 * time.Second):
+		t.Fatal("the queued waiter never received the permit the cancelled request must return")
+	}
+
 	reg.mu.RLock()
 	_, lockRemains := reg.locks[key]
 	reg.mu.RUnlock()

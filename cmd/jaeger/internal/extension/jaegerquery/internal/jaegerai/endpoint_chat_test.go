@@ -1737,7 +1737,16 @@ func TestChatEndpointScopesSessionReuseToCaller(t *testing.T) {
 // two concurrent initialisations can orphan a session.
 func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	agent := resumeCapableAgent()
-	agent.promptGate = func() { time.Sleep(40 * time.Millisecond) }
+	// Hold the first prompt open until the test releases it. A sleep only gives
+	// the second turn a window to slip in; this makes the window the whole test
+	// and fails as soon as a second prompt enters.
+	firstPromptEntered := make(chan struct{})
+	releaseFirstPrompt := make(chan struct{})
+	var enteredOnce sync.Once
+	agent.promptGate = func() {
+		enteredOnce.Do(func() { close(firstPromptEntered) })
+		<-releaseFirstPrompt
+	}
 	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
 	defer cleanup()
 
@@ -1766,6 +1775,22 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 			codes[i] = rr.Code
 		})
 	}
+
+	select {
+	case <-firstPromptEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first turn never reached the agent")
+	}
+	// The first prompt is held open, so any second prompt that starts now is an
+	// overlap. Give the second request time to reach Prompt, and stop early when
+	// it does.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for agent.peakConcurrentPrompts() < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	assert.Equal(t, 1, agent.peakConcurrentPrompts(), "turns on one thread must not overlap")
+
+	close(releaseFirstPrompt)
 	wg.Wait()
 
 	for i, code := range codes {
