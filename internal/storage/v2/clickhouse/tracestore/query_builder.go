@@ -217,12 +217,15 @@ func (r *Reader) buildFindTraceIDsQuery(
 	return inner, args, nil
 }
 
-// buildFindTraceIDPageQuery builds the statement that finds the first page of trace IDs: the
-// IDs of the most recent traces matching query, at most limit of them.
+// buildFindTraceIDPageQuery builds the statement that finds one page of trace IDs. The
+// condition that skips the earlier pages is in HAVING, where it compares the latest start time
+// among all the matching spans of a trace. In WHERE it would remove only the newest spans of a
+// trace that an earlier page returned, and the older spans would put that trace on a later page
+// again.
 func (r *Reader) buildFindTraceIDPageQuery(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
-	limit uint32,
+	page pageRequest,
 ) (*sqlBuilder, []any, error) {
 	q := r.newSQLBuilder()
 	q.WriteString(sql.SelectTraceIDPage)
@@ -231,9 +234,13 @@ func (r *Reader) buildFindTraceIDPageQuery(
 		return nil, nil, err
 	}
 	q.appendClause("GROUP BY s.trace_id")
-	q.appendOrderBy(traceIDPageSort)
+	if page.after != nil {
+		q.appendClause("HAVING ")
+		args = q.appendContinuation(args, page.sort, page.after)
+	}
+	q.appendOrderBy(page.sort)
 	q.appendClause("LIMIT ?")
-	args = append(args, limit)
+	args = append(args, page.rowLimit())
 	return q, args, nil
 }
 

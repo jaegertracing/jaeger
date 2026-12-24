@@ -390,8 +390,11 @@ FROM spans s
 WHERE 1=1`
 
 // SelectTraceIDPage is the start of the statement that finds one page of the traces that have
-// a matching span. It selects the ID of each trace.
+// a matching span. It selects, for each trace, the latest start time among its matching spans
+// and the trace ID, which are the two values that the traces are ordered by and that the next
+// page continues from.
 const SelectTraceIDPage = `SELECT
+    max(s.start_time),
     s.trace_id
 FROM spans s
 WHERE 1=1`

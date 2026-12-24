@@ -60,6 +60,13 @@ var traceIDPageSort = []sortTerm{
 	},
 }
 
+// traceIDPageRow is one row returned by sql.SelectTraceIDPage: the latest start time among the
+// matching spans of a trace, and the trace ID.
+type traceIDPageRow struct {
+	latestStartTime time.Time
+	traceID         string
+}
+
 type ReaderConfig struct {
 	// DefaultSearchDepth is the default number of trace IDs to return when searching for traces.
 	// This value is used when the SearchDepth field in TraceQueryParams is not set.
@@ -217,9 +224,9 @@ func (*Reader) SearchCapabilities(context.Context) (tracestore.SearchCapabilitie
 		// the continuation predicate and the cursor alike (RFC 0016 §6.3).
 		SpanSearch:  true,
 		SpanSorting: true,
-		// FindSpans pages with a keyset cursor over its sort key. The capability covers the
-		// trace searches as well, which do not page yet: they serve one page bounded by the
-		// page size and refuse a token (TraceQueryParams.ReplacePaginationWithDepth).
+		// FindSpans and FindTraceSummaries return the results of a search one page at a time. The
+		// capability is declared for the whole reader, so it also covers FindTraceIDs, which
+		// returns a single page (TraceQueryParams.ReplacePaginationWithDepth).
 		Paginated: true,
 	}, nil
 }
@@ -322,7 +329,8 @@ func (r *Reader) FindTraceIDs(
 			return
 		}
 
-		// The trace searches do not page yet, so the page is the last one (RFC 0014 M3).
+		// FindTraceIDs returns all its results as a single page, so no PageChunk carries the
+		// token of a next page.
 		for _, trace := range traceIDs {
 			if !yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{trace}}, nil) {
 				return
@@ -338,7 +346,7 @@ func (r *Reader) searchTracesToDepth(ctx context.Context, query tracestore.Trace
 	if err != nil {
 		return nil, fmt.Errorf("failed to build query: %w", err)
 	}
-	ids, err := r.queryTraceIDs(ctx, statementTraceIDs, q, args)
+	ids, err := r.queryTraceIDs(ctx, q, args)
 	if err != nil {
 		return nil, err
 	}
@@ -348,38 +356,62 @@ func (r *Reader) searchTracesToDepth(ctx context.Context, query tracestore.Trace
 	return r.attachTraceBounds(ctx, ids)
 }
 
-// searchTraces returns the IDs of the most recent traces matching query, at most limit of
-// them, most recent first, each with its global time bounds.
+// searchTraces returns the IDs of one page of the traces matching query, most recent first,
+// each with its global time bounds. The page argument says where the page starts and how many
+// traces it holds. searchTraces also returns the token of the next page, which is empty when no
+// more traces match.
 func (r *Reader) searchTraces(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
-	limit uint32,
-) ([]tracestore.FoundTraceID, error) {
-	q, args, err := r.buildFindTraceIDPageQuery(ctx, query, limit)
+	page pageRequest,
+) ([]tracestore.FoundTraceID, tracestore.PageToken, error) {
+	q, args, err := r.buildFindTraceIDPageQuery(ctx, query, page)
 	if err != nil {
-		return nil, fmt.Errorf("failed to build query: %w", err)
+		return nil, "", fmt.Errorf("failed to build query: %w", err)
 	}
-	ids, err := r.queryTraceIDs(ctx, statementTraceIDPage, q, args)
+	var pageRows []traceIDPageRow
+	err = r.runStatement(ctx, statementTraceIDPage, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
+		var row traceIDPageRow
+		if err := rows.Scan(&row.latestStartTime, &row.traceID); err != nil {
+			return fmt.Errorf("failed to scan row: %w", err)
+		}
+		pageRows = append(pageRows, row)
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if len(ids) == 0 {
-		return nil, nil
+	pageRows, token, err := cutPage(page, pageRows, func(row traceIDPageRow) sortCursor {
+		return sortCursor{row.latestStartTime.UnixNano(), row.traceID}
+	})
+	if err != nil {
+		return nil, "", err
 	}
-	return r.attachTraceBounds(ctx, ids)
+	if len(pageRows) == 0 {
+		return nil, "", nil
+	}
+	traceIDs := make([]tracestore.FoundTraceID, len(pageRows))
+	for i, row := range pageRows {
+		if traceIDs[i].TraceID, err = jptrace.TraceIDFromString(row.traceID); err != nil {
+			return nil, "", fmt.Errorf("failed to decode trace ID: %w", err)
+		}
+	}
+	if traceIDs, err = r.attachTraceBounds(ctx, traceIDs); err != nil {
+		return nil, "", err
+	}
+	return traceIDs, token, nil
 }
 
-// queryTraceIDs runs a statement that selects one trace ID per row and returns the IDs without
+// queryTraceIDs runs the statement that selects one trace ID per row and returns the IDs without
 // time bounds. The reader keeps the IDs in memory and binds them as values in the statements
 // that follow, so that no statement puts a subquery or a join on a Distributed table.
 func (r *Reader) queryTraceIDs(
 	ctx context.Context,
-	statement statement,
 	q *sqlBuilder,
 	args []any,
 ) ([]tracestore.FoundTraceID, error) {
 	var traceIDs []tracestore.FoundTraceID
-	err := r.runStatement(ctx, statement, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
+	err := r.runStatement(ctx, statementTraceIDs, q.String(), args, q.attributeComparisons, func(rows driver.Rows) error {
 		var hex string
 		if err := rows.Scan(&hex); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
