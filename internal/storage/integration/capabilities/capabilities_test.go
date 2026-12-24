@@ -29,6 +29,7 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 	"WithoutNumericAttributes":              Capabilities.WithoutNumericAttributes,
 	"WithNumericAttributesEnabledAtUpgrade": Capabilities.WithNumericAttributesEnabledAtUpgrade,
+	"WithReplicaChosenPerRequest":           Capabilities.WithReplicaChosenPerRequest,
 }
 
 // backends is the backend declarations, so that each is checked once and called once.
@@ -98,6 +99,16 @@ func TestE2EDeclarationsKeepTheBoundsOfTheirReader(t *testing.T) {
 			assert.Equal(t, direct.SearchExcludesLowerBound(), e2e.SearchExcludesLowerBound())
 			assert.Equal(t, direct.SearchExcludesSpanBelowUpperBound(), e2e.SearchExcludesSpanBelowUpperBound())
 			assert.Equal(t, direct.DependenciesIncludeUpperBound(), e2e.DependenciesIncludeUpperBound())
+		})
+	}
+}
+
+func TestNoBackendConstructorDeclaresReplicaChosenPerRequest(t *testing.T) {
+	// The suite that runs against a single node uses the same constructor, and with the
+	// declaration it would stop asserting that a dependency request excludes its upper bound.
+	for name, backend := range backends {
+		t.Run(name, func(t *testing.T) {
+			assert.False(t, backend().ReplicaChosenPerRequest())
 		})
 	}
 }

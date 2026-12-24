@@ -112,6 +112,12 @@ type Capabilities struct {
 	// dependenciesIncludeUpperBound declares a dependency reader that returns a stored record
 	// whose timestamp is exactly EndTime (RFC 0027 §3.5).
 	dependenciesIncludeUpperBound bool
+	// replicaChosenPerRequest declares a deployment that answers each request from one replica
+	// of each shard, chosen at random except in the shard of the node that received the
+	// request, so a record that is missing from a result does not show that the reader excluded
+	// it. The dependency test then does not assert that a request leaves out the record on its
+	// upper bound; the suite of the same backend on a single node asserts it.
+	replicaChosenPerRequest bool
 	// List of tests which to be skipped (exact name or substring)
 	skipList []string
 }
@@ -162,6 +168,12 @@ func (c Capabilities) SearchExcludesSpanBelowUpperBound() bool {
 // whose timestamp is exactly the upper bound of its time range.
 func (c Capabilities) DependenciesIncludeUpperBound() bool {
 	return c.dependenciesIncludeUpperBound
+}
+
+// ReplicaChosenPerRequest returns true if the deployment answers each request from one replica
+// of each shard, chosen at random.
+func (c Capabilities) ReplicaChosenPerRequest() bool {
+	return c.replicaChosenPerRequest
 }
 
 // SearchRequiresServiceName returns true if the storage backend cannot serve a search that
@@ -242,6 +254,13 @@ func (c Capabilities) WithoutNumericAttributes() Capabilities {
 // attribute is evaluated and finds nothing (RFC 0005 §7).
 func (c Capabilities) WithNumericAttributesEnabledAtUpgrade() Capabilities {
 	c.attributeComparison = AttributeComparisonMissesOlderIndices
+	return c
+}
+
+// WithReplicaChosenPerRequest declares a deployment that answers each request from one replica
+// of each shard, chosen at random. A suite that runs against such a deployment uses it.
+func (c Capabilities) WithReplicaChosenPerRequest() Capabilities {
+	c.replicaChosenPerRequest = true
 	return c
 }
 
