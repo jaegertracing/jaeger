@@ -8,8 +8,8 @@ INTEGRATION_TEST_FLAGS = --format standard-verbose --format-icons hivis
 # runner, so go test's default 10-minute limit fails them on a slow one. The limit is raised so a
 # slow runner finishes late rather than failing; a genuinely hung test still stops.
 INTEGRATION_TEST_TIMEOUT ?= 20m
-# The flags that decide what go test compiles. A build-* target passes the same flags as the test
-# target it prepares, because go test recompiles every package when one of them differs.
+# These flags decide what go test compiles. A build-* target passes the same flags as the test
+# target it prepares, because go test recompiles the packages that a differing flag affects.
 STORAGE_TEST_BUILD_FLAGS = $(RACE) -coverpkg=./...
 JAEGER_V2_STORAGE_TEST_BUILD_FLAGS = $(RACE) -covermode=atomic
 
@@ -42,8 +42,8 @@ BINARY_COVEROUT = $(COVERDIR)/binary.out
 build-jaeger-e2e:
 	go build -cover -covermode=atomic -o ./cmd/jaeger/jaeger-e2e ./cmd/jaeger/internal/integration/jaeger-e2e
 
-# Compiles everything that jaeger-v2-storage-integration-test needs and runs no test, so that a
-# script can compile while its storage backend starts.
+# Compiles the jaeger-e2e binary and the test packages of jaeger-v2-storage-integration-test and
+# runs no test, so that a script can compile while its storage backend starts.
 .PHONY: build-jaeger-v2-storage-integration-test
 build-jaeger-v2-storage-integration-test: build-jaeger-e2e
 	go test $(JAEGER_V2_STORAGE_TEST_BUILD_FLAGS) -run '^$$' $(JAEGER_V2_STORAGE_PKGS)
@@ -88,8 +88,7 @@ ifndef JAEGER_OLD_CONFIG_DIR
 endif
 	$(MAKE) jaeger-v2-storage-integration-test EXTRA_TEST_ARGS='-run BackwardCompatibility'
 
-# Compiles everything that storage-integration-test needs and runs no test, so that a script can
-# compile while its storage backend starts.
+# Compiles the test packages of storage-integration-test and runs no test.
 .PHONY: build-storage-integration-test
 build-storage-integration-test:
 	go test $(STORAGE_TEST_BUILD_FLAGS) -run '^$$' $(STORAGE_PKGS)
