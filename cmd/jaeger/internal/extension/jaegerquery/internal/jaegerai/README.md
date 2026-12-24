@@ -187,6 +187,12 @@ the earlier turns of the conversation as prompt blocks. That needs nothing from
 the agent beyond what it already advertises, and it is what an agent without the
 resume capability gets anyway.
 
+The replay is bounded only by the request body limit: the gateway adds the earlier
+messages to the prompt without a separate input budget of its own, so a
+conversation that fits the agent's input budget as a single message can exceed it
+once the history is replayed, and the agent may refuse the turn. Truncating or
+budgeting the replay is left to a future change.
+
 `ai.session_reuse` turns on the alternative: the gateway remembers a
 conversation's ACP session and resumes it on the next turn, so an agent that can
 resume continues in its own session instead of reading a text transcript. Reuse is
