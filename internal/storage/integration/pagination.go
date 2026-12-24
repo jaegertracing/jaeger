@@ -17,7 +17,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
-type paginationSearch func(context.Context, tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error)
+type traceIDSearch func(context.Context, tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error)
 
 func (s *StorageIntegration) testPagination(t *testing.T) {
 	s.skipIfNeeded(t)
@@ -42,20 +42,20 @@ func (s *StorageIntegration) testPagination(t *testing.T) {
 		"oldest",
 	}
 	for name, tc := range map[string]struct {
-		search paginationSearch
+		search traceIDSearch
 		// want names the trace of each result, in the order of the results.
 		want []string
 	}{
 		"Spans": {
-			search: s.findPaginatedSpanTraceIDs,
+			search: s.findSpanTraceIDs,
 			want:   spanOrder,
 		},
 		"TraceIDs": {
-			search: s.findPaginatedTraceIDs,
+			search: s.findTraceIDs,
 			want:   traceOrder,
 		},
 		"TraceSummaries": {
-			search: s.findPaginatedSummaryIDs,
+			search: s.findSummaryTraceIDs,
 			want:   traceOrder,
 		},
 	} {
@@ -66,7 +66,7 @@ func (s *StorageIntegration) testPagination(t *testing.T) {
 	}
 }
 
-func (s *StorageIntegration) findPaginatedSpanTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findSpanTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	p := builder.Predicate{}
 	filter := p.Resource().Service.Eq(query.ServiceName)
 	if query.OperationName != "" {
@@ -101,7 +101,7 @@ func (s *StorageIntegration) findPaginatedSpanTraceIDs(ctx context.Context, quer
 	return ids, token, nil
 }
 
-func (s *StorageIntegration) findPaginatedTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	var ids []pcommon.TraceID
 	var token tracestore.PageToken
 	for chunk, err := range s.TraceReader.FindTraceIDs(ctx, query) {
@@ -116,7 +116,7 @@ func (s *StorageIntegration) findPaginatedTraceIDs(ctx context.Context, query tr
 	return ids, token, nil
 }
 
-func (s *StorageIntegration) findPaginatedSummaryIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findSummaryTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	var ids []pcommon.TraceID
 	var token tracestore.PageToken
 	for chunk, err := range s.TraceReader.FindTraceSummaries(ctx, query) {
@@ -133,7 +133,7 @@ func (s *StorageIntegration) findPaginatedSummaryIDs(ctx context.Context, query 
 
 // assertPagination pages through the pagination corpus two results at a time and expects one
 // result per entry of names, in that order, each from the trace that the entry names.
-func (s *StorageIntegration) assertPagination(t *testing.T, search paginationSearch, names []string) {
+func (s *StorageIntegration) assertPagination(t *testing.T, search traceIDSearch, names []string) {
 	traces := s.Corpus.Pagination
 	var want []pcommon.TraceID
 	for _, name := range names {

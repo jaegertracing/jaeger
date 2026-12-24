@@ -747,34 +747,64 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 			Source:    "mesh",
 		},
 	}
-	startTime := time.Now()
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), startTime, links))
+	// No other link has the parent of the fourth link, because the sort compares parents only.
+	// That parent sorts before the others, so the fourth link comes first.
+	linkOnUpperBound := model.DependencyLink{
+		Parent:    "caller-on-upper-bound",
+		Child:     "callee-on-upper-bound",
+		CallCount: uint64(4),
+		Source:    model.JaegerDependencyLinkSource,
+	}
+	expectedWithLinkOnUpperBound := append([]model.DependencyLink{linkOnUpperBound}, expected...)
+	// Both bounds are whole seconds, so each is a whole unit of every backend, the coarsest of
+	// which is the millisecond, and no backend rounds it.
+	upperBound := time.Now().Truncate(time.Second)
+	lowerBound := upperBound.Add(-time.Minute)
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
 
+	getDependencies := func(endTime time.Time) ([]model.DependencyLink, error) {
+		actual, err := s.DependencyReader.GetDependencies(
+			context.Background(),
+			depstore.QueryParameters{
+				StartTime: lowerBound,
+				EndTime:   endTime,
+			},
+		)
+		slices.SortFunc(actual, func(a, b model.DependencyLink) int {
+			return cmp.Compare(a.Parent, b.Parent)
+		})
+		return actual, err
+	}
+
+	// A link that is not readable yet is absent from every result, so the request that must
+	// leave the fourth link out proves nothing until a wider request has returned it.
 	var actual []model.DependencyLink
 	found := s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
-
-		actual, err = s.DependencyReader.GetDependencies(
-			context.Background(),
-			depstore.QueryParameters{
-				StartTime: startTime,
-				EndTime:   startTime.Add(time.Minute * 5),
-			},
-		)
+		actual, err = getDependencies(upperBound.Add(time.Minute))
 		if err != nil {
 			t.Log(err)
 			return false
 		}
-		slices.SortFunc(actual, func(a, b model.DependencyLink) int {
-			return cmp.Compare(a.Parent, b.Parent)
-		})
-		return assert.ObjectsAreEqualValues(expected, actual)
+		return assert.ObjectsAreEqualValues(expectedWithLinkOnUpperBound, actual)
 	})
 
 	if !assert.True(t, found) {
-		t.Log("\t Expected:", expected)
+		t.Log("\t Expected:", expectedWithLinkOnUpperBound)
 		t.Log("\t Actual  :", actual)
+		return
 	}
+
+	// The time range is half-open, so a record exactly on the upper bound is outside it
+	// (RFC 0027 §3.5). This request runs once: repeating it until three links come back would
+	// pass on a backend that returns the fourth link at first.
+	if s.Capabilities.DependenciesIncludeUpperBound() {
+		expected = expectedWithLinkOnUpperBound
+	}
+	actual, err := getDependencies(upperBound)
+	require.NoError(t, err)
+	assert.Equal(t, expected, actual)
 }
 
 // === Sampling Store Integration Tests ===
@@ -903,6 +933,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("FindTracesWithFilter", s.testFindTracesWithFilter)
 	t.Run("FindTraceSummaries", s.testFindTraceSummaries)
 	t.Run("Pagination", s.testPagination)
+	t.Run("SearchTimeRange", s.testSearchTimeRange)
 	t.Run("SpanOrdering", s.testSpanOrdering)
 	t.Run("FindTracesWithoutServiceName", s.testFindTracesWithoutServiceName)
 }

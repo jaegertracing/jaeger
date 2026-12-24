@@ -88,7 +88,8 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	}, compatScenario{
 		Name: "feature gates disabled on both old writer and new reader",
 		Capabilities: capabilities.
-			E2EWithoutNativeFilters().
+			ClickHouseE2E().
+			WithoutNativeFilters().
 			WithoutPagination().
 			WithoutSpanSorting(),
 	})
