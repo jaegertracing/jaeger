@@ -66,6 +66,12 @@ func (h *getServicesHandler) handle(
 		services = filtered
 	}
 
+	// Storage backends may return a nil slice when no services exist;
+	// normalize it so the result serializes as [] rather than null.
+	if services == nil {
+		services = []string{}
+	}
+
 	// Sort services for consistent ordering
 	slices.Sort(services)
 

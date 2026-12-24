@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -283,10 +284,11 @@ func TestGetServicesHandler_Error_StorageFailure(t *testing.T) {
 }
 
 func TestGetServicesHandler_Success_EmptyResult(t *testing.T) {
-	// No services in storage
+	// Storage backends return a nil slice when no services exist yet;
+	// the output must serialize as [] rather than null (issue #10625).
 	mock := &mockGetServicesQueryService{
 		getServicesFunc: func(_ context.Context) ([]string, error) {
-			return []string{}, nil
+			return nil, nil
 		},
 	}
 
@@ -298,6 +300,10 @@ func TestGetServicesHandler_Success_EmptyResult(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, output.Services)
+	assert.NotNil(t, output.Services)
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"services":[]`)
 }
 
 func TestGetServicesHandler_Success_NoMatchingPattern(t *testing.T) {
@@ -320,6 +326,10 @@ func TestGetServicesHandler_Success_NoMatchingPattern(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, output.Services)
+	assert.NotNil(t, output.Services)
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"services":[]`)
 }
 
 func TestGetServicesHandler_Success_CaseInsensitivePattern(t *testing.T) {
