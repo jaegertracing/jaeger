@@ -99,16 +99,18 @@ runs:
         key: ${{ steps.entries.outputs.binary-key }}
         restore-keys: |
           ${{ steps.entries.outputs.binary-prefix }}
-    # The go command deletes from the build cache every file that is older than five days and
-    # that the command did not use, unless trim.txt says that it did so in the last 24 hours.
-    # The restored files keep the time at which the entry was saved, so without this step the
-    # first build of the job would delete the packages that the later builds need.
+    # The go command deletes the packages of the build cache that it did not use for about five
+    # days, unless trim.txt says that it did so in the last 24 hours. The restored files keep
+    # their times from before the entry was saved, so without this step the first build of a
+    # job that restored an entry older than that would delete what the later builds need.
     - name: Keep the go command from trimming the restored build cache
       if: inputs.build-cache != 'none'
       shell: bash
+      env:
+        BUILD_PATH: ${{ steps.entries.outputs.build-path }}
       run: |
-        mkdir -p "$(go env GOCACHE)"
-        date +%s > "$(go env GOCACHE)/trim.txt"
+        mkdir -p "$BUILD_PATH"
+        date +%s > "$BUILD_PATH/trim.txt"
     - name: Download Go module dependencies
       shell: bash
       # proxy.golang.org and sum.golang.org drop streams often enough to fail an
