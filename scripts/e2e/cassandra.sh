@@ -35,8 +35,9 @@ setup_cassandra() {
 healthcheck_cassandra() {
   local cas_version=$1
   local container_name="cassandra-${cas_version}"
-  # The poll interval matches the healthcheck interval of the compose file, because the status
-  # changes no more often than that.
+  # Each poll reads the health status that Docker last recorded and runs no check in the
+  # container, so a short interval costs nothing. The interval bounds how long after the status
+  # changes this loop notices.
   local wait_seconds=5
   # The deadline starts here and not with the script, because the build that runs before this
   # wait can take longer than the timeout on a slow runner.

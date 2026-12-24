@@ -19,9 +19,9 @@ services:
       - cassandra-net
     healthcheck:
       test: ["CMD", "cqlsh", "-u", "cassandra", "-p", "cassandra", "-e", "describe keyspaces"]
-      interval: 5s
+      interval: 30s
       timeout: 10s
-      retries: 30
+      retries: 5
 
 networks:
   cassandra-net:
