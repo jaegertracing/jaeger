@@ -57,9 +57,9 @@ runs:
       run: |
         # A job that omits the input or misspells a value would otherwise compile everything
         # and still pass.
-        part='(test|binary|tools)'
-        if [[ ! "$BUILD_CACHE" =~ ^(none|${part}([+]${part})*)$ ]]; then
-          echo "::error::The build-cache input of .github/actions/setup-go is '${BUILD_CACHE}'; it must be none, or one or more of test, binary and tools joined with +"
+        part_names='test|binary|tools'
+        if [[ ! "$BUILD_CACHE" =~ ^(none|(${part_names})([+](${part_names}))*)$ ]]; then
+          echo "::error::The build-cache input of .github/actions/setup-go is '${BUILD_CACHE}'; it must be none, or one or more of ${part_names} joined with +"
           exit 1
         fi
         # A compiled package is kept for one Go version and one OS release of the runner. The

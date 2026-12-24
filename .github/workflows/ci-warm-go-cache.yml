@@ -1,10 +1,9 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# Saves the Go cache entries that .github/actions/setup-go restores: the module cache and the
-# test, binary and tools parts of the build cache. Only this workflow saves them, and only on main,
-# so that a pull request saves no copy of its own, which would count against the 10 GB cache
-# quota of the repository.
+# Saves the Go cache entries that .github/actions/setup-go restores: the module cache and each
+# part of the build cache. Only this workflow saves them, and only on main, so that a pull request
+# saves no copy of its own, which would count against the 10 GB cache quota of the repository.
 
 name: Warm Go Cache
 
@@ -60,8 +59,8 @@ jobs:
           fill: |
             make build-es-index-cleaner build-es-rollover
             make -o build-ui build-jaeger
-        # The tools part has a key and a row of its own because the tools are built in the module
-        # of internal/tools, so their packages change with that module's go.sum only.
+        # The tools part holds the packages of golangci-lint, gofumpt and mockery. It is a part of
+        # its own so that only the jobs that run them download it.
         - entry: tools
           key-output: tools-key
           path-output: build-path
