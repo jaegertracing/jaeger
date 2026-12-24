@@ -133,7 +133,7 @@ func (s *E2EStorageIntegration) binaryEnv(lookupEnv func(string) (string, bool))
 // This function should be called before any of the tests start.
 func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	// API v3 has no FindTraceIDs endpoint.
-	s.Capabilities = s.Capabilities.WithoutTraceIDPagination()
+	s.Capabilities = s.Capabilities.WithoutTraceIDSearch()
 	logger := zaptest.NewLogger(t, zaptest.WrapOptions(zap.AddCaller()))
 	if s.BinaryName == "" {
 		s.BinaryName = "jaeger-v2"

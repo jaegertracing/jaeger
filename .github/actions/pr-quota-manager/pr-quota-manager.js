@@ -12,6 +12,10 @@
 const LABEL_NAME = 'pr-quota-reached';
 const LABEL_COLOR = 'CFD3D7';
 
+// These accounts open pull requests on behalf of a maintainer, so the limit for new
+// contributors does not apply to them.
+const EXEMPT_AUTHORS = ['ysh-bot'];
+
 /**
  * Format open/limit counts as a bullet-point status block
  * @param {number} openCount - Number of currently open PRs
@@ -117,6 +121,11 @@ async function processQuotaForAuthor(octokit, owner, repo, author, logger = cons
     logger.log('🔍 DRY RUN MODE - No changes will be made\n');
   }
   logger.log(`\n=== Processing Quota for: @${author} ===\n`);
+
+  if (EXEMPT_AUTHORS.includes(author)) {
+    logger.log(`@${author} is exempt from the quota. Nothing to do.`);
+    return { author, results: { blocked: [], unblocked: [], unchanged: [] } };
+  }
 
   // Fetch PRs by the author (optimized to stop early)
   const { openPRs, mergedCount } = await fetchAuthorPRs(octokit, owner, repo, author);

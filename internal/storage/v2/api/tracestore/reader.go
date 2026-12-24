@@ -114,6 +114,9 @@ type Reader interface {
 // GetTraceParams contains single-trace parameters for a GetTraces request.
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know the approximate time range of the trace.
+//
+// Start and End are hints and not search conditions, and both are inclusive: End can be
+// the start timestamp of the last span of the trace (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
@@ -142,6 +145,10 @@ type PageChunk[T any] struct {
 // definition of each field in this message, refer to `SpanQueryParameters` in `jaeger.api_v3`
 // (https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto).
 type SpanQueryParams struct {
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax) and must compare it with the start timestamp of a span.
+	// A Reader that stores the timestamp in a unit coarser than a nanosecond rounds
+	// StartTimeMin down and StartTimeMax up to that unit (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	Filter       *expression.Call // RFC 0005
@@ -174,7 +181,11 @@ type TraceQueryParams struct {
 	ServiceName   string
 	OperationName string
 	// Attributes must initialized with pcommon.NewMap() before use.
-	Attributes   pcommon.Map
+	Attributes pcommon.Map
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax). A trace matches only through a span whose start timestamp
+	// is in the range, and a Reader that tests all conditions on one span must test the range
+	// on that span. The bounds are rounded as on SpanQueryParams (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	DurationMin  time.Duration
@@ -244,6 +255,10 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // that can perform more efficient queries when they know the approximate time range.
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
+//
+// When a Reader sets them, Start is at or before the earliest start timestamp of the spans
+// of the trace and End is at or after the latest, so that a GetTraces call with the same
+// values returns every span that the Reader held when it set them (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID pcommon.TraceID
 	Start   time.Time

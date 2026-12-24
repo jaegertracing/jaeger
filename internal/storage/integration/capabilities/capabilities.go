@@ -19,10 +19,13 @@ const (
 	// untested. Remove the entry from a backend once it orders by attributes.
 	spanAttributeOrderingTest = "SpanOrdering/Attributes"
 	// nonFiniteDoublesTest reads back a trace whose double attributes are NaN and the infinities.
-	nonFiniteDoublesTest  = "GetTraceWithNonFiniteDoubles"
-	traceIDPaginationTest = "Pagination/TraceIDs"
-	spanPaginationTest    = "Pagination/Spans"
-	summaryPaginationTest = "Pagination/TraceSummaries"
+	nonFiniteDoublesTest       = "GetTraceWithNonFiniteDoubles"
+	traceIDPaginationTest      = "Pagination/TraceIDs"
+	spanPaginationTest         = "Pagination/Spans"
+	summaryPaginationTest      = "Pagination/TraceSummaries"
+	traceIDSearchTimeRangeTest = "SearchTimeRange/TraceIDs"
+	spanSearchTimeRangeTest    = "SearchTimeRange/Spans"
+	summarySearchTimeRangeTest = "SearchTimeRange/TraceSummaries"
 
 	// Filter cases on built-in fields that a backend's lowering does not map, which the levels and
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
@@ -62,9 +65,11 @@ const (
 // is an opt-out: the zero value runs the whole battery, and a backend lists only the tests it
 // cannot pass. New fields must keep that polarity, so a backend added later gets full coverage
 // until someone deliberately excuses it from something. This is the opposite of the opt-in
-// storage capability mechanism of ADR-013, where a reader names what it can do. An e2e suite may
-// claim more than its direct counterpart, because jaeger-query satisfies tests the backend's own
-// reader would fail.
+// storage capability mechanism of ADR-013, where a reader names what it can do.
+//
+// A backend constructor declares what holds in both modes, direct and e2e. jaeger-query computes
+// trace summaries for a reader that computes none, so a constructor does not skip the trace
+// summary tests. The suite that calls such a reader directly applies WithoutTraceSummaries.
 //
 // No double negatives. An opt-out lets a backend skip a test that checks whether it can do
 // something. It must never let a backend skip a test that checks whether it refuses something,
@@ -93,6 +98,22 @@ type Capabilities struct {
 	// filter naming it (RFC 0005 §7). FilterCapabilities declares levels and operators, not
 	// built-in fields, so the deployment declares this one here.
 	traceStateRefused bool
+	// summaryOrphanCountAlwaysZero declares a reader whose trace summaries report an orphan span
+	// count of zero, whatever the trace holds.
+	summaryOrphanCountAlwaysZero bool
+	// searchIncludesUpperBound declares a reader whose search selects a span that starts exactly
+	// on StartTimeMax, which RFC 0027 §3.2 leaves out of the range.
+	searchIncludesUpperBound bool
+	// searchExcludesLowerBound declares a reader whose search does not select a span that starts
+	// exactly on StartTimeMin, which RFC 0027 §3.2 puts in the range.
+	searchExcludesLowerBound bool
+	// searchExcludesSpanBelowUpperBound declares a reader whose search does not select a span
+	// when StartTimeMax is less than one unit of its storage after the start of the span, which
+	// RFC 0027 §3.6 puts in the range.
+	searchExcludesSpanBelowUpperBound bool
+	// dependenciesIncludeUpperBound declares a dependency reader that returns a stored record
+	// whose timestamp is exactly EndTime (RFC 0027 §3.5).
+	dependenciesIncludeUpperBound bool
 	// List of tests which to be skipped (exact name or substring)
 	skipList []string
 }
@@ -109,10 +130,40 @@ func (c Capabilities) TraceStateRefused() bool {
 	return c.traceStateRefused
 }
 
+// SummaryOrphanCountAlwaysZero returns true if the reader's trace summaries always report an
+// orphan span count of zero.
+func (c Capabilities) SummaryOrphanCountAlwaysZero() bool {
+	return c.summaryOrphanCountAlwaysZero
+}
+
 // PagingDropsTiedSpans returns true if a span search may skip documents that tie on every sort
 // key across a page boundary.
 func (c Capabilities) PagingDropsTiedSpans() bool {
 	return c.pagingDropsTiedSpans
+}
+
+// SearchIncludesUpperBound returns true if a search selects a span that starts exactly on the
+// upper bound of its time range.
+func (c Capabilities) SearchIncludesUpperBound() bool {
+	return c.searchIncludesUpperBound
+}
+
+// SearchExcludesLowerBound returns true if a search does not select a span that starts exactly
+// on the lower bound of its time range.
+func (c Capabilities) SearchExcludesLowerBound() bool {
+	return c.searchExcludesLowerBound
+}
+
+// SearchExcludesSpanBelowUpperBound returns true if a search does not select a span when the
+// upper bound of its time range is less than one unit of the storage after the start of the span.
+func (c Capabilities) SearchExcludesSpanBelowUpperBound() bool {
+	return c.searchExcludesSpanBelowUpperBound
+}
+
+// DependenciesIncludeUpperBound returns true if a dependency request returns a stored record
+// whose timestamp is exactly the upper bound of its time range.
+func (c Capabilities) DependenciesIncludeUpperBound() bool {
+	return c.dependenciesIncludeUpperBound
 }
 
 // SearchRequiresServiceName returns true if the storage backend cannot serve a search that
@@ -137,16 +188,23 @@ func (c Capabilities) WithoutPagination() Capabilities {
 	return c
 }
 
-// WithoutTraceIDPagination skips trace-ID pagination tests for the e2e adapter,
+// WithoutTraceIDSearch skips the trace-ID search assertions for the e2e adapter,
 // which uses Query API v3 and cannot call the storage API's FindTraceIDs method.
-func (c Capabilities) WithoutTraceIDPagination() Capabilities {
-	c.skipList = append(append([]string(nil), c.skipList...), traceIDPaginationTest)
+func (c Capabilities) WithoutTraceIDSearch() Capabilities {
+	c.skipList = append(append([]string(nil), c.skipList...), traceIDPaginationTest, traceIDSearchTimeRangeTest)
 	return c
 }
 
 // WithoutSpanSearch skips span-search assertions for readers that do not implement FindSpans.
 func (c Capabilities) WithoutSpanSearch() Capabilities {
-	c.skipList = append(append([]string(nil), c.skipList...), spanPaginationTest, spanOrderingTest)
+	c.skipList = append(append([]string(nil), c.skipList...), spanPaginationTest, spanOrderingTest, spanSearchTimeRangeTest)
+	return c
+}
+
+// WithoutTraceSummaries skips the trace summary tests for a suite that calls a reader directly,
+// without jaeger-query, when that reader computes no trace summaries.
+func (c Capabilities) WithoutTraceSummaries() Capabilities {
+	c.skipList = append(append([]string(nil), c.skipList...), findTraceSummariesTest, summaryPaginationTest, summarySearchTimeRangeTest)
 	return c
 }
 
@@ -159,6 +217,14 @@ func (c Capabilities) WithoutSpanSorting() Capabilities {
 // WithoutSpanAttributeOrdering skips ordering spans by an attribute, which no backend supports yet.
 func (c Capabilities) WithoutSpanAttributeOrdering() Capabilities {
 	c.skipList = append(append([]string(nil), c.skipList...), spanAttributeOrderingTest)
+	return c
+}
+
+// WithoutNativeFilters skips the structured-filter battery for an e2e suite whose backend does not
+// evaluate a structured filter itself. jaeger-query rewrites a filter into the legacy predicate
+// fields for such a backend, and the cases of the battery cannot be expressed in those fields.
+func (c Capabilities) WithoutNativeFilters() Capabilities {
+	c.skipList = append(append([]string(nil), c.skipList...), structuredFilterTest)
 	return c
 }
 
@@ -191,11 +257,9 @@ func (c Capabilities) WithNumericAttributesEnabledAtUpgrade() Capabilities {
 // Memory returns the capabilities for the in-process memory storage backend.
 func Memory() Capabilities {
 	return Capabilities{
+		searchIncludesUpperBound: true,
 		skipList: []string{
 			spanAttributeOrderingTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
-			summaryPaginationTest,
-			findTraceSummariesTest,
 		},
 	}
 }
@@ -209,11 +273,14 @@ func GRPC() Capabilities {
 // Cassandra returns the capabilities for the Cassandra storage backend.
 func Cassandra() Capabilities {
 	return Capabilities{
-		searchRequiresServiceName: true,
+		searchRequiresServiceName:         true,
+		searchExcludesLowerBound:          true,
+		searchExcludesSpanBelowUpperBound: true,
 		skipList: []string{
 			// The reader implements neither FindSpans nor continuation tokens.
 			spanOrderingTest,
 			paginationTest,
+			spanSearchTimeRangeTest,
 			// A search with a duration bound reads the duration_index table alone, so the reader
 			// refuses one that also has tags (ADR-001).
 			"Tags_+_Operation_name_+_Duration_range",
@@ -226,8 +293,6 @@ func Cassandra() Capabilities {
 			// The reader goes through the v1 span model, which has no scope or link attributes.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
-			findTraceSummariesTest,
 			// The reader declares no filter levels or operators.
 			structuredFilterTest,
 			// The dependency reader returns the links that a batch job wrote.
@@ -236,44 +301,23 @@ func Cassandra() Capabilities {
 	}
 }
 
-// clickHouseSkipList is what the ClickHouse reader does not satisfy in either mode. It returns a
-// fresh slice, so a caller may append to it.
-func clickHouseSkipList() []string {
-	return []string{
-		// The span search orders by the built-in span fields only; no backend orders by an
-		// attribute yet.
-		spanAttributeOrderingTest,
-		// The trace searches do not page yet.
-		traceIDPaginationTest,
-		summaryPaginationTest,
-	}
-}
-
-// ClickHouse returns the capabilities for the ClickHouse storage backend read directly.
+// ClickHouse returns the capabilities for the ClickHouse storage backend.
 func ClickHouse() Capabilities {
 	return Capabilities{
 		// The span ID is the span search's tie-breaker and is not unique in the spans table,
 		// so the search loses the later copies of a span stored twice at a page boundary.
-		pagingDropsTiedSpans: true,
-		skipList: append(
-			clickHouseSkipList(),
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
-			findTraceSummariesTest,
-			// The direct suite has no sampling store for ClickHouse.
-			"GetThroughput",
-			"GetLatestProbability",
+		pagingDropsTiedSpans:     true,
+		searchIncludesUpperBound: true,
+		skipList: []string{
+			// The span search orders by the built-in span fields only; no backend orders by an
+			// attribute yet.
+			spanAttributeOrderingTest,
+			// The trace searches do not page yet.
+			traceIDPaginationTest,
+			summaryPaginationTest,
 			// The dependency reader returns stored links, and nothing computes them from the traces.
 			dependenciesFromTracesTest,
-		),
-	}
-}
-
-// ClickHouseE2E returns the capabilities for the ClickHouse e2e suite, which reaches the reader
-// through jaeger-query.
-func ClickHouseE2E() Capabilities {
-	return Capabilities{
-		pagingDropsTiedSpans: true,
-		skipList:             clickHouseSkipList(),
+		},
 	}
 }
 
@@ -283,15 +327,15 @@ func Badger() Capabilities {
 		searchRequiresServiceName: true,
 		// TODO: remove this once Badger supports returning spanKind from GetOperations
 		getOperationsMissingSpanKind: true,
+		searchIncludesUpperBound:     true,
 		skipList: []string{
 			// The reader implements neither FindSpans nor continuation tokens.
 			spanOrderingTest,
 			paginationTest,
+			spanSearchTimeRangeTest,
 			// The reader goes through the v1 span model, which has no scope or link attributes.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// Trace summaries not supported; jaeger-query falls back to FindTraces for the e2e suite.
-			findTraceSummariesTest,
 			// The reader declares no filter levels or operators.
 			structuredFilterTest,
 		},
@@ -310,6 +354,10 @@ func Elasticsearch() Capabilities {
 		pagingDropsTiedSpans: true,
 		// The span document has no field for the trace state, so a filter naming it is refused.
 		traceStateRefused: true,
+		// The summary aggregation cannot tell whether the parent of a span is in the trace.
+		summaryOrphanCountAlwaysZero:  true,
+		searchIncludesUpperBound:      true,
+		dependenciesIncludeUpperBound: true,
 		skipList: []string{
 			// FindSpans orders by the built-in fields (RFC 0016 M4, M11), not yet by an attribute.
 			spanAttributeOrderingTest,
@@ -353,32 +401,19 @@ func OpenSearch() Capabilities {
 	return c
 }
 
-// Kafka defines the capabilities for the Kafka storage backend.
+// Kafka defines the capabilities for the Kafka e2e suite, whose ingester writes to the memory
+// store, so it derives from Memory.
 func Kafka() Capabilities {
-	return Capabilities{
-		searchRequiresServiceName: true,
-		skipList: []string{
-			spanAttributeOrderingTest,
-			// The jaeger_proto and jaeger_json encodings go through the v1 span model, which keeps
-			// no scope or link attributes, and the suite runs one list for all four encodings.
-			scopeAttributesTest,
-			linkAttributesTest,
-			// The ingester's configuration does not turn on the structured-filter feature gate of
-			// jaeger-query.
-			structuredFilterTest,
-		},
-	}
-}
-
-// E2EWithoutNativeFilters is for an e2e suite whose backend does not evaluate a structured filter
-// itself: the query service rewrites one for it, so the battery is all such a suite excuses.
-func E2EWithoutNativeFilters() Capabilities {
-	return Capabilities{
-		skipList: []string{
-			spanAttributeOrderingTest,
-			// jaeger-query rewrites a filter into the legacy predicate fields for such a backend,
-			// which the battery's cases cannot be expressed in.
-			structuredFilterTest,
-		},
-	}
+	c := Memory()
+	c.searchRequiresServiceName = true
+	c.skipList = append(c.skipList,
+		// The jaeger_proto and jaeger_json encodings go through the v1 span model, which keeps
+		// no scope or link attributes, and the suite runs one list for all four encodings.
+		scopeAttributesTest,
+		linkAttributesTest,
+		// The ingester's configuration does not turn on the structured-filter feature gate of
+		// jaeger-query.
+		structuredFilterTest,
+	)
+	return c
 }
