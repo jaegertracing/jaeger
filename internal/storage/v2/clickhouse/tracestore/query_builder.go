@@ -125,17 +125,15 @@ func (q *sqlBuilder) appendAnd(cond string) {
 	q.WriteString(cond)
 }
 
-// appendTimeRange writes the start-time bounds a query carries, skipping a zero bound. The
-// bounds bind as Unix nanoseconds, because clickhouse-go truncates a time.Time argument to
-// seconds.
+// appendTimeRange writes the start-time bounds a query carries, skipping a zero bound.
 func (q *sqlBuilder) appendTimeRange(args []any, from, to time.Time) []any {
 	if !from.IsZero() {
 		q.appendAnd("s.start_time >= fromUnixTimestamp64Nano(?)")
-		args = append(args, from.UnixNano())
+		args = append(args, sql.TimeBoundUnixNano(from))
 	}
 	if !to.IsZero() {
 		q.appendAnd("s.start_time <= fromUnixTimestamp64Nano(?)")
-		args = append(args, to.UnixNano())
+		args = append(args, sql.TimeBoundUnixNano(to))
 	}
 	return args
 }
@@ -194,19 +192,6 @@ func (r *Reader) buildFindTraceIDsQuery(
 	inner.WriteString(sql.SearchTraceIDsBase)
 	args := []any{}
 
-	// The time range bounds either shape, so it is appended after the predicates each shape
-	// carries rather than repeated in both branches.
-	appendTimeRange := func() {
-		if !query.StartTimeMin.IsZero() {
-			inner.appendAnd("s.start_time >= ?")
-			args = append(args, query.StartTimeMin)
-		}
-		if !query.StartTimeMax.IsZero() {
-			inner.appendAnd("s.start_time <= ?")
-			args = append(args, query.StartTimeMax)
-		}
-	}
-
 	if query.Filter != nil {
 		// The query service refuses a query that carries both a filter and the legacy
 		// scalar fields (EnsureFilterStandsAlone), so the two shapes are alternatives here
@@ -219,7 +204,7 @@ func (r *Reader) buildFindTraceIDsQuery(
 		if args, err = r.appendFilter(ctx, inner, args, query.Filter); err != nil {
 			return nil, nil, err
 		}
-		appendTimeRange()
+		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 	} else {
 		if query.ServiceName != "" {
 			inner.appendAnd("s.service_name = ?")
@@ -237,7 +222,7 @@ func (r *Reader) buildFindTraceIDsQuery(
 			inner.appendAnd("s.duration <= ?")
 			args = append(args, query.DurationMax.Nanoseconds())
 		}
-		appendTimeRange()
+		args = inner.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
 		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
 		if err != nil {
