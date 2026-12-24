@@ -245,6 +245,7 @@ func TestNewHoistedColumns_SpansTableColumns(t *testing.T) {
 		"scope_int_attributes",
 		"scope_str_attributes",
 		"scope_complex_attributes",
+		"span_hash",
 	}
 	for _, column := range spansColumns {
 		_, err := newHoistedColumns([]HoistedAttribute{
@@ -296,6 +297,12 @@ type hoistedColumnConn struct {
 	columnLookupArgs [][]any
 	// textIndexLookupArgs holds the arguments of every text index lookup, in call order.
 	textIndexLookupArgs [][]any
+	// execErr is returned by Exec, which the factory uses to probe FINAL support.
+	execErr error
+}
+
+func (c *hoistedColumnConn) Exec(_ context.Context, _ string, _ ...any) error {
+	return c.execErr
 }
 
 func (c *hoistedColumnConn) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {

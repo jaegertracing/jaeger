@@ -39,10 +39,29 @@ type Driver struct {
 
 	QueryResponses map[string]*QueryResponse
 	BatchResponses map[string]*BatchResponse
+	ExecResponses  map[string]error
 	// RecordedQueries and RecordedArgs hold every query and batch statement in call order, and
 	// the arguments of each query. A batch statement records nil arguments.
 	RecordedQueries []string
 	RecordedArgs    [][]any
+}
+
+// Exec records the query and returns the error of the first ExecResponses entry
+// whose key is contained in it, or nil when no entry matches.
+func (d *Driver) Exec(_ context.Context, query string, args ...any) error {
+	d.RecordedQueries = append(d.RecordedQueries, query)
+	d.RecordedArgs = append(d.RecordedArgs, args)
+
+	// Normalize whitespace so substring matching works regardless of indentation.
+	normalized := strings.Join(strings.Fields(query), " ")
+	for querySubstring, err := range d.ExecResponses {
+		normalizedSubstring := strings.Join(strings.Fields(querySubstring), " ")
+		if strings.Contains(normalized, normalizedSubstring) {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (d *Driver) Query(_ context.Context, query string, args ...any) (driver.Rows, error) {

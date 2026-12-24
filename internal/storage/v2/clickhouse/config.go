@@ -176,6 +176,7 @@ type engineFamily string
 
 const (
 	mergeTreeFamily            engineFamily = "MergeTree"
+	replacingMergeTreeFamily   engineFamily = "ReplacingMergeTree"
 	aggregatingMergeTreeFamily engineFamily = "AggregatingMergeTree"
 )
 

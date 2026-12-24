@@ -79,6 +79,120 @@ rows are stored once per replica rather than once per shard.
 replicas, so the data has no second copy, and a node that is down affects every shard, not
 only its own.
 
+### Idempotent writes
+
+The `tracestore.Writer` contract says that `WriteTraces` is idempotent, and a collector can
+receive the same batch twice: an exporter retries after an ambiguous error, and a batch that
+failed halfway is retried whole.
+
+The `spans` table is a `ReplacingMergeTree` (or `ReplicatedReplacingMergeTree`, or a
+`Distributed` table over one), sorted by `(service_name, name, toDateTime(start_time),
+trace_id, id, span_hash)`. `span_hash` is a 128-bit hash of the whole span row, computed by
+the writer. A retried span has the same hash and the same sort key, so the engine collapses
+it on merge; two spans that share a span ID but differ in content (a client and a server span
+of one request) have different hashes and stay apart. Reads carry `FINAL` to see the
+collapsed rows before a merge runs.
+
+Insert-block deduplication is not a substitute. ClickHouse matches an insert block by its
+hash or `insert_deduplication_token` against a finite window: the same spans in another batch
+boundary, a partial-batch retry, or a retry after the window are not matched, and a token
+reused for different content silently drops the second block.
+
+### Upgrading an existing schema
+
+`create_schema` only creates missing tables (`CREATE TABLE IF NOT EXISTS`); it never
+converts an existing one. A table created by an earlier version stays a plain `MergeTree`
+without `span_hash`.
+
+* **Reading** keeps working. At startup the backend probes whether the `spans` table
+  accepts `FINAL` (see below) and leaves it out when the engine does not support it. The
+  backend logs a warning, and retried writes are stored more than once until the table is
+  migrated.
+* **Writing** needs the `span_hash` column. A writer against an old table fails on insert
+  with an unknown-column error, so migrate before upgrading the collectors.
+
+The probe is `SELECT 1 FROM spans FINAL LIMIT 0`: it reads no rows, but ClickHouse validates
+`FINAL` against every table the query reaches, so it also covers a `Distributed` table whose
+storage table exists only on remote shards. A result that is neither success nor
+`ILLEGAL_FINAL` stops startup, because the backend will not guess whether deduplication is
+available.
+
+The migration needs a maintenance window at least for the final swap. The copy can run
+while the deployment is up, but the collectors must be stopped before the swap, and the copy
+must be complete as of that moment: a span written after the copy exists only in the old
+table and disappears from the public name after the swap. Either stop the collectors before
+the copy, or after stopping them — and after draining the Distributed insert queues, see
+step 4 — repeat the count check of step 3 and, if it no longer matches, drop `spans_new`
+and copy again while the collectors stay stopped. The window is as long as the copy and the
+verification, not the whole retention period.
+
+1. Create the new tables with the current schema, in the same database and under the same
+   names plus a suffix, or in a scratch database and then move them. The DDL is what
+   `create_schema: true` renders against an empty database.
+2. Copy the rows. Name the old table's columns explicitly on both sides and leave
+   `span_hash` out, so its per-row default gives every old row its own hash and no two old
+   spans collapse. Leave out every `MATERIALIZED` column of the new table as well — the
+   hoisted attribute columns: ClickHouse rejects explicit values for a `MATERIALIZED`
+   column on insert, and recomputes it from the typed attribute groups, which the copy
+   does carry:
+   `INSERT INTO spans_new (<old columns>) SELECT <old columns> FROM spans`, with
+   `<old columns>` naming neither `span_hash` nor a `MATERIALIZED` column.
+   Do not use `SELECT *`: the new table has `span_hash` before the hoisted columns, so a
+   positional copy would shift the hoisted values into the wrong columns.
+3. Verify the copy before the swap: the row count of `spans_new` must equal the row count of
+   `spans`, and `SELECT count() FROM spans_new FINAL` must be at least the number of distinct
+   spans you expect. Read one known trace ID from each table and compare it.
+4. Stop the collectors. Under the Distributed layout, stopping them does not drain the
+   inserts ClickHouse already acknowledged: a `Distributed` table acknowledges an insert
+   once the block is queued on the node that received it, and the block is delivered to
+   the shards in the background. On every node that received inserts through the
+   `Distributed` `spans` table, wait until that node's queue for the shards is empty
+   before the final copy check, or a queued span can reach the old table after the check
+   and be left behind by the swap. Then repeat the count check of step 3; if it no longer
+   matches, drop `spans_new` and copy again while the collectors stay stopped, and verify
+   again. Drop the materialized views, swap the tables, and start Jaeger with
+   `create_schema: true` so it recreates the views over the new table. On an `Atomic`
+   database, `EXCHANGE TABLES spans AND spans_new` swaps the names atomically, after
+   which `spans_new` holds the old table (rename it to `spans_old` separately if you want
+   to keep that name). A multi-table `RENAME TABLE spans TO spans_old, spans_new TO spans`
+   is not atomic in ClickHouse: it can execute partially, so if you use it, inspect the
+   table names afterwards and finish or undo a partial swap before starting Jaeger.
+5. Restart every Jaeger query process. A query process probes the `spans` table only at
+   startup, so a process that started before the swap keeps omitting `FINAL` and can return
+   duplicate rows for retried spans. The metric backend is a query process too.
+6. Validate after the swap: write one trace, read it back, and confirm that
+   `SELECT count() FROM spans FINAL` does not grow when the same trace is written again.
+
+Under the Distributed layout, repeat the swap for `spans_local` on every shard and recreate
+the public `Distributed` tables, because a `Distributed` table mirrors the storage table's
+columns at creation time. Existing duplicates are not removed by the copy; only writes after
+the migration are deduplicated.
+
+**Rollback.** There are two different rollbacks:
+
+* *Binary rollback* keeps the migrated schema and runs the previous Jaeger release against
+  it. This is safe: the old binary ignores `span_hash` and reads the table, and its writes
+  get the per-row default. It does not deduplicate, and its rows are never collapsed, so
+  duplicate spans can reappear until the binary is upgraded again. A query process of the
+  old release also does not use `FINAL`.
+* *Schema rollback* restores the pre-migration table, and it must not be a plain reverse
+  rename once new spans have been written: the rows written since the migration live in the
+  replacement table, which a reverse rename would push aside, so they would become
+  invisible. Stop all writers, drain the Distributed insert queues as in step 4 above, and
+  copy those rows from the replacement table back into the pre-migration table (matching
+  its columns explicitly, leaving out `span_hash`, which the restored table does not have,
+  and every `MATERIALIZED` column, which ClickHouse recomputes on insert), verify the
+  counts, and only then swap the names back (with `EXCHANGE TABLES` where possible) and
+  recreate the views. Keep the replacement table until that recovery is verified. Restart
+  every Jaeger query process after the swap back, before it serves queries again: a
+  process that started against the replacement table keeps using `FINAL`, which the
+  restored plain `MergeTree` table rejects. Do not resume the current writers against the
+  restored table — they write `span_hash`, which it does not have, so their inserts fail.
+  Resume only writers that do not write `span_hash`, that is, a release from before the
+  migration, or keep the replacement schema instead.
+
+A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled new table and retry. A multi-table `RENAME` can execute partially, so after a failed swap inspect the table names and finish or undo the swap before starting Jaeger; `EXCHANGE TABLES` is atomic and avoids that.
+
 ### Attribute layout
 
 The `spans` table stores the attributes of each level in typed groups, such as `str_attributes` and `resource_int_attributes`. The `attribute_layout` setting selects the ClickHouse type of every group:

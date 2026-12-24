@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/basicauthextension"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -46,6 +47,7 @@ const (
 type ClickHouseStorageIntegration struct {
 	StorageIntegration
 	factory *ch.Factory
+	config  ch.Configuration
 }
 
 func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string, attributeLayout string, hoistedAttributes []ch.HoistedAttribute) {
@@ -80,6 +82,7 @@ func (s *ClickHouseStorageIntegration) initialize(t *testing.T, database string,
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.Close()) })
 	s.factory = f
+	s.config = cfg
 	requireTableEngines(t, cfg)
 
 	s.TraceReader, err = f.CreateTraceReader()
@@ -125,7 +128,7 @@ func requireTableEngines(t *testing.T, cfg ch.Configuration) {
 		"dependencies":        "ReplicatedMergeTree",
 		"operations":          "ReplicatedAggregatingMergeTree",
 		"services":            "ReplicatedAggregatingMergeTree",
-		"spans":               "ReplicatedMergeTree",
+		"spans":               "ReplicatedReplacingMergeTree",
 		"trace_id_timestamps": "ReplicatedAggregatingMergeTree",
 	}
 	if cfg.TableEngine.Cluster.HasValue() {
@@ -139,7 +142,7 @@ func requireTableEngines(t *testing.T, cfg ch.Configuration) {
 			"services":                  "Distributed",
 			"services_local":            "ReplicatedAggregatingMergeTree",
 			"spans":                     "Distributed",
-			"spans_local":               "ReplicatedMergeTree",
+			"spans_local":               "ReplicatedReplacingMergeTree",
 			"trace_id_timestamps":       "Distributed",
 			"trace_id_timestamps_local": "ReplicatedAggregatingMergeTree",
 		}
@@ -384,4 +387,61 @@ LIMIT 1`, database, test.conditionSQLFragment).Scan(&emittedQuery))
 			assert.Equal(t, 1, skipIndexes[0].SelectedGranules, "the index must select only the granule of the one matching span")
 		})
 	}
+}
+
+// TestClickHouseWriteIdempotency pins the ClickHouse-specific half of the
+// Writer contract: the rows the retries inserted collapse under FINAL. The
+// portable half — a retried trace reads back with each span once — is the
+// corpus trace buildIdempotencyTrace, asserted by testWriteIdempotency in
+// both direct and e2e modes.
+func TestClickHouseWriteIdempotency(t *testing.T) {
+	SkipUnlessEnv(t, StorageClickHouse)
+	t.Cleanup(func() {
+		testutils.VerifyGoLeaksOnce(t)
+	})
+	s := &ClickHouseStorageIntegration{
+		StorageIntegration: StorageIntegration{
+			Capabilities: capabilities.ClickHouse(),
+		},
+	}
+	s.initialize(t, "jaeger", "nested", nil)
+	t.Cleanup(func() { s.cleanUp(t) })
+	ctx := context.Background()
+
+	// The first delivery carries the whole trace. The retries then split,
+	// reorder and recombine it, so apart from the final exact repeat no retry
+	// repeats an insert block: ClickHouse's insert-block deduplication cannot be
+	// what collapses them, only the content hash of the rows can.
+	trace := buildIdempotencyTrace()
+	s.writeTrace(t, trace)
+	s.writeIdempotencyRetries(t, trace)
+
+	// The rows were really inserted more than once; FINAL is what collapses
+	// them. A background merge may already have collapsed some parts, so the
+	// physical count is a lower bound while the FINAL count is exact.
+	conn := s.newConn(t)
+	var physical, collapsed uint64
+	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans").Scan(&physical))
+	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans FINAL").Scan(&collapsed))
+	t.Logf("physical rows=%d, rows after FINAL=%d", physical, collapsed)
+	require.GreaterOrEqual(t, physical, uint64(3))
+	require.Equal(t, uint64(3), collapsed)
+}
+
+// newConn opens a second connection to the test database, for assertions on the
+// rows the writer stored rather than on what the reader returns.
+func (s *ClickHouseStorageIntegration) newConn(t *testing.T) driver.Conn {
+	t.Helper()
+	basic := s.config.Auth.Basic.Get()
+	conn, err := clickhouse.Open(&clickhouse.Options{
+		Addr: s.config.Addresses,
+		Auth: clickhouse.Auth{
+			Database: s.config.Database,
+			Username: basic.Username,
+			Password: string(basic.Password),
+		},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+	return conn
 }

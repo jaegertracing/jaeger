@@ -67,10 +67,12 @@ INSERT INTO
         scope_str_attributes.key,
         scope_str_attributes.value,
         scope_complex_attributes.key,
-        scope_complex_attributes.value
+        scope_complex_attributes.value,
+        span_hash
     )
 VALUES
     (
+        ?,
         ?,
         ?,
         ?,
@@ -179,10 +181,12 @@ INSERT INTO
         scope_double_attributes,
         scope_int_attributes,
         scope_str_attributes,
-        scope_complex_attributes
+        scope_complex_attributes,
+        span_hash
     )
 VALUES
     (
+        ?,
         ?,
         ?,
         ?,
@@ -379,15 +383,18 @@ SELECT
 FROM
     spans s`
 
-// SearchTraceIDsBase is the inner SQL fragment for finding distinct trace IDs.
-//
-// The query begins with a no-op predicate (`WHERE 1=1`) so that additional
-// filters can be appended unconditionally using `AND` without needing to check
-// whether this is the first WHERE clause.
+// SearchTraceIDsBase is the inner SQL fragment for finding distinct trace IDs,
+// up to and including its FROM clause. The caller adds FINAL when the spans
+// table supports it, and then SearchTraceIDsWhere.
 const SearchTraceIDsBase = `SELECT DISTINCT
     s.trace_id
-FROM spans s
-WHERE 1=1`
+FROM spans s`
+
+// SearchTraceIDsWhere starts the predicates of SearchTraceIDsBase with a no-op
+// predicate (`WHERE 1=1`) so that additional filters can be appended
+// unconditionally using `AND` without needing to check whether this is the first
+// WHERE clause.
+const SearchTraceIDsWhere = `WHERE 1=1`
 
 // SelectTraceIDTimestamps looks up global trace bounds only for the selected IDs.
 const SelectTraceIDTimestamps = `SELECT
@@ -505,13 +512,25 @@ INSERT INTO
 VALUES
     (?, ?)`
 
+// FinalClause is the FINAL modifier a query over the spans table carries, or an
+// empty string when the table engine does not support it. FINAL collapses the
+// rows that ReplacingMergeTree keeps from a retried write.
+func FinalClause(supported bool) string {
+	if supported {
+		return " FINAL"
+	}
+	return ""
+}
+
+// The metric queries hold %s where the caller writes FinalClause, because the
+// spans table engine decides whether FINAL is allowed.
 const SelectLatencies = `
 SELECT
     toStartOfInterval(start_time, toIntervalSecond(?)) AS ts,
     service_name,
     quantile(?)(duration) / 1e6 AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)
@@ -530,7 +549,7 @@ SELECT
     name,
     quantile(?)(duration) / 1e6 AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)
@@ -549,7 +568,7 @@ SELECT
     service_name,
     count(*) / ? AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)
@@ -568,7 +587,7 @@ SELECT
     name,
     count(*) / ? AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)
@@ -587,7 +606,7 @@ SELECT
     service_name,
     countIf(status_code = 'Error') / count(*) AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)
@@ -606,7 +625,7 @@ SELECT
     name,
     countIf(status_code = 'Error') / count(*) AS val
 FROM
-    spans
+    spans%s
 WHERE
     start_time >= fromUnixTimestamp64Nano(?)
     AND start_time < fromUnixTimestamp64Nano(?)

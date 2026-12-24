@@ -235,3 +235,35 @@ func TestQueryResponse_Reset_NilRows(t *testing.T) {
 	qr := &QueryResponse{}
 	require.NotPanics(t, func() { qr.Reset() })
 }
+
+func TestDriver_Exec_Match(t *testing.T) {
+	wantErr := errors.New("exec error")
+	d := &Driver{
+		ExecResponses: map[string]error{
+			"SELECT foo": wantErr,
+		},
+	}
+	err := d.Exec(context.Background(), "SELECT foo FROM bar", "arg", 1)
+	require.ErrorIs(t, err, wantErr)
+	assert.Equal(t, []string{"SELECT foo FROM bar"}, d.RecordedQueries)
+	assert.Equal(t, [][]any{{"arg", 1}}, d.RecordedArgs)
+}
+
+func TestDriver_Exec_NoMatch(t *testing.T) {
+	d := &Driver{
+		ExecResponses: map[string]error{
+			"SELECT foo": errors.New("exec error"),
+		},
+	}
+	require.NoError(t, d.Exec(context.Background(), "SELECT baz FROM bar"))
+}
+
+func TestDriver_Exec_WhitespaceNormalization(t *testing.T) {
+	wantErr := errors.New("exec error")
+	d := &Driver{
+		ExecResponses: map[string]error{
+			"SELECT   foo": wantErr,
+		},
+	}
+	require.ErrorIs(t, d.Exec(context.Background(), "SELECT foo FROM bar"), wantErr)
+}
