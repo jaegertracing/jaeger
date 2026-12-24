@@ -1799,6 +1799,78 @@ func TestChatEndpointSerialisesTurnsOnOneThread(t *testing.T) {
 	assert.Equal(t, 1, agent.peakConcurrentPrompts(), "turns on one thread must not overlap")
 }
 
+// A conversation already holding its maximum turns answers 503 instead of
+// queueing another request behind the running turn.
+func TestChatEndpointRefusesTurnWhenConversationQueueIsFull(t *testing.T) {
+	agent := resumeCapableAgent()
+	firstPromptEntered := make(chan struct{})
+	releaseFirstPrompt := make(chan struct{})
+	var enteredOnce sync.Once
+	agent.promptGate = func() {
+		enteredOnce.Do(func() { close(firstPromptEntered) })
+		<-releaseFirstPrompt
+	}
+	wsURL, cleanup := startMockACPWebSocketServer(t, agent)
+	defer cleanup()
+
+	handler := newChatEndpoint(zap.NewNop(), newTurnRegistry(), wsURL, nil, "", 1<<20)
+	handler.sessionReuse = true
+	ctx := callerContext("alice")
+
+	var wg sync.WaitGroup
+	codes := make([]int, maxTurnsPerConversation)
+	for i := range maxTurnsPerConversation {
+		body, err := json.Marshal(ChatRequest{
+			ThreadID: "thread-full",
+			RunID:    fmt.Sprintf("run-%d", i+1),
+			Messages: []aguitypes.Message{{Role: aguitypes.RoleUser, Content: "turn"}},
+		})
+		require.NoError(t, err)
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", bytes.NewReader(body)).WithContext(ctx)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			codes[i] = rr.Code
+		})
+	}
+
+	select {
+	case <-firstPromptEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first turn never reached the agent")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		held := 0
+		handler.sessions.mu.RLock()
+		for _, lock := range handler.sessions.locks {
+			held += lock.refs
+		}
+		handler.sessions.mu.RUnlock()
+		if held == maxTurnsPerConversation {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(releaseFirstPrompt)
+			wg.Wait()
+			t.Fatalf("the conversation held %d turns, want %d", held, maxTurnsPerConversation)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	extraCtx, cancelExtra := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancelExtra()
+	require.Equal(t, http.StatusServiceUnavailable, postChatWithContext(extraCtx, t, handler, "thread-full", "run-extra", "turn").Code,
+		"a conversation at its limit must answer 503 rather than queue the request")
+
+	close(releaseFirstPrompt)
+	wg.Wait()
+
+	for i, code := range codes {
+		assert.Equal(t, http.StatusOK, code, "turn %d", i)
+	}
+}
+
 // When a turn fails while it still owns the thread's session, it closes that
 // session: this is the only point that holds both the mapping and the
 // connection the session lives on.

@@ -231,7 +231,13 @@ func (h *chatEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if reuse {
 		// A cancelled waiter leaves the queue promptly and never starts ACP work.
-		unlockTurn := h.sessions.lockTurn(ctx, sessionCaller, req.ThreadID)
+		// A conversation that already holds its maximum turns is refused here
+		// rather than queued, so one thread cannot pin unbounded handler state.
+		unlockTurn, lockErr := h.sessions.lockTurn(ctx, sessionCaller, req.ThreadID)
+		if lockErr != nil {
+			http.Error(w, lockErr.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if unlockTurn == nil {
 			return
 		}

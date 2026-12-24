@@ -213,6 +213,11 @@ only its own lock reference, and starts no ACP work. It does not release the
 holder's lock or cancel the holder's prompt; the active turn keeps the lock until
 its prompt returns.
 
+At most `maxTurnsPerConversation` turns of one conversation are held at once: the
+running turn plus the requests queued behind it. Each waiter keeps its HTTP
+handler and parsed request in memory, so the turn above that limit is answered
+with `503 Service Unavailable` instead of being queued.
+
 A session mapping is considered expired after its idle TTL (30 minutes by
 default). A lookup drops its own expired mapping. Cleanup of other abandoned
 mappings is opportunistic: registry `get` and `set` operations sweep expired
@@ -232,6 +237,13 @@ reuse. A failed prompt still closes the session the handler owns.
 Reuse requires a trusted proxy that sets a stable identity header and strips any
 value a client supplied for it. Cleanup on the sidecar side is not guaranteed by
 the gateway.
+
+Reuse also assumes that a conversation's turns reach the same gateway replica.
+The registry lives in the process, so a turn served by another replica builds its
+own session and cannot invalidate this replica's mapping; a later turn that
+returns here resumes the older session, and the intervening turn is absent from
+the agent's context. Route a conversation to one replica, or accept that it can
+fork across replicas.
 
 ## MCP tool routing
 

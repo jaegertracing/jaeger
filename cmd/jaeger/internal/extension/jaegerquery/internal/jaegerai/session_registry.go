@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -26,7 +27,17 @@ const (
 	// registry, so a burst of turns on other threads cannot turn every request
 	// into a map walk.
 	minSweepInterval = time.Second
+	// maxTurnsPerConversation bounds how many turns of one conversation the
+	// gateway holds at once: the running turn plus the requests queued behind
+	// it. Every waiter keeps its HTTP handler and parsed request in memory, so
+	// an unbounded queue would let one conversation consume gateway capacity.
+	// The turn after this many is refused rather than queued.
+	maxTurnsPerConversation = 8
 )
+
+// errTurnQueueFull reports that a conversation already holds
+// maxTurnsPerConversation turns, so the request was refused instead of queued.
+var errTurnQueueFull = errors.New("too many turns are queued for this conversation")
 
 // sessionKey identifies one conversation by its opaque principal+tenant identity
 // and the AG-UI threadId the browser chose. The threadId alone is client-supplied,
@@ -163,10 +174,12 @@ func sessionIdentity(ctx context.Context, principal string, tenantRequired bool)
 
 // lockTurn serialises turns for a conversation and returns nil if the request
 // context is cancelled while waiting. A cancelled waiter drops its reference
-// without releasing the current holder's permit.
-func (r *sessionRegistry) lockTurn(ctx context.Context, caller, threadID string) func() {
+// without releasing the current holder's permit. It returns errTurnQueueFull
+// when the conversation already holds maxTurnsPerConversation turns, so a burst
+// on one thread cannot pin an unbounded number of waiting handlers.
+func (r *sessionRegistry) lockTurn(ctx context.Context, caller, threadID string) (func(), error) {
 	if threadID == "" {
-		return func() {}
+		return func() {}, nil
 	}
 	key := sessionKey{caller: caller, threadID: threadID}
 
@@ -177,27 +190,31 @@ func (r *sessionRegistry) lockTurn(ctx context.Context, caller, threadID string)
 		lock.permit <- struct{}{}
 		r.locks[key] = lock
 	}
+	if lock.refs >= maxTurnsPerConversation {
+		r.mu.Unlock()
+		return nil, errTurnQueueFull
+	}
 	lock.refs++
 	r.mu.Unlock()
 
 	select {
 	case <-ctx.Done():
 		r.releaseTurnRef(key, lock)
-		return nil
+		return nil, nil
 	case <-lock.permit:
 		// If both the permit and cancellation became ready together, select may
 		// choose the permit. Return it before leaving so the holder stays intact.
 		if ctx.Err() != nil {
 			lock.permit <- struct{}{}
 			r.releaseTurnRef(key, lock)
-			return nil
+			return nil, nil
 		}
 	}
 
 	return func() {
 		lock.permit <- struct{}{}
 		r.releaseTurnRef(key, lock)
-	}
+	}, nil
 }
 
 func (r *sessionRegistry) releaseTurnRef(key sessionKey, lock *turnLock) {
