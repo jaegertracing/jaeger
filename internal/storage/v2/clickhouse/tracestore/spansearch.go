@@ -20,7 +20,7 @@ import (
 // because clickhouse-go truncates a time.Time argument to seconds.
 const unixNanoPlaceholderSQL = "fromUnixTimestamp64Nano(?)"
 
-// spanSortColumn is a column of the spans table that a span search can order by.
+// spanSortColumn is a column of the spans table that a search can order by.
 type spanSortColumn string
 
 const (
@@ -38,10 +38,21 @@ var spanSortColumns = map[string]spanSortColumn{
 	expression.SpanFieldSpanID:    columnSpanID,
 }
 
-// sortTerm is one term of a span search's ORDER BY: a spans table column and its direction.
+// sortTerm is one term of an ORDER BY: a spans table column and its direction.
 type sortTerm struct {
 	column     spanSortColumn
 	descending bool
+	// isGroupMaximum is true when the statement groups the span rows and orders the groups by
+	// the largest value of the column in each group.
+	isGroupMaximum bool
+}
+
+// expressionSQL returns the expression that the ORDER BY orders the rows by.
+func (c sortTerm) expressionSQL() string {
+	if c.isGroupMaximum {
+		return "max(s." + string(c.column) + ")"
+	}
+	return "s." + string(c.column)
 }
 
 // placeholder is the bound parameter the term's column compares against.
@@ -213,7 +224,7 @@ func (q *sqlBuilder) appendOrderBy(sort []sortTerm) {
 		if i > 0 {
 			q.WriteString(", ")
 		}
-		q.WriteString("s." + string(term.column))
+		q.WriteString(term.expressionSQL())
 		if term.descending {
 			q.WriteString(" DESC")
 		} else {
