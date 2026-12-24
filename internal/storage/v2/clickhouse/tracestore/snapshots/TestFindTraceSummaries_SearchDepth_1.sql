@@ -1,4 +1,5 @@
 SELECT
+    max(s.start_time),
     s.trace_id
 FROM spans s
 WHERE 1=1
