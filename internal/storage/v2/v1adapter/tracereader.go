@@ -51,8 +51,8 @@ func (tr *TraceReader) GetTraces(
 		for _, idParams := range traceIDs {
 			query := spanstore.GetTraceParameters{
 				TraceID:   ToV1TraceID(idParams.TraceID),
-				StartTime: idParams.Start,
-				EndTime:   idParams.End,
+				StartTime: idParams.MinStartTime,
+				EndTime:   idParams.MaxStartTime,
 			}
 			t, err := tr.spanReader.GetTrace(ctx, query)
 			if err != nil {

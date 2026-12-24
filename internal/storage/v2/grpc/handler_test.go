@@ -57,9 +57,9 @@ func TestHandler_GetTraces(t *testing.T) {
 	end := start.Add(time.Minute)
 	query := []tracestore.GetTraceParams{
 		{
-			TraceID: pcommon.TraceID([16]byte{1}),
-			Start:   start,
-			End:     end,
+			TraceID:      pcommon.TraceID([16]byte{1}),
+			MinStartTime: start,
+			MaxStartTime: end,
 		},
 	}
 	trace := makeTestTrace()
@@ -151,9 +151,9 @@ func TestHandler_GetTraces_EightByteTraceID(t *testing.T) {
 	expectedTraceID := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8})
 	query := []tracestore.GetTraceParams{
 		{
-			TraceID: expectedTraceID,
-			Start:   start,
-			End:     end,
+			TraceID:      expectedTraceID,
+			MinStartTime: start,
+			MaxStartTime: end,
 		},
 	}
 	trace := makeTestTrace()
@@ -393,14 +393,14 @@ func TestHandler_FindTraceIDs(t *testing.T) {
 			nextPageToken: "next-page",
 			traceIDs: []tracestore.FoundTraceID{
 				{
-					TraceID: traceIDA,
-					Start:   now,
-					End:     now.Add(time.Minute),
+					TraceID:      traceIDA,
+					MinStartTime: now,
+					MaxStartTime: now.Add(time.Minute),
 				},
 				{
-					TraceID: traceIDB,
-					Start:   now,
-					End:     now.Add(time.Hour),
+					TraceID:      traceIDB,
+					MinStartTime: now,
+					MaxStartTime: now.Add(time.Hour),
 				},
 			},
 			expectedTraceIDs: []*storage.FoundTraceID{

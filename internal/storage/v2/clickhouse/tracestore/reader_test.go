@@ -274,9 +274,9 @@ func TestGetTraces_Success(t *testing.T) {
 		{
 			name: "with time range",
 			params: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   now.Add(-1 * time.Hour),
-				End:     now,
+				TraceID:      traceID,
+				MinStartTime: now.Add(-1 * time.Hour),
+				MaxStartTime: now,
 			},
 			data: singleSpan,
 		},
@@ -1056,9 +1056,9 @@ func TestFindTraceIDs(t *testing.T) {
 	clickhousetest.VerifyQuerySnapshot(t, driver.RecordedQueries...)
 	require.Equal(t, []tracestore.FoundTraceID{
 		{
-			TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}),
-			Start:   now.Add(-1 * time.Hour),
-			End:     now,
+			TraceID:      pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}),
+			MinStartTime: now.Add(-1 * time.Hour),
+			MaxStartTime: now,
 		},
 		{
 			TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2}),
@@ -1127,9 +1127,9 @@ func TestFindTraceIDs_YieldFalseOnSuccessStopsIteration(t *testing.T) {
 	require.Len(t, gotTraceIDs, 1)
 	require.Equal(t, []tracestore.FoundTraceID{
 		{
-			TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}),
-			Start:   now.Add(-1 * time.Hour),
-			End:     now,
+			TraceID:      pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}),
+			MinStartTime: now.Add(-1 * time.Hour),
+			MaxStartTime: now,
 		},
 	}, gotTraceIDs)
 }
@@ -1470,7 +1470,7 @@ func TestFindTraceIDs_MissingTimestamps(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []tracestore.FoundTraceID{
 		{TraceID: pcommon.TraceID{15: 1}},
-		{TraceID: pcommon.TraceID{15: 2}, Start: now.Add(-time.Hour), End: now},
+		{TraceID: pcommon.TraceID{15: 2}, MinStartTime: now.Add(-time.Hour), MaxStartTime: now},
 	}, ids)
 }
 

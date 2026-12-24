@@ -508,14 +508,14 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 			queryParams: queryParams,
 			expectedIDs: []tracestore.FoundTraceID{
 				{
-					TraceID: pcommon.TraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
-					Start:   now,
-					End:     now.Add(1 * time.Second),
+					TraceID:      pcommon.TraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
+					MinStartTime: now,
+					MaxStartTime: now.Add(1 * time.Second),
 				},
 				{
-					TraceID: pcommon.TraceID([16]byte{2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
-					Start:   now,
-					End:     now.Add(1 * time.Minute),
+					TraceID:      pcommon.TraceID([16]byte{2, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
+					MinStartTime: now,
+					MaxStartTime: now.Add(1 * time.Minute),
 				},
 			},
 		},
@@ -533,9 +533,9 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 			queryParams: queryParams,
 			expectedIDs: []tracestore.FoundTraceID{
 				{
-					TraceID: pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}),
-					Start:   now,
-					End:     now.Add(1 * time.Second),
+					TraceID:      pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}),
+					MinStartTime: now,
+					MaxStartTime: now.Add(1 * time.Second),
 				},
 			},
 		},
@@ -553,9 +553,9 @@ func TestTraceReader_FindTraceIDs(t *testing.T) {
 			queryParams: queryParams,
 			expectedIDs: []tracestore.FoundTraceID{
 				{
-					TraceID: pcommon.TraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
-					Start:   now,
-					End:     now.Add(1 * time.Second),
+					TraceID:      pcommon.TraceID([16]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}),
+					MinStartTime: now,
+					MaxStartTime: now.Add(1 * time.Second),
 				},
 			},
 		},

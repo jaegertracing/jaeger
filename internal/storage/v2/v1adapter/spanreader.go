@@ -35,9 +35,9 @@ func GetV1Reader(reader tracestore.Reader) spanstore.Reader {
 
 func (sr *SpanReader) GetTrace(ctx context.Context, query spanstore.GetTraceParameters) (*model.Trace, error) {
 	getTracesIter := sr.traceReader.GetTraces(ctx, tracestore.GetTraceParams{
-		TraceID: FromV1TraceID(query.TraceID),
-		Start:   query.StartTime,
-		End:     query.EndTime,
+		TraceID:      FromV1TraceID(query.TraceID),
+		MinStartTime: query.StartTime,
+		MaxStartTime: query.EndTime,
 	})
 	traces, err := V1TracesFromSeq2(getTracesIter)
 	if err != nil {

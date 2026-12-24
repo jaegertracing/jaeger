@@ -144,9 +144,9 @@ func TestBuildGetTracesQuery(t *testing.T) {
 		{
 			name: "with both start and end",
 			params: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   now.Add(-1 * time.Hour),
-				End:     now,
+				TraceID:      traceID,
+				MinStartTime: now.Add(-1 * time.Hour),
+				MaxStartTime: now,
 			},
 			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)",
 			expectedArgs: []any{traceID, now.Add(-1 * time.Hour).UnixNano(), now.UnixNano()},
@@ -154,8 +154,8 @@ func TestBuildGetTracesQuery(t *testing.T) {
 		{
 			name: "with only start time",
 			params: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   now.Add(-1 * time.Hour),
+				TraceID:      traceID,
+				MinStartTime: now.Add(-1 * time.Hour),
 			},
 			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)",
 			expectedArgs: []any{traceID, now.Add(-1 * time.Hour).UnixNano()},
@@ -163,8 +163,8 @@ func TestBuildGetTracesQuery(t *testing.T) {
 		{
 			name: "with only end time",
 			params: tracestore.GetTraceParams{
-				TraceID: traceID,
-				End:     now,
+				TraceID:      traceID,
+				MaxStartTime: now,
 			},
 			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)",
 			expectedArgs: []any{traceID, now.UnixNano()},
@@ -172,9 +172,9 @@ func TestBuildGetTracesQuery(t *testing.T) {
 		{
 			name: "with bounds outside the range of Unix nanoseconds",
 			params: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC),
-				End:     time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+				TraceID:      traceID,
+				MinStartTime: time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC),
+				MaxStartTime: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
 			},
 			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)",
 			expectedArgs: []any{traceID, int64(math.MinInt64), int64(math.MaxInt64)},
@@ -250,15 +250,15 @@ func TestBuildFindTracesQuery(t *testing.T) {
 	}{
 		{
 			name:      "single trace",
-			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, Start: start, End: end}},
+			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, MinStartTime: start, MaxStartTime: end}},
 			condition: boundedTrace,
 			args:      []any{traceIDHex1, start.UnixNano(), end.UnixNano()},
 		},
 		{
 			name: "long trace does not widen another trace's range",
 			bounds: []tracestore.FoundTraceID{
-				{TraceID: pcommon.TraceID{15: 1}, Start: start.Add(time.Second), End: end.Add(-time.Second)},
-				{TraceID: pcommon.TraceID{15: 2}, Start: start.Add(-24 * time.Hour), End: end.Add(24 * time.Hour)},
+				{TraceID: pcommon.TraceID{15: 1}, MinStartTime: start.Add(time.Second), MaxStartTime: end.Add(-time.Second)},
+				{TraceID: pcommon.TraceID{15: 2}, MinStartTime: start.Add(-24 * time.Hour), MaxStartTime: end.Add(24 * time.Hour)},
 			},
 			condition: boundedTrace + " OR " + boundedTrace,
 			args: []any{
@@ -269,9 +269,9 @@ func TestBuildFindTracesQuery(t *testing.T) {
 		{
 			name: "mixed metadata",
 			bounds: []tracestore.FoundTraceID{
-				{TraceID: pcommon.TraceID{15: 1}, Start: start, End: end},
+				{TraceID: pcommon.TraceID{15: 1}, MinStartTime: start, MaxStartTime: end},
 				{TraceID: pcommon.TraceID{15: 2}},
-				{TraceID: pcommon.TraceID{15: 3}, Start: start.Add(-time.Hour), End: end.Add(time.Hour)},
+				{TraceID: pcommon.TraceID{15: 3}, MinStartTime: start.Add(-time.Hour), MaxStartTime: end.Add(time.Hour)},
 			},
 			condition: boundedTrace + " OR (s.trace_id = ?) OR " + boundedTrace,
 			args: []any{
@@ -281,13 +281,13 @@ func TestBuildFindTracesQuery(t *testing.T) {
 		},
 		{
 			name:      "missing start",
-			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, End: end}},
+			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, MaxStartTime: end}},
 			condition: "(s.trace_id = ?)",
 			args:      []any{traceIDHex1},
 		},
 		{
 			name:      "missing end",
-			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, Start: start}},
+			bounds:    []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{15: 1}, MinStartTime: start}},
 			condition: "(s.trace_id = ?)",
 			args:      []any{traceIDHex1},
 		},

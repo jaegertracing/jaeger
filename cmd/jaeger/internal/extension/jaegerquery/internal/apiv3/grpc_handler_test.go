@@ -148,18 +148,18 @@ func TestGetTrace(t *testing.T) {
 		{
 			"TestGetTrace",
 			tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   time.Time{},
-				End:     time.Time{},
+				TraceID:      traceID,
+				MinStartTime: time.Time{},
+				MaxStartTime: time.Time{},
 			},
 			api_v3.GetTraceRequest{TraceId: "1"},
 		},
 		{
 			"TestGetTraceWithTimeWindow",
 			tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   time.Unix(1, 2).UTC(),
-				End:     time.Unix(3, 4).UTC(),
+				TraceID:      traceID,
+				MinStartTime: time.Unix(1, 2).UTC(),
+				MaxStartTime: time.Unix(3, 4).UTC(),
 			},
 			api_v3.GetTraceRequest{
 				TraceId:   "1",

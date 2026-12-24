@@ -205,9 +205,9 @@ func TestGetTraceSuccessGRPC(t *testing.T) {
 		},
 		{
 			[]tracestore.GetTraceParams{{
-				TraceID: traceID,
-				Start:   startTime,
-				End:     endTime,
+				TraceID:      traceID,
+				MinStartTime: startTime,
+				MaxStartTime: endTime,
 			}},
 			api_v2.GetTraceRequest{
 				TraceID:   mockTraceID,
@@ -312,9 +312,9 @@ func TestArchiveTraceSuccessGRPC(t *testing.T) {
 		},
 		{
 			[]tracestore.GetTraceParams{{
-				TraceID: traceID,
-				Start:   startTime,
-				End:     endTime,
+				TraceID:      traceID,
+				MinStartTime: startTime,
+				MaxStartTime: endTime,
 			}},
 			api_v2.ArchiveTraceRequest{
 				TraceID:   mockTraceID,

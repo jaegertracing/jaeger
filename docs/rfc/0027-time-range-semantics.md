@@ -268,13 +268,13 @@ A third question, which traces were in progress during a period, is about the tr
 
 ### 3.8 The two instants of a request for one trace
 
-A request for a trace by its ID carries two optional instants. The storage API names them `Start` and `End`, in the `GetTraceParams` type, and the `GetTraceRequest` message of api_v3 names them `start_time` and `end_time`. They are not the `start_time_min` and `start_time_max` of a search. The comment on `GetTraceParams` calls the pair "the time interval to search for trace ID" and does not say whether a bound is in the interval. A search can return the same pair for each trace that it finds, in the `FoundTraceID` type, whose comment calls the pair "a rough boundary". The ClickHouse reader fills the pair with the earliest and the latest `start_time` of the spans of the trace, and the other readers leave it empty.
+A request for a trace by its ID carries two optional instants. The storage API names them `MinStartTime` and `MaxStartTime`, in the `GetTraceParams` type, and the `GetTraceRequest` message of api_v3 names them `start_time` and `end_time`. They are not the `start_time_min` and `start_time_max` of a search. The comment on `GetTraceParams` describes the pair as inclusive hints on the start timestamp of spans of the trace. A search can return the same pair for each trace that it finds, in the `FoundTraceID` type, whose comment calls the pair "a rough boundary". The ClickHouse reader fills the pair with the earliest and the latest `start_time` of the spans of the trace, and the other readers leave it empty.
 
-A request for one trace returns the whole trace. The pair exists to make that load cheaper: it is a hint by which a backend can prune the data that it reads, and it is not a condition on the spans of the response. This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `Start` is at or before the earliest `start_time`, and `End` is at or after the latest. The value that the ClickHouse reader returns is the narrowest pair that the definition allows. The pair is not a time range in the sense of section 3.1. `End` can be the `start_time` of the last span of the trace, so a rule that excluded `End` would drop that span.
+A request for one trace returns the whole trace. The pair exists to make that load cheaper: it is a hint by which a backend can prune the data that it reads, and it is not a condition on the spans of the response. This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `MinStartTime` is at or before the earliest `start_time`, and `MaxStartTime` is at or after the latest. The value that the ClickHouse reader returns is the narrowest pair that the definition allows. The pair is not a time range in the sense of section 3.1. `MaxStartTime` can be the `start_time` of the last span of the trace, so a rule that excluded `MaxStartTime` would drop that span.
 
-The names do not say that both instants are compared with the `start_time` of a span: `End` and `end_time` read as the end of the trace. This RFC renames the fields `Start` and `End` of the Go types `GetTraceParams` and `FoundTraceID` to `MinStartTime` and `MaxStartTime` (entry 6.6.8), after the `MinStartTime` field of `TraceSummary`. This RFC leaves the names in jaeger-idl as they are: `start_time` and `end_time` in `GetTraceRequest`, `ArchiveTraceRequest` and `GetTraceParams`, and `start` and `end` in `FoundTraceID`. A rename there would keep the gRPC wire format, which carries field numbers, but it would break every client and every remote storage server that is compiled from the generated code. It would also change the OpenAPI file of api_v3, which takes the query parameters `startTime` and `endTime` of `GET /api/v3/traces/{trace_id}` from the same names.
+The original Go field names `Start` and `End` did not say that both instants are compared with the `start_time` of a span: `End` and `end_time` read as the end of the trace. This RFC names the fields of the Go types `GetTraceParams` and `FoundTraceID` `MinStartTime` and `MaxStartTime` (entry 6.6.8), after the `MinStartTime` field of `TraceSummary`. This RFC leaves the names in jaeger-idl as they are: `start_time` and `end_time` in `GetTraceRequest`, `ArchiveTraceRequest` and `GetTraceParams`, and `start` and `end` in `FoundTraceID`. A rename there would keep the gRPC wire format, which carries field numbers, but it would break every client and every remote storage server that is compiled from the generated code. It would also change the OpenAPI file of api_v3, which takes the query parameters `startTime` and `endTime` of `GET /api/v3/traces/{trace_id}` from the same names.
 
-- A storage backend must return every span of the trace whose `start_time` `t` satisfies `Start <= t <= End`.
+- A storage backend must return every span of the trace whose `start_time` `t` satisfies `MinStartTime <= t <= MaxStartTime`.
 - A storage backend must not treat the absence of a span outside the pair as an error.
 
 As a result, a backend follows the rules when it prunes a partition or an index that cannot hold a span between the two instants, and also when it returns spans of the trace outside them.
@@ -387,7 +387,7 @@ No choice wins for every consumer, so this RFC recommends one choice for each of
 4. An aggregate query must assign each item that it counts to a time range by one timestamp of that item, and must not decide by a test on the trace as a whole. The timestamp of a hop of the dependency graph is the `start_time` of the entry span of the callee, and the timestamp of a span of a `Query` request is its `start_time`. The window of a data point of the service metrics (decision 9) is the one exception: it counts the spans that start in the window, also before the lower bound of the range.
 5. A storage backend with a unit coarser than a nanosecond must not exclude an item that is inside the range. The only items outside the range that it selects are less than one unit outside a bound.
 6. The time range must have one meaning. An API parameter must not change which timestamp it is compared with; a question about another timestamp is a condition of the filter.
-7. The `Start` and `End` of a request for one trace describe the trace and are not a time range. A backend must return every span of the trace that starts at or between them.
+7. The `MinStartTime` and `MaxStartTime` of a request for one trace describe the trace and are not a time range. A backend must return every span of the trace that starts at or between them.
 8. An aggregate query that returns a time series must round the `start_time` of a span down to a multiple of the step, and a row must identify its bucket by the lower bound.
 9. A data point of the service metrics that a backend computes from spans must carry the upper bound of the last bucket of its window, and must count every span that starts in its window and before the upper bound of the request.
 
@@ -470,13 +470,13 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
 ### 6.2 Request for one trace
 
 - **6.2.1 Elasticsearch and OpenSearch**: `core/reader.go:230-250`, `core/multiread.go:139-171`.
-  - Before: `Start` and `End`, widened by `max_trace_duration`, `gte` / `lte`.
+  - Before: `MinStartTime` and `MaxStartTime`, widened by `max_trace_duration`, `gte` / `lte`.
   - Change: none (section 3.8).
 - **6.2.2 ClickHouse**: `buildGetTracesQuery` in `query_builder.go:146-153`.
   - Before: `>=` / `<=` in nanoseconds, each instant applied only when it is set, built by the same `appendTimeRange` function as the span search.
   - Change: none (section 3.8).
 - **6.2.3 Cassandra, Badger, Memory**.
-  - Before: ignore `Start` and `End`.
+  - Before: ignore `MinStartTime` and `MaxStartTime`.
   - Change: none.
 
 ### 6.3 Dependency graph
@@ -620,7 +620,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: gains a field for each rule of the new fixtures that some backend does not yet follow. The change that makes the last such backend follow a rule removes its field (section 8).
   - Size S. The result is the same.
 - **6.7.3 `testGetTraceWithBounds`**: `internal/storage/integration/integration.go:295-311`.
-  - Before: sets `Start` to the first span start and `End` to the last span start, and expects every span.
+  - Before: sets `MinStartTime` to the first span start and `MaxStartTime` to the last span start, and expects every span.
   - Change: none. It tests section 3.8.
 - **6.7.4 Memory**: `internal/storage/v2/memory/pagination_test.go:65-75`.
   - Before: expects a span search with equal bounds to return the span at that instant.

@@ -137,16 +137,16 @@ func TestTraceReader_GetTraces_PassesTimeRanges(t *testing.T) {
 
 	for _, err := range reader.GetTraces(context.Background(),
 		tracestore.GetTraceParams{
-			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
-			Start:   start,
-			End:     start.Add(time.Hour),
+			TraceID:      pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
+			MinStartTime: start,
+			MaxStartTime: start.Add(time.Hour),
 		},
 		tracestore.GetTraceParams{
 			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 2},
 		},
 		tracestore.GetTraceParams{
-			TraceID: pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
-			Start:   start.Add(48 * time.Hour),
+			TraceID:      pcommon.TraceID{0, 0, 0, 0, 0, 0, 0, 1},
+			MinStartTime: start.Add(48 * time.Hour),
 		},
 	) {
 		require.NoError(t, err)
