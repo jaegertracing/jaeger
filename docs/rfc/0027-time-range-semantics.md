@@ -272,6 +272,8 @@ A request for a trace by its ID carries two optional instants. The storage API n
 
 A request for one trace returns the whole trace. The pair exists to make that load cheaper: it is a hint by which a backend can prune the data that it reads, and it is not a condition on the spans of the response. This RFC defines the pair as an interval that holds the `start_time` of every span of the trace that the caller knows of: `Start` is at or before the earliest `start_time`, and `End` is at or after the latest. The value that the ClickHouse reader returns is the narrowest pair that the definition allows. The pair is not a time range in the sense of section 3.1. `End` can be the `start_time` of the last span of the trace, so a rule that excluded `End` would drop that span.
 
+The names do not say that both instants are compared with the `start_time` of a span: `End` and `end_time` read as the end of the trace. This RFC renames the fields `Start` and `End` of the Go types `GetTraceParams` and `FoundTraceID` to `MinStartTime` and `MaxStartTime` (entry 6.6.8), after the `MinStartTime` field of `TraceSummary`. This RFC leaves the names in jaeger-idl as they are: `start_time` and `end_time` in `GetTraceRequest`, `ArchiveTraceRequest` and `GetTraceParams`, and `start` and `end` in `FoundTraceID`. A rename there would keep the gRPC wire format, which carries field numbers, but it would break every client and every remote storage server that is compiled from the generated code. It would also change the OpenAPI file of api_v3, which takes the query parameters `startTime` and `endTime` of `GET /api/v3/traces/{trace_id}` from the same names.
+
 - A storage backend must return every span of the trace whose `start_time` `t` satisfies `Start <= t <= End`.
 - A storage backend must not treat the absence of a span outside the pair as an error.
 
@@ -303,7 +305,7 @@ Legend: 🟢 good · 🟨 partial or with a caveat · ❌ poor.
 | Criterion | `start_time` of the span (proposed) | End time of the span | Overlap of the span with the range | Overlap of the trace with the range |
 | --- | --- | --- | --- | --- |
 | The condition is on the same span as the other conditions | 🟢 | 🟢 | 🟢 | ❌¹ |
-| Every backend can skip storage by its partition or sort key | 🟢 | 🟨² | 🟨² | ❌¹ |
+| Every backend can use its partition or sort key to prune the data that it reads | 🟢 | 🟨² | 🟨² | ❌¹ |
 | A span is in exactly one of two adjacent ranges | 🟢 | 🟢 | ❌ | ❌ |
 | The search finds a trace that started before the range and is still running | 🟨³ | 🟨³ | 🟨³ | 🟢 |
 | A range that is in the past gains no spans later | ❌⁴ | 🟨⁴ | ❌⁴ | ❌⁴ |
@@ -602,6 +604,10 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: quotes `start_time > ? AND start_time < ?` from the Cassandra query.
   - Change: quotes the query with `>=`.
   - Size S. The result is the same.
+- **6.6.8 Names of the two instants of a request for one trace, in the Go storage API**: the fields `Start` and `End` of `GetTraceParams` and of `FoundTraceID` in `internal/storage/v2/api/tracestore/reader.go`.
+  - Before: named `Start` and `End`.
+  - Change: named `MinStartTime` and `MaxStartTime`, in the two types and at every use. The same pull request replaces the two names in sections 3.8, 5, 6.2 and 6.7 of this RFC. The fields of jaeger-idl keep their names (section 3.8).
+  - Size M. The result is the same.
 
 ### 6.7 Tests
 
@@ -658,11 +664,12 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
+- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. It leaves out two entries: the change to ADR 001 (entry 6.6.7), which the Cassandra pull request of M3 makes, and the rename of entry 6.6.8, which M6 makes. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
 - ✅ **M2 — Tests that pin the bounds.** ([PR #10641](https://github.com/jaegertracing/jaeger/pull/10641)) Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend in at least one of the two modes of the suite, direct and e2e. A backend that does not yet follow a rule declares the outcome that it gives in `internal/storage/integration/capabilities`, and the test asserts that outcome until the milestone of the backend removes the declaration. The fixtures sit next to the search over a range inside one second, which [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) added to the same corpus after it made ClickHouse bind each bound in nanoseconds.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the declaration of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
 - **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining declarations of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change of entry 6.3.6 adds a trace that crosses a bound of a dependency request to the shared corpus of `internal/storage/integration`. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
+- **M6 — The names of the two instants in the Go storage API.** Milestone 6 makes the rename of entry 6.6.8 in one pull request, which changes no behavior and depends on no other milestone.
 
 ## 9. Limitations
 
