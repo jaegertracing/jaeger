@@ -312,9 +312,8 @@ func ClickHouse() Capabilities {
 			// The span search orders by the built-in span fields only; no backend orders by an
 			// attribute yet.
 			spanAttributeOrderingTest,
-			// The trace searches do not page yet.
+			// FindTraceIDs returns a single page and refuses a page token.
 			traceIDPaginationTest,
-			summaryPaginationTest,
 			// The dependency reader returns stored links, and nothing computes them from the traces.
 			dependenciesFromTracesTest,
 		},

@@ -28,18 +28,21 @@ var nativeTraceSummariesGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterFromVersion("v2.24.0"),
 	featuregate.WithRegisterDescription(
 		"Computes trace summaries in ClickHouse, in statements that aggregate the spans of the "+
-			"matching traces. A summary search returns the most recent matching traces. While "+
-			"the gate is disabled, the query service loads the matching traces and computes "+
-			"the summaries from them, and a search that matches more traces than its search "+
-			"depth returns an arbitrary subset of them.",
+			"matching traces. A summary search returns the most recent matching traces, and a "+
+			"paginated summary search continues from one page to the next. While the gate is "+
+			"disabled, the query service loads the matching traces and computes the summaries "+
+			"from them. In that mode a search that matches more traces than its search depth "+
+			"returns an arbitrary subset of them, and a paginated summary search returns a "+
+			"single page.",
 	),
 	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10588"),
 )
 
-// FindTraceSummaries returns the summaries of the most recent traces matching query, at most as
-// many as the search depth, most recent first, in one PageChunk and with no token. For a query
-// with Pagination the page size takes the place of the search depth, and a page token is an
-// error. A summary covers every span of its trace, and not only the spans that match the query.
+// FindTraceSummaries returns the summaries of the traces matching query in one PageChunk, most
+// recent trace first. A query with Pagination gets one page of summaries and the token of the
+// next page. A query without Pagination gets the summaries of the most recent matching traces,
+// at most as many as the search depth, and no token. A summary covers every span of its trace,
+// and not only the spans that match the query.
 func (r *Reader) FindTraceSummaries(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
@@ -62,17 +65,18 @@ func (r *Reader) searchTraceSummaries(
 	query tracestore.TraceQueryParams,
 ) (tracestore.PageChunk[[]tracestore.TraceSummary], error) {
 	var chunk tracestore.PageChunk[[]tracestore.TraceSummary]
-	query, err := query.ReplacePaginationWithDepth()
+	page, err := r.traceSummaryPageRequest(query)
 	if err != nil {
 		return chunk, err
 	}
-	depth, err := r.searchDepth(query)
+	traceIDs, nextPageToken, err := r.searchTraces(ctx, query, page)
 	if err != nil {
 		return chunk, err
 	}
-	traceIDs, err := r.searchTraces(ctx, query, depth)
-	if err != nil {
-		return chunk, err
+	// A query without Pagination returns one response, so the PageChunk carries no token, even
+	// when more traces match.
+	if query.Pagination != nil {
+		chunk.NextPageToken = nextPageToken
 	}
 	if len(traceIDs) == 0 {
 		return chunk, nil
@@ -83,6 +87,26 @@ func (r *Reader) searchTraceSummaries(
 	}
 	chunk.Results = summaries
 	return chunk, nil
+}
+
+// traceSummaryPageRequest returns the request for the page of traces that query asks for. A
+// query without Pagination asks for the first page, and the size of that page is the search
+// depth.
+func (r *Reader) traceSummaryPageRequest(query tracestore.TraceQueryParams) (pageRequest, error) {
+	if query.Pagination == nil {
+		depth, err := r.searchDepth(query)
+		if err != nil {
+			return pageRequest{}, err
+		}
+		return pageRequest{
+			sort: traceIDPageSort,
+			size: depth,
+		}, nil
+	}
+	// A page holds at most as many traces as a search without Pagination returns, which is the
+	// maximum search depth.
+	maxPageSize := min(tracestore.MaxPageSize, r.config.MaxSearchDepth)
+	return newPageRequest(query.Fingerprint, *query.Pagination, traceIDPageSort, maxPageSize)
 }
 
 // summarizeTraces returns the summary of each of the given traces, in the order given. A
