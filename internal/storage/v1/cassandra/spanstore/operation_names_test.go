@@ -214,6 +214,43 @@ func TestOperationNamesStorageWriteRetriesAfterError(t *testing.T) {
 	})
 }
 
+func TestOperationNamesStorageWriteInsertsDuringFailingInsert(t *testing.T) {
+	withOperationNamesStorage(t, time.Minute, latestVersion, func(s *operationNameStorageTest) {
+		tableName := schemas[latestVersion].tableName
+		query := &mocks.Query{}
+		query1 := &mocks.Query{}
+		query.On("Bind", []any{"service-a", "", "Operation-b"}).Return(query1)
+		firstExecStarted, release := blockFirstExecThenFail(query1)
+		query1.On("String").Return("select from " + tableName)
+
+		s.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
+
+		operation := dbmodel.Operation{
+			ServiceName:   "service-a",
+			OperationName: "Operation-b",
+		}
+		firstWriteErr := make(chan error, 1)
+		go func() {
+			firstWriteErr <- s.storage.Write(operation)
+		}()
+		<-firstExecStarted
+
+		// the second writer must insert the name itself, because the first insert has not succeeded
+		err := s.storage.Write(operation)
+		require.NoError(t, err)
+
+		close(release)
+		require.EqualError(t, <-firstWriteErr, "failed to Exec query 'select from "+tableName+"': exec error")
+
+		counts, _ := s.metricsFactory.Snapshot()
+		assert.Equal(t, map[string]int64{
+			"attempts|table=" + tableName: 2,
+			"inserts|table=" + tableName:  1,
+			"errors|table=" + tableName:   1,
+		}, counts)
+	})
+}
+
 func TestOperationNamesStorageGetServices(t *testing.T) {
 	scanError := errors.New("scan error")
 	for _, test := range []struct {
