@@ -47,7 +47,8 @@ type sortTerm struct {
 	isGroupMaximum bool
 }
 
-// expressionSQL returns the expression that the ORDER BY orders the rows by.
+// expressionSQL returns the expression that the ORDER BY orders the rows by and that the
+// condition that skips the earlier pages compares with the cursor.
 func (c sortTerm) expressionSQL() string {
 	if c.isGroupMaximum {
 		return "max(s." + string(c.column) + ")"
@@ -242,12 +243,12 @@ func (q *sqlBuilder) appendContinuation(args []any, sort []sortTerm, key []any) 
 	if term.descending {
 		past = "<"
 	}
-	column := "s." + string(term.column)
+	sortExpression := term.expressionSQL()
 	if len(sort) == 1 {
-		q.WriteString(column + " " + past + " " + term.placeholder())
+		q.WriteString(sortExpression + " " + past + " " + term.placeholder())
 		return append(args, key[0])
 	}
-	q.WriteString("(" + column + " " + past + " " + term.placeholder() + " OR (" + column + " = " + term.placeholder() + " AND ")
+	q.WriteString("(" + sortExpression + " " + past + " " + term.placeholder() + " OR (" + sortExpression + " = " + term.placeholder() + " AND ")
 	args = append(args, key[0], key[0])
 	args = q.appendContinuation(args, sort[1:], key[1:])
 	q.WriteString("))")
