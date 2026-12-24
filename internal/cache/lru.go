@@ -62,7 +62,11 @@ func (c *LRU) Get(key string) any {
 func (c *LRU) Put(key string, value any) any {
 	c.mux.Lock()
 	defer c.mux.Unlock()
+
 	elt := c.byKey[key]
+	if elt != nil && c.evictIfExpired(elt) {
+		elt = nil
+	}
 	return c.putWithMutexHold(key, value, elt)
 }
 
