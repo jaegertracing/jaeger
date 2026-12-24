@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/viper"
+	"go.opentelemetry.io/collector/featuregate"
 
 	"github.com/jaegertracing/jaeger/cmd/es-rollover/app"
 )
@@ -30,6 +31,9 @@ type Config struct {
 func (*Config) AddFlags(flags *flag.FlagSet) {
 	flags.String(unit, defaultUnit, "used with lookback to remove indices from read alias, one of: "+strings.Join(validUnits, ", "))
 	flags.Int(unitCount, defaultUnitCount, "count of UNITs")
+	// Lets an operator disable jaeger.es.rollover.relativeTimeLookback. The flag
+	// writes straight into the global registry, so InitFromViper has nothing to read.
+	featuregate.GlobalRegistry().RegisterFlags(flags)
 }
 
 // InitFromViper initializes config from viper.Viper.
