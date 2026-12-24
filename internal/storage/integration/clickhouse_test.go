@@ -160,7 +160,9 @@ func runClickHouseStorageSuite(t *testing.T, database string, attributeLayout st
 	})
 	s := &ClickHouseStorageIntegration{
 		StorageIntegration: StorageIntegration{
-			Capabilities: capabilities.ClickHouse().WithoutTraceSummaries(),
+			Capabilities: capabilities.
+				ClickHouse().
+				WithoutTraceSummaries(),
 		},
 	}
 	s.CleanUp = s.cleanUp

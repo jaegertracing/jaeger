@@ -2,7 +2,7 @@
 
 * **Status**: Implemented; graduated from [RFC 0011](../rfc/0011-trace-summary-api.md)
 * **Decided**: 2026-05-21 — delivered across five milestones, [#8604](https://github.com/jaegertracing/jaeger/pull/8604) through [#8812](https://github.com/jaegertracing/jaeger/pull/8812); storage interface reshaped afterwards in [#9067](https://github.com/jaegertracing/jaeger/pull/9067)
-* **Describes the implementation as of**: 2026-11-25
+* **Describes the implementation as of**: 2026-12-23
 
 > **Graduation note:** The proposal behind this decision — the motivation, the four alternatives weighed, and the five-milestone plan with its delivery history — lives in [RFC 0011](../rfc/0011-trace-summary-api.md). This ADR describes the summary API as it stands today.
 
@@ -38,7 +38,7 @@ Elasticsearch/OpenSearch computes summaries in a single storage-side aggregation
 
 The remote storage gRPC adapter forwards the RPC and translates `codes.Unimplemented` into `errors.ErrUnsupported`. For server-streaming RPCs the server's status arrives on the first `Recv()` rather than at stream open, which the client iterator handles.
 
-The shared storage integration suite always runs a `FindTraceSummaries` sub-test; a backend without native support opts out through `capabilities.FindTraceSummariesTest` in its skip list, so the gap is declared per backend rather than silently skipped.
+The shared storage integration suite always runs a `FindTraceSummaries` sub-test; the suite that calls a reader without native support directly opts out through `Capabilities.WithoutTraceSummaries`, so the gap is declared rather than silently skipped.
 
 ### Consumers
 

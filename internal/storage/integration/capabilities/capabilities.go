@@ -68,8 +68,8 @@ const (
 // storage capability mechanism of ADR-013, where a reader names what it can do.
 //
 // A backend constructor declares what holds in both modes, direct and e2e. jaeger-query computes
-// the trace summaries that a reader does not, so the lack of them is not in the constructor: the
-// suite that calls such a reader directly applies WithoutTraceSummaries.
+// trace summaries for a reader that computes none, so a constructor does not skip the trace
+// summary tests. The suite that calls such a reader directly applies WithoutTraceSummaries.
 //
 // No double negatives. An opt-out lets a backend skip a test that checks whether it can do
 // something. It must never let a backend skip a test that checks whether it refuses something,
@@ -201,8 +201,8 @@ func (c Capabilities) WithoutSpanSearch() Capabilities {
 	return c
 }
 
-// WithoutTraceSummaries skips the trace-summary assertions for a suite that calls a reader which
-// does not compute trace summaries.
+// WithoutTraceSummaries skips the trace summary tests for a suite that calls a reader directly,
+// without jaeger-query, when that reader computes no trace summaries.
 func (c Capabilities) WithoutTraceSummaries() Capabilities {
 	c.skipList = append(append([]string(nil), c.skipList...), findTraceSummariesTest, summaryPaginationTest, summarySearchTimeRangeTest)
 	return c
@@ -315,9 +315,6 @@ func ClickHouse() Capabilities {
 			// The trace searches do not page yet.
 			traceIDPaginationTest,
 			summaryPaginationTest,
-			// The direct suite has no sampling store for ClickHouse.
-			"GetThroughput",
-			"GetLatestProbability",
 			// The dependency reader returns stored links, and nothing computes them from the traces.
 			dependenciesFromTracesTest,
 		},

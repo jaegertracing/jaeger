@@ -59,7 +59,9 @@ func TestBadgerStorage(t *testing.T) {
 	})
 	s := &BadgerIntegrationStorage{
 		StorageIntegration: StorageIntegration{
-			Capabilities: capabilities.Badger().WithoutTraceSummaries(),
+			Capabilities: capabilities.
+				Badger().
+				WithoutTraceSummaries(),
 		},
 	}
 	s.CleanUp = s.cleanUp
