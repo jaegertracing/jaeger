@@ -1,6 +1,6 @@
 # RFC 0027: The Meaning of a Time Range in a Query
 
-- **Status:** Draft
+- **Status:** Partially Implemented, M1 and M2 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-23
 - **Last Updated:** 2026-12-23
@@ -43,18 +43,18 @@ All five storage backends compare the range with the `start_time` of a span, and
 | api_v3 definition, `proto/api_v3/` `query_service.proto:122-136` in [jaeger-idl](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) [\[1\]](https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto) | inclusive | exclusive |
 | [RFC 0019](./0019-sql-query-surface.md), section 4.2, "Time window" | inclusive | inclusive |
 | Elasticsearch and OpenSearch, `internal/storage/v2/` `elasticsearch/tracestore/core/` `reader.go:544-551` | `>=` | `<=` |
-| ClickHouse, `internal/storage/v2/` `clickhouse/tracestore/` `query_builder.go:199-207` | `>=` | `<=` |
+| ClickHouse, `internal/storage/v2/` `clickhouse/tracestore/` `query_builder.go:129-139` | `>=` | `<=` |
 | Badger, `internal/storage/v1/` `badger/spanstore/` `reader.go:194` | `>=` | `<=` |
 | Memory, `internal/storage/v2/` `memory/` `tenant.go:299-308` | `>=` | `<=` |
 | Cassandra, `internal/storage/v1/` `cassandra/spanstore/` `reader.go:52-76` | `>` | `<` |
 
 The api_v3 handler passes `start_time_max` to the storage unchanged, so no backend applies the pair of bounds that the definition documents: four backends include the upper bound, and Cassandra excludes the lower bound. The OpenAPI file and the Python SDK repeat the definition. The SQL compiler in `internal/sqlquery` follows RFC 0019 and treats both bounds as inclusive.
 
-Three more differences are in the unit of the comparison:
+The backends also differ in the unit of the comparison:
 
 - Elasticsearch and OpenSearch compare a trace search in milliseconds and a span search in microseconds.
-- Cassandra and Badger compare in microseconds, and Memory in nanoseconds.
-- ClickHouse stores the `start_time` in nanoseconds, but the trace search, the dependency reader and the metrics reader pass each bound to the driver as a positional `time.Time` argument, which the driver renders in whole seconds. A search on ClickHouse over a range inside one second, such as 10.4 s to 10.8 s, therefore matches nothing. [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) fixes this defect: it binds every bound in nanoseconds and adds a search over a range inside one second to the shared integration tests. The defect is independent of the operators, and this RFC leaves it to that pull request.
+- Cassandra and Badger compare in microseconds.
+- Memory and ClickHouse compare in nanoseconds.
 
 The dependency graph and the queries for the service metrics apply a time range as well, and they do not agree with trace search or with each other:
 
@@ -393,7 +393,7 @@ The rules of section 3 that are not in this list are binding as well. The list n
 
 ## 6. Inventory of changes
 
-The lists name every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that applies a time range to traces, spans, dependencies or service metrics, at commit `ec4563fef` of `jaeger`. Paths are relative to the root of `jaeger` unless the entry names another repository. An entry whose change is "none" already follows section 3, or is left as it is for the reason that the entry gives, and is listed so that the inventory is complete. For a backend that stores the compared timestamp in a unit coarser than a nanosecond, a change of the upper bound to `<` or `lt` includes the rounding of section 3.6: the backend rounds the upper bound up to its unit.
+The lists name every place in `jaeger`, `jaeger-idl` and `jaeger-ui` that applies a time range to traces, spans, dependencies or service metrics, at commit `ec4563fef` of `jaeger`. The ClickHouse entries are at commit `cd1112814`, in which every query binds its bounds in nanoseconds. Paths are relative to the root of `jaeger` unless the entry names another repository. An entry whose change is "none" already follows section 3, or is left as it is for the reason that the entry gives, and is listed so that the inventory is complete. For a backend that stores the compared timestamp in a unit coarser than a nanosecond, a change of the upper bound to `<` or `lt` includes the rounding of section 3.6: the backend rounds the upper bound up to its unit.
 
 Each entry has a number, such as 6.1.5, by which an issue or a pull request cites it. An entry with a change ends with its size and with whether a result changes.
 
@@ -416,15 +416,15 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
 - **6.1.4 Elasticsearch and OpenSearch, selection of indices**: `timeRangeIndices` in `internal/storage/elasticsearch/indices/time_range.go:76-89`.
   - Before: every index from the one of the lower bound to the one of the upper bound.
   - Change: none. An index that the half-open range no longer needs is read and returns nothing.
-- **6.1.5 ClickHouse, trace search**: `internal/storage/v2/clickhouse/tracestore/query_builder.go:199-207`.
-  - Before: `>=` / `<=` on `start_time`. The driver renders each bound in whole seconds until PR #10586 merges.
-  - Change: the upper bound becomes `<`. The unit of the bounds is the change of PR #10586 and not of this RFC.
+- **6.1.5 ClickHouse, trace search**: `internal/storage/v2/clickhouse/tracestore/query_builder.go:207` and `:225`, which call `appendTimeRange`.
+  - Before: `>=` / `<=` on `start_time`, in nanoseconds.
+  - Change: the upper bound becomes `<`, through the change of entry 6.1.6.
   - Size S. The result changes.
-- **6.1.6 ClickHouse, span search**: `appendTimeRange` in `query_builder.go:131-141`.
-  - Before: `>=` / `<=` in nanoseconds. The request for one trace calls the same function (section 6.2).
-  - Change: the upper bound becomes `<`. The request for one trace keeps `<=`, so the function gains a separate form for the span search.
+- **6.1.6 ClickHouse, span search**: `appendTimeRange` in `query_builder.go:129-139`, called from `spansearch.go:192`.
+  - Before: `>=` / `<=` in nanoseconds. The trace search and the request for one trace call the same function (section 6.2).
+  - Change: the upper bound becomes `<`. The request for one trace keeps `<=`, so `appendTimeRange` gains a second form with `<`, which the trace search and the span search call.
   - Size S. The result changes.
-- **6.1.7 ClickHouse, load of matched traces**: `query_builder.go:166-173`.
+- **6.1.7 ClickHouse, load of matched traces**: `query_builder.go:166-171`.
   - Before: `>=` / `<=` on the earliest and the latest span start of the trace, from the `trace_id_timestamps` table.
   - Change: none (section 3.8).
 - **6.1.8 Cassandra, index queries**: `internal/storage/v1/cassandra/spanstore/reader.go:52-76`.
@@ -470,7 +470,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
 - **6.2.1 Elasticsearch and OpenSearch**: `core/reader.go:230-250`, `core/multiread.go:139-171`.
   - Before: `Start` and `End`, widened by `max_trace_duration`, `gte` / `lte`.
   - Change: none (section 3.8).
-- **6.2.2 ClickHouse**: `buildGetTracesQuery` in `query_builder.go:148-155`.
+- **6.2.2 ClickHouse**: `buildGetTracesQuery` in `query_builder.go:146-153`.
   - Before: `>=` / `<=` in nanoseconds, each instant applied only when it is set, built by the same `appendTimeRange` function as the span search.
   - Change: none (section 3.8).
 - **6.2.3 Cassandra, Badger, Memory**.
@@ -488,7 +488,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: rounds the upper bound up to milliseconds (section 3.6).
   - Size S. The result changes.
 - **6.3.3 ClickHouse**: `internal/storage/v2/clickhouse/sql/queries.go:493-500`.
-  - Before: `>=` / `<` on the `timestamp` of a stored dependency record. The driver renders each bound in whole seconds until PR #10586 merges.
+  - Before: `>=` / `<` on the `timestamp` of a stored dependency record.
   - Change: none.
 - **6.3.4 Badger**: `internal/storage/v1/badger/dependencystore/storage.go:30-60`.
   - Before: runs a trace search over the range, by a call of `FindTraces` at `storage.go:44`, and counts every call of each trace that it finds.
@@ -525,7 +525,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Change: keeps a data point whose timestamp is after the lower bound, because a data point at the lower bound belongs to the bucket that ends there.
   - Size S. The result changes. When the lower bound is not a multiple of the step, a request for call rates or error rates returns one more data point, for the bucket that contains the lower bound. When the lower bound is a multiple of the step, the request returns the buckets that it returned before. A request for latencies is not trimmed and already returns that bucket.
 - **6.4.5 ClickHouse, range of the queries**: six queries in `internal/storage/v2/clickhouse/sql/queries.go:508-612`.
-  - Before: `>=` / `<` on `start_time`. The driver renders each bound in whole seconds until PR #10586 merges.
+  - Before: `>=` / `<` on `start_time`.
   - Change: none.
 - **6.4.6 ClickHouse, timestamp of a data point**: the same six queries, and the rows that `internal/storage/v2/clickhouse/metricstore/reader.go` reads from them.
   - Before: return a data point with `toStartOfInterval(start_time, …)`, which is the lower bound of its bucket. The reader does not use the `RatePer` parameter of the request, so the window of every data point is one bucket.
@@ -659,7 +659,7 @@ No change writes data or changes a stored format, so a rollback to the previous 
 Each milestone is one or more pull requests that can merge on their own.
 
 - ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6 except the change to ADR 001, which the Cassandra pull request of M3 makes: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
-- ✅ **M2 — Tests that pin the bounds.** ([PR #10641](https://github.com/jaegertracing/jaeger/pull/10641)) Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend in at least one of the two modes of the suite, direct and e2e. A backend that does not yet follow a rule declares the outcome that it gives in `internal/storage/integration/capabilities`, and the test asserts that outcome until the milestone of the backend removes the declaration. The fixtures sit next to the search over a range inside one second that PR #10586 adds to the same corpus.
+- ✅ **M2 — Tests that pin the bounds.** ([PR #10641](https://github.com/jaegertracing/jaeger/pull/10641)) Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend in at least one of the two modes of the suite, direct and e2e. A backend that does not yet follow a rule declares the outcome that it gives in `internal/storage/integration/capabilities`, and the test asserts that outcome until the milestone of the backend removes the declaration. The fixtures sit next to the search over a range inside one second, which [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) added to the same corpus after it made ClickHouse bind each bound in nanoseconds.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the declaration of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
 - **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining declarations of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change of entry 6.3.6 adds a trace that crosses a bound of a dependency request to the shared corpus of `internal/storage/integration`. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
