@@ -3,8 +3,8 @@
 
 # Saves the three Go cache entries that .github/actions/setup-go restores: the module cache and
 # the test and binary parts of the build cache. Only this workflow saves them, and only on main,
-# so that each entry holds the packages of its jobs in full and a pull request saves no copy of
-# its own, which would count against the 10 GB cache quota of the repository.
+# so that a pull request saves no copy of its own, which would count against the 10 GB cache
+# quota of the repository.
 
 name: Warm Go Cache
 
@@ -76,7 +76,7 @@ jobs:
         build-cache: none
 
     # A key changes only with what its entry depends on: the go.sum files, and for the build
-    # cache also the Go version and the runner image. The job does nothing when an entry with
+    # cache also the Go version and the OS release of the runner. The job does nothing when an entry with
     # this key exists.
     - name: Look for the entry of this key
       id: lookup

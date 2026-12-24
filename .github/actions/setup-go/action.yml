@@ -7,8 +7,8 @@ inputs:
   build-cache:
     description: >-
       The part of the Go build cache that the job restores.
-      `test` holds the packages that the test targets compile: with the race detector, with coverage, and with default flags.
-      `binary` holds the packages of the released binaries, which compile with -trimpath and without cgo.
+      `test` holds the packages that the storage test targets compile: with the race detector, with coverage, and with default flags.
+      `binary` holds the packages of the jaeger, es-index-cleaner and es-rollover binaries for linux/amd64, which compile with -trimpath and without cgo.
       `test+binary` restores both parts and `none` restores neither.
     required: true
 outputs:
@@ -57,8 +57,9 @@ runs:
             exit 1
             ;;
         esac
-        # A compiled package is valid for one Go version and one runner image. The source of a
-        # module is valid for every one of them, so the key of the module cache names neither.
+        # A compiled package is kept for one Go version and one OS release of the runner. The
+        # source of a module is the same for all of them, so the key of the module cache names
+        # neither.
         modules_prefix="go-modules-"
         test_prefix="go-build-test-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
         binary_prefix="go-build-binary-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
