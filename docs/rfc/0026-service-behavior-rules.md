@@ -135,7 +135,7 @@ This RFC recommends its own rules. The first row decides against both options th
 ## 6. Implementation Plan
 
 - ✅ **M1 — Review guidance.** M1 adds a reference to the rules to [`REVIEW.md`](../../REVIEW.md), so that a reviewer holds a change to a service against them. It adds to [`AGENTS.md`](../../AGENTS.md) the request that the author reads the rules before writing such a change and that its description names the rules that apply, as `AGENTS.md` already asks for operational risk. Delivered in [#10623](https://github.com/jaegertracing/jaeger/pull/10623).
-- **M2 — Inventory of deviations.** M2 checks each service against the rules and adds what it finds to section 7, in one pull request per service. A finding enters the inventory after a maintainer has checked it.
+- **M2 — Inventory of deviations.** M2 checks each service against the rules and adds what it finds to section 7, in one pull request per service. A finding enters the inventory after a maintainer has checked it. The reviews are collected in [#10640](https://github.com/jaegertracing/jaeger/issues/10640).
 - **M3 — ADR.** When the wording of the rules has settled, this RFC graduates into an ADR that states the rules and carries the inventory (see [Graduating into an ADR](./README.md#graduating-into-an-adr)).
 
 ---
