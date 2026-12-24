@@ -58,11 +58,11 @@ func TestSessionRegistrySweepIntervalHasOneSecondMinimum(t *testing.T) {
 		"the sweep interval must not shrink below the one-second minimum")
 }
 
-// lockTurnForTest takes the conversation lock and fails the test when admission
-// is refused.
-func lockTurnForTest(t *testing.T, reg *sessionRegistry, ctx context.Context, caller, threadID string) func() {
+// lockTurnForTest takes the conversation lock with no deadline and fails the
+// test when admission is refused.
+func lockTurnForTest(t *testing.T, reg *sessionRegistry, caller, threadID string) func() {
 	t.Helper()
-	unlock, err := reg.lockTurn(ctx, caller, threadID)
+	unlock, err := reg.lockTurn(context.Background(), caller, threadID)
 	require.NoError(t, err)
 	return unlock
 }
@@ -227,7 +227,7 @@ func TestSessionRegistry_SweepSparesAnActiveConversation(t *testing.T) {
 	reg, clock := newClockControlledRegistry(ttl)
 
 	reg.set("", "busy", acp.SessionId("sess-busy"))
-	unlock := lockTurnForTest(t, reg, context.Background(), "", "busy")
+	unlock := lockTurnForTest(t, reg, "", "busy")
 
 	clock.advance(2 * ttl)
 	reg.set("", "other", acp.SessionId("sess-other"))
@@ -323,7 +323,8 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 	for range 4 {
 		wg.Go(func() {
 			unlock, err := reg.lockTurn(context.Background(), "caller-a", "thread-1")
-			if !assert.NoError(t, err) {
+			if err != nil {
+				t.Errorf("lockTurn: %v", err)
 				return
 			}
 			defer unlock()
@@ -344,11 +345,12 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 
 	// Different conversations run in parallel: the second lock is taken while
 	// the first is held.
-	unlockA := lockTurnForTest(t, reg, context.Background(), "caller-a", "thread-1")
+	unlockA := lockTurnForTest(t, reg, "caller-a", "thread-1")
 	done := make(chan struct{})
 	go func() {
 		unlockB, err := reg.lockTurn(context.Background(), "caller-b", "thread-1")
-		if !assert.NoError(t, err) {
+		if err != nil {
+			t.Errorf("lockTurn: %v", err)
 			close(done)
 			return
 		}
@@ -366,11 +368,13 @@ func TestSessionRegistry_LockTurnSerialisesOneConversation(t *testing.T) {
 // An empty thread id has no shared session to protect, so it never blocks.
 func TestSessionRegistry_LockTurnIgnoresEmptyThread(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
-	unlock := lockTurnForTest(t, reg, context.Background(), "caller-a", "")
+	unlock := lockTurnForTest(t, reg, "caller-a", "")
 	done := make(chan struct{})
 	go func() {
 		unlock, err := reg.lockTurn(context.Background(), "caller-a", "")
-		if assert.NoError(t, err) {
+		if err != nil {
+			t.Errorf("lockTurn: %v", err)
+		} else {
 			unlock()
 		}
 		close(done)
@@ -386,7 +390,7 @@ func TestSessionRegistry_LockTurnIgnoresEmptyThread(t *testing.T) {
 // The lock table is not a leak: entries disappear once nobody holds them.
 func TestSessionRegistry_LockTurnReleasesEntries(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
-	unlock := lockTurnForTest(t, reg, context.Background(), "caller-a", "thread-1")
+	unlock := lockTurnForTest(t, reg, "caller-a", "thread-1")
 	unlock()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
@@ -456,7 +460,9 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 	result := make(chan func(), 1)
 	go func() {
 		unlock, err := reg.lockTurn(ctx, "caller-a", "thread-race")
-		assert.NoError(t, err)
+		if err != nil {
+			t.Errorf("lockTurn: %v", err)
+		}
 		result <- unlock
 	}()
 	select {
@@ -473,7 +479,9 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 	waiterResult := make(chan func(), 1)
 	go func() {
 		unlock, err := reg.lockTurn(context.Background(), "caller-a", "thread-race")
-		assert.NoError(t, err)
+		if err != nil {
+			t.Errorf("lockTurn: %v", err)
+		}
 		waiterResult <- unlock
 	}()
 	deadline := time.Now().Add(2 * time.Second)
@@ -518,7 +526,7 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 	reg.mu.RUnlock()
 	assert.False(t, lockRemains, "the cancelled waiter must drop its reference")
 
-	unlock := lockTurnForTest(t, reg, context.Background(), "caller-a", "thread-race")
+	unlock := lockTurnForTest(t, reg, "caller-a", "thread-race")
 	require.NotNil(t, unlock, "the permit must be available to the next turn")
 	unlock()
 }
@@ -528,13 +536,29 @@ func TestSessionRegistryCancelledAfterPermitAcquisitionReturnsPermit(t *testing.
 func TestSessionRegistry_RefusesTurnAboveQueueLimit(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
 	key := sessionKey{caller: "caller-a", threadID: "thread-full"}
-	holderUnlock := lockTurnForTest(t, reg, context.Background(), "caller-a", "thread-full")
+
+	holderUnlock := lockTurnForTest(t, reg, "caller-a", "thread-full")
+	var releaseOnce sync.Once
+	releaseHolder := func() { releaseOnce.Do(holderUnlock) }
+	// Every waiter waits with this context, so cleanup can always join them:
+	// release the holder, cancel the waiters, then wait for them to return.
+	waiterCtx, cancelWaiters := context.WithCancel(context.Background())
 
 	var wg sync.WaitGroup
+	t.Cleanup(func() {
+		releaseHolder()
+		cancelWaiters()
+		wg.Wait()
+	})
+
 	for range maxTurnsPerConversation - 1 {
 		wg.Go(func() {
-			unlock, err := reg.lockTurn(context.Background(), "caller-a", "thread-full")
-			if assert.NoError(t, err) {
+			unlock, err := reg.lockTurn(waiterCtx, "caller-a", "thread-full")
+			if err != nil {
+				t.Errorf("waiter admission: %v", err)
+				return
+			}
+			if unlock != nil {
 				unlock()
 			}
 		})
@@ -563,7 +587,7 @@ func TestSessionRegistry_RefusesTurnAboveQueueLimit(t *testing.T) {
 	require.ErrorIs(t, err, errTurnQueueFull, "a conversation at its limit must refuse another turn")
 	assert.Nil(t, unlock, "a refused turn must not hold the lock")
 
-	holderUnlock()
+	releaseHolder()
 	wg.Wait()
 
 	reg.mu.RLock()
@@ -574,14 +598,17 @@ func TestSessionRegistry_RefusesTurnAboveQueueLimit(t *testing.T) {
 
 func TestSessionRegistry_CancelledWaiterLeavesHolderLocked(t *testing.T) {
 	reg := newSessionRegistry(time.Minute)
-	holderUnlock := lockTurnForTest(t, reg, context.Background(), "caller-a", "thread-1")
+	holderUnlock := lockTurnForTest(t, reg, "caller-a", "thread-1")
 	key := sessionKey{caller: "caller-a", threadID: "thread-1"}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	waiterDone := make(chan struct{})
 	go func() {
 		unlock, err := reg.lockTurn(ctx, "caller-a", "thread-1")
-		if assert.NoError(t, err) && unlock != nil {
+		if err != nil {
+			t.Errorf("lockTurn: %v", err)
+		}
+		if unlock != nil {
 			unlock()
 		}
 		close(waiterDone)

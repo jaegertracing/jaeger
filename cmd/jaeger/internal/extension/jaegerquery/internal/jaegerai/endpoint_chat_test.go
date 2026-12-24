@@ -1818,6 +1818,14 @@ func TestChatEndpointRefusesTurnWhenConversationQueueIsFull(t *testing.T) {
 	ctx := callerContext("alice")
 
 	var wg sync.WaitGroup
+	var releaseOnce sync.Once
+	releasePrompts := func() { releaseOnce.Do(func() { close(releaseFirstPrompt) }) }
+	// Release the held prompt and join the turns whatever happens, so a failed
+	// assertion cannot leave them blocked.
+	t.Cleanup(func() {
+		releasePrompts()
+		wg.Wait()
+	})
 	codes := make([]int, maxTurnsPerConversation)
 	for i := range maxTurnsPerConversation {
 		body, err := json.Marshal(ChatRequest{
@@ -1851,8 +1859,6 @@ func TestChatEndpointRefusesTurnWhenConversationQueueIsFull(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			close(releaseFirstPrompt)
-			wg.Wait()
 			t.Fatalf("the conversation held %d turns, want %d", held, maxTurnsPerConversation)
 		}
 		time.Sleep(time.Millisecond)
@@ -1863,7 +1869,7 @@ func TestChatEndpointRefusesTurnWhenConversationQueueIsFull(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, postChatWithContext(extraCtx, t, handler, "thread-full", "run-extra", "turn").Code,
 		"a conversation at its limit must answer 503 rather than queue the request")
 
-	close(releaseFirstPrompt)
+	releasePrompts()
 	wg.Wait()
 
 	for i, code := range codes {

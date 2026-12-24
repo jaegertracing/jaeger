@@ -207,7 +207,9 @@ func (r *sessionRegistry) lockTurn(ctx context.Context, caller, threadID string)
 		if ctx.Err() != nil {
 			lock.permit <- struct{}{}
 			r.releaseTurnRef(key, lock)
-			return nil, nil
+			// The caller's own cancellation is not a lock failure: the handler
+			// exits without writing a response rather than answering 503.
+			return nil, nil //nolint:nilerr // ctx.Err() is the caller's cancellation, not an error to report
 		}
 	}
 
