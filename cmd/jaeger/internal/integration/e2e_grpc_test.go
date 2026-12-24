@@ -49,7 +49,7 @@ func TestGRPCStorage(t *testing.T) {
 		SkipStorageCleaner: true,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.MemoryE2E(),
+			Capabilities: capabilities.Memory(),
 		},
 		PropagateEnvVars: []string{
 			"REMOTE_STORAGE_ENDPOINT",
