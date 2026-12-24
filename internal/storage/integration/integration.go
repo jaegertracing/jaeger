@@ -846,6 +846,10 @@ func (s *StorageIntegration) testGetThroughput(t *testing.T) {
 	}
 	defer s.cleanUp(t)
 	start := time.Now()
+	// Some backends store the throughput timestamp at millisecond or
+	// microsecond precision, so an insert in the same instant as start can
+	// be stored at start itself and fall out of the window that follows it.
+	time.Sleep(10 * time.Millisecond)
 
 	s.insertThroughput(t)
 
