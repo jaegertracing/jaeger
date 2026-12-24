@@ -306,8 +306,7 @@ func ClickHouse() Capabilities {
 	return Capabilities{
 		// The span ID is the span search's tie-breaker and is not unique in the spans table,
 		// so the search loses the later copies of a span stored twice at a page boundary.
-		pagingDropsTiedSpans:     true,
-		searchIncludesUpperBound: true,
+		pagingDropsTiedSpans: true,
 		skipList: []string{
 			// The span search orders by the built-in span fields only; no backend orders by an
 			// attribute yet.

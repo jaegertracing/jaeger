@@ -125,14 +125,25 @@ func (q *sqlBuilder) appendAnd(cond string) {
 	q.WriteString(cond)
 }
 
-// appendTimeRange writes the start-time bounds a query carries, skipping a zero bound.
+// appendTimeRange writes the start-time bounds of a search as a half-open range [from, to),
+// skipping a zero bound.
 func (q *sqlBuilder) appendTimeRange(args []any, from, to time.Time) []any {
+	return q.appendTimeBounds(args, from, to, "<")
+}
+
+// appendInclusiveTimeRange writes the start-time bounds of a single-trace lookup as a closed
+// interval [from, to], skipping a zero bound.
+func (q *sqlBuilder) appendInclusiveTimeRange(args []any, from, to time.Time) []any {
+	return q.appendTimeBounds(args, from, to, "<=")
+}
+
+func (q *sqlBuilder) appendTimeBounds(args []any, from, to time.Time, upperOp string) []any {
 	if !from.IsZero() {
 		q.appendAnd("s.start_time >= fromUnixTimestamp64Nano(?)")
 		args = append(args, sql.TimeBoundUnixNano(from))
 	}
 	if !to.IsZero() {
-		q.appendAnd("s.start_time <= fromUnixTimestamp64Nano(?)")
+		q.appendAnd("s.start_time " + upperOp + " fromUnixTimestamp64Nano(?)")
 		args = append(args, sql.TimeBoundUnixNano(to))
 	}
 	return args
@@ -148,7 +159,7 @@ func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, 
 	q.appendSelectSpans()
 	q.appendClause("WHERE s.trace_id = ?")
 	args := []any{params.TraceID}
-	args = q.appendTimeRange(args, params.Start, params.End)
+	args = q.appendInclusiveTimeRange(args, params.Start, params.End)
 	return q.String(), args
 }
 
