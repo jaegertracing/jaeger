@@ -139,9 +139,21 @@ verification, not the whole retention period.
    `<old columns>` naming neither `span_hash` nor a `MATERIALIZED` column.
    Do not use `SELECT *`: the new table has `span_hash` before the hoisted columns, so a
    positional copy would shift the hoisted values into the wrong columns.
+   Under the Distributed layout the new tables are `Distributed` tables too, so the
+   copy queues inserts on the nodes that received them: after the copy, wait until
+   the nodes that received the copy through the `Distributed` `spans_new` table have
+   empty insert queues before the count check of step 3, or a queued row can reach
+   `spans_new` after the check and be left behind by the swap.
 3. Verify the copy before the swap: the row count of `spans_new` must equal the row count of
-   `spans`, and `SELECT count() FROM spans_new FINAL` must be at least the number of distinct
-   spans you expect. Read one known trace ID from each table and compare it.
+   `spans`, the set of `id` values of `spans_new` must equal the set of `id` values of
+   `spans`, and `SELECT count() FROM spans_new FINAL` must be at least the number of
+   distinct spans you expect. Read one known trace ID from each table and compare it.
+   The `id` set is the content check: equal row counts do not prove the copy, because
+   with TTL enabled the old table can expire a copied row while accepting a different
+   span after the copy. If TTL is enabled, wait until no row of either table is
+   pending expiry before this check, because a row that expires in the old table
+   between the copy and the check makes the sets differ even though the copy is
+   correct.
 4. Stop the collectors. Under the Distributed layout, stopping them does not drain the
    inserts ClickHouse already acknowledged: a `Distributed` table acknowledges an insert
    once the block is queued on the node that received it, and the block is delivered to
@@ -151,12 +163,18 @@ verification, not the whole retention period.
    and be left behind by the swap. Then repeat the count check of step 3; if it no longer
    matches, drop `spans_new` and copy again while the collectors stay stopped, and verify
    again. Drop the materialized views, swap the tables, and start Jaeger with
-   `create_schema: true` so it recreates the views over the new table. On an `Atomic`
-   database, `EXCHANGE TABLES spans AND spans_new` swaps the names atomically, after
-   which `spans_new` holds the old table (rename it to `spans_old` separately if you want
-   to keep that name). A multi-table `RENAME TABLE spans TO spans_old, spans_new TO spans`
-   is not atomic in ClickHouse: it can execute partially, so if you use it, inspect the
-   table names afterwards and finish or undo a partial swap before starting Jaeger.
+   `create_schema: true` so it recreates the views over the new table. On an
+   `Atomic` database, `EXCHANGE TABLES spans AND spans_new` swaps the names
+   atomically, after which `spans_new` holds the old table (rename it to
+   `spans_old` separately if you want to keep that name). On an `Atomic`
+   database the views must also be recreated on every node that ran them:
+   that layout keeps `create_schema` disabled and assigns DDL on every node to
+   the operator, so starting Jaeger on one node does not recreate the views
+   on the others.
+   A multi-table `RENAME TABLE spans TO spans_old, spans_new TO spans` is
+   not atomic in ClickHouse: it can execute partially, so if you use it,
+   inspect the table names afterwards and finish or undo a partial swap
+   before starting Jaeger.
 5. Restart every Jaeger query process. A query process probes the `spans` table only at
    startup, so a process that started before the swap keeps omitting `FINAL` and can return
    duplicate rows for retried spans. The metric backend is a query process too.
@@ -179,11 +197,16 @@ the migration are deduplicated.
   rename once new spans have been written: the rows written since the migration live in the
   replacement table, which a reverse rename would push aside, so they would become
   invisible. Stop all writers, drain the Distributed insert queues as in step 4 above, and
-  copy those rows from the replacement table back into the pre-migration table (matching
-  its columns explicitly, leaving out `span_hash`, which the restored table does not have,
-  and every `MATERIALIZED` column, which ClickHouse recomputes on insert), verify the
-  counts, and only then swap the names back (with `EXCHANGE TABLES` where possible) and
-  recreate the views. Keep the replacement table until that recovery is verified. Restart
+  copy those rows from the replacement table back into a staging table that
+  matches the pre-migration table (matching its columns explicitly, leaving out
+  `span_hash`, which the restored table does not have, and every `MATERIALIZED`
+  column, which ClickHouse recomputes on insert), reading the replacement
+  table with `FINAL` so the rows of a retried span collapse to one before
+  they are copied, verify the counts and the set of `id` values against the
+  rows of the pre-migration table and the replacement table, and only then
+  swap the names back (with `EXCHANGE TABLES` where possible) and recreate
+  the views. Keep the replacement table until that recovery is verified.
+  Restart
   every Jaeger query process after the swap back, before it serves queries again: a
   process that started against the replacement table keeps using `FINAL`, which the
   restored plain `MergeTree` table rejects. Do not resume the current writers against the
@@ -191,7 +214,7 @@ the migration are deduplicated.
   Resume only writers that do not write `span_hash`, that is, a release from before the
   migration, or keep the replacement schema instead.
 
-A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled new table and retry. A multi-table `RENAME` can execute partially, so after a failed swap inspect the table names and finish or undo the swap before starting Jaeger; `EXCHANGE TABLES` is atomic and avoids that.
+A failed copy is harmless: the pre-migration table is untouched, so drop the partly filled staging table and retry. A multi-table `RENAME` can execute partially, so after a failed swap inspect the table names and finish or undo the swap before starting Jaeger; `EXCHANGE TABLES` is atomic and avoids that.
 
 ### Attribute layout
 

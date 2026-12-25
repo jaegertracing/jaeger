@@ -420,6 +420,16 @@ func TestClickHouseWriteIdempotency(t *testing.T) {
 	// them. A background merge may already have collapsed some parts, so the
 	// physical count is a lower bound while the FINAL count is exact.
 	conn := s.newConn(t)
+	// Under the Distributed layout the rows can reach the shards a moment
+	// after the writes, so wait until the collapsed count is the expected
+	// one before counting the physical rows.
+	require.Eventually(t, func() bool {
+		var collapsed uint64
+		if err := conn.QueryRow(ctx, "SELECT count() FROM spans FINAL").Scan(&collapsed); err != nil {
+			return false
+		}
+		return collapsed == 3
+	}, 30*time.Second, 100*time.Millisecond, "the spans of the idempotency trace are not visible yet")
 	var physical, collapsed uint64
 	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans").Scan(&physical))
 	require.NoError(t, conn.QueryRow(ctx, "SELECT count() FROM spans FINAL").Scan(&collapsed))
