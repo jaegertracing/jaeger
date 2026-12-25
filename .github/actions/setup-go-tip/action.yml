@@ -43,6 +43,7 @@ runs:
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version: ${{ steps.get_go_version.outputs.LATEST_GO_VERSION }}
+        cache: false
 
     - name: Build Go Tip from source
       if: steps.download.outputs.success == 'false'

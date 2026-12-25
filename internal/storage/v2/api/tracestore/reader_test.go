@@ -40,6 +40,6 @@ func TestTraceQueryParams_ReplacePaginationWithDepth(t *testing.T) {
 		query := TraceQueryParams{Pagination: &Pagination{PageSize: 3, PageToken: "t"}}
 		_, err := query.ReplacePaginationWithDepth()
 		require.ErrorIs(t, err, ErrPaginationUnsupported)
-		assert.ErrorContains(t, err, "do not page yet")
+		assert.ErrorContains(t, err, "this trace search returns a single page and accepts no page token")
 	})
 }
