@@ -6,6 +6,7 @@ package spanstore_test
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -123,7 +124,7 @@ func TestValidation(t *testing.T) {
 func TestIndexSeeks(t *testing.T) {
 	t.Parallel()
 	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
-		startT := time.Now()
+		startT := time.Now().Truncate(time.Microsecond) // the unit in which Badger compares the bounds
 		traces := 60
 		spans := 3
 		tid := startT
@@ -263,7 +264,7 @@ func TestIndexSeeks(t *testing.T) {
 
 		trs, err = sr.FindTraces(context.Background(), params)
 		require.NoError(t, err)
-		assert.Len(t, trs, 5)
+		assert.Len(t, trs, 4) // the trace that starts exactly on the upper bound is left out
 		assert.Len(t, trs[0].Spans, spans)
 		testOrder(trs)
 
@@ -278,6 +279,120 @@ func TestIndexSeeks(t *testing.T) {
 		assert.Equal(t, traceOrder[56], trs[0].Spans[0].TraceID.Low)
 		assert.Equal(t, traceOrder[51], trs[5].Spans[0].TraceID.Low)
 		testOrder(trs)
+	})
+}
+
+func TestFindTraceIDsTimeRange(t *testing.T) {
+	t.Parallel()
+	lower := time.UnixMicro(1_792_750_500_000_000).UTC()
+	upper := lower.Add(10 * time.Millisecond)
+	const (
+		beforeLower = iota + 1
+		onLower
+		belowUpper
+		onUpper
+		afterUpper
+	)
+	starts := map[uint64]time.Time{
+		beforeLower: lower.Add(-time.Microsecond),
+		onLower:     lower,
+		belowUpper:  upper.Add(-time.Microsecond),
+		onUpper:     upper,
+		afterUpper:  upper.Add(time.Microsecond),
+	}
+	// Each search reads the time range from a different index, or from the primary keys.
+	searches := []struct {
+		name  string
+		query spanstore.TraceQueryParameters
+	}{
+		{name: "no service"},
+		{name: "service", query: spanstore.TraceQueryParameters{ServiceName: "service"}},
+		{name: "operation", query: spanstore.TraceQueryParameters{ServiceName: "service", OperationName: "operation"}},
+		{name: "tag", query: spanstore.TraceQueryParameters{ServiceName: "service", Tags: map[string]string{"k": "v"}}},
+		{name: "duration", query: spanstore.TraceQueryParameters{DurationMin: time.Millisecond}},
+	}
+	ranges := []struct {
+		name     string
+		min, max time.Time
+		expected []uint64
+	}{
+		{name: "bounds on spans", min: lower, max: upper, expected: []uint64{onLower, belowUpper}},
+		{name: "adjacent range", min: upper, max: upper.Add(time.Millisecond), expected: []uint64{onUpper, afterUpper}},
+		{name: "upper bound one nanosecond after a span", min: lower, max: upper.Add(time.Nanosecond), expected: []uint64{onLower, belowUpper, onUpper}},
+		{name: "upper bound at the end of a microsecond", min: lower, max: upper.Add(999 * time.Nanosecond), expected: []uint64{onLower, belowUpper, onUpper}},
+		{name: "lower bound inside a microsecond", min: lower.Add(time.Nanosecond), max: upper, expected: []uint64{onLower, belowUpper}},
+		{name: "equal bounds", min: lower, max: lower},
+		{name: "latest upper bound", min: upper, max: time.Unix(0, math.MaxInt64), expected: []uint64{onUpper, afterUpper}},
+	}
+	runFactoryTest(t, func(tb testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		for id, start := range starts {
+			require.NoError(tb, sw.WriteSpan(context.Background(), &model.Span{
+				TraceID:       model.NewTraceID(0, id),
+				SpanID:        model.NewSpanID(id),
+				OperationName: "operation",
+				Process:       model.NewProcess("service", nil),
+				StartTime:     start,
+				Duration:      time.Second,
+				Tags:          model.KeyValues{model.String("k", "v")},
+			}))
+		}
+		for _, search := range searches {
+			for _, tr := range ranges {
+				query := search.query
+				query.StartTimeMin, query.StartTimeMax = tr.min, tr.max
+				ids, err := sr.FindTraceIDs(context.Background(), &query)
+				require.NoError(tb, err)
+				var found []uint64
+				for _, id := range ids {
+					found = append(found, id.Low)
+				}
+				assert.ElementsMatch(tb, tr.expected, found, "%s, %s", search.name, tr.name)
+			}
+		}
+	})
+}
+
+// A search by duration must not match a trace through a span that starts outside the time range,
+// when another span of the trace starts inside it.
+func TestFindTraceIDsDurationOutsideTimeRange(t *testing.T) {
+	t.Parallel()
+	lower := time.UnixMicro(1_792_750_500_000_000).UTC()
+	upper := lower.Add(10 * time.Millisecond)
+	const (
+		longBeforeLower = iota + 1
+		longOnLower
+		longOnUpper
+	)
+	longSpanStarts := map[uint64]time.Time{
+		longBeforeLower: lower.Add(-time.Microsecond),
+		longOnLower:     lower,
+		longOnUpper:     upper,
+	}
+	runFactoryTest(t, func(tb testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		write := func(traceID, spanID uint64, start time.Time, duration time.Duration) {
+			require.NoError(tb, sw.WriteSpan(context.Background(), &model.Span{
+				TraceID:       model.NewTraceID(0, traceID),
+				SpanID:        model.NewSpanID(spanID),
+				OperationName: "operation",
+				Process:       model.NewProcess("service", nil),
+				StartTime:     start,
+				Duration:      duration,
+			}))
+		}
+		for id, start := range longSpanStarts {
+			write(id, 1, start, time.Minute)
+			write(id, 2, lower.Add(time.Millisecond), time.Millisecond)
+		}
+		for _, service := range []string{"", "service"} {
+			ids, err := sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+				ServiceName:  service,
+				StartTimeMin: lower,
+				StartTimeMax: upper,
+				DurationMin:  time.Second,
+			})
+			require.NoError(tb, err)
+			assert.Equal(tb, []model.TraceID{model.NewTraceID(0, longOnLower)}, ids, "service %q", service)
+		}
 	})
 }
 
