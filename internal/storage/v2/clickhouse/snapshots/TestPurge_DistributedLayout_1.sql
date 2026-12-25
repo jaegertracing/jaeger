@@ -1,0 +1,12 @@
+TRUNCATE TABLE IF EXISTS spans
+TRUNCATE TABLE IF EXISTS spans_local
+TRUNCATE TABLE IF EXISTS services
+TRUNCATE TABLE IF EXISTS services_local
+TRUNCATE TABLE IF EXISTS operations
+TRUNCATE TABLE IF EXISTS operations_local
+TRUNCATE TABLE IF EXISTS trace_id_timestamps
+TRUNCATE TABLE IF EXISTS trace_id_timestamps_local
+TRUNCATE TABLE IF EXISTS attribute_metadata
+TRUNCATE TABLE IF EXISTS attribute_metadata_local
+TRUNCATE TABLE IF EXISTS dependencies
+TRUNCATE TABLE IF EXISTS dependencies_local

@@ -379,6 +379,14 @@ func TestGetServices(t *testing.T) {
 	assert.Equal(t, expected, actualServices)
 }
 
+func TestGetServicesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	tqs.traceReader.On("GetServices", mock.Anything).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetServices(context.Background())
+	require.ErrorIs(t, err, assert.AnError)
+}
+
 func TestGetOperations(t *testing.T) {
 	tqs := initializeTestService()
 	expected := []tracestore.Operation{{Name: "", SpanKind: ""}, {Name: "get", SpanKind: ""}}
@@ -392,6 +400,15 @@ func TestGetOperations(t *testing.T) {
 	actualOperations, err := tqs.queryService.GetOperations(context.Background(), operationQuery)
 	require.NoError(t, err)
 	assert.Equal(t, expected, actualOperations)
+}
+
+func TestGetOperationsForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	operationQuery := tracestore.OperationQueryParams{ServiceName: "abc/trifle"}
+	tqs.traceReader.On("GetOperations", mock.Anything, operationQuery).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetOperations(context.Background(), operationQuery)
+	require.ErrorIs(t, err, assert.AnError)
 }
 
 func TestFindSpans_Success(t *testing.T) {
@@ -417,6 +434,29 @@ func TestFindSpans_Success(t *testing.T) {
 	require.Len(t, result, 1)
 	require.Equal(t, expectedSpans, result[0].Results)
 	tqs.traceReader.AssertExpectations(t)
+}
+
+// TestFindSpans_RejectsMissingTimeRange pins that a span search is refused when either end of its time range is absent,
+// before the reader is ever asked anything.
+func TestFindSpans_RejectsMissingTimeRange(t *testing.T) {
+	tests := []struct {
+		name  string
+		query SpanQueryParams
+	}{
+		{name: "no time range", query: SpanQueryParams{}},
+		{name: "no start_time_min", query: SpanQueryParams{StartTimeMax: testWindowEnd}},
+		{name: "no start_time_max", query: SpanQueryParams{StartTimeMin: testWindowStart}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tqs := initializeBareTestQueryService()
+
+			seq := tqs.queryService.FindSpans(context.Background(), test.query)
+			_, err := jiter.CollectWithErrors(seq)
+			require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+			require.ErrorContains(t, err, "start_time_min and start_time_max are required")
+		})
+	}
 }
 
 // TestFindSpans_RejectsInvertedTimeRange pins the other half of the envelope check
@@ -476,6 +516,7 @@ func TestFindSpans_Pagination(t *testing.T) {
 		tqs := initializeBareTestQueryService()
 		err := findSpans(tqs, spanQuery(tracestore.Pagination{PageSize: 10, PageToken: "opaque-cursor"}))
 		require.ErrorIs(t, err, ErrPaginationDisabled)
+		require.ErrorContains(t, err, PaginationGate.ID())
 	})
 
 	t.Run("token from the reader withheld while the gate is disabled", func(t *testing.T) {
@@ -944,6 +985,18 @@ func TestGetDependencies(t *testing.T) {
 	actualDependencies, err := tqs.queryService.GetDependencies(context.Background(), endTs, defaultDependencyLookbackDuration)
 	require.NoError(t, err)
 	assert.Equal(t, expected, actualDependencies)
+}
+
+func TestGetDependenciesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	endTs := time.Unix(0, 1476374248550*millisToNanosMultiplier)
+	tqs.depsReader.On("GetDependencies", mock.Anything, depstore.QueryParameters{
+		StartTime: endTs.Add(-defaultDependencyLookbackDuration),
+		EndTime:   endTs,
+	}).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetDependencies(context.Background(), endTs, defaultDependencyLookbackDuration)
+	require.ErrorIs(t, err, assert.AnError)
 }
 
 // Consolidate Underlimit, Overlimit and Exactly at limit tests
@@ -2142,6 +2195,15 @@ func TestSearchCapabilitiesForwardsTheReaderDeclaration(t *testing.T) {
 	got, err := tqs.queryService.SearchCapabilities(context.Background())
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
+}
+
+func TestSearchCapabilitiesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeBareTestQueryService()
+	readerErr := fmt.Errorf("cannot ask: %w", errors.ErrUnsupported)
+	tqs.traceReader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{}, readerErr).Once()
+
+	_, err := tqs.queryService.SearchCapabilities(context.Background())
+	require.ErrorIs(t, err, readerErr)
 }
 
 func TestSearchCapabilities_PaginatedFollowsTheGate(t *testing.T) {

@@ -42,7 +42,7 @@ const (
 
 // HTTPGateway exposes APIv3 HTTP endpoints.
 type HTTPGateway struct {
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 	Logger       *zap.Logger
 	Tracer       trace.TracerProvider
 	BasePath     string

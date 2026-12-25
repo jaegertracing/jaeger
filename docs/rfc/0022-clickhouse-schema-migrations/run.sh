@@ -498,6 +498,18 @@ result "ALTER TABLE events_local DROP PARTITION '2026-01-01'" "$(query 1 "ALTER 
 sync_replicas s3c.events_local
 result "rows on every node after it" "$(per_node two_by_two s3c.events_local "count()")"
 
+test_id S17 "TRUNCATE TABLE, sent to ch1"
+# events_local_rows prints the rows of the storage table on ch1 to ch4.
+events_local_rows() { for n in 1 2 3 4; do query $n "SELECT count() FROM s3c.events_local"; done | join_lines; }
+query 2 "INSERT INTO s3c.events SELECT toString(number), toDate('2026-01-02'), 0 FROM numbers(1000)" $FOREGROUND_INSERT; sync_replicas s3c.events_local
+result "rows in events_local on ch1 to ch4, after 1000 more are inserted through the Distributed table" "$(events_local_rows)"
+result "TRUNCATE TABLE events, the Distributed table" "$(query 1 "TRUNCATE TABLE s3c.events" $DDL_OUTPUT_ONLY_ACTIVE | join_lines)"
+result "rows in events_local on ch1 to ch4 after it" "$(events_local_rows)"
+result "TRUNCATE TABLE events_local ON CLUSTER two_by_two" "$(query 1 "TRUNCATE TABLE s3c.events_local ON CLUSTER two_by_two")"
+result "TRUNCATE TABLE events_local" "$(query 1 "TRUNCATE TABLE s3c.events_local" $DDL_OUTPUT_ONLY_ACTIVE | join_lines)"
+sync_replicas s3c.events_local
+result "rows in events_local on ch1 to ch4 after it" "$(events_local_rows)"
+
 ###############################################################################
 echo; echo "# Part U: setup 3b, four shards of one node, no macros"
 start_cluster
