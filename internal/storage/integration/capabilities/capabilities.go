@@ -114,6 +114,11 @@ type Capabilities struct {
 	// dependenciesIncludeUpperBound declares a dependency reader that returns a stored record
 	// whose timestamp is exactly EndTime (RFC 0027 §3.5).
 	dependenciesIncludeUpperBound bool
+	// nonRepeatableReads declares a deployment whose reads are not repeatable across separate
+	// requests: reads are repeatable when a record that one request returned is returned by every
+	// later request. A deployment whose requests may be answered by different replicas does not
+	// have this, so a record that is missing from a result does not show that the reader excluded it.
+	nonRepeatableReads bool
 	// List of tests which to be skipped (exact name or substring)
 	skipList []string
 }
@@ -164,6 +169,11 @@ func (c Capabilities) SearchExcludesSpanBelowUpperBound() bool {
 // whose timestamp is exactly the upper bound of its time range.
 func (c Capabilities) DependenciesIncludeUpperBound() bool {
 	return c.dependenciesIncludeUpperBound
+}
+
+// ReadsAreRepeatable returns true if the reads of the deployment are repeatable.
+func (c Capabilities) ReadsAreRepeatable() bool {
+	return !c.nonRepeatableReads
 }
 
 // SearchRequiresServiceName returns true if the storage backend cannot serve a search that
@@ -254,6 +264,13 @@ func (c Capabilities) WithNumericAttributesEnabledAtUpgrade() Capabilities {
 	return c
 }
 
+// WithoutRepeatableReads declares a deployment whose reads are not repeatable. A suite that
+// runs against such a deployment uses it.
+func (c Capabilities) WithoutRepeatableReads() Capabilities {
+	c.nonRepeatableReads = true
+	return c
+}
+
 // Memory returns the capabilities for the in-process memory storage backend.
 func Memory() Capabilities {
 	return Capabilities{
@@ -312,9 +329,8 @@ func ClickHouse() Capabilities {
 			// The span search orders by the built-in span fields only; no backend orders by an
 			// attribute yet.
 			spanAttributeOrderingTest,
-			// The trace searches do not page yet.
+			// FindTraceIDs returns a single page and refuses a page token.
 			traceIDPaginationTest,
-			summaryPaginationTest,
 			// The dependency reader returns stored links, and nothing computes them from the traces.
 			dependenciesFromTracesTest,
 		},

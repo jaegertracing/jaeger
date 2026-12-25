@@ -760,9 +760,6 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 	// which is the millisecond, and no backend rounds it.
 	upperBound := time.Now().Truncate(time.Second)
 	lowerBound := upperBound.Add(-time.Minute)
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
-
 	getDependencies := func(endTime time.Time) ([]model.DependencyLink, error) {
 		actual, err := s.DependencyReader.GetDependencies(
 			context.Background(),
@@ -777,8 +774,12 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 		return actual, err
 	}
 
-	// A link that is not readable yet is absent from every result, so the request that must
-	// leave the fourth link out proves nothing until a wider request has returned it.
+	// A backend makes a record readable some time after it accepts it. The record on the upper
+	// bound is therefore written first, and the record inside the range only after a request
+	// has returned the first. In the opposite order, a reader that includes the upper bound
+	// answers the request that ends on the bound with the expected links for as long as only
+	// the record inside the range is readable.
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
 	var actual []model.DependencyLink
 	found := s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
@@ -787,23 +788,42 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 			t.Log(err)
 			return false
 		}
-		return assert.ObjectsAreEqualValues(expectedWithLinkOnUpperBound, actual)
+		return assert.ObjectsAreEqualValues([]model.DependencyLink{linkOnUpperBound}, actual)
 	})
-
 	if !assert.True(t, found) {
-		t.Log("\t Expected:", expectedWithLinkOnUpperBound)
+		t.Log("\t Expected:", linkOnUpperBound)
 		t.Log("\t Actual  :", actual)
 		return
 	}
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
 
 	// The time range is half-open, so a record exactly on the upper bound is outside it
-	// (RFC 0027 §3.5). This request runs once: repeating it until three links come back would
-	// pass on a backend that returns the fourth link at first.
-	if s.Capabilities.DependenciesIncludeUpperBound() {
+	// (RFC 0027 §3.5). The record on the bound was readable before the other record was
+	// written, so on a deployment with repeatable reads a result that holds the links inside
+	// the range would also hold the link on the bound if the reader included the bound.
+	readsAreRepeatable := s.Capabilities.ReadsAreRepeatable()
+	includesUpperBound := s.Capabilities.DependenciesIncludeUpperBound()
+	if includesUpperBound {
 		expected = expectedWithLinkOnUpperBound
 	}
-	actual, err := getDependencies(upperBound)
-	require.NoError(t, err)
+	_ = s.waitForCondition(t, func(t *testing.T) bool {
+		var err error
+		actual, err = getDependencies(upperBound)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		if !includesUpperBound {
+			if readsAreRepeatable {
+				require.NotContains(t, actual, linkOnUpperBound)
+			} else {
+				actual = slices.DeleteFunc(actual, func(link model.DependencyLink) bool {
+					return link.Parent == linkOnUpperBound.Parent
+				})
+			}
+		}
+		return assert.ObjectsAreEqualValues(expected, actual)
+	})
 	assert.Equal(t, expected, actual)
 }
 

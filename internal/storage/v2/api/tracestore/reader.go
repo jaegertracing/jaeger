@@ -115,8 +115,8 @@ type Reader interface {
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know the approximate time range of the trace.
 //
-// MinStartTime and MaxStartTime are hints and not search conditions, and both are inclusive:
-// MaxStartTime can be the start timestamp of the last span of the trace (RFC 0027 §3.8).
+// MinStartTime and MaxStartTime are hints, not search conditions; their
+// interpretation is backend-dependent (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
@@ -231,17 +231,17 @@ type Pagination struct {
 }
 
 // ReplacePaginationWithDepth converts a pagination request into a search depth for a trace search that
-// does not page. The page size becomes the search depth, and a token is refused, because such a
-// search cannot have produced one. A query without Pagination is returned unchanged. The query
-// service applies it before dispatch to a reader that declares no Paginated capability; a
-// reader that declares the capability for FindSpans while its trace searches do not page
-// applies it itself (RFC 0014 §6.2).
+// returns a single page. The page size becomes the search depth, and a page token is an error,
+// because such a search accepts none. A query without Pagination is returned unchanged. The
+// query service applies it before dispatch to a reader that declares no Paginated capability; a
+// reader that declares the capability while one of its trace searches returns a single page
+// applies it to that search itself (RFC 0014 §6.2).
 func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error) {
 	if q.Pagination == nil {
 		return q, nil
 	}
 	if q.Pagination.PageToken != "" {
-		return TraceQueryParams{}, fmt.Errorf("%w: trace searches on this storage backend do not page yet", ErrPaginationUnsupported)
+		return TraceQueryParams{}, fmt.Errorf("%w: this trace search returns a single page and accepts no page token", ErrPaginationUnsupported)
 	}
 	q.SearchDepth = q.Pagination.PageSize
 	q.Pagination = nil
@@ -256,9 +256,8 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
 //
-// When a Reader sets them, MinStartTime is at or before the earliest start timestamp of the
-// spans of the trace and MaxStartTime is at or after the latest, so that a GetTraces call with
-// the same values returns every span that the Reader held when it set them (RFC 0027 §3.8).
+// When a Reader returns these hints, pass them back to that backend's
+// GetTraces method; their meaning is backend-dependent (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID      pcommon.TraceID
 	MinStartTime time.Time
