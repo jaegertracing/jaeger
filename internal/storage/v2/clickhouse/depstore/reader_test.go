@@ -5,6 +5,7 @@ package depstore
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
@@ -207,4 +208,45 @@ func TestGetDependencies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGetDependencies_BindsTimeBoundsAsUnixNanoseconds(t *testing.T) {
+	start := time.Date(2025, 1, 1, 12, 0, 10, 400000000, time.UTC)
+	end := time.Date(2025, 1, 1, 12, 0, 10, 800000000, time.UTC)
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectDependencies: {
+				Rows: &clickhousetest.Rows[string]{},
+			},
+		},
+	}
+
+	_, err := NewDependencyReader(conn).GetDependencies(t.Context(), depstore.QueryParameters{
+		StartTime: start,
+		EndTime:   end,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, conn.RecordedQueries, 1)
+	assert.Contains(t, conn.RecordedQueries[0], "timestamp >= fromUnixTimestamp64Nano(?)")
+	assert.Contains(t, conn.RecordedQueries[0], "timestamp < fromUnixTimestamp64Nano(?)")
+	assert.Equal(t, [][]any{{int64(1735732810400000000), int64(1735732810800000000)}}, conn.RecordedArgs)
+}
+
+func TestGetDependencies_ClampsTimeBoundsOutsideUnixNanoRange(t *testing.T) {
+	conn := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectDependencies: {
+				Rows: &clickhousetest.Rows[string]{},
+			},
+		},
+	}
+
+	_, err := NewDependencyReader(conn).GetDependencies(t.Context(), depstore.QueryParameters{
+		StartTime: time.Time{},
+		EndTime:   time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, [][]any{{int64(math.MinInt64), int64(math.MaxInt64)}}, conn.RecordedArgs)
 }

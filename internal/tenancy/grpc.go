@@ -5,6 +5,7 @@ package tenancy
 
 import (
 	"context"
+	"errors"
 
 	"go.opentelemetry.io/collector/client"
 	"google.golang.org/grpc"
@@ -12,6 +13,30 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
+
+// ErrMissingTenantHeader is the cause of the error that GetValidTenant returns
+// for a request without the tenancy header. GetValidTenant returns it as
+// PermissionDenied or Unauthenticated, and an unknown tenant is
+// PermissionDenied too, so the code alone does not identify a missing header.
+var ErrMissingTenantHeader = errors.New("missing tenant header")
+
+// missingTenantHeaderError is a gRPC status error with the given code that
+// errors.Is matches to ErrMissingTenantHeader.
+type missingTenantHeaderError struct {
+	code codes.Code
+}
+
+func (e missingTenantHeaderError) GRPCStatus() *status.Status {
+	return status.New(e.code, ErrMissingTenantHeader.Error())
+}
+
+func (e missingTenantHeaderError) Error() string {
+	return e.GRPCStatus().Err().Error()
+}
+
+func (missingTenantHeaderError) Unwrap() error {
+	return ErrMissingTenantHeader
+}
 
 // tenantedServerStream is a wrapper for ServerStream providing settable context
 type tenantedServerStream struct {
@@ -50,7 +75,7 @@ func extractTenantFromSources(ctx context.Context, header string) (string, error
 
 	md, ok := metadata.FromIncomingContext(ctx)
 	if !ok {
-		return "", status.Errorf(codes.PermissionDenied, "missing tenant header")
+		return "", missingTenantHeaderError{code: codes.PermissionDenied}
 	}
 
 	return extractSingleTenant(md.Get(header))
@@ -66,7 +91,7 @@ func tenantFromMetadata(md metadata.MD, header string) (string, error) {
 func extractSingleTenant(tenants []string) (string, error) {
 	switch len(tenants) {
 	case 0:
-		return "", status.Errorf(codes.Unauthenticated, "missing tenant header")
+		return "", missingTenantHeaderError{code: codes.Unauthenticated}
 	case 1:
 		return tenants[0], nil
 	default:

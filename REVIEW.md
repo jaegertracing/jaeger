@@ -42,6 +42,16 @@ The two questions do not fit a change to the build, to CI or to release tooling.
 
 When no item applies, the review says nothing about risk.
 
+## Service behavior
+
+[RFC 0026](./docs/rfc/0026-service-behavior-rules.md) states rules for what a service does at its limits, where a service is a component of a Jaeger binary that serves a network API.
+
+A change that adds or changes a method of a service, or changes how a service retries a call or admits a request, is reviewed against the rules. [How the rules are applied](./docs/rfc/0026-service-behavior-rules.md#4-how-the-rules-are-applied) says which rules apply to which change. Flag behavior that the change adds or changes and that breaks a rule, and name the rule by its number.
+
+If the PR description does not name the rules that apply and say how the change satisfies each, ask the author to add that. A change may depart from a rule only when it records the departure and its reason in the RFC's inventory of deviations. Flag a departure that is not recorded; a maintainer decides whether a recorded one is accepted.
+
+When no rule applies to the behavior that the change adds or changes, the review says nothing about the rules, and the description need not mention them.
+
 ## Design
 
 A design problem costs more to fix after the merge than before it, so it is reported without a confirmed defect. Report one only when the review can name the replacement: the better name, the layer that owns the logic, or the mechanism that already exists.
@@ -73,4 +83,4 @@ Files in a directory next to an RFC (`docs/rfc/NNNN-short-slug/`) are evidence f
 
 ## Threshold
 
-Before posting a comment, ask whether it reports a defect that a careful human reviewer would block the PR on, an operational risk from the list above, or a design problem with a named replacement. If it reports none of these, stay silent.
+Before posting a comment, ask whether it reports a defect that a careful human reviewer would block the PR on, an operational risk from the list above, a finding that Service behavior asks for, or a design problem with a named replacement. If it reports none of these, stay silent.
