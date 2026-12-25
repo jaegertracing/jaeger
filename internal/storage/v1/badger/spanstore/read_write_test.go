@@ -396,6 +396,48 @@ func TestFindTraceIDsDurationOutsideTimeRange(t *testing.T) {
 	})
 }
 
+// Timestamps are unsigned, so rounding up a bound in the last two microseconds before 1970 must not
+// wrap around to zero.
+func TestFindTraceIDsBefore1970(t *testing.T) {
+	t.Parallel()
+	starts := map[uint64]time.Time{
+		1: time.Unix(0, -5500),
+		2: time.Unix(0, -3000),
+	}
+	queries := []spanstore.TraceQueryParameters{
+		{},
+		{ServiceName: "service"},
+		{DurationMin: time.Millisecond},
+	}
+	runFactoryTest(t, func(tb testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		for id, start := range starts {
+			require.NoError(tb, sw.WriteSpan(context.Background(), &model.Span{
+				TraceID:       model.NewTraceID(0, id),
+				SpanID:        model.NewSpanID(id),
+				OperationName: "operation",
+				Process:       model.NewProcess("service", nil),
+				StartTime:     start,
+				Duration:      time.Second,
+			}))
+		}
+		for _, query := range queries {
+			for upper, expected := range map[int64][]uint64{
+				-1500: {1, 2},
+				-5200: {1}, // in the same microsecond as the first span
+			} {
+				query.StartTimeMin, query.StartTimeMax = time.Unix(0, -10_000), time.Unix(0, upper)
+				ids, err := sr.FindTraceIDs(context.Background(), &query)
+				require.NoError(tb, err)
+				var found []uint64
+				for _, id := range ids {
+					found = append(found, id.Low)
+				}
+				assert.ElementsMatch(tb, expected, found, "%+v, upper bound %d ns", query, upper)
+			}
+		}
+	})
+}
+
 func TestFindNothing(t *testing.T) {
 	t.Parallel()
 	runFactoryTest(t, func(_ testing.TB, _ spanstore.Writer, sr spanstore.Reader) {

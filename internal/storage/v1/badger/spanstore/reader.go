@@ -510,7 +510,8 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 // lose the spans that start before it in the same microsecond (RFC 0027 §3.6).
 func ceilToEpochMicroseconds(t time.Time) uint64 {
 	micros := model.TimeAsEpochMicroseconds(t)
-	if t.Nanosecond()%int(time.Microsecond) != 0 {
+	// A time just before 1970 converts to the largest value, which must not wrap around to zero.
+	if t.Nanosecond()%int(time.Microsecond) != 0 && micros < math.MaxUint64 {
 		micros++
 	}
 	return micros
