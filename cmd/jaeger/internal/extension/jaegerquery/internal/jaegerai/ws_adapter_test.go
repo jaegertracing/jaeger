@@ -179,6 +179,26 @@ func TestDialWsAdapterHTTPErrorLogsResponse(t *testing.T) {
 	require.Contains(t, err.Error(), "websocket dial")
 }
 
+func TestNewWsAdapterNilLogger(t *testing.T) {
+	t.Parallel()
+
+	adapter := NewWsAdapter(nil, nil)
+	require.NotNil(t, adapter.logger)
+}
+
+func TestDialWsAdapterNilLogger(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "bad gateway", http.StatusBadGateway)
+	}))
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	_, err := DialWsAdapter(context.Background(), wsURL, nil, nil)
+	require.ErrorContains(t, err, "websocket dial")
+}
+
 func TestWsAdapterReadReturnsBytesOnEOF(t *testing.T) {
 	t.Parallel()
 
