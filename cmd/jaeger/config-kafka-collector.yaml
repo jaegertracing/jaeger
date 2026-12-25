@@ -54,8 +54,9 @@ exporters:
         # The producer rejects a message over max_message_bytes, 1000000 by default, and
         # a rejected batch is dropped. Sizes are measured on the protobuf form, and the
         # otlp_json encoding is several times larger, so max_size stays well below it.
-        # Strings made mostly of control characters grow more in otlp_json and need a
-        # lower max_size. A single span larger than max_size is dropped.
+        # Some data grows more in otlp_json and needs a lower max_size, such as strings
+        # made mostly of control characters and long arrays of small values.
+        # A single span larger than max_size is dropped.
         sizer: bytes
         min_size: 131072
         max_size: 262144
