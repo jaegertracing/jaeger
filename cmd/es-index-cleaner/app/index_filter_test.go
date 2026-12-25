@@ -391,3 +391,43 @@ func TestIndexFilterWithUnbalancedPrefix(t *testing.T) {
 	}
 	assert.Equal(t, indices[:1], filter.Filter(indices))
 }
+
+func TestIndexFilterWithRegexMetaSeparator(t *testing.T) {
+	cutoff := time.Date(2020, time.August, 7, 0, 0, 0, 0, time.UTC)
+
+	dotFilter := &IndexFilter{
+		IndexDateSeparator:   ".",
+		DeleteBeforeThisDate: cutoff,
+	}
+	dotIndices := []esclient.Index{
+		{
+			Index:        "jaeger-span-2020.08.05",
+			CreationTime: time.Date(2020, time.August, 5, 15, 0, 0, 0, time.UTC),
+			Aliases:      map[string]bool{},
+		},
+		{
+			Index:        "jaeger-span-2020x08y05",
+			CreationTime: time.Date(2020, time.August, 5, 15, 0, 0, 0, time.UTC),
+			Aliases:      map[string]bool{},
+		},
+	}
+	assert.Equal(t, dotIndices[:1], dotFilter.Filter(dotIndices))
+
+	bracketFilter := &IndexFilter{
+		IndexDateSeparator:   "[",
+		DeleteBeforeThisDate: cutoff,
+	}
+	bracketIndices := []esclient.Index{
+		{
+			Index:        "jaeger-span-2020[08[05",
+			CreationTime: time.Date(2020, time.August, 5, 15, 0, 0, 0, time.UTC),
+			Aliases:      map[string]bool{},
+		},
+		{
+			Index:        "jaeger-span-2020-08-05",
+			CreationTime: time.Date(2020, time.August, 5, 15, 0, 0, 0, time.UTC),
+			Aliases:      map[string]bool{},
+		},
+	}
+	assert.Equal(t, bracketIndices[:1], bracketFilter.Filter(bracketIndices))
+}
