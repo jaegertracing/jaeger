@@ -4,6 +4,10 @@
 package metricstore
 
 import (
+	"errors"
+	"fmt"
+	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -50,6 +54,9 @@ type testCase struct {
 	baseName  string // expected MetricFamily.Name for base case
 	opName    string // expected MetricFamily.Name for GroupByOperation case
 	queryFn   func(*testing.T, *Reader, metricstore.BaseQueryParameters) (*metrics.MetricFamily, error)
+	// argsBeforeWindow are the arguments that the statement takes before its time bounds, for
+	// testQueryParams.
+	argsBeforeWindow []any
 }
 
 var testCases = []testCase{
@@ -65,6 +72,7 @@ var testCases = []testCase{
 				Quantile:            0.95,
 			})
 		},
+		argsBeforeWindow: []any{uint64(60), 0.95},
 	},
 	{
 		name:      "CallRates",
@@ -77,6 +85,7 @@ var testCases = []testCase{
 				BaseQueryParameters: base,
 			})
 		},
+		argsBeforeWindow: []any{uint64(60), uint64(60)},
 	},
 	{
 		name:      "ErrorRates",
@@ -89,6 +98,7 @@ var testCases = []testCase{
 				BaseQueryParameters: base,
 			})
 		},
+		argsBeforeWindow: []any{uint64(60)},
 	},
 }
 
@@ -211,6 +221,81 @@ func TestMetricStore_GroupByOperation(t *testing.T) {
 	}
 }
 
+func TestMetricStore_BindsWindowAsUnixNanoseconds(t *testing.T) {
+	for _, mt := range testCases {
+		for _, groupByOperation := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/groupByOperation=%t", mt.name, groupByOperation), func(t *testing.T) {
+				driver := &clickhousetest.Driver{
+					QueryResponses: map[string]*clickhousetest.QueryResponse{
+						mt.baseQuery: {
+							Rows: &clickhousetest.Rows[metricsRow]{},
+						},
+						mt.opQuery: {
+							Rows: &clickhousetest.Rows[metricsRow]{},
+						},
+					},
+				}
+				params := testQueryParams
+				params.EndTime = ptr(time.Date(2025, 1, 1, 12, 0, 10, 800000000, time.UTC))
+				params.Lookback = ptr(400 * time.Millisecond)
+				params.GroupByOperation = groupByOperation
+				_, err := mt.queryFn(t, NewReader(driver), params)
+				require.NoError(t, err)
+
+				require.Len(t, driver.RecordedQueries, 1)
+				assert.Contains(t, driver.RecordedQueries[0], "start_time >= fromUnixTimestamp64Nano(?)")
+				assert.Contains(t, driver.RecordedQueries[0], "start_time < fromUnixTimestamp64Nano(?)")
+				expectedArgs := append(
+					slices.Clone(mt.argsBeforeWindow),
+					int64(1735732810400000000),
+					int64(1735732810800000000),
+					[]string{"frontend"},
+					[]string{"server"},
+				)
+				assert.Equal(t, [][]any{expectedArgs}, driver.RecordedArgs)
+			})
+		}
+	}
+}
+
+// Without an end time and a lookback the window is the last hour.
+func TestQueryWindowUnixNano_Defaults(t *testing.T) {
+	before := time.Now()
+	start, end := queryWindowUnixNano(metricstore.BaseQueryParameters{})
+	after := time.Now()
+
+	assert.GreaterOrEqual(t, end, before.UnixNano())
+	assert.LessOrEqual(t, end, after.UnixNano())
+	assert.Equal(t, defaultLookback.Nanoseconds(), end-start)
+}
+
+func TestMetricStore_ClampsWindowOutsideUnixNanoRange(t *testing.T) {
+	for _, mt := range testCases {
+		t.Run(mt.name, func(t *testing.T) {
+			driver := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					mt.baseQuery: {
+						Rows: &clickhousetest.Rows[metricsRow]{},
+					},
+				},
+			}
+			params := testQueryParams
+			params.EndTime = ptr(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))
+			_, err := mt.queryFn(t, NewReader(driver), params)
+			require.NoError(t, err)
+
+			expectedArgs := append(
+				slices.Clone(mt.argsBeforeWindow),
+				int64(math.MaxInt64),
+				int64(math.MaxInt64),
+				[]string{"frontend"},
+				[]string{"server"},
+			)
+			assert.Equal(t, [][]any{expectedArgs}, driver.RecordedArgs)
+		})
+	}
+}
+
 func TestMetricStore_Errors(t *testing.T) {
 	errorTests := []struct {
 		name     string
@@ -309,6 +394,26 @@ func TestStepSeconds(t *testing.T) {
 			assert.Equal(t, tt.want, stepSeconds(p))
 		})
 	}
+}
+
+func TestFiltersUnsupported(t *testing.T) {
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			params := testQueryParams
+			params.Filters = map[string]string{"deployment.environment": "prod"}
+			// A nil connection ensures no query can be sent to storage.
+			got, err := tc.queryFn(t, NewReader(nil), params)
+			require.ErrorIs(t, err, errors.ErrUnsupported)
+			assert.Nil(t, got)
+		})
+	}
+}
+
+func TestGetDimensions(t *testing.T) {
+	r := NewReader(nil)
+	dims, err := r.GetDimensions(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, dims)
 }
 
 func TestConvertSpanKinds(t *testing.T) {

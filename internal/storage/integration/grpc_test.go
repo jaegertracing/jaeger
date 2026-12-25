@@ -15,6 +15,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/integration/capabilities"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/grpc"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 	"github.com/jaegertracing/jaeger/ports"
 )
@@ -40,6 +41,7 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 			},
 		},
 		telemetry.NoopSettings(),
+		tenancy.Options{},
 	)
 	require.NoError(t, err)
 	s.factory = f
@@ -49,9 +51,13 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.TraceReader, err = f.CreateTraceReader()
 	require.NoError(t, err)
 
-	// TODO DependencyWriter is not implemented in grpc store
+	// The remote Memory store computes dependencies from its traces and has no DependencyWriter.
+	s.DependencyReader, err = f.CreateDependencyReader()
+	require.NoError(t, err)
 
-	s.Capabilities = capabilities.GRPC()
+	s.Capabilities = capabilities.
+		GRPC().
+		WithoutTraceSummaries()
 	s.CleanUp = s.cleanUp
 }
 

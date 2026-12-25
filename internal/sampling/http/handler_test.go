@@ -215,7 +215,7 @@ func TestHTTPHandlerErrors(t *testing.T) {
 func TestEncodeErrors(t *testing.T) {
 	withServer(nil, func(server *testServer) {
 		_, err := server.handler.encodeProto(nil)
-		require.ErrorContains(t, err, "SamplingStrategyResponseToJSON failed")
+		require.ErrorContains(t, err, "cannot encode sampling strategy as JSON")
 		server.metricsFactory.AssertCounterMetrics(t, []metricstest.ExpectedMetric{
 			{Name: "http-server.errors", Tags: map[string]string{"source": "proto", "status": "5xx"}, Value: 1},
 		}...)

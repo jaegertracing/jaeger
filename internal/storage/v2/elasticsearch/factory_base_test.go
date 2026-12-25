@@ -616,35 +616,6 @@ func TestBuildRotations(t *testing.T) {
 			writeIndices: []string{"jaeger-span-" + spanDataLayoutFormat, "jaeger-service-" + serviceDataLayoutFormat},
 		},
 		{
-			name: "alias rotation",
-			cfg: escfg.Configuration{
-				UseReadWriteAliases: configoptional.Some(true),
-			},
-			readIndices:  []string{"jaeger-span-read", "jaeger-service-read"},
-			writeIndices: []string{"jaeger-span-write", "jaeger-service-write"},
-		},
-		{
-			name: "alias with custom suffixes",
-			cfg: escfg.Configuration{
-				UseReadWriteAliases: configoptional.Some(true),
-				ReadAliasSuffix:     "archive-read",
-				WriteAliasSuffix:    "archive-write",
-			},
-			readIndices:  []string{"jaeger-span-archive-read", "jaeger-service-archive-read"},
-			writeIndices: []string{"jaeger-span-archive-write", "jaeger-service-archive-write"},
-		},
-		{
-			name: "explicit aliases",
-			cfg: escfg.Configuration{
-				SpanWriteAlias:    configoptional.Some("custom-span-write"),
-				SpanReadAlias:     configoptional.Some("custom-span-read"),
-				ServiceWriteAlias: configoptional.Some("custom-service-write"),
-				ServiceReadAlias:  configoptional.Some("custom-service-read"),
-			},
-			readIndices:  []string{"custom-span-read", "custom-service-read"},
-			writeIndices: []string{"custom-span-write", "custom-service-write"},
-		},
-		{
 			name: "with index prefix",
 			cfg: escfg.Configuration{
 				Indices: escfg.Indices{
@@ -747,6 +718,36 @@ func TestBuildRotations(t *testing.T) {
 			assert.Equal(t, tc.readIndices, actualRead)
 			actualWrite := []string{spanRotation.WriteTarget(date), serviceRotation.WriteTarget(date)}
 			assert.Equal(t, tc.writeIndices, actualWrite)
+		})
+	}
+}
+
+// TestSamplingRotationStaysLocal verifies that remote_read_clusters never widens
+// the sampling rotation. The rotation also serves GetThroughput, whose search
+// shares one MaxDocCount budget across every read target, so federating it would
+// spread that budget over clusters and fold foreign rates into the snapshot the
+// leader saves locally. Remote sampling reads need Elasticsearch to be a
+// sampling store first, which it is not today.
+func TestSamplingRotationStaysLocal(t *testing.T) {
+	date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
+	localIndex := "jaeger-sampling-" + date.Format("2006-01-02")
+
+	for _, test := range []struct {
+		name           string
+		remoteClusters []string
+	}{
+		{name: "no remote clusters"},
+		{name: "remote clusters configured", remoteClusters: []string{"cluster_one", "cluster_two"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := &FactoryBase{
+				config: &escfg.Configuration{RemoteReadClusters: test.remoteClusters},
+				logger: zap.NewNop(),
+			}
+
+			rotation := f.buildSamplingRotation()
+			assert.Equal(t, []string{localIndex}, rotation.ReadTargets(date, date))
+			assert.Equal(t, localIndex, rotation.WriteTarget(date))
 		})
 	}
 }

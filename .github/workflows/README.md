@@ -71,6 +71,18 @@ The orchestrator includes a final **`ci-success`** job that:
 - Determines which path was used and validates its results
 - Should be used as the required status check in GitHub branch protection rules
 
+#### Summary Report
+- **ci-summary-report.yml** - Runs after `ci-success`; merges the coverage profiles of all jobs and gates on the total
+
+`ci-summary-report.yml` fails a pull request whose total coverage is below 95% or below the `main`
+baseline. Deleting well-covered code lowers total coverage even when the coverage of the remaining
+code is unchanged, and restoring it may take tests outside the scope of the pull request. A
+maintainer waives the regression gate for that pull request by labeling it
+`accept-coverage-decrease` and describing the drop in the description; the job then reports the
+drop as a warning instead of failing. The label does not waive the 95% minimum. Adding the label to
+a pull request whose run already failed takes effect on re-running the failed job, because the job
+reads the label from the API rather than from the event that started the run.
+
 ### Execution Flow Diagram
 
 ```
@@ -131,7 +143,8 @@ the call site instead of relying on `write-all`:
 - **codeql.yml**: `security-events: write`, `actions: read`
 - **ci-docker-all-in-one.yml**: `packages: read` for pulling from GHCR
 - **ci-summary-report.yml**: `actions: write` for cache save and artifact
-  download. PR comments and check runs are handled by
+  download, and `pull-requests: read` for the label that waives the coverage
+  regression gate. PR comments and check runs are handled by
   **ci-summary-report-publish.yml**, which runs from `workflow_run` in the base
   repository context with its own explicit `pull-requests: write` and
   `checks: write` permissions.
@@ -140,16 +153,20 @@ the call site instead of relying on `write-all`:
 
 The following workflows operate independently and are **not** part of the orchestrator:
 
-### Release & Deployment
+### Release
 - **ci-release-draft.yml** - Creates the draft GitHub release when a "Prepare release vX.Y.Z" PR merges to main
 - **ci-release.yml** - Triggered on release events to build and publish artifacts
-- **ci-deploy-demo.yml** - Scheduled/manual deployment to demo environment
+
+### Build Cache
+- **ci-warm-go-cache.yml** - Saves the Go module cache and each part of the Go build cache on `main`, under the keys that `.github/actions/setup-go` computes. A job that uses `.github/actions/setup-go` restores the module cache and the parts that its `build-cache` input names, and saves nothing
 
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)
-- **label-check.yml** - Verifies PR labels
-- **pr-quota-manager.yml** - PR management automation
-- **pr-per-issue-manager.yml** - Reconciles the per-issue active PR policy
+- **pr-changelog-label.yml** - Requires a `changelog:` label on every PR
+- **pr-author-quota.yml** - Labels the PRs that exceed their author's limit of open PRs
+- **pr-duplicates.yml** - Labels the PRs that duplicate an older PR linked to the same issue. Pull request and issue events dispatch the workflow on the default branch, and the dispatched run labels the duplicates
+- **pr-linked-issue.yml** - Adds either `missing-issue` or `unapproved-issue` to a PR from an outside contributor that has no linked open `help wanted` issue, and comments with the policy. Pull request and issue events dispatch the workflow on the default branch, once for each pull request to check. A daily run closes the PRs that still carry one of the two labels a week after that comment
+- **pr-waiting-for-author.yml** - Adds the `waiting-for-author` label when a maintainer comments in the PR conversation, and removes it when the author replies there or pushes anything other than a merge from the base branch
 - **dco_merge_group.yml** - DCO verification for merge groups
 
 ### Opt-in Checks
@@ -157,7 +174,6 @@ The following workflows operate independently and are **not** part of the orches
 
 ### Scheduled Maintenance
 - **stale.yml** - Marks and closes stale issues/PRs
-- **waiting-for-author.yml** - PR status management
 - **scorecard.yml** - Security scorecard scanning
 
 ### Special Cases

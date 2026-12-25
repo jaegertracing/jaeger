@@ -25,14 +25,20 @@ func NewDependencyReader(conn driver.Conn) *Reader {
 	return &Reader{conn: conn}
 }
 
-// dependencyKey groups dependency links by (parent, child) for merging.
+// dependencyKey groups dependency links by (parent, child, source) for merging.
 type dependencyKey struct {
 	parent string
 	child  string
+	source string
 }
 
 func (r *Reader) GetDependencies(ctx context.Context, query depstore.QueryParameters) ([]model.DependencyLink, error) {
-	rows, err := r.conn.Query(ctx, sql.SelectDependencies, query.StartTime, query.EndTime)
+	rows, err := r.conn.Query(
+		ctx,
+		sql.SelectDependencies,
+		sql.TimeBoundUnixNano(query.StartTime),
+		sql.TimeBoundUnixNano(query.EndTime),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query dependencies: %w", err)
 	}
@@ -51,7 +57,13 @@ func (r *Reader) GetDependencies(ctx context.Context, query depstore.QueryParame
 			return nil, fmt.Errorf("failed to unmarshal dependencies JSON: %w", err)
 		}
 		for _, link := range links {
-			merged[dependencyKey{link.Parent, link.Child}] += link.CallCount
+			modelLink := link.toModel()
+			key := dependencyKey{
+				parent: modelLink.Parent,
+				child:  modelLink.Child,
+				source: modelLink.Source,
+			}
+			merged[key] += modelLink.CallCount
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -68,6 +80,7 @@ func (r *Reader) GetDependencies(ctx context.Context, query depstore.QueryParame
 			Parent:    k.parent,
 			Child:     k.child,
 			CallCount: callCount,
+			Source:    k.source,
 		})
 	}
 	return dependencies, nil

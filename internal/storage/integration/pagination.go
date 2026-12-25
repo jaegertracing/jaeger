@@ -17,27 +17,66 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
-type paginationSearch func(context.Context, tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error)
+type traceIDSearch func(context.Context, tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error)
 
 func (s *StorageIntegration) testPagination(t *testing.T) {
 	s.skipIfNeeded(t)
-	for name, search := range map[string]paginationSearch{
-		"Spans":          s.findPaginatedSpanTraceIDs,
-		"TraceIDs":       s.findPaginatedTraceIDs,
-		"TraceSummaries": s.findPaginatedSummaryIDs,
+	// The tied traces straddle the first page boundary, with the lower trace ID first. The
+	// trace with two spans sorts by the start time of its later span.
+	traceOrder := []string{
+		"newest",
+		"tied-lower-id",
+		"tied-higher-id",
+		"two-spans",
+		"second-oldest",
+		"oldest",
+	}
+	// A span search returns the trace with two spans once for each span.
+	spanOrder := []string{
+		"newest",
+		"tied-lower-id",
+		"tied-higher-id",
+		"two-spans",
+		"second-oldest",
+		"two-spans",
+		"oldest",
+	}
+	for name, tc := range map[string]struct {
+		search traceIDSearch
+		// want names the trace of each result, in the order of the results.
+		want []string
+	}{
+		"Spans": {
+			search: s.findSpanTraceIDs,
+			want:   spanOrder,
+		},
+		"TraceIDs": {
+			search: s.findTraceIDs,
+			want:   traceOrder,
+		},
+		"TraceSummaries": {
+			search: s.findSummaryTraceIDs,
+			want:   traceOrder,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s.skipIfNeeded(t)
-			s.assertPagination(t, search)
+			s.assertPagination(t, tc.search, tc.want)
 		})
 	}
 }
 
-func (s *StorageIntegration) findPaginatedSpanTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findSpanTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	p := builder.Predicate{}
 	filter := p.Resource().Service.Eq(query.ServiceName)
 	if query.OperationName != "" {
 		filter = p.And(filter, p.Span().Name.Eq(query.OperationName))
+	}
+	// A direct suite must hand the reader the resolved filter the query service hands it in
+	// production, as filterQuery does.
+	filter, err := tracestore.FinalizeFilter(filter)
+	if err != nil {
+		return nil, "", err
 	}
 	var ids []pcommon.TraceID
 	var token tracestore.PageToken
@@ -62,7 +101,7 @@ func (s *StorageIntegration) findPaginatedSpanTraceIDs(ctx context.Context, quer
 	return ids, token, nil
 }
 
-func (s *StorageIntegration) findPaginatedTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	var ids []pcommon.TraceID
 	var token tracestore.PageToken
 	for chunk, err := range s.TraceReader.FindTraceIDs(ctx, query) {
@@ -77,7 +116,7 @@ func (s *StorageIntegration) findPaginatedTraceIDs(ctx context.Context, query tr
 	return ids, token, nil
 }
 
-func (s *StorageIntegration) findPaginatedSummaryIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
+func (s *StorageIntegration) findSummaryTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) ([]pcommon.TraceID, tracestore.PageToken, error) {
 	var ids []pcommon.TraceID
 	var token tracestore.PageToken
 	for chunk, err := range s.TraceReader.FindTraceSummaries(ctx, query) {
@@ -92,17 +131,11 @@ func (s *StorageIntegration) findPaginatedSummaryIDs(ctx context.Context, query 
 	return ids, token, nil
 }
 
-func (s *StorageIntegration) assertPagination(t *testing.T, search paginationSearch) {
+// assertPagination pages through the pagination corpus two results at a time and expects one
+// result per entry of names, in that order, each from the trace that the entry names.
+func (s *StorageIntegration) assertPagination(t *testing.T, search traceIDSearch, names []string) {
 	traces := s.Corpus.Pagination
 	var want []pcommon.TraceID
-	// The tied traces straddle the first page boundary, with the lower trace ID first.
-	names := [...]string{
-		"newest",
-		"tied-lower-id",
-		"tied-higher-id",
-		"second-oldest",
-		"oldest",
-	}
 	for _, name := range names {
 		want = append(want, jptrace.GetTraceID(traces[name]))
 	}
@@ -111,7 +144,7 @@ func (s *StorageIntegration) assertPagination(t *testing.T, search paginationSea
 		ServiceName: "pagination-service", Attributes: pcommon.NewMap(),
 		StartTimeMin: first.StartTimestamp().AsTime().Add(-time.Minute),
 		StartTimeMax: first.StartTimestamp().AsTime().Add(time.Minute),
-		Pagination:   &tracestore.Pagination{PageSize: uint32(len(names))},
+		Pagination:   &tracestore.Pagination{PageSize: uint32(len(names))}, //nolint:gosec // G115: names has a handful of entries
 	}
 	ctx := context.Background()
 	require.True(t, s.waitForCondition(t, func(t *testing.T) bool {

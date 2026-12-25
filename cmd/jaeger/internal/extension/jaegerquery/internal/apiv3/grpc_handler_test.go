@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"iter"
 	"net"
 	"strconv"
 	"testing"
@@ -17,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/featuregate"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -27,19 +26,21 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/mocks"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
 	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
-	dependencystoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 )
 
 var matchContext = mock.Anything
+
+// errUnknownFilterOperator is the refusal of the query service for a filter with an operator that this build does not
+// know.
+var errUnknownFilterOperator = fmt.Errorf("%w: unknown filter operator %q", tracestore.ErrFilterInvalid, "matches")
 
 func newGrpcServer(t *testing.T, handler *Handler) (*grpc.Server, net.Addr) {
 	server := grpc.NewServer()
@@ -57,12 +58,11 @@ func newGrpcServer(t *testing.T, handler *Handler) (*grpc.Server, net.Addr) {
 }
 
 type testServerClient struct {
-	server     *grpc.Server
-	address    net.Addr
-	reader     *tracestoremocks.Reader
-	depsReader *dependencystoremocks.Reader
-	client     api_v3.QueryServiceClient
-	caps       api_v3.CapabilitiesClient
+	server  *grpc.Server
+	address net.Addr
+	qs      *mocks.QueryService
+	client  api_v3.QueryServiceClient
+	caps    api_v3.CapabilitiesClient
 }
 
 // fakeStream records the last response the handler sends, or fails the send with sendErr when
@@ -86,32 +86,13 @@ func (s *fakeStream[T]) Send(response *T) error {
 	return nil
 }
 
-// newTestServerClient stands up the handler over a backend that requires a service name and
-// evaluates no filter, which is what most of these tests want.
+// newTestServerClient stands up the handler over a mock of the query service.
 func newTestServerClient(t *testing.T) *testServerClient {
-	return newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{})
-}
-
-func newTestServerClientWithCapabilities(t *testing.T, caps tracestore.SearchCapabilities) *testServerClient {
 	tsc := &testServerClient{
-		reader:     &tracestoremocks.Reader{},
-		depsReader: &dependencystoremocks.Reader{},
+		qs: newQueryServiceMock(t),
 	}
-	// The mock reader models a backend without native trace summaries: FindTraceSummaries
-	// yields ErrUnsupported so the query service falls back to FindTraces + aggregation.
-	tsc.reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, fmt.Errorf("unsupported: %w", errors.ErrUnsupported))
-		})).Maybe()
-
-	tsc.reader.On("SearchCapabilities", mock.Anything).Return(caps, nil).Maybe()
-	q := querysvc.NewQueryService(
-		tsc.reader,
-		tsc.depsReader,
-		querysvc.QueryServiceOptions{},
-	)
 	h := &Handler{
-		QueryService: q,
+		QueryService: tsc.qs,
 	}
 	tsc.server, tsc.address = newGrpcServer(t, h)
 
@@ -125,6 +106,37 @@ func newTestServerClientWithCapabilities(t *testing.T, caps tracestore.SearchCap
 	tsc.caps = api_v3.NewCapabilitiesClient(conn)
 
 	return tsc
+}
+
+// mockGRPCFindQueries returns a trace search for one service, and the equivalent querysvc.TraceQueryParams that the
+// handler passes to the query service. The times are in UTC, which is how the handler receives them.
+func mockGRPCFindQueries() (*api_v3.TraceQueryParameters, querysvc.TraceQueryParams) {
+	tMin := time.Now().Add(-2 * time.Hour).UTC()
+	tMax := time.Now().UTC()
+	return &api_v3.TraceQueryParameters{
+		ServiceName:  "myservice",
+		StartTimeMin: tMin,
+		StartTimeMax: tMax,
+	}, querysvc.TraceQueryParams{
+		ServiceName:  "myservice",
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: tMin,
+		StartTimeMax: tMax,
+	}
+}
+
+// mockGRPCFindSpansQuery returns a span search over a time range, and the equivalent querysvc.SpanQueryParams that the
+// handler passes to the query service.
+func mockGRPCFindSpansQuery() (*api_v3.SpanQueryParameters, querysvc.SpanQueryParams) {
+	tMin := time.Now().Add(-2 * time.Hour).UTC()
+	tMax := time.Now().UTC()
+	return &api_v3.SpanQueryParameters{
+		StartTimeMin: tMin,
+		StartTimeMax: tMax,
+	}, querysvc.SpanQueryParams{
+		StartTimeMin: tMin,
+		StartTimeMax: tMax,
+	}
 }
 
 func TestGetTrace(t *testing.T) {
@@ -160,10 +172,8 @@ func TestGetTrace(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			tsc := newTestServerClient(t)
-			tsc.reader.On("GetTraces", matchContext, []tracestore.GetTraceParams{tc.expectedQuery}).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{makeTestTrace()}, nil)
-				})).Once()
+			tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{tc.expectedQuery}}).
+				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 			getTraceStream, err := tsc.client.GetTrace(context.Background(), &tc.request)
 			require.NoError(t, err)
@@ -191,12 +201,8 @@ func TestGetTraceNotFound(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			tsc := newTestServerClient(t)
-			tsc.reader.On("GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: traceID}}).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					for _, batch := range test.batches {
-						yield(batch, nil)
-					}
-				})).Once()
+			tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+				Return(asSeq2(test.batches...)).Once()
 
 			getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{TraceId: "1"})
 			require.NoError(t, err)
@@ -210,11 +216,8 @@ func TestGetTraceNotFound(t *testing.T) {
 
 func TestGetTraceEmptyBatchBeforeTrace(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: traceID}}).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+	tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+		Return(asSeq2([]ptrace.Traces{}, []ptrace.Traces{makeTestTrace()})).Once()
 
 	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{TraceId: "1"})
 	require.NoError(t, err)
@@ -228,10 +231,8 @@ func TestGetTraceEmptyBatchBeforeTrace(t *testing.T) {
 
 func TestGetTraceStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: traceID}}).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield(nil, assert.AnError)
-		})).Once()
+	tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
 
 	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
 		TraceId: "1",
@@ -244,10 +245,6 @@ func TestGetTraceStorageError(t *testing.T) {
 
 func TestGetTraceTraceIDError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetTraces", matchContext, mock.AnythingOfType("tracestore.GetTraceParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-		})).Once()
 
 	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
 		TraceId:   "Z",
@@ -257,23 +254,33 @@ func TestGetTraceTraceIDError(t *testing.T) {
 	require.NoError(t, err)
 	recv, err := getTraceStream.Recv()
 	require.ErrorContains(t, err, "strconv.ParseUint:")
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 }
 
 func TestFindTraces(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("FindTraces", matchContext, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+	tMin := time.Now().Add(-2 * time.Hour).UTC()
+	tMax := time.Now().UTC()
+	tsc.qs.On("FindTraces", matchContext, querysvc.TraceQueryParams{
+		ServiceName:   "myservice",
+		OperationName: "foobar",
+		Attributes:    jptrace.PlainMapToPcommonMap(map[string]string{"foo": "bar"}),
+		StartTimeMin:  tMin,
+		StartTimeMax:  tMax,
+		DurationMin:   1 * time.Second,
+		DurationMax:   2 * time.Second,
+		SearchDepth:   10,
+	}).
+		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: &api_v3.TraceQueryParameters{
 			ServiceName:   "myservice",
 			OperationName: "foobar",
 			Attributes:    map[string]string{"foo": "bar"},
-			StartTimeMin:  time.Now().Add(-2 * time.Hour),
-			StartTimeMax:  time.Now(),
+			StartTimeMin:  tMin,
+			StartTimeMax:  tMax,
 			DurationMin:   1 * time.Second,
 			DurationMax:   2 * time.Second,
 			SearchDepth:   10,
@@ -356,54 +363,36 @@ func TestTraceQueryParamsPagination(t *testing.T) {
 	})
 }
 
-func TestFindTracesDefaultsSearchDepth(t *testing.T) {
-	// A FindTraces request without search_depth (proto3 default 0) reaches the storage
-	// backend with the default the query service applies. Some backends (e.g. the in-memory
-	// store) reject a literal 0.
+func TestFindTracesLeavesSearchDepthUnset(t *testing.T) {
+	// A FindTraces request without search_depth (proto3 default 0) reaches the query service without one, because the
+	// default is the query service's to apply.
 	tsc := newTestServerClient(t)
-	tsc.reader.On("FindTraces", matchContext, mock.MatchedBy(func(q tracestore.TraceQueryParams) bool {
-		return q.SearchDepth == querysvc.DefaultSearchDepth
-	})).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+	query, qp := mockGRPCFindQueries()
+	tsc.qs.On("FindTraces", matchContext, qp).
+		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "myservice",
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
 	require.NoError(t, err)
 	td := recv.ToTraces()
 	require.Equal(t, 1, td.SpanCount())
-	tsc.reader.AssertExpectations(t)
 }
 
 func TestFindTracesSendError(t *testing.T) {
-	reader := new(tracestoremocks.Reader)
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+	qs := newQueryServiceMock(t)
+	query, qp := mockGRPCFindQueries()
+	qs.On("FindTraces", matchContext, qp).
+		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 	h := &Handler{
-		QueryService: querysvc.NewQueryService(
-			reader,
-			new(dependencystoremocks.Reader),
-			querysvc.QueryServiceOptions{},
-		),
+		QueryService: qs,
 	}
 	err := h.internalFindTraces(
 		context.Background(),
 		&api_v3.FindTracesRequest{
-			Query: &api_v3.TraceQueryParameters{
-				ServiceName:  "myservice",
-				StartTimeMin: time.Now().Add(-2 * time.Hour),
-				StartTimeMax: time.Now(),
-			},
+			Query: query,
 		},
 		/* streamSend= */ func(*jptrace.TracesData) error {
 			return assert.AnError
@@ -413,10 +402,9 @@ func TestFindTracesSendError(t *testing.T) {
 	require.ErrorContains(t, err, "failed to send response")
 }
 
-// TestFindTracesRefusesSearchDepthOutOfRange pins that a negative search_depth, which this
-// handler used to replace with the default, and one above the maximum, which it used to
-// forward, are both InvalidArgument end to end. No FindTraces expectation is set, so a request
-// reaching storage aborts the test.
+// TestFindTracesRefusesSearchDepthOutOfRange pins that a negative search_depth, which this handler used to replace with
+// the default, and one above the maximum, which it used to forward, are both InvalidArgument end to end. No FindTraces
+// expectation is set, so a request reaching the query service aborts the test.
 func TestFindTracesRefusesSearchDepthOutOfRange(t *testing.T) {
 	for name, depth := range map[string]int32{
 		"negative":          -1,
@@ -450,6 +438,8 @@ func TestFindTracesQueryNil(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 
+	tsc.qs.On("FindTraces", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+		Return(asFailedSeq2[[]ptrace.Traces](errMissingTraceTimeRange)).Once()
 	responseStream, err = tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: &api_v3.TraceQueryParameters{},
 	})
@@ -462,17 +452,12 @@ func TestFindTracesQueryNil(t *testing.T) {
 
 func TestFindTracesStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("FindTraces", matchContext, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield(nil, assert.AnError)
-		})).Once()
+	query, qp := mockGRPCFindQueries()
+	tsc.qs.On("FindTraces", matchContext, qp).
+		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "myservice",
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -482,7 +467,7 @@ func TestFindTracesStorageError(t *testing.T) {
 
 func TestGetServices(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetServices", matchContext).Return(
+	tsc.qs.On("GetServices", matchContext).Return(
 		[]string{"foo"}, nil,
 	).Once()
 
@@ -493,7 +478,7 @@ func TestGetServices(t *testing.T) {
 
 func TestGetServicesStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetServices", matchContext).Return(
+	tsc.qs.On("GetServices", matchContext).Return(
 		nil, assert.AnError,
 	).Once()
 
@@ -504,7 +489,7 @@ func TestGetServicesStorageError(t *testing.T) {
 
 func TestGetOperations(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetOperations", matchContext, mock.AnythingOfType("tracestore.OperationQueryParams")).Return(
+	tsc.qs.On("GetOperations", matchContext, tracestore.OperationQueryParams{}).Return(
 		[]tracestore.Operation{
 			{
 				Name: "get_users",
@@ -523,17 +508,14 @@ func TestGetOperations(t *testing.T) {
 
 func TestFindTraceSummaries(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("FindTraces", matchContext, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
+	query, qp := mockGRPCFindQueries()
+	tsc.qs.On("FindTraceSummaries", matchContext, qp).
+		Return(asSeq2(querysvc.PageChunk[[]tracestore.TraceSummary]{
+			Results: []tracestore.TraceSummary{{TraceID: traceID}},
 		})).Once()
 
 	responseStream, err := tsc.client.FindTraceSummaries(context.Background(), &api_v3.FindTraceSummariesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "myservice",
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -543,24 +525,15 @@ func TestFindTraceSummaries(t *testing.T) {
 }
 
 func TestFindTraceSummariesPreservesNextPageToken(t *testing.T) {
-	reader := &tracestoremocks.Reader{}
-	reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{NextPageToken: "next-page"}, nil)
-		})).Once()
-	handler := &Handler{QueryService: querysvc.NewQueryService(
-		reader,
-		&dependencystoremocks.Reader{},
-		querysvc.QueryServiceOptions{},
-	)}
+	qs := newQueryServiceMock(t)
+	query, qp := mockGRPCFindQueries()
+	qs.On("FindTraceSummaries", matchContext, qp).
+		Return(asSeq2(querysvc.PageChunk[[]tracestore.TraceSummary]{NextPageToken: "next-page"})).Once()
+	handler := &Handler{QueryService: qs}
 	stream := &fakeStream[api_v3.FindTraceSummariesResponse]{}
 
 	err := handler.FindTraceSummaries(&api_v3.FindTraceSummariesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "service-a",
-			StartTimeMin: time.Now().Add(-time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	}, stream)
 
 	require.NoError(t, err)
@@ -577,6 +550,8 @@ func TestFindTraceSummariesQueryNil(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 
+	tsc.qs.On("FindTraceSummaries", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.TraceSummary]](errMissingTraceTimeRange)).Once()
 	responseStream, err = tsc.client.FindTraceSummaries(context.Background(), &api_v3.FindTraceSummariesRequest{
 		Query: &api_v3.TraceQueryParameters{},
 	})
@@ -589,17 +564,12 @@ func TestFindTraceSummariesQueryNil(t *testing.T) {
 
 func TestFindTraceSummariesStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("FindTraces", matchContext, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield(nil, assert.AnError)
-		})).Once()
+	query, qp := mockGRPCFindQueries()
+	tsc.qs.On("FindTraceSummaries", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.TraceSummary]](assert.AnError)).Once()
 
 	responseStream, err := tsc.client.FindTraceSummaries(context.Background(), &api_v3.FindTraceSummariesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "myservice",
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -608,44 +578,32 @@ func TestFindTraceSummariesStorageError(t *testing.T) {
 }
 
 func TestFindTraceSummariesSendError(t *testing.T) {
-	reader := new(tracestoremocks.Reader)
-	reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{Results: []tracestore.TraceSummary{{TraceID: traceID}}}, nil)
+	qs := newQueryServiceMock(t)
+	query, qp := mockGRPCFindQueries()
+	qs.On("FindTraceSummaries", matchContext, qp).
+		Return(asSeq2(querysvc.PageChunk[[]tracestore.TraceSummary]{
+			Results: []tracestore.TraceSummary{{TraceID: traceID}},
 		})).Once()
 	h := &Handler{
-		QueryService: querysvc.NewQueryService(
-			reader,
-			new(dependencystoremocks.Reader),
-			querysvc.QueryServiceOptions{},
-		),
+		QueryService: qs,
 	}
 	err := h.FindTraceSummaries(&api_v3.FindTraceSummariesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			ServiceName:  "myservice",
-			StartTimeMin: time.Now().Add(-time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	}, &fakeStream[api_v3.FindTraceSummariesResponse]{sendErr: assert.AnError})
 	require.ErrorContains(t, err, "failed to send response stream chunk")
 	require.ErrorContains(t, err, assert.AnError.Error())
-	reader.AssertExpectations(t)
 }
 
-// TestFindSpans covers the success path: a backend that declares SpanSearch is asked for spans
-// through the handler's spanQueryParams conversion, and the result comes back as a single chunk.
+// TestFindSpans covers the success path: the query service is asked for spans through the handler's spanQueryParams
+// conversion, and the result comes back as a single chunk.
 func TestFindSpans(t *testing.T) {
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true})
-	tsc.reader.On("FindSpans", matchContext, mock.AnythingOfType("tracestore.SpanQueryParams")).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
-		})).Once()
+	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindSpansQuery()
+	tsc.qs.On("FindSpans", matchContext, qp).
+		Return(asSeq2(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()})).Once()
 
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -656,24 +614,15 @@ func TestFindSpans(t *testing.T) {
 // TestFindSpansPreservesNextPageToken pins that the page token on the final chunk reaches the
 // caller unchanged; the handler does not read or interpret it.
 func TestFindSpansPreservesNextPageToken(t *testing.T) {
-	reader := &tracestoremocks.Reader{}
-	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{SpanSearch: true}, nil)
-	reader.On("FindSpans", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces(), NextPageToken: "next-page"}, nil)
-		})).Once()
-	handler := &Handler{QueryService: querysvc.NewQueryService(
-		reader,
-		&dependencystoremocks.Reader{},
-		querysvc.QueryServiceOptions{},
-	)}
+	qs := newQueryServiceMock(t)
+	query, qp := mockGRPCFindSpansQuery()
+	qs.On("FindSpans", matchContext, qp).
+		Return(asSeq2(tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces(), NextPageToken: "next-page"})).Once()
+	handler := &Handler{QueryService: qs}
 	stream := &fakeStream[api_v3.FindSpansResponse]{}
 
 	err := handler.FindSpans(&api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	}, stream)
 
 	require.NoError(t, err)
@@ -681,10 +630,11 @@ func TestFindSpansPreservesNextPageToken(t *testing.T) {
 	assert.Equal(t, "next-page", stream.response.GetNextPageToken())
 }
 
-// TestFindSpansQueryNil pins the two structural refusals a query has to pass before it ever
-// reaches the query service: a missing query, and a missing time range.
+// TestFindSpansQueryNil pins the two refusals of a span search that has no time range. The handler refuses a request
+// without a query before it calls the query service. An empty query reaches the query service, and the refusal of the
+// query service becomes InvalidArgument.
 func TestFindSpansQueryNil(t *testing.T) {
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true})
+	tsc := newTestServerClient(t)
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -692,6 +642,8 @@ func TestFindSpansQueryNil(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 
+	tsc.qs.On("FindSpans", matchContext, querysvc.SpanQueryParams{}).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](errMissingSpanTimeRange)).Once()
 	responseStream, err = tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
 		Query: &api_v3.SpanQueryParameters{},
 	})
@@ -728,12 +680,12 @@ func TestSpanQueryParamsPagination(t *testing.T) {
 // Unimplemented rather than InvalidArgument or the Unknown a bare error would produce.
 func TestFindSpansUnsupported(t *testing.T) {
 	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindSpansQuery()
+	tsc.qs.On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](querysvc.ErrSpanSearchUnsupported)).Once()
 
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	_, err = responseStream.Recv()
@@ -742,17 +694,13 @@ func TestFindSpansUnsupported(t *testing.T) {
 }
 
 func TestFindSpansStorageError(t *testing.T) {
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true})
-	tsc.reader.On("FindSpans", matchContext, mock.AnythingOfType("tracestore.SpanQueryParams")).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{}, assert.AnError)
-		})).Once()
+	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindSpansQuery()
+	tsc.qs.On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](assert.AnError)).Once()
 
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
@@ -761,80 +709,54 @@ func TestFindSpansStorageError(t *testing.T) {
 }
 
 func TestFindSpansSendError(t *testing.T) {
-	reader := new(tracestoremocks.Reader)
-	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{SpanSearch: true}, nil)
-	reader.On("FindSpans", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
-		})).Once()
+	qs := newQueryServiceMock(t)
+	query, qp := mockGRPCFindSpansQuery()
+	qs.On("FindSpans", matchContext, qp).
+		Return(asSeq2(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()})).Once()
 	h := &Handler{
-		QueryService: querysvc.NewQueryService(
-			reader,
-			new(dependencystoremocks.Reader),
-			querysvc.QueryServiceOptions{},
-		),
+		QueryService: qs,
 	}
 	err := h.FindSpans(&api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	}, &fakeStream[api_v3.FindSpansResponse]{sendErr: assert.AnError})
 	require.ErrorContains(t, err, "failed to send response stream chunk")
 	require.ErrorContains(t, err, assert.AnError.Error())
-	reader.AssertExpectations(t)
 }
 
 // TestFindSpansWithFilter covers what the handler contributes to the filter plumbing: it
 // decodes the proto filter into the AST and hands it to the query service.
 func TestFindSpansWithFilter(t *testing.T) {
-	enableStructuredFilters(t)
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{
-		SpanSearch: true,
-		Filter: &tracestore.FilterCapabilities{
-			Levels:    []expression.Level{expression.LevelSpan},
-			Operators: []expression.Operator{expression.OpEq},
-		},
-	})
-	var dispatched tracestore.SpanQueryParams
-	tsc.reader.On("FindSpans", matchContext, mock.AnythingOfType("tracestore.SpanQueryParams")).
-		Run(func(args mock.Arguments) {
-			dispatched = args.Get(1).(tracestore.SpanQueryParams)
-		}).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
-		})).Once()
+	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindSpansQuery()
+	query.Filter = &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
+		{Term: &expressionproto.Expression_Attr{Attr: &expressionproto.AttributeReference{Key: "http.route", Level: "span"}}},
+		{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "/cart"}}},
+	}}
+	qp.Filter = p.Span().Attr("http.route").Eq("/cart")
+	tsc.qs.On("FindSpans", matchContext, qp).
+		Return(asSeq2(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()})).Once()
 
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-			Filter: &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
-				{Term: &expressionproto.Expression_Attr{Attr: &expressionproto.AttributeReference{Key: "http.route", Level: "span"}}},
-				{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "/cart"}}},
-			}},
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, 1, recv.GetSpans().ToTraces().SpanCount())
-
-	assert.Equal(t, p.Span().Attr("http.route").Eq("/cart"), dispatched.Filter)
 }
 
 // TestFindSpansMalformedFilter pins that a filter this build cannot make sense of reaches the
 // caller as InvalidArgument rather than as an unknown error.
 func TestFindSpansMalformedFilter(t *testing.T) {
-	enableStructuredFilters(t)
 	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindSpansQuery()
+	query.Filter = &expressionproto.Call{Op: "matches"}
+	qp.Filter = &expression.Call{Op: "matches", Args: []expression.Expression{}}
+	tsc.qs.On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](errUnknownFilterOperator)).Once()
 
 	responseStream, err := tsc.client.FindSpans(context.Background(), &api_v3.FindSpansRequest{
-		Query: &api_v3.SpanQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-			Filter:       &expressionproto.Call{Op: "matches"},
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 
@@ -843,9 +765,8 @@ func TestFindSpansMalformedFilter(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
-// TestFindSpansUndecodableFilter covers the refusal the handler makes itself, on a filter the
-// AST has no node for: the request never reaches the query service, so the reader here has no
-// expectations and a call to it would fail the test.
+// TestFindSpansUndecodableFilter covers the refusal the handler makes itself, on a filter the AST has no node for: the
+// request never reaches the query service, so the mock here has no expectations and a call to it would fail the test.
 func TestFindSpansUndecodableFilter(t *testing.T) {
 	tsc := newTestServerClient(t)
 
@@ -868,7 +789,7 @@ func TestFindSpansUndecodableFilter(t *testing.T) {
 
 func TestGetOperationsStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.reader.On("GetOperations", matchContext, mock.AnythingOfType("tracestore.OperationQueryParams")).Return(
+	tsc.qs.On("GetOperations", matchContext, tracestore.OperationQueryParams{}).Return(
 		nil, assert.AnError,
 	).Once()
 
@@ -891,9 +812,7 @@ func TestGetDependencies(t *testing.T) {
 		},
 	}
 
-	tsc.depsReader.On("GetDependencies", matchContext, mock.MatchedBy(func(p depstore.QueryParameters) bool {
-		return p.EndTime.Equal(endTime) && p.StartTime.Equal(endTime.Add(-lookback))
-	})).Return(expectedDeps, nil).Once()
+	tsc.qs.On("GetDependencies", matchContext, endTime, lookback).Return(expectedDeps, nil).Once()
 
 	response, err := tsc.client.GetDependencies(context.Background(), &api_v3.GetDependenciesRequest{
 		StartTime: endTime.Add(-lookback),
@@ -908,11 +827,11 @@ func TestGetDependencies(t *testing.T) {
 
 func TestGetDependenciesStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
-	tsc.depsReader.On("GetDependencies", matchContext, mock.Anything).Return(
+	endTime := time.Now().UTC()
+	tsc.qs.On("GetDependencies", matchContext, endTime, 24*time.Hour).Return(
 		nil, assert.AnError,
 	).Once()
 
-	endTime := time.Now().UTC()
 	response, err := tsc.client.GetDependencies(context.Background(), &api_v3.GetDependenciesRequest{
 		StartTime: endTime.Add(-24 * time.Hour),
 		EndTime:   endTime,
@@ -953,67 +872,36 @@ func TestGetDependencies_InvalidArguments(t *testing.T) {
 	}
 }
 
-// enableStructuredFilters turns the filter feature gate on for one test and restores it
-// afterwards. The gate belongs to the query service, so it is named here by ID rather than
-// held; a test needs it only when it dispatches far enough to reach that check.
-func enableStructuredFilters(t *testing.T) {
-	gate := querysvc.StructuredFiltersGate
-	original := gate.IsEnabled()
-	require.NoError(t, featuregate.GlobalRegistry().Set(gate.ID(), true))
-	t.Cleanup(func() {
-		require.NoError(t, featuregate.GlobalRegistry().Set(gate.ID(), original))
-	})
-}
-
-// TestFindTracesWithFilter covers what the handler contributes to the filter plumbing: it
-// decodes the proto filter into the AST and hands it to the query service. The backend here
-// declares filter support so the filter arrives at the reader as the handler built it; what
-// the query service does for a backend that declares none is that package's own test.
+// TestFindTracesWithFilter covers what the handler contributes to the filter plumbing: it decodes the proto filter into
+// the AST and hands it to the query service.
 func TestFindTracesWithFilter(t *testing.T) {
-	enableStructuredFilters(t)
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{
-		WithoutServiceName: true,
-		Filter: &tracestore.FilterCapabilities{
-			Levels:    []expression.Level{expression.LevelResource},
-			Operators: []expression.Operator{expression.OpAnd, expression.OpEq},
-		},
-	})
-	var dispatched tracestore.TraceQueryParams
-	tsc.reader.On("FindTraces", matchContext, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Run(func(args mock.Arguments) {
-			dispatched = args.Get(1).(tracestore.TraceQueryParams)
-		}).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindQueries()
+	query.ServiceName, qp.ServiceName = "", ""
+	query.Filter = &expressionproto.Call{Op: "and", Args: []*expressionproto.Expression{
+		{Term: &expressionproto.Expression_Call{Call: &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
+			{Term: &expressionproto.Expression_Field{Field: &expressionproto.FieldReference{Name: "service", Level: "resource"}}},
+			{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "myservice"}}},
+		}}}},
+		{Term: &expressionproto.Expression_Call{Call: &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
+			{Term: &expressionproto.Expression_Attr{Attr: &expressionproto.AttributeReference{Key: "foo"}}},
+			{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "bar"}}},
+		}}}},
+	}}
+	qp.Filter = p.And(
+		p.Resource().Service.Eq("myservice"),
+		p.Attr("foo").Eq("bar"),
+	)
+	tsc.qs.On("FindTraces", matchContext, qp).
+		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-			Filter: &expressionproto.Call{Op: "and", Args: []*expressionproto.Expression{
-				{Term: &expressionproto.Expression_Call{Call: &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
-					{Term: &expressionproto.Expression_Field{Field: &expressionproto.FieldReference{Name: "service", Level: "resource"}}},
-					{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "myservice"}}},
-				}}}},
-				{Term: &expressionproto.Expression_Call{Call: &expressionproto.Call{Op: "eq", Args: []*expressionproto.Expression{
-					{Term: &expressionproto.Expression_Attr{Attr: &expressionproto.AttributeReference{Key: "foo"}}},
-					{Term: &expressionproto.Expression_Scalar{Scalar: &expressionproto.Scalar{Value: "bar"}}},
-				}}}},
-			}},
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
 	require.NoError(t, err)
 	require.Equal(t, 1, recv.ToTraces().SpanCount())
-
-	// The service name is compared as text because expression.ResolveConstants read the untyped
-	// constant as the type resource.service declares.
-	assert.Equal(t, p.And(
-		p.Resource().Service.Eq(p.String("myservice")),
-		p.Attr("foo").Eq("bar"),
-	), dispatched.Filter)
 }
 
 // TestFindTracesMalformedFilter pins that a filter this build cannot make sense of reaches the
@@ -1021,15 +909,16 @@ func TestFindTracesWithFilter(t *testing.T) {
 // query service, which is where a decoded tree is validated; what this asserts is the gRPC
 // mapping of it.
 func TestFindTracesMalformedFilter(t *testing.T) {
-	enableStructuredFilters(t)
 	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindQueries()
+	query.ServiceName, qp.ServiceName = "", ""
+	query.Filter = &expressionproto.Call{Op: "matches"}
+	qp.Filter = &expression.Call{Op: "matches", Args: []expression.Expression{}}
+	tsc.qs.On("FindTraces", matchContext, qp).
+		Return(asFailedSeq2[[]ptrace.Traces](errUnknownFilterOperator)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-			Filter:       &expressionproto.Call{Op: "matches"},
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 
@@ -1038,11 +927,9 @@ func TestFindTracesMalformedFilter(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 }
 
-// TestFindTracesUndecodableFilter covers the refusal the handler makes itself, on a filter the
-// AST has no node for: the request never reaches the query service, so the reader here has no
-// expectations and a call to it would fail the test.
+// TestFindTracesUndecodableFilter covers the refusal the handler makes itself, on a filter the AST has no node for: the
+// request never reaches the query service, so the mock here has no expectations and a call to it would fail the test.
 func TestFindTracesUndecodableFilter(t *testing.T) {
-	enableStructuredFilters(t)
 	tsc := newTestServerClient(t)
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
@@ -1067,12 +954,13 @@ func TestFindTracesUndecodableFilter(t *testing.T) {
 // InvalidArgument or the Unknown a bare error would produce (RFC 0013 §3.3).
 func TestFindTracesServiceNameRequired(t *testing.T) {
 	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindQueries()
+	query.ServiceName, qp.ServiceName = "", ""
+	tsc.qs.On("FindTraces", matchContext, qp).
+		Return(asFailedSeq2[[]ptrace.Traces](querysvc.ErrServiceNameRequired)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 
@@ -1083,12 +971,13 @@ func TestFindTracesServiceNameRequired(t *testing.T) {
 
 func TestFindTraceSummariesServiceNameRequired(t *testing.T) {
 	tsc := newTestServerClient(t)
+	query, qp := mockGRPCFindQueries()
+	query.ServiceName, qp.ServiceName = "", ""
+	tsc.qs.On("FindTraceSummaries", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.TraceSummary]](querysvc.ErrServiceNameRequired)).Once()
 
 	responseStream, err := tsc.client.FindTraceSummaries(context.Background(), &api_v3.FindTraceSummariesRequest{
-		Query: &api_v3.TraceQueryParameters{
-			StartTimeMin: time.Now().Add(-2 * time.Hour),
-			StartTimeMax: time.Now(),
-		},
+		Query: query,
 	})
 	require.NoError(t, err)
 
@@ -1144,11 +1033,6 @@ func TestAsStatusError(t *testing.T) {
 			wantReason: tracestore.FilterUnsupportedReason,
 		},
 		{
-			name:     "filter gate off maps to Unimplemented",
-			err:      fmt.Errorf("%w: enable the gate", querysvc.ErrFilterDisabled),
-			wantCode: codes.Unimplemented,
-		},
-		{
 			name:     "generic error passes through",
 			err:      errors.New("something broke"),
 			wantCode: codes.Unknown,
@@ -1175,14 +1059,17 @@ func TestAsStatusError(t *testing.T) {
 func TestFindSpansGRPCOrdering(t *testing.T) {
 	for _, supported := range []bool{false, true} {
 		t.Run(strconv.FormatBool(supported), func(t *testing.T) {
-			tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true, SpanSorting: supported})
-			order := []tracestore.SpanSortOrder{{Expression: &expression.FieldRef{Level: expression.LevelSpan, Name: "duration"}, Direction: tracestore.SortDescending}}
+			tsc := newTestServerClient(t)
+			order := []tracestore.SpanSortOrder{tracestore.OrderBySpanField("duration", tracestore.SortDescending)}
 			start, end := time.Now().Add(-time.Hour).UTC(), time.Now().UTC()
-			if supported {
-				tsc.reader.On("FindSpans", matchContext, tracestore.SpanQueryParams{StartTimeMin: start, StartTimeMax: end, OrderBy: order, Pagination: tracestore.Pagination{PageSize: querysvc.DefaultPageSize}}).Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-					yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
-				})).Once()
+			// The mock returns spans when the backend sorts spans, and the refusal of the query service when it does
+			// not.
+			result := asSeq2(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()})
+			if !supported {
+				result = asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](tracestore.SearchCapabilities{}.ValidateSpanSorting(order))
 			}
+			tsc.qs.On("FindSpans", matchContext, querysvc.SpanQueryParams{StartTimeMin: start, StartTimeMax: end, OrderBy: order}).
+				Return(result).Once()
 			encoded, err := expressionproto.ToProto(order[0].Expression)
 			require.NoError(t, err)
 			stream, err := tsc.client.FindSpans(t.Context(), &api_v3.FindSpansRequest{Query: &api_v3.SpanQueryParameters{StartTimeMin: start, StartTimeMax: end, OrderBy: []*api_v3.SpanSortOrder{{Expression: encoded, Direction: "desc"}}}})
@@ -1199,14 +1086,13 @@ func TestFindSpansGRPCOrdering(t *testing.T) {
 				require.True(t, ok)
 				assert.Equal(t, errorInfoDomain, info.GetDomain())
 				assert.Equal(t, tracestore.SpanOrderUnsupportedReason, info.GetReason())
-				tsc.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
 			}
 		})
 	}
 }
 
 func TestFindSpansGRPCMissingOrderExpression(t *testing.T) {
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{SpanSearch: true, SpanSorting: true})
+	tsc := newTestServerClient(t)
 	stream, err := tsc.client.FindSpans(t.Context(), &api_v3.FindSpansRequest{Query: &api_v3.SpanQueryParameters{
 		OrderBy: []*api_v3.SpanSortOrder{{}},
 	}})
@@ -1219,5 +1105,5 @@ func TestFindSpansGRPCMissingOrderExpression(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, errorInfoDomain, info.GetDomain())
 	assert.Equal(t, tracestore.SpanOrderInvalidReason, info.GetReason())
-	tsc.reader.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
+	tsc.qs.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
 }

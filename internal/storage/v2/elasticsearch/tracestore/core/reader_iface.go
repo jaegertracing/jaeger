@@ -5,9 +5,27 @@ package core
 
 import (
 	"context"
+	"iter"
+	"time"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 )
+
+// TimeRange is the time in which the caller expects the spans of a trace to start.
+// The reader widens it by the maximum trace duration on both sides. In GetTraces a
+// Start that is zero stands for now minus the maximum span age, and an End that is
+// zero stands for now.
+type TimeRange struct {
+	Start time.Time
+	End   time.Time
+}
+
+// TraceLookup is a trace ID with the time range that is searched for the spans of
+// the trace.
+type TraceLookup struct {
+	TraceID   dbmodel.TraceID
+	TimeRange TimeRange
+}
 
 // Reader is a DB-Level abstraction which directly deals with database level operations
 type Reader interface {
@@ -15,14 +33,18 @@ type Reader interface {
 	FindSpans(ctx context.Context, spanQuery dbmodel.SpanQueryParameters) (dbmodel.SpanPage, error)
 	// FindTraceIDs retrieves traces IDs that match the traceQuery
 	FindTraceIDs(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.TraceID, error)
-	// FindTraces retrieves traces that match the traceQuery
-	FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.Trace, error)
+	// FindTraces finds the traces that match the traceQuery and yields their spans in
+	// batches, in the same way as GetTraces.
+	FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) iter.Seq2[[]dbmodel.Span, error]
 	// GetOperations returns all operations for a specific service traced by Jaeger
 	GetOperations(ctx context.Context, query dbmodel.OperationQueryParameters) ([]dbmodel.Operation, error)
 	// GetServices returns all services traced by Jaeger, ordered by frequency
 	GetServices(ctx context.Context) ([]string, error)
-	// GetTraces takes a traceID and returns a Trace associated with that traceID
-	GetTraces(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error)
+	// GetTraces loads the traces of the given lookups and yields their spans in batches.
+	// A batch holds spans of one trace, all batches of one trace are consecutive, and no
+	// batch is empty. The caller may list one trace ID in several lookups, each with its
+	// own time range. The trace is then searched in all of those ranges and yielded once.
+	GetTraces(ctx context.Context, lookups []TraceLookup) iter.Seq2[[]dbmodel.Span, error]
 	// FindTraceSummaries natively computes per-trace summaries for traces matching
 	// the query. It returns errors.ErrUnsupported when the backend cannot compute
 	// them (e.g. Painless scripting is disabled).

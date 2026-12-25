@@ -5,7 +5,6 @@ package tracestore
 
 import (
 	"context"
-	"fmt"
 	"iter"
 
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -47,31 +46,42 @@ func (*TraceReader) SearchCapabilities(context.Context) (tracestore.SearchCapabi
 		SpanSorting: true,
 		// FindSpans pages with a keyset cursor over the engine's own sort values. The
 		// capability covers the trace searches as well, which do not page yet: they serve
-		// one page bounded by the page size and refuse a token (see paginationAsDepth).
+		// one page bounded by the page size and refuse a token (TraceQueryParams.ReplacePaginationWithDepth).
 		Paginated: true,
 	}, nil
 }
 
 func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		dbTraceIds := make([]dbmodel.TraceID, 0, len(params))
-		for _, id := range params {
-			dbTraceIds = append(dbTraceIds, dbmodel.TraceID(id.TraceID.String()))
+		lookups := make([]core.TraceLookup, 0, len(params))
+		for _, param := range params {
+			lookups = append(lookups, core.TraceLookup{
+				TraceID: dbmodel.TraceID(param.TraceID.String()),
+				TimeRange: core.TimeRange{
+					Start: param.Start,
+					End:   param.End,
+				},
+			})
 		}
-		dbTraces, err := r.spanReader.GetTraces(ctx, dbTraceIds)
+		yieldConvertedBatches(r.spanReader.GetTraces(ctx, lookups), yield)
+	}
+}
+
+// yieldConvertedBatches converts each batch of spans to ptrace.Traces and yields it as
+// one chunk. The first error ends the iteration.
+func yieldConvertedBatches(batches iter.Seq2[[]dbmodel.Span, error], yield func([]ptrace.Traces, error) bool) {
+	for spans, err := range batches {
 		if err != nil {
 			yield(nil, err)
 			return
 		}
-		for _, trace := range dbTraces {
-			td, err := FromDBModel(trace.Spans)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
+		td, err := FromDBModel(spans)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		if !yield([]ptrace.Traces{td}, nil) {
+			return
 		}
 	}
 }
@@ -100,21 +110,7 @@ func (r *TraceReader) GetOperations(ctx context.Context, query tracestore.Operat
 
 func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		traces, err := r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query))
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		for _, trace := range traces {
-			td, err := FromDBModel(trace.Spans)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
-		}
+		yieldConvertedBatches(r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query)), yield)
 	}
 }
 
@@ -183,7 +179,7 @@ func (r *TraceReader) FindSpans(ctx context.Context, query tracestore.SpanQueryP
 
 func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
 	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
-		query, err := paginationAsDepth(query)
+		query, err := query.ReplacePaginationWithDepth()
 		if err != nil {
 			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 			return
@@ -207,23 +203,6 @@ func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQu
 		// The trace searches do not page yet (RFC 0014 M3), so the page is the last one.
 		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: otelTraceIds}, nil)
 	}
-}
-
-// paginationAsDepth is RFC 0014 §6.2 applied inside this reader for the trace searches, which
-// do not page yet while the Paginated capability, declared for FindSpans, covers them too. The
-// page size bounds the search as its depth, and a token is refused, because these searches
-// cannot have produced one. The query service applies the same rule, in queryToReaderCapabilities,
-// to a reader that declares no pagination at all.
-func paginationAsDepth(query tracestore.TraceQueryParams) (tracestore.TraceQueryParams, error) {
-	if query.Pagination == nil {
-		return query, nil
-	}
-	if query.Pagination.PageToken != "" {
-		return tracestore.TraceQueryParams{}, fmt.Errorf("%w: trace searches on this storage backend do not page yet", tracestore.ErrPaginationUnsupported)
-	}
-	query.SearchDepth = query.Pagination.PageSize
-	query.Pagination = nil
-	return query, nil
 }
 
 func toDBTraceQueryParams(query tracestore.TraceQueryParams) dbmodel.TraceQueryParameters {

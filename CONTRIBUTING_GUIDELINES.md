@@ -14,6 +14,7 @@ Table of Contents:
 * [Making a Change](#making-a-change)
 * [AI Usage Policy](#ai-usage-policy)
 * [Pull Request Limits for New Contributors](#pull-request-limits-for-new-contributors)
+* [Enforcement](#enforcement)
 * [License](#license)
 * [Certificate of Origin - Sign your work](#certificate-of-origin---sign-your-work)
 * [Branches](#branches)
@@ -22,7 +23,7 @@ Table of Contents:
 
 ### Open an issue first
 
-**Before making any significant changes, please open an issue**. Each issue
+**Before making a change, please open an issue**, unless one already exists. Each issue
 should describe the following:
 
 * Requirement - what kind of business use case are you trying to solve?
@@ -31,8 +32,39 @@ should describe the following:
 * Any open questions to address
 
 Discussing your proposed changes ahead of time will make the contribution
-process smooth for everyone. Once the approach is agreed upon, make your changes
-and open a pull request (PR).
+process smooth for everyone. A maintainer who agrees with the approach and is
+willing to accept a contribution applies the `help wanted` label to the issue.
+Once the issue carries that label, make your changes and open a pull request (PR).
+
+### Bug reports
+
+A bug report costs a maintainer the time to read it, to reproduce it and to
+decide whether the project wants it fixed. Reproducing a bug does not make it
+worth this time. A tool that looks for bugs finds many that no user of Jaeger
+runs into, and it finds them in minutes. A bug report must therefore follow
+these rules, whether or not AI was used to find the bug or to write the report:
+
+* A bug report must state how the bug was found: while using Jaeger in
+  production, while using Jaeger in a test or demo setup, or while looking for
+  bugs. Looking for bugs includes reading the code, scanning it with a tool,
+  fuzzing, and probing a running Jaeger. Reproducing such a bug in a running
+  Jaeger does not change how it was found.
+* A bug report must say why the bug matters: what a user of Jaeger does to run
+  into it, and what the user loses when it happens. Maintainers may close a
+  report of a bug that was found by looking for bugs and that no user is likely
+  to run into, even when the bug is real.
+* The person who files a bug report must personally check that each finding of
+  a scanner or an AI agent is real and that a user can run into it, before
+  filing it.
+* The findings of one scan or of one run of an agent must be reported in a
+  single issue, and not in one issue per finding. A maintainer decides which of
+  them the project wants fixed and opens an issue for each.
+* A security vulnerability must be reported as
+  [Reporting a Vulnerability](./SECURITY.md#reporting-a-vulnerability) says, and
+  not in a bug report.
+
+[Enforcement](#enforcement) says what maintainers do with a bug report that
+breaks these rules.
 
 ### Assigning Issues
 
@@ -52,6 +84,30 @@ issue in GitHub's sidebar, so GitHub records the canonical issue relationship. A
 bare issue number in a title, commit, or comment is not sufficient. A closing
 keyword that appears only in a commit message does not link the open PR to the
 issue for this policy.
+
+The linked issue must be open and carry the `help wanted` label, which a
+maintainer applies when the project is ready to accept a contribution for that
+issue. An issue in another repository of the `jaegertracing` organization
+qualifies. If the issue you want to work on does not carry the label, ask on the
+issue before writing code, because the maintainers may not want the change or
+may already be working on it.
+
+A pull request that is not linked to such an issue receives a comment that
+points to this section. It is labelled `unapproved-issue` when it is linked to
+an open issue of the `jaegertracing` organization that does not carry
+`help wanted`, and `missing-issue` otherwise.
+Adding a closing keyword for a qualifying issue to the description removes
+the `missing-issue` or `unapproved-issue` label.
+The pull request is checked again when its description is edited, and once a
+day while it carries one of the two labels. Edit the description after you link
+an issue through the sidebar to have it checked sooner. A pull request that still carries
+`missing-issue` or `unapproved-issue` a week after the comment was posted is closed automatically. Comments and
+new commits do not extend the week. A closed pull request
+can be reopened once its description links a qualifying issue. Pull requests from maintainers and from
+Dependabot and Renovate are exempt, and a maintainer may exempt any other pull request,
+such as a fix for a typo, by applying the `no-issue-needed` label to it. A
+maintainer may also keep a flagged pull request open with the `do-not-expire`
+label.
 
 Only one active PR may normally be linked to an issue. Drafts and maintainer PRs
 count. If another active PR is already linked, coordinate with its author and
@@ -144,6 +200,12 @@ If you reach your limit, please focus on addressing feedback and merging your ex
 
 * **Verify AI Output:** If you use AI tools to assist in refactoring, you are responsible for manually verifying every line. We expect contributors to be able to explain the "why" behind every change.
 * **Small over Large:** Smaller, atomic PRs are much more likely to be merged quickly than large refactors.
+
+## Enforcement
+
+If an issue or a pull request does not meet these guidelines, maintainers may
+close it without review. If a user repeatedly violates these guidelines, we may
+ban that user from the `jaegertracing` organization.
 
 ## License
 

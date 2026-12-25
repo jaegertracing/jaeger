@@ -4,8 +4,10 @@
     "config:best-practices",
     ":gitSignOff"
   ],
-  "dependencyDashboard": true,
-  "dependencyDashboardHeader": "Project settings are at https://developer.mend.io/",
+  "dependencyDashboard": {
+    "enabled": true,
+    "header": "Project settings are at https://developer.mend.io/"
+  },
   "labels": [
     "changelog:dependencies"
   ],
@@ -14,6 +16,8 @@
     "gomodUpdateImportPaths"
   ],
   "minimumReleaseAge": "7 days",
+  "prConcurrentLimit": 20,
+  "branchConcurrentLimit": 50,
   "vulnerabilityAlerts": {
     "enabled": true,
     "labels": ["security", "changelog:dependencies"],
@@ -31,46 +35,13 @@
       "on the first day of the month"
     ]
   },
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Update annotated Helm chart version variables in shell scripts",
-      "managerFilePatterns": [
-        "/\\.sh$/"
-      ],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>helm) depName=(?<depName>\\S+) registryUrl=(?<registryUrl>\\S+)\\s+[A-Z][A-Z0-9_]*_CHART_VERSION=\"(?<currentValue>[^\"]+)\""
-      ]
-    }
-  ],
   "packageRules": [
     {
-      "description": "Require review for OTel Demo Helm chart upgrades",
-      "matchManagers": [
-        "custom.regex"
+      "description": "Keep examples excluded",
+      "matchFileNames": [
+        "**/examples/**"
       ],
-      "matchPackageNames": [
-        "opentelemetry-demo"
-      ],
-      "automerge": false
-    },
-    {
-      "description": "Keep the OTel demo OpenSearch charts on supported 3.x releases and update them together",
-      "matchManagers": [
-        "custom.regex"
-      ],
-      "matchDatasources": [
-        "helm"
-      ],
-      "matchPackageNames": [
-        "opensearch",
-        "opensearch-dashboards"
-      ],
-      "groupName": "OTel demo OpenSearch Helm charts",
-      "groupSlug": "otel-demo-opensearch-helm",
-      "minimumGroupSize": 2,
-      "allowedVersions": "/^3\\./",
-      "automerge": false
+      "enabled": false
     },
     {
       "description": "CI Python deps are hash-pinned in .github/requirements/*requirements.txt for OpenSSF Scorecard. Renovate bumps the version but NOT the --hash line, so the bump PR will fail --require-hashes until the hash is regenerated (see the comment in the requirements file). Label these so they are easy to spot and complete.",
@@ -122,6 +93,8 @@
     {
       "groupName": "All OTEL SDK + contrib packages",
       "groupSlug": "go-otel-sdk",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchDatasources": [
         "go"
       ],
@@ -136,6 +109,8 @@
     },
     {
       "groupName": "All OTEL Collector packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
@@ -148,6 +123,8 @@
     },
     {
       "groupName": "All OTEL Collector contrib packages",
+      "description": "Upstream release notes overflow the size limit of the PR description, so they are left out",
+      "fetchChangeLogs": "off",
       "matchManagers": [
         "gomod"
       ],
@@ -230,7 +207,7 @@
     },
     {
       "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the March line, so only versions with minor 3 are allowed.",
-      "groupName": "ClickHouse March LTS docker image",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -259,8 +236,8 @@
       "enabled": true
     },
     {
-      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. This file follows the August line, so only versions with minor 8 are allowed.",
-      "groupName": "ClickHouse August LTS docker image",
+      "description": "ClickHouse publishes an LTS release in March (x.3) and in August (x.8) and supports each for a year. These files follow the August line, so only versions with minor 8 are allowed.",
+      "groupName": "ClickHouse LTS docker images",
       "matchDatasources": [
         "docker"
       ],
@@ -268,7 +245,8 @@
         "clickhouse/clickhouse-server"
       ],
       "matchFileNames": [
-        "docker-compose/clickhouse/docker-compose-lts-august.yml"
+        "docker-compose/clickhouse/docker-compose-lts-august.yml",
+        "docker-compose/monitor/docker-compose-clickhouse.yml"
       ],
       "allowedVersions": "/^\\d+\\.8\\./"
     },
@@ -316,5 +294,15 @@
       ],
       "allowedVersions": "9.x"
     }
+  ],
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**",
+    "docs/rfc/**"
   ]
 }

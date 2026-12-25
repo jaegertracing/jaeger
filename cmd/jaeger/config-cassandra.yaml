@@ -6,11 +6,13 @@ service:
   pipelines:
     traces:
       receivers: [otlp, jaeger]
-      processors: [batch, adaptive_sampling]
+      processors: [adaptive_sampling]
       exporters: [jaeger_storage_exporter]
   telemetry:
     resource:
-      service.name: jaeger
+      attributes:
+        - name: service.name
+          value: jaeger
     metrics:
       level: detailed
       readers:
@@ -89,9 +91,22 @@ receivers:
       thrift_http:
 
 processors:
-  batch:
   adaptive_sampling:
 
 exporters:
   jaeger_storage_exporter:
     trace_storage: some_storage
+    queue:
+      enabled: true
+      sizer: requests
+      # The Cassandra writer stores the spans of a request one at a time. Each
+      # consumer writes one queued request, so a queue that holds several
+      # requests at shutdown drains faster with several consumers.
+      num_consumers: 10
+      queue_size: 8192
+      block_on_overflow: true
+      wait_for_result: false
+      # Batching would merge the queued requests into a few large ones, which
+      # leaves the consumers with little to write in parallel.
+      batch:
+        enabled: false

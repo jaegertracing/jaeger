@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
@@ -143,7 +145,7 @@ func createMetricsMiddleware(meterProvider metric.MeterProvider) (mcp.Middleware
 			} else if callResult, ok := result.(*mcp.CallToolResult); ok && callResult.IsError {
 				status = metricStatusError
 			}
-			attrs := buildMetricAttributes(method, toolName, status)
+			attrs := buildMetricAttributes(method, metricToolName(toolName), status)
 
 			callCounter.Add(ctx, 1, metric.WithAttributes(attrs...))
 			durationHistogram.Record(ctx, time.Since(start).Seconds(), metric.WithAttributes(attrs...))
@@ -189,6 +191,33 @@ func createRecoveryMiddleware(logger *zap.Logger) mcp.Middleware {
 	}
 }
 
+type searchCapabilitiesQueryService interface {
+	SearchCapabilities(ctx context.Context) (tracestore.SearchCapabilities, error)
+}
+
+// createFindSpansFilterMiddleware removes find_spans from a tools/list result when the storage
+// backend does not declare span search, so that an agent is not offered a tool whose every
+// call the query service refuses. A backend that cannot report its capabilities is read as
+// one without span search.
+func createFindSpansFilterMiddleware(queryAPI searchCapabilitiesQueryService) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			result, err := next(ctx, method, req)
+			toolList, ok := result.(*mcp.ListToolsResult)
+			if err != nil || !ok {
+				return result, err
+			}
+			if caps, capsErr := queryAPI.SearchCapabilities(ctx); capsErr == nil && caps.SpanSearch {
+				return toolList, nil
+			}
+			toolList.Tools = slices.DeleteFunc(toolList.Tools, func(tool *mcp.Tool) bool {
+				return tool.Name == findSpansToolName
+			})
+			return toolList, nil
+		}
+	}
+}
+
 func buildMetricAttributes(method, toolName, status string) []attribute.KeyValue {
 	attrs := make([]attribute.KeyValue, 0, 3)
 	attrs = append(attrs, otelsemconv.McpMethodName(method))
@@ -197,6 +226,19 @@ func buildMetricAttributes(method, toolName, status string) []attribute.KeyValue
 	}
 	attrs = append(attrs, attribute.String("status", status))
 	return attrs
+}
+
+// metricToolNameOther is the label value for a tool the server does not have,
+// like "_OTHER" for unknown HTTP methods in the OTel semantic conventions.
+const metricToolNameOther = "_OTHER"
+
+// metricToolName returns toolName if it is a registered tool. The name comes from
+// the client, so any other value is replaced to keep the label set bounded.
+func metricToolName(toolName string) string {
+	if toolName == "" || slices.Contains(registeredToolNames, toolName) {
+		return toolName
+	}
+	return metricToolNameOther
 }
 
 func toolNameFromRequest(method string, req mcp.Request) string {

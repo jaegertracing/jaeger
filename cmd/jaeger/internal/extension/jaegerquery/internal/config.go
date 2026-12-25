@@ -23,6 +23,7 @@ type UIConfig struct {
 	// ConfigFile is the path to a configuration file for the UI.
 	ConfigFile string `mapstructure:"config_file" valid:"optional"`
 	// AssetsPath is the path for the static assets for the UI (https://github.com/uber/jaeger-ui).
+	// It is either a directory or the assets.tar.gz published with a jaeger-ui release.
 	AssetsPath string `mapstructure:"assets_path" valid:"optional" `
 	// LogAccess tells static handler to log access to static assets, useful in debugging.
 	LogAccess bool `mapstructure:"log_access" valid:"optional"`
@@ -58,8 +59,9 @@ type QueryOptions struct {
 	BearerTokenPropagation bool `mapstructure:"bearer_token_propagation"`
 	// HeaderForwarding lists additional request headers to extract and forward to the storage backend.
 	HeaderForwarding []headerforwarding.ForwardedHeader `mapstructure:"header_forwarding"`
-	// Tenancy holds the multi-tenancy configuration.
-	Tenancy tenancy.Options `mapstructure:"multi_tenancy"`
+	// TenancyLegacy is the legacy multi_tenancy block of this component. The
+	// block of the jaeger_storage extension replaces it (RFC 0024).
+	TenancyLegacy tenancy.Options `mapstructure:"multi_tenancy"`
 	// MaxClockSkewAdjust is the maximum duration by which jaeger-query will adjust a span.
 	MaxClockSkewAdjust time.Duration `mapstructure:"max_clock_skew_adjust"  valid:"optional"`
 	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.

@@ -50,11 +50,11 @@ Receivers in that default pipeline:
 The query extension serves, on one HTTP port and one gRPC port:
 
 - The UI (embedded `jaeger-ui` assets).
-- Legacy HTTP `/api/` (traces, archive, dependencies, metrics, quality
-  metrics, and `POST /api/transform`).
+- Legacy HTTP `/api/` (archive, dependencies, metrics, and quality metrics).
 - HTTP `/api/v3/` (services, operations, traces, trace summaries, spans,
-  capabilities) and gRPC `jaeger.api_v2.QueryService` and
-  `jaeger.api_v3.QueryService`.
+  capabilities) and gRPC `jaeger.api_v3.QueryService`. The deprecated gRPC
+  `jaeger.api_v2.QueryService` is off by default; it is served only when an
+  operator disables the feature gate `jaeger.query.disableApiV2QueryService`.
 - `GET` and `POST` MCP at `/api/ai/mcp/` when `ai.mcp` is set. The embedded
   config sets `mcp: {}`, so this is on by default.
 - `/api/ai/chat` and a turn-scoped `/api/ai/mcp/<id>/` when `ai.agent_url` is
@@ -78,7 +78,7 @@ Storage backends configured under `jaeger_storage`:
 
 | Trace backend | Notes |
 | --- | --- |
-| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config). |
+| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config) per tenant. With multi-tenancy enabled, the store accepts only the tenants in `multi_tenancy.tenants`, so the bound is `max_traces` × the number of configured tenants. Without it the store accepts only calls without a tenant, and the bound is `max_traces`. |
 | `badger` | Local disk. |
 | `elasticsearch`, `opensearch` | HTTP client. TLS and basic, bearer, or API-key auth are config. |
 | `cassandra` | CQL. TLS and basic auth are config. |
@@ -268,10 +268,6 @@ Jaeger. A hostile file can still trip the rendering paths in T7, or hang the
 tab. There is no server-side size limit on that path because the server
 never sees the file.
 
-`POST /api/transform` is a different, server-side conversion of an OTLP JSON
-body. It is on the query port and subject to the collector HTTP
-`max_request_body_size` (20 MiB when unset).
-
 ### T9: MCP and AI agent access
 
 `/api/ai/mcp/` serves streamable HTTP MCP on the query port. The embedded
@@ -284,9 +280,10 @@ is `read_skill`, which reads files: it rejects paths that fail `fs.ValidPath`
 registered tool set is what `tools/list` returns on this route; the gateway's
 turn-scoped route below adds UI tools to it.
 
-Limits compiled into the handler: 100 search hits, 20 spans of detail per
-call, and 512 KiB for a skill file. The endpoint keeps no session between
-requests, so there is nothing for an idle client to hold.
+Default limits, configurable under `ai.mcp`: 100 search hits (up to 1000),
+20 spans of detail per call (up to 100), and 512 KiB for a skill file (up to
+10 MiB). The endpoint keeps no session between requests, so there is nothing
+for an idle client to hold.
 
 There is no MCP-specific authentication, allowlist of clients, or filter of
 span text before it is returned. Tool arguments and tool results are copied

@@ -20,7 +20,10 @@ jobs:
 
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
+    # golangci-lint loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test+tools
 
     - name: Print Jaeger version for no reason
       run: make echo-version
@@ -94,7 +97,10 @@ jobs:
       with:
         submodules: recursive
 
+    # mockery loads the dependencies compiled with default flags, which the test part holds.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test+tools
 
     # `make proto` generates the Python SDK's stubs alongside the Go ones, and drives
     # protoc from that package's uv environment, so this job needs uv to run it. uv
@@ -133,9 +139,6 @@ jobs:
         repository: kward/shunit2
         path: .tools/shunit2
 
-    - name: Install Helm
-      uses: azure/setup-helm@dda3372f752e03dde6b3237bc9431cdc2f7a02a2 # v5
-
     - name: Run unit tests for scripts
       run: |
         SHUNIT2=.tools/shunit2 bash scripts/utils/run-tests.sh
@@ -161,6 +164,8 @@ jobs:
         submodules: true
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: binary
 
     - name: Setup Node.js version
       uses: ./.github/actions/setup-node.js
@@ -223,7 +228,7 @@ jobs:
           exit 0
         fi
 
-        # The merge queue cannot read labels, the same reason label-check.yml exempts it.
+        # The merge queue cannot read labels, the same reason pr-changelog-label.yml exempts it.
         # A PR reaches the queue only after review, which is where the waiver was granted.
         if [ "$GITHUB_EVENT_NAME" = "merge_group" ]; then
           echo "::warning::binary size grew by $PERCENTAGE_CHANGE%; not failing a merge_group run, which cannot read PR labels"

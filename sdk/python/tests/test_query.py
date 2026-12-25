@@ -176,6 +176,14 @@ def test_an_unusable_time_or_duration_is_refused():
         a_query().duration(minimum=[]).to_dict()
 
 
+@pytest.mark.parametrize("bad", [True, False])
+def test_a_bool_is_refused_as_a_time_or_duration(bad):
+    with pytest.raises(TypeError, match="cannot use bool as a timestamp"):
+        Query().time_range(bad, END).to_dict()
+    with pytest.raises(TypeError, match="cannot use bool as a duration"):
+        a_query().duration(minimum=bad).to_dict()
+
+
 def test_the_url_form_carries_the_filter_as_json():
     query = a_query().where(attr("http.status_code") == 500).limit(20)
     params = parse_qs(query.to_query_string())

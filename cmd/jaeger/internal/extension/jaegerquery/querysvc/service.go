@@ -168,7 +168,10 @@ func (qs QueryService) GetTraces(
 ) iter.Seq2[[]ptrace.Traces, error] {
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		foundTraceIDs, proceed := qs.receiveTraces(getTracesIter, yield, params.RawTraces)
+		foundTraceIDs, proceed := qs.receiveTraces(
+			getTracesIter, yield, params.RawTraces,
+			canStopReaderAtMaxTraceSize(params.TraceIDs),
+		)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
 			for _, id := range params.TraceIDs {
@@ -180,10 +183,20 @@ func (qs QueryService) GetTraces(
 				getArchiveTracesIter := qs.interceptTraceResults(
 					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
 				)
-				qs.receiveTraces(getArchiveTracesIter, yield, params.RawTraces)
+				qs.receiveTraces(
+					getArchiveTracesIter, yield, params.RawTraces,
+					canStopReaderAtMaxTraceSize(missingTraceIDs),
+				)
 			}
 		}
 	}
+}
+
+// canStopReaderAtMaxTraceSize reports whether a reader that was asked for traceIDs can be
+// stopped as soon as a trace exceeds MaxTraceSize. A reader that was asked for several
+// trace IDs cannot, because stopping it drops the traces after the truncated one.
+func canStopReaderAtMaxTraceSize(traceIDs []tracestore.GetTraceParams) bool {
+	return len(traceIDs) == 1
 }
 
 func (qs QueryService) GetServices(ctx context.Context) ([]string, error) {
@@ -215,7 +228,17 @@ func (qs QueryService) FindSpans(
 		}
 		spans := qs.traceReader.FindSpans(ctx, readerQuery)
 		spansIter := qs.interceptSpanResults(ctx, spans)
-		spansIter(yield)
+		if PaginationGate.IsEnabled() {
+			spansIter(yield)
+			return
+		}
+		// With the gate disabled, the next request would refuse the token, so none is returned.
+		for chunk, err := range spansIter {
+			chunk.NextPageToken = ""
+			if !yield(chunk, err) {
+				return
+			}
+		}
 	}
 }
 
@@ -246,7 +269,7 @@ func (qs QueryService) FindTraces(
 			return
 		}
 		tracesIter := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-		qs.receiveTraces(tracesIter, yield, query.RawTraces)
+		qs.receiveTraces(tracesIter, yield, query.RawTraces, false)
 	}
 }
 
@@ -257,8 +280,16 @@ func (qs QueryService) FindTraces(
 //
 // A reader that cannot say returns an error wrapping errors.ErrUnsupported, which callers read
 // as the least capable backend.
+//
+// Paginated is reported as false while PaginationGate is disabled, whatever the reader declares.
+// The gate refuses every continuation token, and a client that was told the search pages would
+// take a full page without a token for the last one.
 func (qs QueryService) SearchCapabilities(ctx context.Context) (tracestore.SearchCapabilities, error) {
-	return qs.traceReader.SearchCapabilities(ctx)
+	caps, err := qs.traceReader.SearchCapabilities(ctx)
+	if !PaginationGate.IsEnabled() {
+		caps.Paginated = false
+	}
+	return caps, err
 }
 
 // SearchWithoutServiceName reports whether the trace reader accepts a search that omits the
@@ -293,10 +324,6 @@ func (qs QueryService) prepareSearchQuery(
 	if query.Filter != nil {
 		// None of these refusals depends on the backend, so they come before the capability call
 		// rather than after it.
-		if !StructuredFiltersGate.IsEnabled() {
-			return ctx, query, fmt.Errorf("%w: enable the %q feature gate to use it",
-				ErrFilterDisabled, StructuredFiltersGate.ID())
-		}
 		if err := query.EnsureFilterStandsAlone(); err != nil {
 			return ctx, query, err
 		}
@@ -353,13 +380,9 @@ func (qs QueryService) prepareSpanSearchQuery(
 		return ctx, query, ErrProjectionUnsupported
 	}
 	// A search over the time range alone carries no filter and is the base case of a span query
-	// (RFC 0016 §5.1), so the gate and finalization apply only when the caller sent one. Neither
-	// depends on the backend, so both come before the capability call rather than after it.
+	// (RFC 0016 §5.1), so finalization applies only when the caller sent one. It does not depend
+	// on the backend, so it comes before the capability call rather than after it.
 	if query.Filter != nil {
-		if !StructuredFiltersGate.IsEnabled() {
-			return ctx, query, fmt.Errorf("%w: enable the %q feature gate to use it",
-				ErrFilterDisabled, StructuredFiltersGate.ID())
-		}
 		finalized, err := tracestore.FinalizeFilter(query.Filter)
 		if err != nil {
 			return ctx, query, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
@@ -404,7 +427,7 @@ func ensureSpanPaginationSupported(caps tracestore.SearchCapabilities, paginatio
 // its capabilities reads as the least capable one, which serves only the legacy predicate fields
 // and no span search.
 func (qs QueryService) readerSearchCapabilitiesOrDefault(ctx context.Context) tracestore.SearchCapabilities {
-	caps, err := qs.traceReader.SearchCapabilities(ctx)
+	caps, err := qs.SearchCapabilities(ctx)
 	if err != nil {
 		caps = tracestore.SearchCapabilities{}
 	}
@@ -585,6 +608,7 @@ func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
 	yield func([]ptrace.Traces, error) bool,
 	rawTraces bool,
+	stopWhenTruncated bool,
 ) (map[pcommon.TraceID]struct{}, bool) {
 	foundTraceIDs := make(map[pcommon.TraceID]struct{})
 	proceed := true
@@ -610,7 +634,11 @@ func (qs QueryService) receiveTraces(
 	if rawTraces {
 		seq(processTraces)
 	} else {
-		jptrace.AggregateTracesWithLimit(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
+		aggregate := jptrace.AggregateTracesWithLimit
+		if stopWhenTruncated {
+			aggregate = jptrace.AggregateSingleTraceWithLimit
+		}
+		aggregate(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
 			return processTraces([]ptrace.Traces{trace}, err)
 		})
 	}

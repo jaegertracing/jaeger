@@ -43,6 +43,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -53,12 +54,14 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/grpctest"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
+	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	depsmocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var testCertKeyLocation = "../../../../../../internal/config/tlscfg/testdata"
@@ -531,6 +534,7 @@ func newGRPCClientWithTLS(t *testing.T, addr string, creds credentials.Transport
 }
 
 func TestServerGRPCTLS(t *testing.T) {
+	serveAPIV2QueryService(t)
 	testlen := len(testCases)
 
 	tests := make([]struct {
@@ -742,7 +746,78 @@ func TestServerReportsServeErrors(t *testing.T) {
 	require.NoError(t, server.Close())
 }
 
+// serveAPIV2QueryService makes the servers of a test serve jaeger.api_v2.QueryService,
+// for a test that reaches the gRPC server through the api_v2 client.
+func serveAPIV2QueryService(t *testing.T) {
+	testutils.SetFeatureGate(t, disableAPIV2QueryServiceGate, false)
+}
+
+func TestServerGRPC_APIV2QueryServiceGate(t *testing.T) {
+	const deprecationWarning = "The gRPC service jaeger.api_v2.QueryService is deprecated and will be removed. Please move its clients to jaeger.api_v3.QueryService and then stop disabling the feature gate jaeger.query.disableApiV2QueryService."
+	tests := []struct {
+		name               string
+		gateEnabled        bool
+		expectedCallCode   codes.Code
+		expectedHealthCode codes.Code
+		expectedWarnings   int
+	}{
+		{
+			name:               "gate enabled",
+			gateEnabled:        true,
+			expectedCallCode:   codes.Unimplemented,
+			expectedHealthCode: codes.NotFound,
+			expectedWarnings:   0,
+		},
+		{
+			name:               "gate disabled",
+			gateEnabled:        false,
+			expectedCallCode:   codes.OK,
+			expectedHealthCode: codes.OK,
+			expectedWarnings:   1,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			testutils.SetFeatureGate(t, disableAPIV2QueryServiceGate, test.gateEnabled)
+
+			traceReader := &tracestoremocks.Reader{}
+			traceReader.On("GetServices", mock.Anything).Return([]string{"svc"}, nil)
+			querySvc := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{})
+			opts := &QueryOptions{
+				HTTP: confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+				GRPC: configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+			}
+			core, logs := observer.New(zap.WarnLevel)
+			telset := initTelSet(zap.New(core), nooptrace.NewTracerProvider())
+			server, err := NewServer(context.Background(), querySvc, nil, opts, noBackendCaps, noopTenancyMgr(), telset)
+			require.NoError(t, err)
+			require.NoError(t, server.Start(context.Background()))
+			t.Cleanup(func() { require.NoError(t, server.Close()) })
+
+			client := newGRPCClient(t, server.GRPCAddr())
+			t.Cleanup(func() { require.NoError(t, client.conn.Close()) })
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+
+			_, err = client.GetServices(ctx, &api_v2.GetServicesRequest{})
+			assert.Equal(t, test.expectedCallCode, status.Code(err), "api_v2 call")
+
+			healthClient := grpc_health_v1.NewHealthClient(client.conn)
+			_, err = healthClient.Check(ctx, &grpc_health_v1.HealthCheckRequest{Service: "jaeger.api_v2.QueryService"})
+			assert.Equal(t, test.expectedHealthCode, status.Code(err), "health check of api_v2")
+
+			res, err := api_v3.NewQueryServiceClient(client.conn).GetServices(ctx, &api_v3.GetServicesRequest{})
+			require.NoError(t, err, "api_v3 is served in both states of the gate")
+			assert.Equal(t, []string{"svc"}, res.Services)
+
+			warnings := logs.FilterMessage(deprecationWarning)
+			require.Equal(t, test.expectedWarnings, warnings.Len())
+		})
+	}
+}
+
 func TestServerGracefulExit(t *testing.T) {
+	serveAPIV2QueryService(t)
 	zapCore, logs := observer.New(zap.ErrorLevel)
 	assert.Equal(t, 0, logs.Len(), "Expected initial ObservedLogs to have zero length.")
 
@@ -818,7 +893,6 @@ func TestServerHandlesPortZero(t *testing.T) {
 	grpctest.ReflectionServiceValidator{
 		HostPort: server.GRPCAddr(),
 		ExpectedServices: []string{
-			"jaeger.api_v2.QueryService",
 			"jaeger.api_v3.QueryService",
 			"jaeger.api_v3.Capabilities",
 			"grpc.health.v1.Health",
@@ -846,7 +920,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 	}
 
 	serverOptions := &QueryOptions{
-		Tenancy: tenancy.Options{
+		TenancyLegacy: tenancy.Options{
 			Enabled: true,
 		}, HTTP: confighttp.ServerConfig{
 			NetAddr: confignet.AddrConfig{
@@ -861,7 +935,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 			},
 		},
 	}
-	tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+	tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 	querySvc := makeQuerySvc()
 	querySvc.traceReader.On("FindTraces", mock.Anything, mock.Anything).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
@@ -922,8 +996,8 @@ func TestServerHTTP_TracesRequest(t *testing.T) {
 			name:          "api v1/v2",
 			httpEndpoint:  ":8080",
 			grpcEndpoint:  ":8081",
-			queryString:   "/api/traces/123456aBC",
-			expectedTrace: "/api/traces/{traceID}",
+			queryString:   "/api/quality-metrics",
+			expectedTrace: "/api/quality-metrics",
 		},
 		{
 			name:          "api v3",
@@ -959,7 +1033,7 @@ func TestServerHTTP_TracesRequest(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, tracerProvider.Shutdown(context.Background()))
 			})
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			querySvc := makeQuerySvc()
 			querySvc.traceReader.On("GetTraces", mock.Anything, mock.MatchedBy(func(params []tracestore.GetTraceParams) bool {
 				return len(params) == 1 && params[0].TraceID == v1adapter.FromV1TraceID(model.NewTraceID(0, 0x123456abc))
@@ -1014,7 +1088,7 @@ func TestServerAPINotFound(t *testing.T) {
 				},
 				BasePath: basePath,
 			}
-			tenancyMgr := tenancy.NewManager(&serverOptions.Tenancy)
+			tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 			telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 
 			server, err := NewServer(context.Background(), querySvc.qs, nil, serverOptions, noBackendCaps, tenancyMgr, telset)
@@ -1064,6 +1138,7 @@ func TestServerAPINotFound(t *testing.T) {
 }
 
 func TestServerGRPC_HeaderForwarding(t *testing.T) {
+	serveAPIV2QueryService(t)
 	traceReader := &tracestoremocks.Reader{}
 	dependencyReader := &depsmocks.Reader{}
 
@@ -1097,13 +1172,13 @@ func TestServerGRPC_HeaderForwarding(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // TestServerGRPC_RecoversFromPanic checks that a panic while serving one call,
@@ -1111,6 +1186,7 @@ func TestServerGRPC_HeaderForwarding(t *testing.T) {
 // the test binary. The tenancy interceptor, which runs after recovery, must still
 // reject a call that carries no tenant.
 func TestServerGRPC_RecoversFromPanic(t *testing.T) {
+	serveAPIV2QueryService(t)
 	traceReader := &tracestoremocks.Reader{}
 	traceReader.On("GetServices", mock.Anything).Run(func(mock.Arguments) { panic("storage failed") }).Once()
 	traceReader.On("GetServices", mock.Anything).Return([]string{"svc"}, nil)
@@ -1118,11 +1194,11 @@ func TestServerGRPC_RecoversFromPanic(t *testing.T) {
 	qs := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{})
 
 	opts := &QueryOptions{
-		Tenancy: tenancy.Options{Enabled: true},
-		HTTP:    confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
-		GRPC:    configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		TenancyLegacy: tenancy.Options{Enabled: true},
+		HTTP:          confighttp.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
+		GRPC:          configgrpc.ServerConfig{NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP}},
 	}
-	tenancyMgr := tenancy.NewManager(&opts.Tenancy)
+	tenancyMgr := tenancy.NewManager(&opts.TenancyLegacy)
 	core, logs := observer.New(zap.ErrorLevel)
 	telset := initTelSet(zap.New(core), nooptrace.NewTracerProvider())
 	server, err := NewServer(context.Background(), qs, nil, opts, noBackendCaps, tenancyMgr, telset)
@@ -1182,13 +1258,13 @@ func TestInitRouter_HeaderForwarding(t *testing.T) {
 	handler.ServeHTTP(httptest.NewRecorder(), req)
 
 	require.NotNil(t, capturedCtx, "GetServices was not called")
-	var gotUser string
+	var gotUser []string
 	for _, c := range headerforwarding.CapturedFromContext(capturedCtx) {
 		if c.Header.HTTPName == "x-user" {
-			gotUser = c.Value
+			gotUser = c.Values
 		}
 	}
-	assert.Equal(t, "alice", gotUser)
+	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
 // A header named in header_forwarding reaches the agent on each turn's WebSocket
@@ -1289,6 +1365,33 @@ func TestInitRouterAIHandlerRegistration(t *testing.T) {
 		handler.ServeHTTP(rr, req)
 
 		require.Equal(t, http.StatusBadGateway, rr.Code)
+	})
+
+	// The chat endpoint trusts the origins the query server's CORS config already
+	// allows, and refuses other cross-origin browser requests before dialing the agent.
+	t.Run("ai chat trusts cors allowed origins", func(t *testing.T) {
+		opts := DefaultQueryOptions()
+		opts.HTTP.CORS = configoptional.Some(confighttp.CORSConfig{AllowedOrigins: []string{"https://ui.example.com"}})
+		opts.AI = configoptional.Some(jaegerai.Config{AgentURL: "ws://127.0.0.1:1", MaxRequestBodySize: 1 << 20})
+
+		handler, cs, err := initRouter(context.Background(), querySvc.qs, nil, &opts, noBackendCaps, tenancyMgr, telset)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			require.NoError(t, cs.Close())
+		})
+
+		post := func(origin string) int {
+			req := httptest.NewRequest(http.MethodPost, "/api/ai/chat", strings.NewReader(`{"messages":[{"role":"user","content":"hello"}]}`))
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Sec-Fetch-Site", "cross-site")
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+			return rr.Code
+		}
+
+		// Bad gateway means the request passed the check and the gateway tried the agent.
+		assert.Equal(t, http.StatusBadGateway, post("https://ui.example.com"))
+		assert.Equal(t, http.StatusForbidden, post("https://attacker.example"))
 	})
 
 	t.Run("ai handler registered with base path", func(t *testing.T) {
