@@ -29,7 +29,7 @@ func TestCalculateTimeRange(t *testing.T) {
 }
 
 func TestCalculateTimeRangeRoundsFractionalUpperBoundUp(t *testing.T) {
-	endTime := time.Date(2026, 1, 15, 12, 0, 0, 500_000, time.UTC)
+	endTime := time.Date(2026, 1, 15, 12, 0, 0, 500000, time.UTC)
 	lookback := time.Hour
 
 	tr, err := calculateTimeRange(&metricstore.BaseQueryParameters{
