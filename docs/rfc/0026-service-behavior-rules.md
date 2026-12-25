@@ -3,7 +3,7 @@
 - **Status:** Partially Implemented, M1 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-21
-- **Last Updated:** 2026-12-23
+- **Last Updated:** 2026-12-24
 - **Related:** [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0018 (Streaming Responses in the API v3 HTTP Gateway)](./0018-streaming-http-api.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md)
 
 ---
@@ -45,20 +45,23 @@ A "service" in this RFC is a component of a Jaeger binary that serves a network 
 
 A rule states the behavior that a service is held to. It does not ask Jaeger to adopt the message types of Google's APIs.
 
+Every limit that these rules require is a setting of the service. A value in the code is only the default of that setting, and an operator may raise or lower it. A limit is always in effect: no value of a setting turns it off, and an operator who wants no limit in practice sets a very large number. The rules say what the service does under the values that the operator set. They do not limit how large an operator sets a value.
+
 ### 3.1 Limits on one request
 
-- **R1 (response size).** A method that returns a collection, which includes the spans of one trace, must return it in pages, as a stream that the client paces, or with a documented maximum number of items.
+- **R1 (response size).** A method that returns a collection, which includes the spans of one trace, must return it in pages, as a stream that the client paces¹, or with a documented maximum number of items.
   - *Source: [AIP-158](https://google.aip.dev/158): "RPCs returning collections of data must provide pagination at the outset". The maximum follows the enforced upper bound of [AIP-144](https://google.aip.dev/144); documenting it is this RFC's own. The stream is this RFC's own.*
-- **R2 (query).** The service must enforce a documented maximum on every size that a client controls in a query, such as the number of trace IDs or the width of the time range, and must reject (R8) a query above it. A page size above its maximum is reduced to the maximum instead.
-  - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for an enforced maximum on every incoming parameter and payload. [AIP-158](https://google.aip.dev/158) reduces the page size.*
+- **R2 (query).** The service must enforce a documented maximum on every size that a client controls in a query, such as the number of trace IDs or the width of the time range, and must reject (R8) a query above it. A page size above its maximum is reduced to the maximum instead².
+  - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) asks for an enforced maximum on every incoming parameter and payload. [AIP-158](https://google.aip.dev/158) reduces the page size, and requires a next page token whenever the end of the collection is not reached. The reason for treating the two cases differently, in footnote ², is this RFC's own.*
 - **R3 (ingestion).** The service must enforce a documented maximum on every size inside a span, such as the length of an attribute value. It must drop or truncate what is above the maximum, store the rest of the request, and report what it did not store.
   - *Source: The same item of [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) as R2, and the [partial success](https://opentelemetry.io/docs/specs/otlp/#partial-success) of OTLP.*
-- **R4 (memory).** The service must keep the memory that it holds for one request under a fixed maximum, whatever amount of data the request matches. A memory limit on the process does not satisfy this rule.
+- **R4 (memory).** The service must keep the memory that it holds for one request under a configured maximum, whatever amount of data the request matches. A memory limit on the process does not satisfy this rule.
   - *Source: Derived from the limit on allocable memory in [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/).*
 - **R5 (time).** The service must stop the work on a request when its configured time limit passes or the client cancels, and must pass the earlier of that limit and the client's deadline to every remote call. The service may also stop a stream when the client reads nothing for a configured time. A request or a stream that the service stops at the time limit must return `DEADLINE_EXCEEDED` (R8).
   - *Source: [OWASP API4](https://owasp.org/API-Security/editions/2023/en/0xa4-unrestricted-resource-consumption/) lists execution timeouts. The [AWS article](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/) describes a timeout on every remote call as a best practice. [RFC 0018](./0018-streaming-http-api.md), section 6.4, defines the error at the end of an HTTP stream.*
 
-A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor: the client paces it (R1), the service holds a buffer of a fixed size (R4), and the time limit stops it (R5).
+- ¹ A stream needs no limit on its total size, for the same reason that a database can return a result of any size through a cursor: the client paces it (R1), the service holds a buffer of a bounded size (R4), and the time limit stops it (R5).
+- ² A page size is reduced and any other size is rejected because of what the client has to do to receive the whole result. Where a method returns a collection in pages (R1), a page that does not reach the end of the collection carries a next page token, so a client that follows the token receives the whole result, whatever the page size. No other size has such a token. If the service reduced the width of the time range, it would answer a different query from the one that the client sent. A statement in the response (R6) would reach only a client that looks for it, and a rejection reaches every client.
 
 ### 3.2 Results
 
@@ -107,6 +110,8 @@ A change that adds a method to a service is reviewed against the rules. The rule
 
 A change to an existing method is held to the rules for the behavior that it changes, and not for the rest of the method. The rules make no claim about the code that exists: a method that predates this RFC may not satisfy a rule. Section 7 lists the deviations that are known, and milestone M2 completes the list.
 
+A limit of this RFC takes precedence over a rule of another RFC that says what a method returns. Such a rule describes the result before a limit is applied. For example, [RFC 0027](./0027-time-range-semantics.md) requires a search to return every span of a matched trace, and a response that cuts a trace at `max_trace_size` and says so (R6) follows both RFCs.
+
 A rule can turn out not to hold for Jaeger, or not to hold for one API. A maintainer decides that in the review of the change that departs from the rule, and the author of the change must record the departure in the inventory of section 7, with its reason. A departure that is decided after this RFC is Implemented is recorded in the ADR that this RFC graduates into (M3). A departure that is not recorded is a defect.
 
 ---
@@ -149,6 +154,8 @@ The inventory is incomplete until M2 is delivered. Apart from section 7.2, a ser
 ### 7.1 Query service
 
 - **7.1.1 `GetServices`, `GetOperations` and `GetDependencies` of API v3 (R1).** Each method returns its whole result in one message, with no pages, no stream and no documented maximum (`proto/api_v3/query_service.proto` in `jaeger-idl`). Observed at `60a75445d`.
+- **7.1.2 The limits of a search are constants (section 3).** The largest search depth that the query service accepts and the largest page of a paginated search are the constants `MaxSearchDepth` and `MaxPageSize`, and an operator cannot change either (`internal/storage/v2/api/tracestore/reader.go`). Observed at `a0f9f024f`.
+- **7.1.3 `max_trace_size` can be turned off (section 3).** The value 0, which is the default, means no limit (`cmd/jaeger/internal/extension/jaegerquery/internal/config.go`). Observed at `a0f9f024f`.
 
 ### 7.2 Every service
 
