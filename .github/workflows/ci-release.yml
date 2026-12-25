@@ -66,6 +66,8 @@ jobs:
         git fetch --prune --unshallow --tags
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: binary
 
     - uses: ./.github/actions/setup-node.js
 
@@ -258,6 +260,8 @@ jobs:
         ref: ${{ inputs.ref }}
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: none
 
     # Authenticated manifest checks avoid the anonymous Docker Hub rate limit.
     - name: Log in to Docker Hub

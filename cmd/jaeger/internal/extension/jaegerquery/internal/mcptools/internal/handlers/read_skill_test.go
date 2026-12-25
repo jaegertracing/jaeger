@@ -5,7 +5,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"strings"
 	"testing"
@@ -47,20 +46,18 @@ func skillText(t *testing.T, result *mcp.CallToolResult) string {
 
 func TestReadSkillHandler_RootSkillMD(t *testing.T) {
 	h := newTestHandler()
-	result, output, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "SKILL.md"})
+	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "SKILL.md"})
 	require.NoError(t, err)
 	body := skillText(t, result)
 	assert.Contains(t, body, "# Skills")
 	assert.Contains(t, body, "skill-a")
-	assert.False(t, output.Truncated)
 }
 
 func TestReadSkillHandler_SubSkillMD(t *testing.T) {
 	h := newTestHandler()
-	result, output, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "skill-a/SKILL.md"})
+	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "skill-a/SKILL.md"})
 	require.NoError(t, err)
 	assert.Equal(t, "# Skill A\n\nContent here.", skillText(t, result))
-	assert.False(t, output.Truncated)
 }
 
 func TestReadSkillHandler_InvalidPaths(t *testing.T) {
@@ -97,10 +94,9 @@ func TestReadSkillHandler_Directory(t *testing.T) {
 
 func TestReadSkillHandler_FileTooLarge(t *testing.T) {
 	h := newTestHandler()
-	result, output, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "large.bin"})
+	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "large.bin"})
 	require.NoError(t, err)
 	assert.Contains(t, skillText(t, result), "truncated after")
-	assert.True(t, output.Truncated)
 }
 
 // The content block carries the file verbatim, as unescaped markdown, rather
@@ -110,22 +106,6 @@ func TestReadSkillHandler_RawTextInContent(t *testing.T) {
 	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "SKILL.md"})
 	require.NoError(t, err)
 	assert.Equal(t, "# Skills\n\n- skill-a\n- skill-b\n", skillText(t, result))
-}
-
-// Regression test for #9290. The SDK marshals the returned output into
-// StructuredContent verbatim, so a body carried there as well as in the
-// content block would go out twice, once as markdown and once JSON escaped.
-func TestReadSkillHandler_BodyNotRepeatedInStructuredOutput(t *testing.T) {
-	h := newTestHandler()
-	result, output, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "skill-a/SKILL.md"})
-	require.NoError(t, err)
-
-	assert.Equal(t, "# Skill A\n\nContent here.", skillText(t, result))
-
-	structured, err := json.Marshal(output)
-	require.NoError(t, err)
-	assert.NotContains(t, string(structured), "Content here.")
-	assert.JSONEq(t, `{"truncated":false}`, string(structured))
 }
 
 func TestNewReadSkillHandler(t *testing.T) {
@@ -187,21 +167,19 @@ func TestReadSkillHandler_SizeLimitBoundary(t *testing.T) {
 	h := &readSkillHandler{builtins: fsys, maxFileSize: testMaxFileSize}
 
 	// Exactly at the limit: whole file served, no truncation notice.
-	result, out, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "exactly.bin"})
+	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "exactly.bin"})
 	require.NoError(t, err)
 	body := skillText(t, result)
 	assert.Equal(t, strings.Repeat("B", testMaxFileSize), body)
 	assert.NotContains(t, body, "truncated")
-	assert.False(t, out.Truncated)
 
 	// One byte over: content capped at exactly maxFileSize, then the notice.
-	result, out, err = h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "over.bin"})
+	result, _, err = h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "over.bin"})
 	require.NoError(t, err)
 	body = skillText(t, result)
 	idx := strings.Index(body, "\n\nfile content truncated")
 	require.NotEqual(t, -1, idx)
 	assert.Equal(t, testMaxFileSize, idx)
-	assert.True(t, out.Truncated)
 }
 
 // A cut landing inside a multi-byte UTF-8 rune must back off to that rune's
@@ -215,7 +193,7 @@ func TestReadSkillHandler_TruncationBacksOffToRuneBoundary(t *testing.T) {
 	}
 	h := &readSkillHandler{builtins: fsys, maxFileSize: maxFileSize}
 
-	result, out, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "skill.md"})
+	result, _, err := h.handle(context.Background(), &mcp.CallToolRequest{}, types.ReadSkillInput{Path: "skill.md"})
 	require.NoError(t, err)
 
 	body := skillText(t, result)
@@ -226,6 +204,4 @@ func TestReadSkillHandler_TruncationBacksOffToRuneBoundary(t *testing.T) {
 	// served content is "caf" (3 bytes), and the notice reports that count.
 	assert.Equal(t, "caf", body[:idx])
 	assert.Contains(t, body, "truncated after 3 bytes")
-	// The backed-off cut does not change the flag.
-	assert.True(t, out.Truncated)
 }

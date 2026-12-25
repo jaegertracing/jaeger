@@ -28,6 +28,9 @@ install-test-tools: $(GOTESTSUM)
 .PHONY: install-lint-tools
 install-lint-tools: $(LINT) $(GOFUMPT)
 
+.PHONY: install-mock-tools
+install-mock-tools: $(MOCKERY)
+
 .PHONY: install-coverage-tools
 install-coverage-tools: $(GOCOVMERGE)
 

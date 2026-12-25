@@ -83,6 +83,13 @@ not promise durable storage before returning success. The synchronous Kafka and
 dead-letter examples instead keep `wait_for_result: true`, retries, and their
 byte-sized queue and batch limits.
 
+The Cassandra example, [`config-cassandra.yaml`](../../../config-cassandra.yaml),
+differs from the other storage examples: its queue has several consumers and
+no batching. The Cassandra writer stores the spans of a request one at a time,
+so it writes a merged batch no faster than the requests that the batch holds.
+Without batching, each consumer writes one queued request, so the exporter
+writes up to as many requests at the same time as the queue has consumers.
+
 Jaeger's storage exporter calls this setting `queue.batch`; standard OTLP and
 Kafka exporters call it `sending_queue.batch`. Their migrated examples retain
 the exporter queue defaults (1000 requests and 10 consumers). Queue capacity is

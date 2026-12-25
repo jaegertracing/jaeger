@@ -5,20 +5,12 @@ package tracestore
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"time"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-)
-
-// minUnixNanoTime and maxUnixNanoTime are the earliest and the latest instant that a signed
-// 64-bit count of Unix nanoseconds holds. The lowering passes a timestamp constant to
-// ClickHouse as such a count.
-var (
-	minUnixNanoTime = time.Unix(0, math.MinInt64)
-	maxUnixNanoTime = time.Unix(0, math.MaxInt64)
+	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 )
 
 // builtinFieldColumns is the built-in fields this lowering compares, keyed by level and name.
@@ -228,7 +220,7 @@ func builtinFieldValue(fieldType expression.FieldType, valueExpr expression.Expr
 			return nil, errTypedConstant(valueExpr)
 		}
 		// The result of UnixNano is undefined for a time outside this range.
-		if v.Value.Before(minUnixNanoTime) || v.Value.After(maxUnixNanoTime) {
+		if v.Value.Before(sql.MinUnixNanoTime) || v.Value.After(sql.MaxUnixNanoTime) {
 			return nil, fmt.Errorf("%w: the timestamp %s is outside the range of signed 64-bit Unix nanoseconds",
 				tracestore.ErrFilterUnsupported, v.Value.Format(time.RFC3339Nano))
 		}

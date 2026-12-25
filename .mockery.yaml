@@ -9,6 +9,9 @@ filename: mocks.go
 template-data:
   boilerplate-file: .mockery.header.txt
 packages:
+  github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3:
+    interfaces:
+      QueryService: {}
   github.com/jaegertracing/jaeger/internal/distributedlock:
     config:
       all: true

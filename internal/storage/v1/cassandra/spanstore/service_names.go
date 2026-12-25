@@ -58,31 +58,31 @@ func NewServiceNamesStorage(
 
 // Write saves a single service name
 func (s *ServiceNamesStorage) Write(serviceName string) error {
-	var err error
-	query := s.session.Query(s.InsertStmt)
-	if inCache := checkWriteCache(serviceName, s.serviceNames, s.writeCacheTTL); !inCache {
-		q := query.Bind(serviceName)
-		err2 := s.metrics.Exec(q, s.logger)
-		if err2 != nil {
-			s.serviceNames.Delete(serviceName)
-			err = err2
-		}
+	if isInWriteCache(serviceName, s.serviceNames, s.writeCacheTTL) {
+		return nil
 	}
-	return err
+	q := s.session.Query(s.InsertStmt).Bind(serviceName)
+	if err := s.metrics.Exec(q, s.logger); err != nil {
+		return err
+	}
+	putInWriteCache(serviceName, s.serviceNames, s.writeCacheTTL)
+	return nil
 }
 
-// checks if the key is in cache; returns true if it is, otherwise puts it there and returns false
-func checkWriteCache(key string, c cache.Cache, writeCacheTTL time.Duration) bool {
-	if writeCacheTTL == 0 {
-		return false
-	}
-	// even though there is a race condition between Get and Put, it's not a problem for storage,
-	// it simply means we might write the same service name twice.
-	inCache := c.Get(key)
-	if inCache == nil {
+// isInWriteCache reports whether the write cache holds the key. The cache holds a key
+// for up to writeCacheTTL after its insert succeeds.
+func isInWriteCache(key string, c cache.Cache, writeCacheTTL time.Duration) bool {
+	return writeCacheTTL != 0 && c.Get(key) != nil
+}
+
+// putInWriteCache is called only after the insert of the key succeeds, so concurrent writers
+// of a new key each insert it, which writes the same row. A key that is cached before its insert
+// lets a concurrent writer skip its own insert, and when the first insert then fails, the name is
+// missing from the table until a later span carries it.
+func putInWriteCache(key string, c cache.Cache, writeCacheTTL time.Duration) {
+	if writeCacheTTL != 0 {
 		c.Put(key, key)
 	}
-	return inCache != nil
 }
 
 // GetServices returns all services traced by Jaeger

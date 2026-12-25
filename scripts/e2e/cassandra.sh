@@ -9,7 +9,6 @@ export CASSANDRA_USERNAME="cassandra"
 export CASSANDRA_PASSWORD="cassandra"
 success="false"
 timeout=600
-end_time=$((SECONDS + timeout))
 
 SKIP_APPLY_SCHEMA=${SKIP_APPLY_SCHEMA:-"false"}
 export CASSANDRA_CREATE_SCHEMA=${SKIP_APPLY_SCHEMA}
@@ -36,8 +35,13 @@ setup_cassandra() {
 healthcheck_cassandra() {
   local cas_version=$1
   local container_name="cassandra-${cas_version}"
-  # Since the healthcheck in cassandra is done at the interval of 30s
-  local wait_seconds=30
+  # Each poll reads the health status that Docker last recorded and runs no check in the
+  # container, so a short interval costs nothing. The interval bounds how long after the status
+  # changes this loop notices.
+  local wait_seconds=5
+  # The deadline starts here and not with the script, because the build that runs before this
+  # wait can take longer than the timeout on a slow runner.
+  local end_time=$((SECONDS + timeout))
 
   while [ $SECONDS -lt $end_time ]; do
     status=$(docker inspect -f '{{ .State.Health.Status }}' "${container_name}")
@@ -95,11 +99,31 @@ run_integration_test() {
   local primaryKeyspace="jaeger_v1_dc1"
   local archiveKeyspace="jaeger_v1_dc1_archive"
   local compose_file="docker-compose/cassandra/v$major_version/docker-compose.yaml"
+  local build_target
+  local test_target
+
+  if [ "${storageTest}" = "direct" ]; then
+    build_target=build-storage-integration-test
+    test_target=storage-integration-test
+  elif [ "${storageTest}" == "e2e" ]; then
+    build_target=build-jaeger-v2-storage-integration-test
+    test_target=jaeger-v2-storage-integration-test
+  elif [ "${storageTest}" == "compat" ]; then
+    build_target=build-jaeger-v2-storage-integration-test
+    test_target=jaeger-v2-backward-compatibility-test
+  else
+    echo "Unknown storage_test value $storageTest. Valid options are direct, e2e or compat"
+    exit 1
+  fi
 
   setup_cassandra "${compose_file}"
 
   # shellcheck disable=SC2064
   trap "teardown_cassandra ${compose_file}" EXIT
+
+  # The build runs before the wait for Cassandra, which takes a minute or two to start, so that
+  # the two overlap. The test target then finds its packages in the Go build cache.
+  make "${build_target}"
 
   healthcheck_cassandra "${major_version}"
 
@@ -108,16 +132,7 @@ run_integration_test() {
     apply_schema "$schema_version" "$archiveKeyspace"
   fi
 
-  if [ "${storageTest}" = "direct" ]; then
-    STORAGE=cassandra make storage-integration-test
-  elif [ "${storageTest}" == "e2e" ]; then
-    STORAGE=cassandra make jaeger-v2-storage-integration-test
-  elif [ "${storageTest}" == "compat" ]; then
-    STORAGE=cassandra make jaeger-v2-backward-compatibility-test
-  else
-    echo "Unknown storage_test value $storageTest. Valid options are direct, e2e or compat"
-    exit 1
-  fi
+  STORAGE=cassandra make "${test_target}"
   success="true"
 }
 

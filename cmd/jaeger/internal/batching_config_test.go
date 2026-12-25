@@ -29,7 +29,7 @@ import (
 // grpcDefaultMaxMessageBytes is the receive limit of a grpc-go server that does not set one.
 const grpcDefaultMaxMessageBytes = 4 * 1024 * 1024
 
-func TestShippedConfigsUseQueueBatching(t *testing.T) {
+func TestShippedConfigsQueueSettings(t *testing.T) {
 	const gateID = "pkg.exporterhelper.queueBatchEnabled"
 	registry := featuregate.GlobalRegistry()
 	var gate *featuregate.Gate
@@ -74,7 +74,7 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 
 					if raw, ok := cfg.Processors[component.MustNewID("queue_batch")]; ok {
 						shared := raw.(*exporterhelper.QueueBatchConfig)
-						assertStorageBatchQueue(t, shared)
+						assertStorageQueue(t, storageQueue{numConsumers: 1, hasSpanBatch: true}, shared)
 						assert.Equal(t, []component.ID{component.MustNewID("queue_batch")}, traces.Processors)
 						assert.Equal(t, []component.ID{storageexporter.ID, component.MustNewID("spanmetrics")}, traces.Exporters)
 						storage := cfg.Exporters[storageexporter.ID].(*storageexporter.Config)
@@ -89,12 +89,16 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 							assert.Equal(t, exporterhelper.RequestSizerTypeBytes, queue.Get().Sizer)
 							return
 						}
-						if strings.HasSuffix(file, "remote-storage.yaml") {
-							assertStorageQueue(t, queue.Get())
-							assertBatchFitsMessage(t, queue.Get(), grpcDefaultMaxMessageBytes)
-							return
+						var want storageQueue
+						switch {
+						case filepath.Base(file) == "config-cassandra.yaml":
+							want = storageQueue{numConsumers: 10}
+						case strings.HasSuffix(file, "remote-storage.yaml"):
+							want = storageQueue{numConsumers: 1, maxMessageBytes: grpcDefaultMaxMessageBytes}
+						default:
+							want = storageQueue{numConsumers: 1, hasSpanBatch: true}
 						}
-						assertStorageBatchQueue(t, queue.Get())
+						assertStorageQueue(t, want, queue.Get())
 						if filepath.Base(file) == "config.yaml" || filepath.Base(file) == "config-cassandra.yaml" {
 							assert.Equal(t, []component.ID{component.MustNewID("adaptive_sampling")}, traces.Processors)
 						}
@@ -105,7 +109,7 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 						queue := kafkaCfg.QueueBatchConfig
 						require.True(t, queue.HasValue())
 						assertStandardExporterQueue(t, queue.Get())
-						// The batch is measured as protobuf, and otlp_json is several times larger.
+						// The batch is measured as protobuf, and small spans are about three times larger in otlp_json.
 						assertBatchFitsMessage(t, queue.Get(), int64(kafkaCfg.Producer.MaxMessageBytes)/3)
 						return
 					}
@@ -153,22 +157,34 @@ func assertDataStreamBatching(t *testing.T, factories otelcol.Factories, file st
 	storageCfg := cfg.Exporters[storageexporter.ID].(*storageexporter.Config)
 	require.NoError(t, confmap.Validate(storageCfg))
 	require.True(t, storageCfg.QueueConfig.HasValue())
-	assertStorageBatchQueue(t, storageCfg.QueueConfig.Get())
+	assertStorageQueue(t, storageQueue{numConsumers: 1, hasSpanBatch: true}, storageCfg.QueueConfig.Get())
 }
 
-func assertStorageBatchQueue(t *testing.T, cfg *exporterhelper.QueueBatchConfig) {
-	t.Helper()
-	assertStorageQueue(t, cfg)
-	assertSpanBatch(t, cfg)
+// storageQueue holds the queue settings in which the storage configs differ.
+// config-cassandra.yaml and the *remote-storage.yaml configs say why they do.
+type storageQueue struct {
+	numConsumers int
+	// hasSpanBatch expects batches counted in spans, without a maximum size.
+	hasSpanBatch bool
+	// maxMessageBytes, if set, expects batches counted in bytes that stay below it.
+	maxMessageBytes int64
 }
 
-func assertStorageQueue(t *testing.T, cfg *exporterhelper.QueueBatchConfig) {
+func assertStorageQueue(t *testing.T, want storageQueue, cfg *exporterhelper.QueueBatchConfig) {
 	t.Helper()
 	assert.Equal(t, exporterhelper.RequestSizerTypeRequests, cfg.Sizer)
-	assert.Equal(t, 1, cfg.NumConsumers)
+	assert.Equal(t, want.numConsumers, cfg.NumConsumers)
 	assert.EqualValues(t, 8192, cfg.QueueSize)
 	assert.True(t, cfg.BlockOnOverflow)
 	assert.False(t, cfg.WaitForResult)
+	switch {
+	case want.hasSpanBatch:
+		assertSpanBatch(t, cfg)
+	case want.maxMessageBytes > 0:
+		assertBatchFitsMessage(t, cfg, want.maxMessageBytes)
+	default:
+		assert.False(t, cfg.Batch.HasValue())
+	}
 }
 
 func assertStandardExporterQueue(t *testing.T, cfg *exporterhelper.QueueBatchConfig) {

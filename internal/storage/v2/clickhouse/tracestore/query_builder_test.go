@@ -4,6 +4,7 @@
 package tracestore
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -167,6 +168,16 @@ func TestBuildGetTracesQuery(t *testing.T) {
 			},
 			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)",
 			expectedArgs: []any{traceID, now.UnixNano()},
+		},
+		{
+			name: "with bounds outside the range of Unix nanoseconds",
+			params: tracestore.GetTraceParams{
+				TraceID: traceID,
+				Start:   time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC),
+				End:     time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+			},
+			expectedSQL:  nestedSelectSpansByTraceID + "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)\n\tAND s.start_time <= fromUnixTimestamp64Nano(?)",
+			expectedArgs: []any{traceID, int64(math.MinInt64), int64(math.MaxInt64)},
 		},
 	}
 
