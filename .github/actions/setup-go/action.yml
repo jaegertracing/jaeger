@@ -65,10 +65,10 @@ runs:
         # A compiled package is kept for one Go version and one OS release of the runner. The
         # source of a module is the same for all of them, so the key of the module cache names
         # neither.
-        modules_prefix="trial-go-modules-"
-        test_prefix="trial-go-build-test-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
-        binary_prefix="trial-go-build-binary-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
-        tools_prefix="trial-go-build-tools-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
+        modules_prefix="go-modules-"
+        test_prefix="go-build-test-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
+        binary_prefix="go-build-binary-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
+        tools_prefix="go-build-tools-${RUNNER_OS}-${RUNNER_ARCH}-${ImageOS}-go${GO_VERSION}-"
         {
           echo "modules-prefix=${modules_prefix}"
           echo "modules-key=${modules_prefix}${GO_SUM_HASH}"
