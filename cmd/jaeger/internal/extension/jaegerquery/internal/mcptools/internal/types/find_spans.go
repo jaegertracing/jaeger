@@ -19,7 +19,7 @@ type FindSpansInput struct {
 
 // FindSpansOutput defines the output of the find_spans MCP tool.
 type FindSpansOutput struct {
-	Spans []SpanSummary `json:"spans,omitempty" jsonschema:"List of spans matching the search criteria"`
+	Spans []SpanSummary `json:"spans" jsonschema:"List of spans matching the search criteria"`
 	Error string        `json:"error,omitempty" jsonschema:"Error message if partial results were returned"`
 }
 
