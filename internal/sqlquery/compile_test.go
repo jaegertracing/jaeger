@@ -1303,6 +1303,53 @@ func TestRefusals(t *testing.T) {
 			want: "a column alias in SELECT has no effect",
 		},
 		{
+			name: "spans parenthesized qualified star aliased",
+			sql: `
+				SELECT (s.* AS x)
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(s.* AS x)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "spans parenthesized distinct qualified star",
+			sql: `
+				SELECT (DISTINCT s.*)
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(DISTINCT s.*)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "spans parenthesized column aliased",
+			sql: `
+				SELECT (duration AS x)
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(duration AS x)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "order by parenthesized column aliased",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+				ORDER BY (duration AS x)`,
+			at:   "(duration AS x)",
+			want: "ORDER BY takes a sortable column",
+		},
+		{
+			name: "order by parenthesized column with second argument list",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+				ORDER BY (duration)(1)`,
+			at:   "(duration)(1)",
+			want: "ORDER BY takes a sortable column",
+		},
+		{
 			name: "distinct trace_id aliased",
 			sql: `
 				SELECT DISTINCT trace_id AS t
