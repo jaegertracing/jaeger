@@ -10,6 +10,7 @@ import (
 
 	"github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
@@ -281,6 +282,38 @@ func TestTrimMetricPointsBefore(t *testing.T) {
 
 	result := trimMetricPointsBefore(input, now.Add(-90*time.Second).UnixMilli())
 	assert.Len(t, result.Metrics[0].MetricPoints, 2)
+}
+
+// TestCallRateFirstPointHasFullWindow builds the cumulative call counts that
+// the query returns for a lower bound inside a bucket and a rate period that
+// is not a multiple of the step, and checks that the first point returned
+// has a full window.
+func TestCallRateFirstPointHasFullWindow(t *testing.T) {
+	endTime := time.Date(2026, 1, 15, 13, 0, 45, 0, time.UTC)
+	lookback := time.Hour
+	step := time.Minute
+	ratePer := 90 * time.Second
+	params := metricstore.BaseQueryParameters{
+		EndTime:  &endTime,
+		Lookback: &lookback,
+		Step:     &step,
+		RatePer:  &ratePer,
+	}
+	timeRange, err := calculateRateTimeRange(&params)
+	require.NoError(t, err)
+
+	// One call per second: each bucket adds 60 to the cumulative sum. Each
+	// point carries the upper bound of its bucket.
+	firstKey := timeRange.extendedStartTimeMillis / step.Milliseconds() * step.Milliseconds()
+	var points []*metrics.MetricPoint
+	for key, total := firstKey, 60.0; key < timeRange.endTimeMillis; key, total = key+step.Milliseconds(), total+60 {
+		points = append(points, createMetricPoint(time.UnixMilli(key+step.Milliseconds()), total))
+	}
+
+	result := CalculateCallRates(createMetricFamily("service_call_rate", []*metrics.Metric{createMetric(points)}), params, timeRange)
+	first := result.Metrics[0].MetricPoints[0]
+	assert.Equal(t, time.Date(2026, 1, 15, 12, 1, 0, 0, time.UTC).Unix(), first.Timestamp.Seconds)
+	assert.InDelta(t, 1.0, first.GetGaugeValue().GetDoubleValue(), 0.001)
 }
 
 func TestTrimMetricPointsBeforeLowerBound(t *testing.T) {

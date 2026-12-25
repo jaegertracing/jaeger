@@ -260,10 +260,20 @@ func calculateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange, err
 	startTime := endTime.Add(-*params.Lookback)
 
 	return TimeRange{
-		startTimeMillis:         startTime.UnixMilli(),
-		endTimeMillis:           endTime.UnixMilli(),
+		startTimeMillis: startTime.UnixMilli(),
+		// Spans are stored in milliseconds and the upper bound is excluded, so a
+		// fractional upper bound is rounded up (RFC 0027 section 3.6).
+		endTimeMillis:           ceilToMillis(endTime),
 		extendedStartTimeMillis: startTime.UnixMilli(),
 	}, nil
+}
+
+func ceilToMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if t.After(time.UnixMilli(ms)) {
+		ms++
+	}
+	return ms
 }
 
 func calculateRateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange, error) {
@@ -274,6 +284,11 @@ func calculateRateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange,
 	if params.RatePer == nil {
 		return TimeRange{}, errors.New("invalid parameters: RatePer is required")
 	}
-	timeRange.extendedStartTimeMillis -= params.RatePer.Milliseconds()
+	if params.Step == nil {
+		return TimeRange{}, errors.New("invalid parameters: Step is required")
+	}
+	// The rate of the first data point needs the cumulative values of the
+	// whole steps of its window before it.
+	timeRange.extendedStartTimeMillis -= int64(rateLookbackSteps(*params)) * params.Step.Milliseconds()
 	return timeRange, nil
 }
