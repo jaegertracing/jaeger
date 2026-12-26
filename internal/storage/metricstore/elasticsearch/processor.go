@@ -22,16 +22,17 @@ func ScaleAndRoundLatencies(mf *metrics.MetricFamily) *metrics.MetricFamily {
 	return applySlidingWindow(mf, lookback, scaleToMillisAndRound)
 }
 
-// CalculateCallRates processes raw call rate metrics by calculating rates and trimming to time range.
+// CalculateCallRates processes raw call rate metrics into rounded rates for display and trims them to the time range.
 func CalculateCallRates(mf *metrics.MetricFamily, params metricstore.BaseQueryParameters, timeRange TimeRange) *metrics.MetricFamily {
-	processed := calcCallRate(mf, params)
+	processed := calcCallRate(mf, params, true)
 	return trimMetricPointsBefore(processed, timeRange.startTimeMillis)
 }
 
-// CalculateErrorRates processes error rate metrics by computing error rates from errors and calls.
-func CalculateErrorRates(rawErrors, calls *metrics.MetricFamily, params metricstore.BaseQueryParameters, timeRange TimeRange) *metrics.MetricFamily {
-	processedErrors := CalculateCallRates(rawErrors, params, timeRange)
-	return calcErrorRates(processedErrors, calls)
+// CalculateErrorRates divides unrounded rates derived from cumulative error and call counts.
+func CalculateErrorRates(rawErrors, rawCalls *metrics.MetricFamily, params metricstore.BaseQueryParameters, timeRange TimeRange) *metrics.MetricFamily {
+	errors := trimMetricPointsBefore(calcCallRate(rawErrors, params, false), timeRange.startTimeMillis)
+	calls := trimMetricPointsBefore(calcCallRate(rawCalls, params, false), timeRange.startTimeMillis)
+	return calcErrorRates(errors, calls)
 }
 
 // calcErrorRates computes error rates by dividing error metrics by call metrics.
@@ -169,8 +170,7 @@ func calculateErrorRateValue(errorPoint, callPoint *metrics.MetricPoint) float64
 	return errorValue / callValue
 }
 
-// calcCallRate defines the rate calculation logic and pass in applySlidingWindow.
-func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParameters) *metrics.MetricFamily {
+func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParameters, roundForDisplay bool) *metrics.MetricFamily {
 	lookback := int(math.Ceil(float64(params.RatePer.Milliseconds()) / float64(params.Step.Milliseconds())))
 	// Ensure lookback >= 1
 	lookback = int(math.Max(float64(lookback), 1))
@@ -206,7 +206,10 @@ func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParamete
 		}
 
 		rate := (lastValue - firstValue) / windowSizeSeconds
-		return math.Round(rate*100) / 100
+		if roundForDisplay {
+			return math.Round(rate*100) / 100
+		}
+		return rate
 	}
 
 	return applySlidingWindow(mf, lookback+1, rateCalculator)
