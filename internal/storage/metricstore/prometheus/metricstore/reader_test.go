@@ -410,6 +410,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) / ` +
+				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) or 0 * ` +
 				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`,
 		},
 		{
@@ -425,6 +426,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
+				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) or 0 * ` +
 				`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
 		},
 		{
@@ -439,6 +441,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(calls{service_name =~ "frontend|emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER|SPAN_KIND_CLIENT"}[10m])) by (service_name) / ` +
+				`sum(rate(calls{service_name =~ "frontend|emailservice", span_kind =~ "SPAN_KIND_SERVER|SPAN_KIND_CLIENT"}[10m])) by (service_name) or 0 * ` +
 				`sum(rate(calls{service_name =~ "frontend|emailservice", span_kind =~ "SPAN_KIND_SERVER|SPAN_KIND_CLIENT"}[10m])) by (service_name)`,
 		},
 		{
@@ -458,6 +461,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(span_metrics_calls_total{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) / ` +
+				`sum(rate(span_metrics_calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) or 0 * ` +
 				`sum(rate(span_metrics_calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`,
 		},
 		{
@@ -477,6 +481,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(span_metrics_calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
+				`sum(rate(span_metrics_calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) or 0 * ` +
 				`sum(rate(span_metrics_calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
 		},
 		{
@@ -496,6 +501,7 @@ func TestGetErrorRates(t *testing.T) {
 			},
 			wantPromQlQuery: `sum(rate(calls_total{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 				`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) / ` +
+				`sum(rate(calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name) or 0 * ` +
 				`sum(rate(calls_total{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`,
 		},
 	} {
@@ -520,208 +526,85 @@ func TestGetErrorRates(t *testing.T) {
 	}
 }
 
-func TestGetErrorRatesZero(t *testing.T) {
-	params := metricstore.ErrorRateQueryParameters{
-		BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{
-			serviceNames: []string{"emailservice"},
-			spanKinds:    []string{"SPAN_KIND_SERVER"},
-		}),
-	}
-	tracer, exp, closer := tracerProvider(t)
-	defer closer()
-
-	const (
-		queryErrorRate = `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
-			`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) / ` +
-			`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-		queryCallRate = `sum(rate(calls{service_name =~ "emailservice", ` +
-			`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-	)
-	wantPromQLQueries := []string{queryErrorRate, queryCallRate}
-	responses := []string{"testdata/empty_response.json", "testdata/service_datapoint_response.json"}
-	var callCount int
-
+func TestGetErrorRatesMixedOperations(t *testing.T) {
+	const total = `sum(rate(calls{service_name =~ "checkout", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`
+	const errorRateQuery = `sum(rate(calls{service_name =~ "checkout", status_code = "STATUS_CODE_ERROR", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name,span_name)`
 	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		defer r.Body.Close()
-
-		u, err := url.Parse("http://" + r.Host + r.RequestURI + "?" + string(body))
-		if assert.NoError(t, err) {
-			q := u.Query()
-			promQuery := q.Get("query")
-			assert.Equal(t, wantPromQLQueries[callCount], promQuery)
-			sendResponse(t, w, responses[callCount])
-			callCount++
-		}
+		assert.Equal(t, errorRateQuery+" / "+total+" or 0 * "+total, r.FormValue("query"))
+		_, err := io.WriteString(w, `{"status":"success","data":{"resultType":"matrix","result":[
+			{"metric":{"service_name":"checkout","span_name":"browse"},"values":[[1620351786,"0"]]},
+			{"metric":{"service_name":"checkout","span_name":"pay"},"values":[[1620351786,"0.25"]]}
+		]}}`)
+		assert.NoError(t, err)
 	}))
-
-	logger := zap.NewNop()
-	address := mockPrometheus.Listener.Addr().String()
-
-	cfg := defaultConfig
-	cfg.ServerURL = "http://" + address
-	cfg.ConnectTimeout = defaultTimeout
-
-	reader, err := NewMetricsReader(cfg, logger, tracer, nil)
-	require.NoError(t, err)
-
 	defer mockPrometheus.Close()
 
-	m, err := reader.GetErrorRates(context.Background(), &params)
+	tracer, _, closer := tracerProvider(t)
+	defer closer()
+	cfg := defaultConfig
+	cfg.ServerURL = mockPrometheus.URL
+	reader, err := NewMetricsReader(cfg, zap.NewNop(), tracer, nil)
 	require.NoError(t, err)
+	params := metricstore.ErrorRateQueryParameters{
+		BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{
+			serviceNames:     []string{"checkout"},
+			spanKinds:        []string{"SPAN_KIND_SERVER"},
+			groupByOperation: true,
+		}),
+	}
 
-	require.Len(t, m.Metrics, 1)
-	mps := m.Metrics[0].MetricPoints
-
-	require.Len(t, mps, 1)
-
-	// Assert that we essentially zeroed the call rate data point.
-	// That is, the timestamp is the same as the call rate's data point, but the value is 0.
-	actualVal := mps[0].Value.(*metrics.MetricPoint_GaugeValue).GaugeValue.Value.(*metrics.GaugeValue_DoubleValue).DoubleValue
-	assert.Zero(t, actualVal)
-	assert.Equal(t, int64(1620351786), mps[0].Timestamp.GetSeconds())
-	assert.Len(t, exp.GetSpans(), 2, "expected an error rate query and a call rate query to be made")
+	m, err := reader.GetErrorRates(t.Context(), &params)
+	require.NoError(t, err)
+	rates := make(map[string]float64)
+	for _, series := range m.Metrics {
+		require.Len(t, series.MetricPoints, 1)
+		point := series.MetricPoints[0]
+		assert.Equal(t, int64(1620351786), point.GetTimestamp().GetSeconds())
+		for _, label := range series.Labels {
+			if label.Name == "operation" {
+				rates[label.Value] = point.GetGaugeValue().GetDoubleValue()
+			}
+		}
+	}
+	assert.Equal(t, map[string]float64{"browse": 0, "pay": 0.25}, rates)
 }
 
 func TestGetErrorRatesNull(t *testing.T) {
-	params := metricstore.ErrorRateQueryParameters{
-		BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{
-			serviceNames: []string{"emailservice"},
-			spanKinds:    []string{"SPAN_KIND_SERVER"},
-		}),
-	}
+	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sendResponse(t, w, "testdata/empty_response.json")
+	}))
+	defer mockPrometheus.Close()
 	tracer, exp, closer := tracerProvider(t)
 	defer closer()
-
-	const (
-		queryErrorRate = `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
-			`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) / ` +
-			`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-		queryCallRate = `sum(rate(calls{service_name =~ "emailservice", ` +
-			`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-	)
-	wantPromQLQueries := []string{queryErrorRate, queryCallRate}
-	responses := []string{"testdata/empty_response.json", "testdata/empty_response.json"}
-	var callCount int
-
-	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		defer r.Body.Close()
-
-		u, err := url.Parse("http://" + r.Host + r.RequestURI + "?" + string(body))
-		assert.NoError(t, err)
-
-		q := u.Query()
-		promQuery := q.Get("query")
-		assert.Equal(t, wantPromQLQueries[callCount], promQuery)
-		sendResponse(t, w, responses[callCount])
-		callCount++
-	}))
-
-	logger := zap.NewNop()
-	address := mockPrometheus.Listener.Addr().String()
-
 	cfg := defaultConfig
-	cfg.ServerURL = "http://" + address
-	cfg.ConnectTimeout = defaultTimeout
-
-	reader, err := NewMetricsReader(cfg, logger, tracer, nil)
+	cfg.ServerURL = mockPrometheus.URL
+	reader, err := NewMetricsReader(cfg, zap.NewNop(), tracer, nil)
 	require.NoError(t, err)
-
-	defer mockPrometheus.Close()
-
-	m, err := reader.GetErrorRates(context.Background(), &params)
+	params := metricstore.ErrorRateQueryParameters{
+		BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{serviceNames: []string{"unused"}}),
+	}
+	m, err := reader.GetErrorRates(t.Context(), &params)
 	require.NoError(t, err)
-	assert.Empty(t, m.Metrics, "expect no error data available")
-	assert.Len(t, exp.GetSpans(), 2, "expected an error rate query and a call rate query to be made")
+	assert.Empty(t, m.Metrics)
+	assert.Len(t, exp.GetSpans(), 1)
 }
 
-func TestGetErrorRatesErrors(t *testing.T) {
-	for _, tc := range []struct {
-		name               string
-		failErrorRateQuery bool
-		failCallRateQuery  bool
-		wantErr            string
-	}{
-		{
-			name:               "error rate query failure",
-			failErrorRateQuery: true,
-			wantErr:            "failed getting error metrics: failed executing metrics query: server_error: server error: 500",
-		},
-		{
-			name:              "call rate query failure",
-			failCallRateQuery: true,
-			wantErr:           "failed getting call metrics: failed executing metrics query: server_error: server error: 500",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			params := metricstore.ErrorRateQueryParameters{
-				BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{
-					serviceNames: []string{"emailservice"},
-					spanKinds:    []string{"SPAN_KIND_SERVER"},
-				}),
-			}
-			tracer, _, closer := tracerProvider(t)
-			defer closer()
-
-			const (
-				queryErrorRate = `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
-					`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name) / ` +
-					`sum(rate(calls{service_name =~ "emailservice", span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-				queryCallRate = `sum(rate(calls{service_name =~ "emailservice", ` +
-					`span_kind =~ "SPAN_KIND_SERVER"}[10m])) by (service_name)`
-			)
-			wantPromQLQueries := []string{queryErrorRate, queryCallRate}
-			responses := []string{"testdata/empty_response.json", "testdata/service_datapoint_response.json"}
-			var callCount int
-
-			mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				defer r.Body.Close()
-
-				u, err := url.Parse("http://" + r.Host + r.RequestURI + "?" + string(body))
-				assert.NoError(t, err)
-
-				q := u.Query()
-				promQuery := q.Get("query")
-				assert.Equal(t, wantPromQLQueries[callCount], promQuery)
-
-				switch promQuery {
-				case queryErrorRate:
-					if tc.failErrorRateQuery {
-						w.WriteHeader(http.StatusInternalServerError)
-					} else {
-						sendResponse(t, w, responses[callCount])
-					}
-				case queryCallRate:
-					if tc.failCallRateQuery {
-						w.WriteHeader(http.StatusInternalServerError)
-					} else {
-						sendResponse(t, w, responses[callCount])
-					}
-				default:
-					t.Errorf("Unexpected Prometheus query: %s", promQuery)
-				}
-				callCount++
-			}))
-
-			logger := zap.NewNop()
-			address := mockPrometheus.Listener.Addr().String()
-
-			cfg := defaultConfig
-			cfg.ServerURL = "http://" + address
-			cfg.ConnectTimeout = defaultTimeout
-
-			reader, err := NewMetricsReader(cfg, logger, tracer, nil)
-			require.NoError(t, err)
-
-			defer mockPrometheus.Close()
-
-			_, err = reader.GetErrorRates(context.Background(), &params)
-			require.Error(t, err)
-			require.EqualError(t, err, tc.wantErr)
-		})
+func TestGetErrorRatesError(t *testing.T) {
+	mockPrometheus := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer mockPrometheus.Close()
+	tracer, _, closer := tracerProvider(t)
+	defer closer()
+	cfg := defaultConfig
+	cfg.ServerURL = mockPrometheus.URL
+	reader, err := NewMetricsReader(cfg, zap.NewNop(), tracer, nil)
+	require.NoError(t, err)
+	params := metricstore.ErrorRateQueryParameters{
+		BaseQueryParameters: buildTestBaseQueryParametersFrom(metricsTestCase{serviceNames: []string{"checkout"}}),
 	}
+	_, err = reader.GetErrorRates(t.Context(), &params)
+	require.EqualError(t, err, "failed getting error metrics: failed executing metrics query: server_error: server error: 500")
 }
 
 func TestInvalidLatencyUnit(t *testing.T) {
@@ -751,7 +634,7 @@ func TestWarningResponse(t *testing.T) {
 	m, err := reader.GetErrorRates(context.Background(), &params)
 	require.NoError(t, err)
 	assert.NotNil(t, m)
-	assert.Len(t, exp.GetSpans(), 2, "expected an error rate query and a call rate query to be made")
+	assert.Len(t, exp.GetSpans(), 1)
 }
 
 type fakePromServer struct {
@@ -1153,6 +1036,8 @@ func TestGetErrorRatesWithFilterAppliesToBothNumeratorAndDenominator(t *testing.
 	cfg := configWithDimensions(metricstore.Dimension{Name: "deployment.environment"})
 	want := `sum(rate(calls{service_name =~ "emailservice", status_code = "STATUS_CODE_ERROR", ` +
 		`span_kind =~ "SPAN_KIND_SERVER", deployment_environment="prod"}[10m])) by (service_name) / ` +
+		`sum(rate(calls{service_name =~ "emailservice", ` +
+		`span_kind =~ "SPAN_KIND_SERVER", deployment_environment="prod"}[10m])) by (service_name) or 0 * ` +
 		`sum(rate(calls{service_name =~ "emailservice", ` +
 		`span_kind =~ "SPAN_KIND_SERVER", deployment_environment="prod"}[10m])) by (service_name)`
 	reader, mockPrometheus := prepareMetricsReaderAndServer(t, cfg, want, nil, tracer)
