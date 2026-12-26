@@ -83,7 +83,7 @@ Each query specifies exact values for `bucket`, `service_name`, and `operation_n
 SELECT trace_id
 FROM duration_index
 WHERE bucket = ? AND service_name = ? AND operation_name = ? AND duration >= ? AND duration <= ?
-AND start_time > ? AND start_time < ?
+AND start_time >= ? AND start_time < ?
 LIMIT ?
 ALLOW FILTERING
 ```
@@ -159,7 +159,7 @@ This approach is documented in code comments and in this ADR to set proper expec
 
 The hourly bucket is wider than most search windows: spans are bucketed with `startTime.Round(durationBucketSize)`, so a bucket holds spans that started up to 30 minutes either side of the hour. A query that selected only on bucket, service, operation and duration therefore returned traces that started outside `StartTimeMin`/`StartTimeMax`, which the other Cassandra query paths never do.
 
-`start_time` is a clustering column that follows `duration`, so it cannot be restricted by a plain range once `duration` is restricted. The query now also restricts `start_time > ? AND start_time < ?` and ends with `ALLOW FILTERING`. The filtering stays inside the single `(service_name, operation_name, bucket)` partition that the query already targets, and it is applied before `LIMIT`, so a busy bucket cannot fill the limit with traces that are then discarded. The bucket iteration, the exclusion of tag filters and the other decisions above are unchanged.
+`start_time` is a clustering column that follows `duration`, so it cannot be restricted by a plain range once `duration` is restricted. The query now also restricts `start_time >= ? AND start_time < ?` and ends with `ALLOW FILTERING`. The filtering stays inside the single `(service_name, operation_name, bucket)` partition that the query already targets, and it is applied before `LIMIT`, so a busy bucket cannot fill the limit with traces that are then discarded. The bucket iteration, the exclusion of tag filters and the other decisions above are unchanged.
 
 The cost is that this is the first `ALLOW FILTERING` in the Cassandra reader. Clusters that run with the `allow_filtering_enabled: false` guardrail reject the statement, so duration searches fail there until the guardrail is relaxed.
 

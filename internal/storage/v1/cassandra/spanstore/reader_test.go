@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -514,7 +516,7 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 		})).Return(query)
 
 		from := time.Date(2026, 10, 23, 10, 15, 0, 0, time.UTC)
-		to := from.Add(5 * time.Minute)
+		to := from.Add(5*time.Minute + time.Nanosecond)
 		_, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
 			ServiceName:  "service-a",
 			StartTimeMin: from,
@@ -528,8 +530,117 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 		// The hourly bucket is wider than the window, so the window must be passed to the query.
 		require.GreaterOrEqual(t, len(bound), 8)
 		assert.Equal(t, model.TimeAsEpochMicroseconds(from), bound[5])
-		assert.Equal(t, model.TimeAsEpochMicroseconds(to), bound[6])
-		assert.Contains(t, queryByDuration, "start_time > ? AND start_time < ?")
+		assert.Equal(t, model.TimeAsEpochMicroseconds(to)+1, bound[6])
+		assert.Contains(t, queryByDuration, "start_time >= ? AND start_time < ?")
+	})
+}
+
+func TestSpanReaderFindTraceIDsTimeRange(t *testing.T) {
+	const micros = 1_792_750_500_000_000
+	const lastMicros = math.MaxInt64 / 1000
+	from := time.UnixMicro(micros).UTC()
+	last := time.UnixMicro(lastMicros).UTC()
+	attributes := pcommon.NewMap()
+	attributes.PutStr("x", "y")
+
+	// The position is that of the lower bound among the arguments of the statement. The upper bound
+	// follows it.
+	queries := []struct {
+		name      string
+		statement string
+		position  int
+		params    tracestore.TraceQueryParams
+	}{
+		{name: "service", statement: queryByServiceName, position: 1},
+		{
+			name: "operation", statement: queryByServiceAndOperationName, position: 2,
+			params: tracestore.TraceQueryParams{OperationName: "operation-b"},
+		},
+		{
+			name: "tag", statement: queryByTag, position: 3,
+			params: tracestore.TraceQueryParams{Attributes: attributes},
+		},
+		{
+			name: "duration", statement: queryByDuration, position: 5,
+			params: tracestore.TraceQueryParams{DurationMin: time.Second},
+		},
+	}
+	bounds := []struct {
+		name     string
+		lower    time.Time
+		upper    time.Time
+		expected []any
+	}{
+		{
+			name:  "whole microseconds are unchanged",
+			lower: from, upper: from.Add(time.Minute),
+			expected: []any{uint64(micros), uint64(micros + 60_000_000)},
+		},
+		{
+			name:  "one nanosecond more",
+			lower: from.Add(time.Nanosecond), upper: from.Add(time.Minute + time.Nanosecond),
+			expected: []any{uint64(micros), uint64(micros + 60_000_001)},
+		},
+		{
+			name:  "one nanosecond less than the next microsecond",
+			lower: from.Add(999 * time.Nanosecond), upper: from.Add(time.Minute + 999*time.Nanosecond),
+			expected: []any{uint64(micros), uint64(micros + 60_000_001)},
+		},
+		{
+			// Adding a part of a microsecond to this bound would overflow UnixNano.
+			name:  "last whole microsecond that UnixNano can hold",
+			lower: last.Add(-time.Minute), upper: last,
+			expected: []any{uint64(lastMicros - 60_000_000), uint64(lastMicros)},
+		},
+	}
+	for _, q := range queries {
+		assert.Contains(t, strings.ToUpper(q.statement), "START_TIME >= ? AND START_TIME < ?", q.name)
+		for _, b := range bounds {
+			t.Run(q.name+"/"+b.name, func(t *testing.T) {
+				withSpanReader(t, func(r *spanReaderTest) {
+					iter := &mocks.Iterator{}
+					iter.On("Scan", mock.Anything).Return(false)
+					iter.On("Close").Return(nil)
+					query := &mocks.Query{}
+					query.On("PageSize", 0).Return(query)
+					query.On("Iter").Return(iter)
+					var args []any
+					r.session.On("Query", q.statement, mock.MatchedBy(func(v []any) bool {
+						args = v
+						return true
+					})).Return(query)
+
+					params := q.params
+					params.ServiceName = "service-a"
+					params.SearchDepth = 20
+					params.StartTimeMin = b.lower
+					params.StartTimeMax = b.upper
+					if params.Attributes == (pcommon.Map{}) {
+						params.Attributes = pcommon.NewMap()
+					}
+					_, err := r.reader.FindTraceIDs(context.Background(), &params)
+					require.NoError(t, err)
+					require.Greater(t, len(args), q.position+1)
+					assert.Equal(t, b.expected, args[q.position:q.position+2])
+				})
+			})
+		}
+	}
+}
+
+func TestSpanReaderFindTraceIDsEmptyTimeRange(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		// Rounding would turn this range into the microsecond that contains the instant. The mock
+		// expects no search, so a query would fail the test.
+		instant := time.UnixMicro(1_792_750_500_000_000).Add(time.Nanosecond)
+		traceIDs, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
+			ServiceName:  "service-a",
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: instant,
+			StartTimeMax: instant,
+		})
+		require.NoError(t, err)
+		assert.Empty(t, traceIDs)
 	})
 }
 
