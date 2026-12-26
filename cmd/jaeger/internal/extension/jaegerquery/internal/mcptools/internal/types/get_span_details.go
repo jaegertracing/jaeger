@@ -22,17 +22,18 @@ type GetSpanDetailsOutput struct {
 
 // SpanDetail contains full OTLP span data including attributes, events, and links.
 type SpanDetail struct {
-	SpanID       string         `json:"span_id" jsonschema:"Unique identifier for the span"`
-	TraceID      string         `json:"trace_id" jsonschema:"Trace identifier this span belongs to"`
-	ParentSpanID string         `json:"parent_span_id,omitempty" jsonschema:"Parent span identifier"`
-	Service      string         `json:"service" jsonschema:"Service name from resource attributes"`
-	SpanName     string         `json:"span_name" jsonschema:"Span name"`
-	StartTime    string         `json:"start_time" jsonschema:"Span start time in RFC3339 format"`
-	DurationUs   int64          `json:"duration_us" jsonschema:"Span duration in microseconds"`
-	Status       SpanStatus     `json:"status" jsonschema:"Span status information"`
-	Attributes   map[string]any `json:"attributes,omitempty" jsonschema:"Span attributes"`
-	Events       []SpanEvent    `json:"events,omitempty" jsonschema:"Span events"`
-	Links        []SpanLink     `json:"links,omitempty" jsonschema:"Span links"`
+	SpanID             string         `json:"span_id" jsonschema:"Unique identifier for the span"`
+	TraceID            string         `json:"trace_id" jsonschema:"Trace identifier this span belongs to"`
+	ParentSpanID       string         `json:"parent_span_id,omitempty" jsonschema:"Parent span identifier"`
+	Service            string         `json:"service" jsonschema:"Service name from resource attributes"`
+	SpanName           string         `json:"span_name" jsonschema:"Span name"`
+	StartTime          string         `json:"start_time" jsonschema:"Span start time in RFC3339 format"`
+	DurationUs         int64          `json:"duration_us" jsonschema:"Span duration in microseconds"`
+	Status             SpanStatus     `json:"status" jsonschema:"Span status information"`
+	Attributes         map[string]any `json:"attributes,omitempty" jsonschema:"Span attributes"`
+	ResourceAttributes map[string]any `json:"resource_attributes,omitempty" jsonschema:"Resource attributes"`
+	Events             []SpanEvent    `json:"events,omitempty" jsonschema:"Span events"`
+	Links              []SpanLink     `json:"links,omitempty" jsonschema:"Span links"`
 }
 
 // SpanStatus represents the status of a span.

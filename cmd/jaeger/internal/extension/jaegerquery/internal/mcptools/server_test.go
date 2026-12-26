@@ -5,6 +5,7 @@ package mcptools
 
 import (
 	"context"
+	"encoding/json"
 	"io/fs"
 	"regexp"
 	"strings"
@@ -78,6 +79,14 @@ func TestRegisterTools(t *testing.T) {
 		assert.False(t, *tool.Annotations.OpenWorldHint, tool.Name)
 	}
 	assert.ElementsMatch(t, registeredToolNames, names)
+
+	for _, tool := range listed.Tools {
+		if tool.Name == "get_span_details" {
+			schemaBytes, err := json.Marshal(tool.OutputSchema)
+			require.NoError(t, err)
+			assert.Contains(t, string(schemaBytes), `"resource_attributes"`)
+		}
+	}
 }
 
 // TestMetricsUnknownToolName calls tools the server does not have, through the
