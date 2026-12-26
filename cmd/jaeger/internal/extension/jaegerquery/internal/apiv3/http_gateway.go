@@ -311,16 +311,16 @@ func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
 	}
 	apiOperations := make([]*api_v3.Operation, len(operations))
 	for i := range operations {
-		spanKind := operations[i].SpanKind
-		if spanKind == "" {
-			spanKind = string(model.SpanKindInternal)
-		}
 		apiOperations[i] = &api_v3.Operation{
 			Name:     operations[i].Name,
-			SpanKind: spanKind,
+			SpanKind: operations[i].SpanKind,
 		}
 	}
-	h.marshalResponse(&api_v3.GetOperationsResponse{Operations: apiOperations}, w, r)
+	// The UI requires a string spanKind even when the storage backend returns an unknown kind.
+	writeJSON(w, r, func(out io.Writer) {
+		marshaler := jsonpb.Marshaler{EmitDefaults: true}
+		_ = marshaler.Marshal(out, &api_v3.GetOperationsResponse{Operations: apiOperations})
+	})
 }
 
 // TraceIDFromString parses a trace ID from either a hex string or a base64 string.

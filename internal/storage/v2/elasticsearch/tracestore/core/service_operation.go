@@ -24,12 +24,17 @@ import (
 const (
 	serviceName = "serviceName"
 
+	// Existing service indices dynamically map spanKind strings with a keyword subfield.
+	spanKindField = "spanKind.keyword"
+
 	// serviceCacheTTLDefault is how long a written service:operation pair is
 	// remembered when the configuration does not say.
 	serviceCacheTTLDefault = 12 * time.Hour
 
 	operationsAggregation = "distinct_operations"
+	spanKindsAggregation  = "distinct_span_kinds"
 	servicesAggregation   = "distinct_services"
+	maxSpanKinds          = 10
 )
 
 // errNoSearcher is returned by the read methods (getServices/getOperations) when
@@ -80,6 +85,7 @@ func (s *ServiceOperationStorage) toUpsertItem(indexName string, jsonSpan *dbmod
 	service := dbmodel.Service{
 		ServiceName:   jsonSpan.Process.ServiceName,
 		OperationName: jsonSpan.OperationName,
+		SpanKind:      jsonSpan.SpanKind,
 	}
 	documentID := hashCode(service)
 	cacheKey := indexName + ":" + documentID
@@ -158,21 +164,80 @@ func (s *ServiceOperationStorage) getServices(ctx context.Context, indices []str
 	return aggregationKeys(resp, servicesAggregation)
 }
 
-func (s *ServiceOperationStorage) getOperations(ctx context.Context, indices []string, service string, maxDocCount int) ([]string, error) {
+func (s *ServiceOperationStorage) getOperations(
+	ctx context.Context,
+	indices []string,
+	params dbmodel.OperationQueryParameters,
+	maxDocCount int,
+) ([]dbmodel.Operation, error) {
 	if s.searcher == nil {
 		return nil, errNoSearcher
 	}
+
+	serviceQuery := query.NewTermQuery(serviceName, params.ServiceName)
+	var operationQuery query.Query = serviceQuery
+	aggregation := query.NewTermsAggregation(operationNameField).Size(uint64(max(0, maxDocCount)))
+	if params.SpanKind == "" {
+		// Every globally first N key also ranks within the first N on each shard
+		// containing it. Count ordering can drop a shard's kinds for a retained name.
+		aggregation.Order("_key", query.Ascending)
+		aggregation.SubAggregation(spanKindsAggregation, query.NewTermsAggregation(spanKindField).Size(maxSpanKinds))
+	} else {
+		operationQuery = query.NewBoolQuery().Filter(serviceQuery, query.NewTermQuery(spanKindField, params.SpanKind))
+	}
+
 	resp, err := s.searcher.Search(ctx, indices, esclient.SearchRequest{
-		Size:  0,
-		Query: query.NewTermQuery(serviceName, service),
-		Aggregations: map[string]query.Aggregation{
-			operationsAggregation: query.NewTermsAggregation(operationNameField).Size(uint64(max(0, maxDocCount))),
-		},
+		Query:        operationQuery,
+		Aggregations: map[string]query.Aggregation{operationsAggregation: aggregation},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("search operations failed: %w", err)
 	}
-	return aggregationKeys(resp, operationsAggregation)
+	if resp != nil && resp.Shards.Failed > 0 {
+		return nil, fmt.Errorf("search operations failed on %d shard(s): %s", resp.Shards.Failed, resp.Shards.Failures)
+	}
+	if params.SpanKind == "" {
+		return operationBuckets(resp)
+	}
+	keys, err := aggregationKeys(resp, operationsAggregation)
+	if err != nil {
+		return nil, err
+	}
+	operations := make([]dbmodel.Operation, 0, len(keys))
+	for _, name := range keys {
+		operations = append(operations, dbmodel.Operation{Name: name, SpanKind: params.SpanKind})
+	}
+	return operations, nil
+}
+
+func operationBuckets(resp *esclient.SearchResponse) ([]dbmodel.Operation, error) {
+	if resp == nil {
+		return nil, errors.New("nil search response")
+	}
+	if resp.Aggregations == nil {
+		return []dbmodel.Operation{}, nil
+	}
+	agg, ok := resp.Aggregations.Terms(operationsAggregation)
+	if !ok {
+		return nil, errors.New("could not find aggregation of " + operationsAggregation)
+	}
+	operations := make([]dbmodel.Operation, 0, len(agg.Buckets))
+	for _, opBucket := range agg.Buckets {
+		kindAgg, hasKinds := opBucket.Aggregations.Terms(spanKindsAggregation)
+		if !hasKinds || len(kindAgg.Buckets) == 0 {
+			operations = append(operations, dbmodel.Operation{
+				Name: opBucket.Key,
+			})
+			continue
+		}
+		for _, kindBucket := range kindAgg.Buckets {
+			operations = append(operations, dbmodel.Operation{
+				Name:     opBucket.Key,
+				SpanKind: kindBucket.Key,
+			})
+		}
+	}
+	return operations, nil
 }
 
 // aggregationKeys extracts the bucket keys of a named terms aggregation. A
@@ -199,7 +264,9 @@ func aggregationKeys(resp *esclient.SearchResponse, name string) ([]string, erro
 func hashCode(s dbmodel.Service) string {
 	h := fnv.New64a()
 	var length [8]byte
-	for _, value := range []string{s.ServiceName, s.OperationName} {
+	// Hash the empty kind too, so a legacy writer cannot overwrite an
+	// unspecified-kind document during a rolling upgrade.
+	for _, value := range []string{s.ServiceName, s.OperationName, s.SpanKind} {
 		binary.BigEndian.PutUint64(length[:], uint64(len(value)))
 		_, _ = h.Write(length[:])
 		_, _ = h.Write([]byte(value))

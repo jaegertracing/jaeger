@@ -30,6 +30,7 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 	"WithoutNumericAttributes":              Capabilities.WithoutNumericAttributes,
 	"WithNumericAttributesEnabledAtUpgrade": Capabilities.WithNumericAttributesEnabledAtUpgrade,
+	"WithoutGetOperationsSpanKind":          Capabilities.WithoutGetOperationsSpanKind,
 	"WithoutRepeatableReads":                Capabilities.WithoutRepeatableReads,
 }
 

@@ -111,3 +111,13 @@ func TestQueryFixturesHaveDistinctStartTimesPerService(t *testing.T) {
 		}
 	}
 }
+
+func TestDistinctOperationNames(t *testing.T) {
+	want := []tracestore.Operation{{Name: "get"}, {Name: "put"}}
+	assert.Equal(t, want, distinctOperationNames(want))
+	assert.Equal(t, want, distinctOperationNames([]tracestore.Operation{
+		{Name: "get", SpanKind: "client"},
+		{Name: "get", SpanKind: "server"},
+		{Name: "put", SpanKind: "internal"},
+	}))
+}

@@ -49,6 +49,16 @@
         "operationName": {
           "type": "keyword",
           "ignore_above": 256
+        },
+        "spanKind": {
+          "fields": {
+            "keyword": {
+              "ignore_above": 256,
+              "type": "keyword"
+            }
+          },
+          "index": false,
+          "type": "text"
         }
       }
     }

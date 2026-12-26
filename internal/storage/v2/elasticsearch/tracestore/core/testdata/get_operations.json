@@ -12,8 +12,21 @@
   "body": {
     "aggregations": {
       "distinct_operations": {
+        "aggregations": {
+          "distinct_span_kinds": {
+            "terms": {
+              "field": "spanKind.keyword",
+              "size": 10
+            }
+          }
+        },
         "terms": {
           "field": "operationName",
+          "order": [
+            {
+              "_key": "asc"
+            }
+          ],
           "size": 10
         }
       }
