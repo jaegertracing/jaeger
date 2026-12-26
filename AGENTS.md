@@ -28,6 +28,7 @@ Before you open an issue, read [Bug reports](./CONTRIBUTING_GUIDELINES.md#bug-re
 - **One issue, one PR:** Do not bundle multiple issues into a single PR.
 - **No PR for chores already handled by automation:** Dependency bumps managed by Dependabot and similar housekeeping are handled automatically. Do not open PRs that duplicate that work.
 - **State the operational risk:** When a change matches an item under [Operational risk](./REVIEW.md#operational-risk), the PR description says what fails when the new code misbehaves and for whom, how an operator turns the change off or rolls it back, and whether data written by the new version survives the rollback.
+- **Name the service rules that apply:** When a change matches [Service behavior](./REVIEW.md#service-behavior), read the rules of [RFC 0026](./docs/rfc/0026-service-behavior-rules.md) before you write it. The PR description names the rules that apply and says how the change satisfies each.
 
 ## Required Workflow
 

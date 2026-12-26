@@ -82,6 +82,8 @@ jobs:
         path: .jaeger-old
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test
 
     - name: Build the earlier revision's Jaeger
       run: go build -o "$RUNNER_TEMP/jaeger-old" ./cmd/jaeger

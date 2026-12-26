@@ -198,17 +198,17 @@ func TestFindSpans_Refusals(t *testing.T) {
 	require.NoError(t, err)
 	otherToken, err := tracestore.NewPageToken(otherFingerprint, []byte("cursor"))
 	require.NoError(t, err)
-	cursorToken := func(cursor spanCursor) tracestore.PageToken {
+	cursorToken := func(cursor sortCursor) tracestore.PageToken {
 		token, err := tracestore.NewPageToken(fingerprint, cursor.encode())
 		require.NoError(t, err)
 		return token
 	}
 	shortCursor, err := tracestore.NewPageToken(fingerprint, []byte{1, 2, 3})
 	require.NoError(t, err)
-	key := spanCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}
+	key := sortCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}
 	truncatedCursor := cursorToken(key[:2])
-	mistypedCursor := cursorToken(spanCursor{"now", traceIDHex1, "0000000000000001"})
-	nestedCursor := cursorToken(spanCursor{now.UnixNano(), []string{traceIDHex1}, "0000000000000001"})
+	mistypedCursor := cursorToken(sortCursor{"now", traceIDHex1, "0000000000000001"})
+	nestedCursor := cursorToken(sortCursor{now.UnixNano(), []string{traceIDHex1}, "0000000000000001"})
 
 	tests := []struct {
 		name    string
@@ -317,7 +317,7 @@ func TestFindSpans_ErrorFilterToken(t *testing.T) {
 	_, err = token.Cursor(plainFingerprint)
 	require.ErrorIs(t, err, tracestore.ErrPaginationInvalid, "a reader that read the attribute literally refuses this token")
 
-	key := spanCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}
+	key := sortCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}
 	literalToken, err := tracestore.NewPageToken(plainFingerprint, key.encode())
 	require.NoError(t, err)
 	require.ErrorIs(t, findSpansError(reader, errorQuery(literalToken)), tracestore.ErrPaginationInvalid,
@@ -365,10 +365,14 @@ func TestSpanSort_Continuation(t *testing.T) {
 	}, sort)
 
 	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	after := spanCursor{int64(1000), now.UnixNano(), traceIDHex1, "0000000000000001"}
+	after := sortCursor{int64(1000), now.UnixNano(), traceIDHex1, "0000000000000001"}
 	query := spanSearchQuery(2, "")
 	query.Filter = nil
-	q, args, err := reader.buildFindSpansQuery(context.Background(), query, sort, after, 2)
+	q, args, err := reader.buildFindSpansQuery(context.Background(), query, pageRequest{
+		sort:  sort,
+		after: after,
+		size:  2,
+	})
 	require.NoError(t, err)
 	assert.Contains(t, q.String(), "AND (s.duration < ? OR (s.duration = ? AND "+
 		"(s.start_time > fromUnixTimestamp64Nano(?) OR (s.start_time = fromUnixTimestamp64Nano(?) AND "+
@@ -381,7 +385,7 @@ func TestSpanSort_Continuation(t *testing.T) {
 	}, args)
 
 	row := spanSearchRow("a", "0000000000000001", now)
-	assert.Equal(t, spanCursor{int64(1000), now.UnixNano(), traceIDHex1, "0000000000000001"}, newSpanCursor(row, sort))
+	assert.Equal(t, sortCursor{int64(1000), now.UnixNano(), traceIDHex1, "0000000000000001"}, spanSortCursor(row, sort))
 }
 
 // TestLowerSpanOrder_Refusals covers the two shapes of term that lowerSpanOrder refuses and
