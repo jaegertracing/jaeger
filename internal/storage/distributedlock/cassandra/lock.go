@@ -37,12 +37,27 @@ func NewLock(session cassandra.Session, tenantID string) *Lock {
 	}
 }
 
+// ttlSeconds converts a lease TTL to the whole seconds Cassandra accepts.
+// Cassandra treats a TTL of 0 as "never expire", so a nonzero sub-second
+// duration is rounded away from zero: a positive lease becomes one second,
+// and a negative (invalid) TTL stays negative. Longer durations are truncated
+// to whole seconds as before.
+func ttlSeconds(ttl time.Duration) int {
+	if ttl > 0 && ttl < time.Second {
+		return 1
+	}
+	if ttl < 0 && ttl > -time.Second {
+		return -1
+	}
+	return int(ttl.Seconds())
+}
+
 // Acquire acquires a lease around a given resource. NB. Cassandra only allows ttl of seconds granularity
 func (l *Lock) Acquire(resource string, ttl time.Duration) (bool, error) {
 	if ttl == 0 {
 		ttl = defaultTTL
 	}
-	ttlSec := int(ttl.Seconds())
+	ttlSec := ttlSeconds(ttl)
 	var name, owner string
 	applied, err := l.session.Query(cqlInsertLock, resource, l.tenantID, ttlSec).ScanCAS(&name, &owner)
 	if err != nil {
@@ -78,7 +93,7 @@ func (l *Lock) Forfeit(resource string) (bool, error) {
 
 // extendLease will attempt to extend the lease of an existing lock on a given resource.
 func (l *Lock) extendLease(resource string, ttl time.Duration) error {
-	ttlSec := int(ttl.Seconds())
+	ttlSec := ttlSeconds(ttl)
 	var owner string
 	applied, err := l.session.Query(cqlUpdateLock, ttlSec, l.tenantID, resource, l.tenantID).ScanCAS(&owner)
 	if err != nil {
