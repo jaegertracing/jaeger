@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/dgraph-io/badger/v4"
 	"golang.org/x/exp/maps"
@@ -63,6 +64,7 @@ type TraceReader struct {
 
 // executionPlan is internal structure to track the index filtering
 type executionPlan struct {
+	// The time range is [startTimeMin, startTimeMax), in microseconds since the epoch.
 	startTimeMin []byte
 	startTimeMax []byte
 
@@ -73,6 +75,11 @@ type executionPlan struct {
 
 	// hashOuter is the hashmap for hash-join of outer resultset
 	hashOuter map[model.TraceID]struct{}
+}
+
+// inTimeRange reports whether the timestamp of a key is in the time range of the plan.
+func (p *executionPlan) inTimeRange(timestamp []byte) bool {
+	return bytes.Compare(timestamp, p.startTimeMin) >= 0 && bytes.Compare(timestamp, p.startTimeMax) < 0
 }
 
 // NewTraceReader returns a TraceReader with cache
@@ -191,7 +198,7 @@ func (r *TraceReader) scanTimeRange(plan *executionPlan) ([]model.TraceID, error
 			timestamp := key[sizeOfTraceID+1 : sizeOfTraceID+1+8]
 			traceID := key[1 : sizeOfTraceID+1]
 
-			if bytes.Compare(timestamp, plan.startTimeMin) >= 0 && bytes.Compare(timestamp, plan.startTimeMax) <= 0 {
+			if plan.inTimeRange(timestamp) {
 				if !bytes.Equal(traceID, prevTraceID) {
 					if plan.hashOuter != nil {
 						trID := bytesToTraceID(traceID)
@@ -474,7 +481,7 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 	binary.BigEndian.PutUint64(startStampBytes, model.TimeAsEpochMicroseconds(query.StartTimeMin))
 
 	endStampBytes := make([]byte, 8)
-	binary.BigEndian.PutUint64(endStampBytes, model.TimeAsEpochMicroseconds(query.StartTimeMax))
+	binary.BigEndian.PutUint64(endStampBytes, ceilToEpochMicroseconds(query.StartTimeMax))
 
 	plan := &executionPlan{
 		startTimeMin: startStampBytes,
@@ -496,6 +503,18 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 	}
 
 	return r.scanTimeRange(plan)
+}
+
+// ceilToEpochMicroseconds rounds t up to the unit of the timestamps in the keys. A key holds the
+// start time of a span rounded down, so an exclusive upper bound that was also rounded down would
+// lose the spans that start before it in the same microsecond (RFC 0027 §3.6).
+func ceilToEpochMicroseconds(t time.Time) uint64 {
+	micros := model.TimeAsEpochMicroseconds(t)
+	// A time just before 1970 converts to the largest value, which must not wrap around to zero.
+	if t.Nanosecond()%int(time.Microsecond) != 0 && micros < math.MaxUint64 {
+		micros++
+	}
+	return micros
 }
 
 // validateQuery returns an error if certain restrictions are not met
@@ -532,9 +551,10 @@ func (r *TraceReader) scanIndexKeys(indexKeyValue []byte, plan *executionPlan) (
 		it := txn.NewIterator(opts)
 		defer it.Close()
 
-		// Create starting point for sorted index scan
-		startIndex := make([]byte, len(indexKeyValue)+8+1)
-		startIndex[len(startIndex)-1] = 0xFF
+		// Create starting point for sorted index scan. A key continues with a trace ID after the
+		// timestamp, so the keys whose timestamp is startTimeMax sort after this point, and the
+		// reverse scan leaves them out.
+		startIndex := make([]byte, len(indexKeyValue)+8)
 		copy(startIndex, indexKeyValue)
 		copy(startIndex[len(indexKeyValue):], plan.startTimeMax)
 
@@ -598,7 +618,7 @@ func (r *TraceReader) scanRangeIndex(plan *executionPlan, indexStartValue []byte
 			// Now we need to match only the exact key if we want to add it
 			timestampStartIndex := len(it.Item().Key()) - (sizeOfTraceID + 8) // timestamp is stored with 8 bytes
 			timestamp := it.Item().Key()[timestampStartIndex : timestampStartIndex+8]
-			if bytes.Compare(timestamp, plan.startTimeMax) <= 0 {
+			if plan.inTimeRange(timestamp) {
 				key := make([]byte, len(item.Key()))
 				copy(key, item.Key())
 				indexResults = append(indexResults, key)
