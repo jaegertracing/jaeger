@@ -1,0 +1,32 @@
+{
+  "bool": {
+    "should": [
+      {
+        "term": {
+          "process.tag.span@kind": "server"
+        }
+      },
+      {
+        "nested": {
+          "path": "process.tags",
+          "query": {
+            "bool": {
+              "must": [
+                {
+                  "term": {
+                    "process.tags.key": "span@kind"
+                  }
+                },
+                {
+                  "term": {
+                    "process.tags.value": "server"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    ]
+  }
+}

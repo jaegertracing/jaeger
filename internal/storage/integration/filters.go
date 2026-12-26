@@ -6,6 +6,8 @@ package integration
 import (
 	"context"
 	"errors"
+	"iter"
+	stdmaps "maps"
 	"slices"
 	"strings"
 	"testing"
@@ -112,9 +114,47 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"cart_get"},
 		},
 		{
-			caption:  "the span kind",
+			caption:  "the consumer span kind",
 			filter:   p.Span().Kind.Eq("consumer"),
 			expected: []string{"worker"},
+		},
+		{
+			caption: "the unspecified span kind",
+			filter:  p.Span().Kind.Eq("unspecified"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "membership containing the unspecified span kind",
+			filter:  p.Span().Kind.In("unspecified", "server"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption: "a pattern matching the unspecified span kind",
+			filter:  p.Span().Kind.Matches("unspec.*"),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search",
+			},
+		},
+		{
+			caption:  "the span kind is not consumer",
+			filter:   p.Span().Kind.Ne("consumer"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption:  "the span kind is not in a list",
+			filter:   p.Span().Kind.NotIn("consumer", "server"),
+			expected: []string{"cart_get", "cart_post", "checkout", "search", "text-search"},
+		},
+		{
+			caption: "the span kind exists",
+			filter:  p.Span().Kind.Exists(),
+			expected: []string{
+				"cart_get", "cart_post", "checkout", "search", "text-search", "worker",
+			},
 		},
 		{
 			caption:  "the span status",
@@ -564,6 +604,63 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			t.Fatalf("unknown attribute comparison outcome %d", outcome)
 		}
 	})
+
+	// Spans carrying a user attribute named "span.kind" or an encoded alias such as "span@kind"
+	// must match span.kind filters by their OTLP kind only and decode with that OTLP kind.
+	t.Run("span kind attribute collisions", func(t *testing.T) {
+		s.skipIfNeeded(t)
+		collision := s.Corpus.SpanKindCollision
+		require.Len(t, collision, 4)
+
+		cStart, cEnd := tracesTimeRange(slices.Values(collision))
+		cScope := p.Resource().Service.Eq(spanKindCollisionService)
+
+		// Wait until every collision trace is searchable before asserting the empty client query.
+		s.findTracesByQuery(t, filterQuery(t, cScope, cStart, cEnd), collision)
+
+		assertCollisionKind := func(kindWord string, wantKind ptrace.SpanKind, expected []ptrace.Traces) {
+			actual := s.findTracesByQuery(t,
+				filterQuery(t, p.And(cScope, p.Span().Kind.Eq(kindWord)), cStart, cEnd),
+				expected,
+			)
+			for _, tr := range actual {
+				span := tr.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+				require.Equal(t, wantKind, span.Kind())
+				if strings.HasSuffix(span.Name(), "-with-span@kind") {
+					val, ok := span.Attributes().Get("span@kind")
+					require.True(t, ok)
+					require.Equal(t, "client", val.Str())
+				}
+			}
+		}
+
+		assertCollisionKind("server", ptrace.SpanKindServer, []ptrace.Traces{collision[0], collision[2]})
+		assertCollisionKind("unspecified", ptrace.SpanKindUnspecified, []ptrace.Traces{collision[1], collision[3]})
+
+		clientActual, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+			s.TraceReader.FindTraces(context.Background(), *filterQuery(t, p.And(cScope, p.Span().Kind.Eq("client")), cStart, cEnd)),
+		))
+		require.NoError(t, err)
+		require.Empty(t, clientActual)
+
+		aliasActual := s.findTracesByQuery(t,
+			filterQuery(t, p.And(cScope, p.Span().Attr("span@kind").Eq("client")), cStart, cEnd),
+			[]ptrace.Traces{collision[2], collision[3]},
+		)
+		CompareTraceSlices(t, []ptrace.Traces{collision[2], collision[3]}, aliasActual)
+
+		aliasServerActual, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
+			s.TraceReader.FindTraces(context.Background(), *filterQuery(t, p.And(cScope, p.Span().Attr("span@kind").Eq("server")), cStart, cEnd)),
+		))
+		require.NoError(t, err)
+		require.Empty(t, aliasServerActual)
+
+		aliasExistsActual := s.findTracesByQuery(t,
+			filterQuery(t, p.And(cScope, p.Span().Attr("span@kind").Exists()), cStart, cEnd),
+			[]ptrace.Traces{collision[2], collision[3]},
+		)
+		CompareTraceSlices(t, []ptrace.Traces{collision[2], collision[3]}, aliasExistsActual)
+	})
 }
 
 // RunFilterRewriteTest asks one question both ways — through the legacy predicate fields, and as
@@ -713,7 +810,11 @@ func filterCorpusTraces(t *testing.T, corpus map[string]ptrace.Traces, names []s
 // filter rather than by the time range narrowing the corpus first. The bounds are derived from the
 // traces as written, because loading a fixture moves its timestamps to a recent date.
 func filterCorpusTimeRange(corpus map[string]ptrace.Traces) (earliest, latest time.Time) {
-	for _, trace := range corpus {
+	return tracesTimeRange(stdmaps.Values(corpus))
+}
+
+func tracesTimeRange(traces iter.Seq[ptrace.Traces]) (earliest, latest time.Time) {
+	for trace := range traces {
 		for _, span := range jptrace.SpanIter(trace) {
 			start := span.StartTimestamp().AsTime()
 			if earliest.IsZero() || start.Before(earliest) {

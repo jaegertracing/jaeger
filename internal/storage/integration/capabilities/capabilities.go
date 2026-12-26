@@ -20,6 +20,7 @@ const (
 	spanAttributeOrderingTest = "SpanOrdering/Attributes"
 	// nonFiniteDoublesTest reads back a trace whose double attributes are NaN and the infinities.
 	nonFiniteDoublesTest       = "GetTraceWithNonFiniteDoubles"
+	spanKindCollisionTest      = "span_kind_attribute_collisions"
 	traceIDPaginationTest      = "Pagination/TraceIDs"
 	spanPaginationTest         = "Pagination/Spans"
 	summaryPaginationTest      = "Pagination/TraceSummaries"
@@ -30,9 +31,13 @@ const (
 	// Filter cases on built-in fields that a backend's lowering does not map, which the levels and
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
 	// needs no entry here: the battery reads the declaration and expects a refusal instead.
-	filterSpanKindTest            = "the_span_kind"
 	filterSpanStatusTest          = "the_span_status"
 	filterEventTimeSinceStartTest = "the_time_of_an_event_since_the_start_of_its_span"
+
+	// These two cases select the worker fixture, whose scope attributes ES/OS cannot return.
+	// Include the full subtest name so the substring skip does not hide other span.kind cases.
+	filterConsumerSpanKindTest = "FindTracesWithFilter/the_consumer_span_kind"
+	filterSpanKindExistsTest   = "FindTracesWithFilter/the_span_kind_exists"
 )
 
 // AttributeComparison is the outcome a deployment produces for an ordered comparison on an
@@ -248,6 +253,13 @@ func (c Capabilities) WithoutNonFiniteDoubles() Capabilities {
 	return c
 }
 
+// WithoutSpanKindCollision excuses a corpus written by an earlier Elasticsearch or OpenSearch
+// writer that did not canonicalize colliding span.kind or encoded span@kind user attributes.
+func (c Capabilities) WithoutSpanKindCollision() Capabilities {
+	c.skipList = append(append([]string(nil), c.skipList...), spanKindCollisionTest)
+	return c
+}
+
 // WithoutNumericAttributes declares a deployment that does not configure the typed-attribute
 // mapping (RFC 0015), so that an ordered comparison on an attribute is refused rather than answered. A suite
 // that runs with indices.spans.numeric_attributes off uses it.
@@ -384,9 +396,10 @@ func Elasticsearch() Capabilities {
 			// as a reference without its attributes, so neither comes back as written.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// The span document stores the kind and the status as tags, which the lowering does
-			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
-			filterSpanKindTest,
+			filterConsumerSpanKindTest,
+			filterSpanKindExistsTest,
+			// The span document stores the status as a tag that the lowering does not map; the
+			// levels and operators of its FilterCapabilities are too coarse to say so.
 			filterSpanStatusTest,
 			// The dependency reader returns the links that a batch job wrote.
 			dependenciesFromTracesTest,
