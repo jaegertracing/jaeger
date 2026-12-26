@@ -52,9 +52,7 @@ The query extension serves, on one HTTP port and one gRPC port:
 - The UI (embedded `jaeger-ui` assets).
 - Legacy HTTP `/api/` (archive, dependencies, metrics, and quality metrics).
 - HTTP `/api/v3/` (services, operations, traces, trace summaries, spans,
-  capabilities) and gRPC `jaeger.api_v3.QueryService`. The deprecated gRPC
-  `jaeger.api_v2.QueryService` is off by default; it is served only when an
-  operator disables the feature gate `jaeger.query.disableApiV2QueryService`.
+  capabilities) and gRPC `jaeger.api_v3.QueryService`.
 - `GET` and `POST` MCP at `/api/ai/mcp/` when `ai.mcp` is set. The embedded
   config sets `mcp: {}`, so this is on by default.
 - `/api/ai/chat` and a turn-scoped `/api/ai/mcp/<id>/` when `ai.agent_url` is
