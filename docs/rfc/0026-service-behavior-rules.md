@@ -156,6 +156,7 @@ The inventory is incomplete until M2 is delivered. Apart from section 7.2, a ser
 - **7.1.1 `GetServices`, `GetOperations` and `GetDependencies` of API v3 (R1).** Each method returns its whole result in one message, with no pages, no stream and no documented maximum (`proto/api_v3/query_service.proto` in `jaeger-idl`). Observed at `60a75445d`.
 - **7.1.2 The limits of a search are constants (section 3).** The largest search depth that the query service accepts and the largest page of a paginated search are the constants `MaxSearchDepth` and `MaxPageSize`, and an operator cannot change either (`internal/storage/v2/api/tracestore/reader.go`). Observed at `a0f9f024f`.
 - **7.1.3 `max_trace_size` can be turned off (section 3).** The value 0, which is the default, means no limit (`cmd/jaeger/internal/extension/jaegerquery/internal/config.go`). Observed at `a0f9f024f`.
+- **7.1.4 The width of the time range of a search has no maximum (R2).** A search takes any time range, so a search over a wide range runs until the backend answers or the client gives up. Accepted for RFC 0025, whose section 6 leaves a maximum to a later decision. Observed at `a0f9f024f`.
 
 ### 7.2 Every service
 
