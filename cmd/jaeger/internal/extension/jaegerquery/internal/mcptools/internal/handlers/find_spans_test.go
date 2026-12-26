@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"reflect"
@@ -24,6 +25,28 @@ import (
 )
 
 const findSpansWindow = "WHERE between(start_time, now() - '1h', now())"
+
+func TestFindSpansHandler_Success_EmptyJSONArray(t *testing.T) {
+	mock := &mockQueryService{
+		findSpansFunc: func(_ context.Context, _ querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
+			return func(_ func(tracestore.PageChunk[ptrace.Traces], error) bool) {
+				// No spans matched the search.
+			}
+		},
+	}
+	handler := &findSpansHandler{queryService: mock, maxResults: 100}
+
+	input := types.FindSpansInput{SQL: "SELECT * FROM spans " + findSpansWindow}
+
+	_, output, err := handler.handle(t.Context(), &mcp.CallToolRequest{}, input)
+	require.NoError(t, err)
+	assert.NotNil(t, output.Spans)
+	assert.Empty(t, output.Spans)
+
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"spans":[]}`, string(raw))
+}
 
 func TestFindSpansHandler_Handle_FullWorkflow(t *testing.T) {
 	trace := createTestTraceWithSpans("trace111", []spanConfig{
