@@ -260,12 +260,12 @@ func (s *server) createMetricReader(storageExt jaegerstorage.Extension) (metrics
 	return metricsReader, nil
 }
 
-func (s *server) Shutdown(_ context.Context) error {
+func (s *server) Shutdown(ctx context.Context) error {
 	if s.aiHealth != nil {
 		s.aiHealth.Stop()
 	}
 	if s.server != nil {
-		return s.server.Close()
+		return s.server.Shutdown(ctx)
 	}
 	return nil
 }
