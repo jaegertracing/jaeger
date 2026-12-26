@@ -22,6 +22,16 @@ extensions:
             - http://elasticsearch:9200
     metric_backends:
       elasticsearch_trace_storage: *elasticsearch_config
+      # To filter the metrics by span or resource attributes, declare them in extra_dimensions.
+      # Only a metric backend accepts this setting, so move the anchor above from the backend
+      # to its `elasticsearch:` block and replace the line above with:
+      # elasticsearch_trace_storage:
+      #   elasticsearch:
+      #     <<: *elasticsearch_config
+      #     extra_dimensions:
+      #       - name: deployment.environment
+      #         display_name: Environment
+      #         values: [prod, staging, dev] # required
 
 receivers:
   otlp:

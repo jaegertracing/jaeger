@@ -223,45 +223,91 @@ func TestScaleToMillisAndRound_EmptyWindow(t *testing.T) {
 	assert.True(t, math.IsNaN(result))
 }
 
-func TestFiltersUnsupported(t *testing.T) {
-	// A reader without a searcher must reject filters before touching storage.
-	r := MetricsReader{}
-	end, lookback, step, rate := time.Now(), time.Hour, time.Minute, time.Minute
-	params := metricstore.BaseQueryParameters{
-		ServiceNames: []string{"frontend"},
-		EndTime:      &end,
-		Lookback:     &lookback,
-		Step:         &step,
-		RatePer:      &rate,
-		Filters:      map[string]string{"deployment.environment": "prod"},
+func testDimensions() []metricstore.Dimension {
+	return []metricstore.Dimension{
+		{Name: "deployment.environment", DisplayName: "Environment", Values: []string{"prod", "staging"}},
+		{Name: "region", Values: []string{"us-east-1"}},
 	}
-	for name, query := range map[string]func() (*metrics.MetricFamily, error){
-		"latencies": func() (*metrics.MetricFamily, error) {
-			return r.GetLatencies(t.Context(), &metricstore.LatenciesQueryParameters{BaseQueryParameters: params})
+}
+
+func TestInvalidFilters(t *testing.T) {
+	tests := []struct {
+		name       string
+		dimensions []metricstore.Dimension
+		filters    map[string]string
+		wantErr    string
+		wantErrIs  error
+	}{
+		{
+			name:      "no dimensions configured",
+			filters:   map[string]string{"deployment.environment": "prod"},
+			wantErr:   "no dimensions configured",
+			wantErrIs: errors.ErrUnsupported,
 		},
-		"calls": func() (*metrics.MetricFamily, error) {
-			return r.GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{BaseQueryParameters: params})
+		{
+			name:       "unknown dimension",
+			dimensions: testDimensions(),
+			filters:    map[string]string{"bogus": "x"},
+			wantErr:    `unknown filter dimension "bogus"`,
 		},
-		"errors": func() (*metrics.MetricFamily, error) {
-			return r.GetErrorRates(t.Context(), &metricstore.ErrorRateQueryParameters{BaseQueryParameters: params})
+		{
+			name:       "valid and unknown dimensions",
+			dimensions: testDimensions(),
+			filters:    map[string]string{"deployment.environment": "prod", "zone": "a", "unknown": "b"},
+			wantErr:    `unknown filter dimension "unknown"`,
 		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := query()
-			require.ErrorIs(t, err, errors.ErrUnsupported)
-			assert.Nil(t, got)
+		{
+			name:       "value not listed",
+			dimensions: testDimensions(),
+			filters:    map[string]string{"deployment.environment": "pr.d"},
+			wantErr:    `value "pr.d" not allowed for filter "deployment.environment"`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// A reader without a searcher must reject the filters before it queries the storage.
+			r := NewMetricsReader(nil, Configuration{ExtraDimensions: tt.dimensions}, zap.NewNop(), noop.NewTracerProvider(), nil)
+			end, lookback, step, rate := time.Now(), time.Hour, time.Minute, time.Minute
+			params := metricstore.BaseQueryParameters{
+				ServiceNames: []string{"frontend"},
+				EndTime:      &end,
+				Lookback:     &lookback,
+				Step:         &step,
+				RatePer:      &rate,
+				Filters:      tt.filters,
+			}
+			_, latenciesErr := r.GetLatencies(t.Context(), &metricstore.LatenciesQueryParameters{BaseQueryParameters: params})
+			_, callsErr := r.GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{BaseQueryParameters: params})
+			_, errorsErr := r.GetErrorRates(t.Context(), &metricstore.ErrorRateQueryParameters{BaseQueryParameters: params})
+			for _, err := range []error{latenciesErr, callsErr, errorsErr} {
+				require.ErrorContains(t, err, tt.wantErr)
+				if tt.wantErrIs != nil {
+					require.ErrorIs(t, err, tt.wantErrIs)
+				}
+			}
 		})
 	}
 }
 
 func TestGetDimensions(t *testing.T) {
-	mockServer := startMockEsServer(t, "", mockEmptyResponse)
-	defer mockServer.Close()
-	reader, _ := setupMetricsReaderFromServer(t, mockServer)
-
-	dims, err := reader.GetDimensions(context.Background())
+	newReader := func(dimensions []metricstore.Dimension) *MetricsReader {
+		return NewMetricsReader(nil, Configuration{ExtraDimensions: dimensions}, zap.NewNop(), noop.NewTracerProvider(), nil)
+	}
+	dims, err := newReader(nil).GetDimensions(t.Context())
 	require.NoError(t, err)
 	assert.Nil(t, dims)
+
+	want := testDimensions()
+	want[1].DisplayName = "region"
+	reader := newReader(testDimensions())
+	dims, err = reader.GetDimensions(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, want, dims)
+
+	dims[0].Values[0] = "changed"
+	dims, err = reader.GetDimensions(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, want, dims, "a caller must not be able to change the configured dimensions")
 }
 
 func Test_ErrorCases(t *testing.T) {
@@ -1164,7 +1210,7 @@ func setupMetricsReaderFromServer(t *testing.T, mockServer *httptest.Server) (*M
 
 	client := clientProvider(t, &cfg, logger)
 	spanRotation := indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverFrequencyDuration("day"))
-	reader := NewMetricsReader(client, cfg, logger, tracer, spanRotation)
+	reader := NewMetricsReader(client, Configuration{Configuration: cfg}, logger, tracer, spanRotation)
 	require.NotNil(t, reader)
 
 	return reader, exporter
@@ -1230,6 +1276,16 @@ func metricsRecorder() *snapshottest.Recorder {
 // query parameters are fixed and identical across every supported version, so
 // snapshots collapse to a single all-versions file.
 func TestMetricsReaderRequestSnapshots(t *testing.T) {
+	t.Run("no filters", func(t *testing.T) {
+		assertRequestSnapshots(t, nil, "")
+	})
+	t.Run("filters", func(t *testing.T) {
+		filters := map[string]string{"region": "us-east-1", "deployment.environment": "prod"}
+		assertRequestSnapshots(t, filters, "_filtered")
+	})
+}
+
+func assertRequestSnapshots(t *testing.T, filters map[string]string, suffix string) {
 	endTime := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
 	lookback := time.Hour
 	step := time.Minute
@@ -1241,6 +1297,7 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 		Lookback:     &lookback,
 		Step:         &step,
 		RatePer:      &ratePer,
+		Filters:      filters,
 	}
 
 	getLatencies := map[es.BackendVersion]string{}
@@ -1254,7 +1311,11 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 		client := newMetricsClient(t, server.URL, version)
 
 		spanRotation := indices.NewAliasedRotation("jaeger-span-write", "jaeger-span-read")
-		reader := NewMetricsReader(client, metricsSnapshotConfig(server.URL, version), zap.NewNop(), noop.NewTracerProvider(), spanRotation)
+		cfg := Configuration{
+			Configuration:   metricsSnapshotConfig(server.URL, version),
+			ExtraDimensions: testDimensions(),
+		}
+		reader := NewMetricsReader(client, cfg, zap.NewNop(), noop.NewTracerProvider(), spanRotation)
 		ctx := context.Background()
 
 		rec.Reset()
@@ -1276,7 +1337,7 @@ func TestMetricsReaderRequestSnapshots(t *testing.T) {
 		getErrorRates[version] = rec.Marshal(t)
 	}
 
-	snapshottest.AssertByVersion(t, "testdata/get_latencies", getLatencies)
-	snapshottest.AssertByVersion(t, "testdata/get_call_rates", getCallRates)
-	snapshottest.AssertByVersion(t, "testdata/get_error_rates", getErrorRates)
+	snapshottest.AssertByVersion(t, "testdata/get_latencies"+suffix, getLatencies)
+	snapshottest.AssertByVersion(t, "testdata/get_call_rates"+suffix, getCallRates)
+	snapshottest.AssertByVersion(t, "testdata/get_error_rates"+suffix, getErrorRates)
 }

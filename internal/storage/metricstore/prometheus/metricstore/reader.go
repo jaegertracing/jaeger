@@ -119,15 +119,10 @@ func NewMetricsReader(cfg config.Configuration, logger *zap.Logger, tracer trace
 		return nil, err
 	}
 
-	dimensions := append([]metricstore.Dimension(nil), cfg.ExtraDimensions...)
+	dimensions := metricstore.CloneDimensions(cfg.ExtraDimensions)
 	dimensionByName := make(map[string]metricstore.Dimension, len(dimensions))
-	for i := range dimensions {
-		d := &dimensions[i]
-		d.Values = slices.Clone(d.Values)
-		if d.DisplayName == "" {
-			d.DisplayName = d.Name
-		}
-		dimensionByName[d.Name] = *d
+	for _, d := range dimensions {
+		dimensionByName[d.Name] = d
 	}
 
 	mr := &MetricsReader{
@@ -150,15 +145,7 @@ func NewMetricsReader(cfg config.Configuration, logger *zap.Logger, tracer trace
 
 // GetDimensions returns the configured set of pre-configured filterable dimensions.
 func (m MetricsReader) GetDimensions(_ context.Context) ([]metricstore.Dimension, error) {
-	if len(m.dimensions) == 0 {
-		return nil, nil
-	}
-	out := make([]metricstore.Dimension, len(m.dimensions))
-	copy(out, m.dimensions)
-	for i := range out {
-		out[i].Values = slices.Clone(out[i].Values)
-	}
-	return out, nil
+	return metricstore.CloneDimensions(m.dimensions), nil
 }
 
 // GetLatencies gets the latency metrics for the given set of latency query parameters.

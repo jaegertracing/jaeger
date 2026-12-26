@@ -29,21 +29,14 @@ const (
 	traceIDAggregation   = "traceIDs"
 	indexPrefixSeparator = "-"
 
-	traceIDField           = "traceID"
-	spanIDField            = "spanID"
-	durationField          = "duration"
-	startTimeField         = "startTime"
-	startTimeMillisField   = "startTimeMillis"
-	serviceNameField       = "process.serviceName"
-	operationNameField     = "operationName"
-	parentSpanIDField      = "parentSpanID"
-	objectTagsField        = "tag"
-	objectProcessTagsField = "process.tag"
-	nestedTagsField        = "tags"
-	nestedProcessTagsField = "process.tags"
-	nestedLogFieldsField   = "logs.fields"
-	tagKeyField            = "key"
-	tagValueField          = "value"
+	traceIDField         = "traceID"
+	spanIDField          = "spanID"
+	durationField        = "duration"
+	startTimeField       = "startTime"
+	startTimeMillisField = "startTimeMillis"
+	serviceNameField     = "process.serviceName"
+	operationNameField   = "operationName"
+	parentSpanIDField    = "parentSpanID"
 	// numberSubField is the sub-field the typed-attribute mapping indexes a numeric
 	// attribute value in, beside the keyword the same value is indexed as (RFC 0015).
 	numberSubField = "number"
@@ -70,9 +63,9 @@ var (
 	// ErrUnableToFindTraceIDAggregation occurs when an aggregation query for TraceIDs fail.
 	ErrUnableToFindTraceIDAggregation = errors.New("could not find aggregation of traceIDs")
 
-	objectTagFieldList = []string{objectTagsField, objectProcessTagsField}
+	objectTagFieldList = []string{esquery.ObjectTagsField, esquery.ObjectProcessTagsField}
 
-	nestedTagFieldList = []string{nestedTagsField, nestedProcessTagsField, nestedLogFieldsField}
+	nestedTagFieldList = []string{esquery.NestedTagsField, esquery.NestedProcessTagsField, esquery.NestedLogFieldsField}
 
 	_ Reader = (*SpanReader)(nil) // check API conformance
 )
@@ -574,8 +567,8 @@ func (s *SpanReader) buildTagQuery(k string, v string) esquery.Query {
 }
 
 func (*SpanReader) buildNestedQuery(field string, k string, v string) esquery.Query {
-	keyField := fmt.Sprintf("%s.%s", field, tagKeyField)
-	valueField := fmt.Sprintf("%s.%s", field, tagValueField)
+	keyField := fmt.Sprintf("%s.%s", field, esquery.TagKeyField)
+	valueField := fmt.Sprintf("%s.%s", field, esquery.TagValueField)
 	keyQuery := esquery.NewMatchQuery(keyField, k)
 	valueQuery := esquery.NewRegexpQuery(valueField, v).Flags("NONE")
 	tagBoolQuery := esquery.NewBoolQuery().Must(keyQuery, valueQuery)

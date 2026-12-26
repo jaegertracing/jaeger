@@ -66,36 +66,23 @@ func (r reference) isField(level expression.Level, name string) bool {
 // setting in force when the span was indexed, and that setting can change over the life of
 // an index. Instrumentation-scope attributes are folded into the span's own tags and link
 // attributes are not indexed at all, so neither level appears here (RFC 0005 §1.6).
-var attributeLocations = map[expression.Level]attributeLocation{
+var attributeLocations = map[expression.Level]esquery.AttributeLocations{
 	expression.LevelSpan: {
-		object: []string{objectTagsField},
-		nested: []string{nestedTagsField},
+		Object: []string{esquery.ObjectTagsField},
+		Nested: []string{esquery.NestedTagsField},
 	},
 	expression.LevelResource: {
-		object: []string{objectProcessTagsField},
-		nested: []string{nestedProcessTagsField},
+		Object: []string{esquery.ObjectProcessTagsField},
+		Nested: []string{esquery.NestedProcessTagsField},
 	},
 	expression.LevelEvent: {
-		nested: []string{nestedLogFieldsField},
+		Nested: []string{esquery.NestedLogFieldsField},
 	},
 	// An unqualified reference searches the span and resource levels (RFC 0005 §5.1). It
 	// deliberately stops short of the event level that the legacy Tags search also covers:
 	// the legacy field keeps its behavior, and the filter follows the documented contract.
-	"": {
-		object: objectTagFieldList,
-		nested: []string{nestedTagsField, nestedProcessTagsField},
-	},
+	"": esquery.SpanAndResourceAttributes(),
 }
-
-type attributeLocation struct {
-	object []string
-	nested []string
-}
-
-// valueMatch builds the query matching a value held in one Elasticsearch field. An
-// attribute lives in several fields at once, so the comparison is chosen from the operator
-// once and then applied to each of them.
-type valueMatch func(field string) esquery.Query
 
 // FilterCapabilities declares the part of the RFC 0005 filter model this reader evaluates.
 // It omits the scope and link levels, which the schema does not index separately,
@@ -147,7 +134,7 @@ func (s *SpanReader) buildFilterQuery(predicate *expression.Call) (esquery.Query
 		if predicate.Op == expression.OpAnd {
 			return allOf(args), nil
 		}
-		return anyOf(args), nil
+		return esquery.AnyOf(args), nil
 
 	case expression.OpNot:
 		if len(predicate.Args) != 1 {
@@ -263,9 +250,9 @@ func (s *SpanReader) buildMembership(predicate *expression.Call) (esquery.Query,
 		members = append(members, member)
 	}
 	if predicate.Op == expression.OpIn {
-		return anyOf(members), nil
+		return esquery.AnyOf(members), nil
 	}
-	return holdsSomethingElse(present, anyOf(members)), nil
+	return holdsSomethingElse(present, esquery.AnyOf(members)), nil
 }
 
 // holdsSomethingElse builds the negated leaf comparisons, `ne` and `not_in`. A comparison
@@ -437,7 +424,7 @@ func (s *SpanReader) buildAttributeComparison(
 		// (getTagFromStatusCode), so a span that succeeded carries no error tag and matching
 		// error=false literally returns nothing. Read it as the complement — every span that
 		// is not an error — as the legacy tag search and the in-memory store both do (#9096).
-		errored := s.attributeQuery(locations, ref.name, termMatch("true"))
+		errored := s.attributeQuery(locations, ref.name, esquery.TermMatch("true"))
 		if isError {
 			return errored, nil
 		}
@@ -466,18 +453,8 @@ func (s *SpanReader) buildEventNameComparison(
 }
 
 // attributeQuery matches an attribute in every field its level keeps attributes in.
-func (s *SpanReader) attributeQuery(locations attributeLocation, key string, match valueMatch) esquery.Query {
-	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
-	for _, field := range locations.object {
-		queries = append(queries, match(s.objectAttributeField(field, key)))
-	}
-	for _, path := range locations.nested {
-		queries = append(queries, esquery.NewNestedQuery(path, esquery.NewBoolQuery().Must(
-			esquery.NewTermQuery(nestedField(path, tagKeyField), key),
-			match(nestedField(path, tagValueField)),
-		)))
-	}
-	return anyOf(queries)
+func (s *SpanReader) attributeQuery(locations esquery.AttributeLocations, key string, match esquery.ValueMatch) esquery.Query {
+	return esquery.NewAttributeQuery(locations, key, s.dotReplacer.ReplaceDot(key), match)
 }
 
 func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) {
@@ -485,15 +462,15 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 	if !ok {
 		return nil, errUnsupportedLevel(ref.level)
 	}
-	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
-	for _, field := range locations.object {
+	queries := make([]esquery.Query, 0, len(locations.Object)+len(locations.Nested))
+	for _, field := range locations.Object {
 		queries = append(queries, esquery.NewExistsQuery(s.objectAttributeField(field, ref.name)))
 	}
-	for _, path := range locations.nested {
+	for _, path := range locations.Nested {
 		queries = append(queries, esquery.NewNestedQuery(path,
-			esquery.NewTermQuery(nestedField(path, tagKeyField), ref.name)))
+			esquery.NewTermQuery(nestedField(path, esquery.TagKeyField), ref.name)))
 	}
-	return anyOf(queries), nil
+	return esquery.AnyOf(queries), nil
 }
 
 // objectAttributeField is where the flattened representation keeps one attribute. Its leaf
@@ -511,10 +488,10 @@ func nestedField(path, field string) string {
 // as a keyword, which is what serves equality and patterns. Ordering needs the numeric sub-field
 // the typed-attribute mapping adds beside that keyword, so it is served only where that mapping
 // is configured.
-func (s *SpanReader) attributeValueMatch(op expression.Operator, ref reference, value string) (valueMatch, error) {
+func (s *SpanReader) attributeValueMatch(op expression.Operator, ref reference, value string) (esquery.ValueMatch, error) {
 	switch op {
 	case expression.OpEq:
-		return termMatch(value), nil
+		return esquery.TermMatch(value), nil
 	case expression.OpRegex:
 		return forThisEngine(value)
 	case expression.OpGt, expression.OpLt, expression.OpGte, expression.OpLte:
@@ -535,7 +512,7 @@ func (s *SpanReader) attributeValueMatch(op expression.Operator, ref reference, 
 // The sub-field is mapped with coerce: false, so it holds only values that arrived as numbers. An
 // attribute a service wrote as text is therefore absent from it, and a numeric predicate on that
 // attribute matches nothing rather than matching the text lexicographically.
-func (s *SpanReader) orderedAttributeMatch(op expression.Operator, ref reference, value string) (valueMatch, error) {
+func (s *SpanReader) orderedAttributeMatch(op expression.Operator, ref reference, value string) (esquery.ValueMatch, error) {
 	if !s.numericAttributes {
 		return nil, errNumericAttributesOff(op, ref)
 	}
@@ -564,10 +541,6 @@ var numberComparisons = map[expression.Operator]func(field string, bound float64
 	expression.OpLte: func(field string, bound float64) esquery.Query {
 		return esquery.NewRangeQuery(field).Lte(bound)
 	},
-}
-
-func termMatch(value string) valueMatch {
-	return func(field string) esquery.Query { return esquery.NewTermQuery(field, value) }
 }
 
 // buildTextComparison compares a built-in field held as a keyword — a service name — which
@@ -609,10 +582,10 @@ func buildOrderedTextComparison(
 
 // textValueMatch chooses how to compare a built-in text field. Keyword range queries compare
 // lexicographically, which is the ordered comparison RFC 0005 defines for text.
-func textValueMatch(op expression.Operator, ref reference, value string) (valueMatch, error) {
+func textValueMatch(op expression.Operator, ref reference, value string) (esquery.ValueMatch, error) {
 	switch op {
 	case expression.OpEq:
-		return termMatch(value), nil
+		return esquery.TermMatch(value), nil
 	case expression.OpRegex:
 		return forThisEngine(value)
 	case expression.OpGt:
@@ -700,20 +673,13 @@ func asErrorTagEquality(
 	return isError, true
 }
 
-// allOf and anyOf combine clauses, returning the one clause there is rather than wrapping a
-// single alternative in a bool query that would mean the same thing.
+// allOf combines clauses, returning the one clause there is rather than wrapping it in a
+// bool query that would mean the same thing.
 func allOf(queries []esquery.Query) esquery.Query {
 	if len(queries) == 1 {
 		return queries[0]
 	}
 	return esquery.NewBoolQuery().Must(queries...)
-}
-
-func anyOf(queries []esquery.Query) esquery.Query {
-	if len(queries) == 1 {
-		return queries[0]
-	}
-	return esquery.NewBoolQuery().Should(queries...)
 }
 
 func refArg(predicate *expression.Call) (reference, error) {

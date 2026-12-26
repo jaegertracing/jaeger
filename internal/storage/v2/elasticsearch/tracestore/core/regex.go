@@ -32,7 +32,7 @@ var errAnchorInside = fmt.Errorf("%w: it matches a whole term, so an anchor is h
 // luceneRegex writes the query from the tree rather than from the text. The optional operators of
 // the dialect (&, @, ~, <n-m>, # and <identifier>) are switched off with flags NONE, so that an
 // address like `@example.com` is the text the filter asked for rather than an operator.
-func forThisEngine(pattern string) (valueMatch, error) {
+func forThisEngine(pattern string) (esquery.ValueMatch, error) {
 	parsed, err := syntax.Parse(pattern, syntax.Perl)
 	if err != nil {
 		// The boundary parses every pattern before a backend sees it, so this is unreachable
