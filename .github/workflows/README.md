@@ -149,6 +149,34 @@ the call site instead of relying on `write-all`:
   repository context with its own explicit `pull-requests: write` and
   `checks: write` permissions.
 
+### Storage e2e Go build-cache pilot
+
+Set the repository Actions variable `JAEGER_E2E_GO_CACHE` to `true` to enable
+the pilot for Cassandra 5.x e2e with automatic schema creation, ClickHouse
+August e2e, and gRPC e2e. Each job still runs the regular Go setup, builds
+its own coverage-enabled executable, and runs its own tests. An extra cache
+miss or failure does not skip the build or change coverage or metrics uploads.
+
+Only the gRPC e2e job on a push to `main` saves the cache, after its test
+and upload steps. It uses one key per UTC ISO week for each Go environment
+and runner image. Older entries for that environment and image are eligible
+for restore. Source and dependency edits do not change the Actions key. The
+normal `go build` checks package inputs and rebuilds stale entries. PRs do not
+save the pilot cache, and no job waits for a writer.
+
+Before enabling, check that there is room for the previous and new snapshots
+to coexist without evicting coverage or metrics baselines. The build-only
+Trial snapshot was about 593 MiB; measure the full gRPC job's archive rather
+than assuming it is the same size. Check a `main` seed, a subsequent PR hit,
+and a miss. Compare summed runner time (including the restore and save) and
+PR elapsed time separately, and verify that the existing baselines still restore.
+
+If CI slows down or the extra cache displaces other caches, unset the
+variable or set it to `false` to stop restores and saves. If needed, remove
+only the `jaeger-e2e-go-cover-v1-` entries in the repository's Actions cache
+list. Evicted baselines may need a fresh successful `main` run; released
+binaries and stored application data are unaffected.
+
 ## Independent Workflows
 
 The following workflows operate independently and are **not** part of the orchestrator:
