@@ -13,6 +13,9 @@ permissions:
   contents: read
 
 jobs:
+  adaptive-sampling:
+    uses: ./.github/workflows/ci-e2e-adaptive-sampling.yml
+
   badger:
     uses: ./.github/workflows/ci-e2e-badger.yaml
 
