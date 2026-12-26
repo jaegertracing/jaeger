@@ -945,8 +945,7 @@ func TestTraceIDFromString(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantHi, tid.High)
-			assert.Equal(t, tc.wantLo, tid.Low)
+			assert.Equal(t, fmt.Sprintf("%016x%016x", tc.wantHi, tc.wantLo), tid.String())
 		})
 	}
 }
