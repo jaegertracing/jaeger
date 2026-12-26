@@ -4,6 +4,8 @@
 package spanstore
 
 import (
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,4 +89,30 @@ func runWithBadger(t *testing.T, test func(store *badger.DB, t *testing.T)) {
 	require.NoError(t, err)
 
 	test(store, t)
+}
+
+// Run with -race: the reads must not touch the maps outside the lock while spans are written.
+func TestCacheReadsDuringUpdates(t *testing.T) {
+	cache := NewCacheStore(nil, time.Hour)
+	expireTime := uint64(time.Now().Add(time.Hour).Unix())
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 1000 {
+			cache.Update(strconv.Itoa(i), "operation", expireTime)
+		}
+	})
+	wg.Go(func() {
+		for range 1000 {
+			_, err := cache.GetServices()
+			assert.NoError(t, err)
+		}
+	})
+	wg.Go(func() {
+		for range 1000 {
+			_, err := cache.GetOperations("0")
+			assert.NoError(t, err)
+		}
+	})
+	wg.Wait()
 }

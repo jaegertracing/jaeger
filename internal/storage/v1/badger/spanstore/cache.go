@@ -76,11 +76,11 @@ func (c *CacheStore) Update(service, operation string, expireTime uint64) {
 
 // GetOperations returns all operations for a specific service & spanKind traced by Jaeger
 func (c *CacheStore) GetOperations(service string) ([]tracestore.Operation, error) {
-	operations := make([]string, 0, len(c.services))
 	//nolint:gosec // G115
 	t := uint64(time.Now().Unix())
 	c.cacheLock.Lock()
 	defer c.cacheLock.Unlock()
+	operations := make([]string, 0, len(c.services))
 
 	if v, ok := c.services[service]; ok {
 		if v < t {
@@ -113,10 +113,10 @@ func (c *CacheStore) GetOperations(service string) ([]tracestore.Operation, erro
 
 // GetServices returns all services traced by Jaeger
 func (c *CacheStore) GetServices() ([]string, error) {
-	services := make([]string, 0, len(c.services))
 	//nolint:gosec // G115
 	t := uint64(time.Now().Unix())
 	c.cacheLock.Lock()
+	services := make([]string, 0, len(c.services))
 	// Fetch the items
 	for k, v := range c.services {
 		if v > t {
