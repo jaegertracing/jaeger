@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -460,6 +461,45 @@ func TestFindTraceSummaries_Refusals(t *testing.T) {
 			assert.Empty(t, conn.RecordedQueries, "a refused query never reaches the database")
 		})
 	}
+}
+
+// TestFindTraceSummaries_ErrorFilterToken pins that a trace page token of a query testing the
+// legacy error attribute for equality is bound to this reader's reading of it as the span status,
+// as TestFindSpans_ErrorFilterToken pins for span pages: the reader continues its own token,
+// refuses one bound to the query's own fingerprint, and that reader would refuse this one.
+func TestFindTraceSummaries_ErrorFilterToken(t *testing.T) {
+	errorQuery := func(token tracestore.PageToken) tracestore.TraceQueryParams {
+		return tracestore.TraceQueryParams{
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: now.Add(-time.Hour),
+			StartTimeMax: now,
+			Filter: call(expression.OpAnd,
+				call(expression.OpEq, fieldRef(expression.LevelResource, expression.ResourceFieldService), str("service-b")),
+				call(expression.OpEq, &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}, &expression.AnyValue{Value: "true"})),
+			Pagination: &tracestore.Pagination{PageSize: 1, PageToken: token},
+		}
+	}
+	conn := traceSummaryConn(
+		[]any{now.Add(-time.Second), traceIDHex1},
+		[]any{now.Add(-2 * time.Second), traceIDHex2},
+	)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+
+	_, token := findTraceSummaries(t, reader, errorQuery(""))
+	require.NotEmpty(t, token)
+	_, _ = findTraceSummaries(t, reader, errorQuery(token))
+
+	plainFingerprint, err := errorQuery("").Fingerprint()
+	require.NoError(t, err)
+	_, err = token.Cursor(plainFingerprint)
+	require.ErrorIs(t, err, tracestore.ErrPaginationInvalid, "a reader that read the attribute literally refuses this token")
+
+	key, err := tracestore.EncodeSortKey([]any{now.Add(-time.Second).UnixNano(), traceIDHex1})
+	require.NoError(t, err)
+	literalToken, err := tracestore.NewPageToken(plainFingerprint, key)
+	require.NoError(t, err)
+	require.ErrorIs(t, findTraceSummariesError(reader, errorQuery(literalToken)), tracestore.ErrPaginationInvalid,
+		"the reader refuses a token minted by a reader that read the attribute literally")
 }
 
 // TestFindTraceSummaries_PageSizeAboveMaximum requests a page larger than the reader allows.

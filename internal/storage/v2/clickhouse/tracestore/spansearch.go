@@ -153,7 +153,7 @@ func (r *Reader) searchSpans(ctx context.Context, query tracestore.SpanQueryPara
 		return none, err
 	}
 	query.OrderBy = order
-	page, err := newPageRequest(query.Fingerprint, query.Pagination, sort, tracestore.MaxPageSize)
+	page, err := newPageRequest(query.Fingerprint, query.Filter, query.Pagination, sort, tracestore.MaxPageSize)
 	if err != nil {
 		return none, err
 	}

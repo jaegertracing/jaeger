@@ -5,6 +5,7 @@ package tracestore
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"maps"
 	"regexp"
@@ -84,6 +85,11 @@ var sqlComparisonOperators = map[expression.Operator]string{
 	expression.OpLte:   "<=",
 	expression.OpRegex: "REGEXP",
 }
+
+// errorAttributeKey is the legacy error-filter spelling. At the span level it is derived from
+// the OTLP status, rather than read from the span's attribute map, matching the memory and
+// Elasticsearch readers. A resource attribute with this name remains an ordinary attribute.
+const errorAttributeKey = "error"
 
 // fulltextValueSQL returns the expression of the text that fulltext searches in valueSQL.
 // The text index of a hoisted column is defined on the same expression, because ClickHouse
@@ -278,6 +284,12 @@ func (q *sqlBuilder) buildComparisonCondition(
 	case *expression.FieldRef:
 		return q.buildFieldComparison(indent, args, predicate.Op, *ref, predicate.Args[1])
 	case *expression.AttributeRef:
+		// Only an equality on the legacy error attribute is lowered to the status column, as the
+		// Elasticsearch reader's asErrorTagEquality does; every other operator on it reads the
+		// span's literal attribute.
+		if predicate.Op == expression.OpEq && isErrorAttribute(*ref) {
+			return q.buildErrorAttributeComparison(indent, args, predicate.Args[1])
+		}
 		if predicate.Op != expression.OpEq && predicate.Op != expression.OpNe {
 			return q.buildAttributeOrderedComparison(indent, args, metadata, predicate.Op, *ref, predicate.Args[1])
 		}
@@ -352,6 +364,101 @@ func attributeCandidates(
 	default:
 		return nil, errTypedConstant(valueExpr)
 	}
+}
+
+// isErrorAttribute reports whether ref names the legacy status-derived error attribute. An
+// unqualified filter searches span and resource attributes, but the legacy error convention
+// applies to it as it does to an explicitly span-level reference.
+func isErrorAttribute(ref expression.AttributeRef) bool {
+	return ref.Key == errorAttributeKey && (ref.Level == "" || ref.Level == expression.LevelSpan)
+}
+
+// buildErrorAttributeComparison lowers an equality on the legacy error attribute to the status
+// column. The accepted values deliberately mirror the memory store: an untyped boolean spelling or
+// an explicitly boolean constant. Any other scalar, such as a malformed spelling or an explicitly
+// string constant, matches nothing instead of being read as a literal attribute. An operand that
+// an attribute equality refuses, such as a list or a duration, is refused here too, so that a
+// negation around it cannot turn a refusal into a match of every span.
+func (q *sqlBuilder) buildErrorAttributeComparison(
+	indent int,
+	args []any,
+	valueExpr expression.Expression,
+) ([]any, error) {
+	value, valid, err := errorAttributeValue(valueExpr)
+	if err != nil {
+		return nil, err
+	}
+	q.appendNewlineAndIndent(indent)
+	if !valid {
+		q.WriteString("1 = 0")
+		return args, nil
+	}
+	operator := "="
+	if !value {
+		operator = "!="
+	}
+	q.WriteString("s.status_code " + operator + " ?")
+	return append(args, "Error"), nil
+}
+
+// errorAttributeValue reads the constant compared with the legacy error attribute as a bool,
+// and reports through valid whether it could. An untyped constant is read with strconv.ParseBool,
+// as the memory store reads one compared with a bool value. A string, int or double constant is
+// valid input that no bool equals; any other operand is refused with the error attributeCandidates
+// returns for it.
+func errorAttributeValue(valueExpr expression.Expression) (value bool, valid bool, err error) {
+	switch v := valueExpr.(type) {
+	case *expression.BoolValue:
+		return v.Value, true, nil
+	case *expression.AnyValue:
+		value, parseErr := strconv.ParseBool(v.Value)
+		return value, parseErr == nil, nil
+	case *expression.StringValue, *expression.IntValue, *expression.DoubleValue:
+		return false, false, nil
+	default:
+		return false, false, errTypedConstant(valueExpr)
+	}
+}
+
+// errorStatusFingerprintTag marks the fingerprint of a query whose filter tests the legacy error
+// attribute for equality, which this reader matches against the span status. A reader that read
+// the attribute literally matched other spans for the same query, so a cursor taken from one of
+// its pages does not continue this reader's order, and the other way round.
+const errorStatusFingerprintTag = "clickhouse:error-attribute-is-status"
+
+// errorStatusFingerprint returns the fingerprint a page token of the query is bound to. It is the
+// query's own fingerprint unless filter tests the legacy error attribute for equality; then it is
+// a hash of that fingerprint and errorStatusFingerprintTag, so that a token minted by a reader
+// that read the attribute literally is refused as one for another query, and a token minted
+// here is refused by such a reader, instead of resuming after a cursor of a different result set.
+func errorStatusFingerprint(fingerprint []byte, filter *expression.Call) []byte {
+	if !hasErrorAttributeEquality(filter) {
+		return fingerprint
+	}
+	tagged := make([]byte, 0, len(errorStatusFingerprintTag)+len(fingerprint))
+	tagged = append(tagged, errorStatusFingerprintTag...)
+	tagged = append(tagged, fingerprint...)
+	sum := sha256.Sum256(tagged)
+	return sum[:len(fingerprint)]
+}
+
+// hasErrorAttributeEquality reports whether predicate holds an equality on the legacy error
+// attribute anywhere in its tree.
+func hasErrorAttributeEquality(predicate *expression.Call) bool {
+	if predicate == nil {
+		return false
+	}
+	if predicate.Op == expression.OpEq && len(predicate.Args) == 2 {
+		if ref, ok := predicate.Args[0].(*expression.AttributeRef); ok && isErrorAttribute(*ref) {
+			return true
+		}
+	}
+	for _, arg := range predicate.Args {
+		if child, ok := arg.(*expression.Call); ok && hasErrorAttributeEquality(child) {
+			return true
+		}
+	}
+	return false
 }
 
 // attributeLevelsToSearch returns the levels ref.Level names. An unqualified reference searches
@@ -502,6 +609,10 @@ func collectMetadataKeys(predicate *expression.Call, keys pcommon.Map) {
 		}
 		ref, ok := predicate.Args[0].(*expression.AttributeRef)
 		if !ok {
+			return
+		}
+		// An equality on the legacy error attribute is lowered to the status column instead.
+		if predicate.Op == expression.OpEq && isErrorAttribute(*ref) {
 			return
 		}
 		switch v := predicate.Args[1].(type) {

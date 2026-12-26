@@ -20,6 +20,7 @@ func TestNewPageRequest_FingerprintError(t *testing.T) {
 	errFingerprint := errors.New("query cannot be fingerprinted")
 	page, err := newPageRequest(
 		func() ([]byte, error) { return nil, errFingerprint },
+		nil,
 		tracestore.Pagination{PageSize: 10},
 		defaultSpanSort(t),
 		tracestore.MaxPageSize,
