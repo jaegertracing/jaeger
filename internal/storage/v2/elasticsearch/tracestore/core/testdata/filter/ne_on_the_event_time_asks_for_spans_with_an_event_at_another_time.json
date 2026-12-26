@@ -1,0 +1,24 @@
+{
+  "bool": {
+    "must": {
+      "nested": {
+        "path": "logs",
+        "query": {
+          "exists": {
+            "field": "logs.timestamp"
+          }
+        }
+      }
+    },
+    "must_not": {
+      "nested": {
+        "path": "logs",
+        "query": {
+          "term": {
+            "logs.timestamp": 1577934245000000
+          }
+        }
+      }
+    }
+  }
+}

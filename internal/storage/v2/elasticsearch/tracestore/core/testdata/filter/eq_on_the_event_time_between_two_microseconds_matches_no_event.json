@@ -1,0 +1,13 @@
+{
+  "nested": {
+    "path": "logs",
+    "query": {
+      "range": {
+        "logs.timestamp": {
+          "gt": 1577934245123456,
+          "lte": 1577934245123456
+        }
+      }
+    }
+  }
+}

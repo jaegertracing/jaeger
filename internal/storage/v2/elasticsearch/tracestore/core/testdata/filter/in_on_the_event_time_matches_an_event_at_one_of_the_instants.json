@@ -1,0 +1,26 @@
+{
+  "bool": {
+    "should": [
+      {
+        "nested": {
+          "path": "logs",
+          "query": {
+            "term": {
+              "logs.timestamp": 1577934245000000
+            }
+          }
+        }
+      },
+      {
+        "nested": {
+          "path": "logs",
+          "query": {
+            "term": {
+              "logs.timestamp": 1577934246000000
+            }
+          }
+        }
+      }
+    ]
+  }
+}
