@@ -159,9 +159,9 @@ message QueryRequest {
 
   Pagination pagination = 9; // the message of FindSpans
 
-  // Asks for one more row, the totals: each aggregate column computed over
-  // the spans of all the rows of the result, over all its pages. Accepted
-  // only with a group_by.
+  // Asks for the number of rows of the whole result and, in a request with a
+  // group_by, for one more row, the totals (section 5.3). Accepted only in a
+  // request with a group_by, or with neither a group_by nor an aggregate.
   bool totals = 10;
 }
 
@@ -180,6 +180,11 @@ message Column {
   // that satisfy this condition. Accepted only on a column that is not part
   // of the key.
   jaeger.expression.v1.Call filter = 4;
+
+  // How the totals row combines the values that the rows have in this column:
+  // "sum", "avg", "min" or "max". When empty, the totals row computes the
+  // column over the spans of all the rows.
+  string totals_function = 5;
 }
 
 message RowSortOrder {
@@ -214,7 +219,8 @@ message QueryResponse {
   bool truncated = 4;
 
   // Set in the first message of the stream when the request asks for totals
-  // and has no page token. The key columns of `totals` have no value.
+  // and has no page token, and has a group_by. The key columns of `totals`
+  // have no value.
   Row totals = 5;
   // The number of rows of the result, over all its pages. Set together with
   // `totals`, in the first message only.
@@ -287,7 +293,7 @@ The fields of the request follow these rules:
 
 - **Columns.** The columns of a row are those of `select` that are not hidden, in their order. `ColumnInfo` gives each its alias as the name, and a type. The type distinguishes a timestamp and a duration from other integers, because `AnyValue` does not. M1 defines the values of the `ColumnType` enum.
 - **Rows.** A row holds one `AnyValue` per column. The number of values in a row is bounded by the number of columns, which the request limits (section 5.4). The size of one value is not bounded (section 8).
-- **Totals.** A caller that shows a page of rows often shows a line above it, such as "1,234 sessions, 5.6M tokens". The page holds, for example, 20 of the 1,234 rows, so the caller cannot compute that line from it. A request with `totals` asks the reader for it. The reader must return `total_rows`, the number of rows of the whole result, and the row `totals`. Each column of `totals` that is an aggregate expression is computed over every span that the aggregates of all the rows cover, as if the request had no `group_by`. A sum in `totals` is therefore the sum of the column over all the rows, and an average or a count of distinct values is computed over the spans and not over the rows. With a `having`, the totals cover only the rows that pass it. The reader must return the totals in the first message of the response to a request that has no page token, and must leave them out of every later page. The receiving service must reject `totals` in a request that has no `group_by`. A reader declares whether it serves totals, and must refuse a request that asks for them when it does not.
+- **Totals.** A caller that shows a page of rows often shows a line above it, such as "1,234 sessions, 5.6M tokens". The page holds, for example, 20 of the 1,234 rows, so the caller cannot compute that line from it. A request with `totals` asks the reader for it. The reader must return `total_rows`, the number of rows of the whole result, and the row `totals`. By default, each column of `totals` that is an aggregate expression is computed over every span that the aggregates of all the rows cover, as if the request had no `group_by`. A count or a sum in `totals` is therefore the sum of the column over all the rows, and an average or a count of distinct values is computed over the spans and not over the rows. That default does not give the mean of a value that belongs to a row. With one session from 10:00 to 10:10 and another from 15:00 to 15:20, the column `sub(max(end_time), min(start_time))` is 10 and 20 minutes in the rows, and 5 hours 20 minutes in `totals`. A column with a `totals_function` of `sum`, `avg`, `min` or `max` is combined from the values of the rows instead, and `avg` gives 15 minutes. A row with no value in the column is left out. The receiving service must reject a `totals_function` on a key column, in a request with no `group_by` or without `totals`, a `sum` or an `avg` of a column whose values are not numbers or durations, and any other function name. With a `having`, the totals cover only the rows that pass it. The reader must return the totals in the first message of the response to a request that has no page token, and must leave them out of every later page. In a request with no `group_by` and no aggregate, a row is a span, and the reader must return `total_rows`, the number of matching spans, and no row `totals`. The receiving service must reject `totals` in a request that has an aggregate and no `group_by`, because that request returns one row. A reader declares whether it serves totals, and must refuse a request that asks for them when it does not.
 - **Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). The query service or a reader must set `Row.partial` on a row that it computed from fewer spans than the time range holds for the key, as the query service does at `max_trace_size` (section 5.5).
 
 ### 5.4 Limits
@@ -338,7 +344,7 @@ The three levels are:
 
 #### 5.5.2 Rows of spans from a reader below the level "any key"
 
-A request with no `group_by` and no aggregate returns one row per span. A reader of the level "any key" serves it, and reads from the backend only the columns that the request names. A reader below that level has no code for this request, and the query service computes the rows from `FindSpans` of that reader. It calls `FindSpans` with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. The cost is that the backend returns every field of each span for a request that names a few columns. The query service must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by, and must refuse the request when the reader does not serve `FindSpans`. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
+A request with no `group_by` and no aggregate returns one row per span. A reader of the level "any key" serves it, and reads from the backend only the columns that the request names. A reader below that level has no code for this request, and the query service computes the rows from `FindSpans` of that reader. It calls `FindSpans` with the same filter and page and receives whole spans. It then computes the columns of each row from one span, arithmetic included, and returns the rows to the caller. The cost is that the backend returns every field of each span for a request that names a few columns. The query service must refuse an `order_by` on a column that `FindSpans` of the reader cannot order by, and must refuse the request when the reader does not serve `FindSpans`. It must also refuse `totals`, because `FindSpans` returns one page and no count. The page token of `FindSpans` does not cover `select`, so the query service must add a fingerprint of the request to that token and must reject a token whose fingerprint differs (R11).
 
 #### 5.5.3 Rows computed when spans are written
 
@@ -460,7 +466,7 @@ Each question states the answer that this RFC recommends.
 - **Totals read every span that the result covers.** A request with `totals` and a page size of 20 costs the reader the aggregation of all the rows. The maximum on the time range and the time limit of section 5.4 bound that work. RFC 0016 §5.3 keeps time-bucketed metrics out of the span query, and RFC 0027 (§3.5, binding decision 8) states how a grouping by a part of a timestamp must round.
 - **`filter` and `having` are joined by "and".** "The sessions that called the model `m1`, or that used more than a million tokens" has no `filter`: both conditions go into `having`, the first as a count with a column `filter`. A backend that aggregates at query time then reads every span of the time range.
 - **`filter` selects by the whole key.** With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, a request cannot select traces by a condition and return one row per trace and service. A client asks for the services of each trace in a second request for this reason (section 5.6).
-- **An aggregate of aggregates is not expressible**, such as the average number of spans per trace. The request has no subquery. `totals` gives the one case of a sum, a minimum or a maximum over all the rows.
+- **An aggregate of aggregates is limited to the totals row.** The request has no subquery. `totals` gives a sum, an average, a minimum or a maximum of a column over all the rows, such as the average number of spans per trace, and it gives nothing for each of several groups of rows, such as that average for each service.
 - **Only the memory reader returns trace IDs in the order of RFC 0014 §3.3 today.** Section 5.5 requires that order of a reader that pages this search. The Elasticsearch/OpenSearch and ClickHouse readers declare `Paginated` for `FindSpans` and serve the search for trace IDs as one page. The other readers return these orders from `FindTraceIDs`:
   - Elasticsearch/OpenSearch: by the latest start time, descending, with no second term for equal times.
   - Badger: by a timestamp, descending. A search with a service orders equal timestamps by trace ID, descending, and a search without one has no second term.
