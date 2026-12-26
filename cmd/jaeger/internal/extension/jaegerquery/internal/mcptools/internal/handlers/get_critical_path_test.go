@@ -100,6 +100,51 @@ func TestGetCriticalPathHandler_Handle_Success(t *testing.T) {
 	}
 }
 
+func TestGetCriticalPathHandler_Handle_MultipleRoots(t *testing.T) {
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "multi-root-service")
+	ss := rs.ScopeSpans().AppendEmpty()
+	add := func(id, parent byte, startUs, endUs uint64, name string) {
+		span := ss.Spans().AppendEmpty()
+		span.SetSpanID([8]byte{7: id})
+		if parent != 0 {
+			span.SetParentSpanID([8]byte{7: parent})
+		}
+		span.SetTraceID([16]byte{15: 1})
+		span.SetStartTimestamp(pcommon.Timestamp(startUs * 1000))
+		span.SetEndTimestamp(pcommon.Timestamp(endUs * 1000))
+		span.SetName(name)
+	}
+	// Root 1: 1-10us with a child; root 2: 20-100us with a child.
+	add(1, 0, 1, 10, "root-a")
+	add(2, 1, 2, 5, "child-a")
+	add(3, 0, 20, 100, "root-b")
+	add(4, 3, 30, 90, "child-b")
+
+	handler := &getCriticalPathHandler{
+		queryService: &mockGetCriticalPathQueryService{traces: []ptrace.Traces{traces}},
+	}
+	_, output, err := handler.handle(context.Background(), nil,
+		types.GetCriticalPathInput{TraceID: "00000000000000000000000000000001"})
+	require.NoError(t, err)
+
+	assert.Equal(t, uint64(99), output.TotalDurationUs, "total duration spans every root")
+	spanIDs := make([]string, 0, len(output.Segments))
+	var selfTimeSum uint64
+	for _, segment := range output.Segments {
+		spanIDs = append(spanIDs, segment.SpanID)
+		selfTimeSum += segment.SelfTimeUs
+	}
+	assert.Equal(t, []string{
+		"0000000000000001", "0000000000000002", "0000000000000001",
+		"0000000000000003", "0000000000000004", "0000000000000003",
+	}, spanIDs, "each root's sections are appended in trace order")
+	assert.Equal(t, uint64(89), output.CriticalPathDurationUs)
+	assert.Equal(t, selfTimeSum, output.CriticalPathDurationUs,
+		"with disjoint roots the aggregate is the sum of the returned segment durations")
+}
+
 func TestGetCriticalPathHandler_Handle_EmptyTraceID(t *testing.T) {
 	mockQS := &mockGetCriticalPathQueryService{}
 	handler := &getCriticalPathHandler{

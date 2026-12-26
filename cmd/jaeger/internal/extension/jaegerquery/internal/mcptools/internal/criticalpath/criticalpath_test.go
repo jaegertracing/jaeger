@@ -94,6 +94,130 @@ func TestComputeCriticalPath_Test1(t *testing.T) {
 	}
 }
 
+func TestComputeCriticalPath_MultipleRootSpans(t *testing.T) {
+	rootA, childA, rootB, childB := newSpanID(1), newSpanID(2), newSpanID(3), newSpanID(4)
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	var noParent pcommon.SpanID
+	// Two independent trees in one trace: A 1-10us with a child, B 20-100us
+	// with a child.
+	appendSpan(ss, rootA, noParent, 1, 10)
+	appendSpan(ss, childA, rootA, 2, 5)
+	appendSpan(ss, rootB, noParent, 20, 100)
+	appendSpan(ss, childB, rootB, 30, 90)
+
+	sections, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+
+	seen := make(map[string]bool, len(sections))
+	for _, section := range sections {
+		seen[section.SpanID] = true
+	}
+	assert.True(t, seen[rootA.String()], "critical path should contain the first root")
+	assert.True(t, seen[childA.String()], "critical path should contain the first root's child")
+	assert.True(t, seen[rootB.String()], "critical path should contain the second root")
+	assert.True(t, seen[childB.String()], "critical path should contain the second root's child")
+}
+
+// treeSpan is one span of a hand-built tree: parent 0 means no parent.
+type treeSpan struct {
+	id, parent uint64
+	start, end uint64
+}
+
+func traceFromSpanGroups(groups ...[]treeSpan) ptrace.Traces {
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	for _, group := range groups {
+		for _, s := range group {
+			var parent pcommon.SpanID
+			if s.parent != 0 {
+				parent = newSpanID(s.parent)
+			}
+			appendSpan(ss, newSpanID(s.id), parent, s.start, s.end)
+		}
+	}
+	return traces
+}
+
+// A trace with several independent roots must return the sections of each
+// root's tree, in trace order, exactly as if each tree were the whole trace.
+// The expected result is built from the existing single-tree behavior, so the
+// test states a property rather than repeating the implementation.
+func TestComputeCriticalPath_MultipleRootsMatchEachTree(t *testing.T) {
+	tests := []struct {
+		name  string
+		roots [][]treeSpan
+	}{
+		{
+			name:  "single root keeps its path",
+			roots: [][]treeSpan{{{1, 0, 0, 100}, {2, 1, 10, 90}, {3, 2, 20, 80}}},
+		},
+		{
+			name: "roots of equal duration",
+			roots: [][]treeSpan{
+				{{1, 0, 0, 50}, {2, 1, 10, 40}},
+				{{3, 0, 0, 50}, {4, 3, 10, 40}},
+			},
+		},
+		{
+			name: "roots of unequal duration and depth",
+			roots: [][]treeSpan{
+				{{1, 0, 0, 10}, {2, 1, 2, 5}},
+				{{3, 0, 20, 100}, {4, 3, 30, 90}, {5, 4, 40, 80}, {6, 5, 50, 70}},
+			},
+		},
+		{
+			name: "root without children beside a root with a chain",
+			roots: [][]treeSpan{
+				{{1, 0, 0, 30}},
+				{{2, 0, 40, 200}, {3, 2, 60, 180}, {4, 3, 80, 160}},
+			},
+		},
+		{
+			name: "roots overlapping in time",
+			roots: [][]treeSpan{
+				{{1, 0, 0, 100}, {2, 1, 10, 20}},
+				{{3, 0, 50, 150}, {4, 3, 60, 70}},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := []Section{}
+			for _, tree := range tt.roots {
+				sections, err := ComputeCriticalPathFromTraces(traceFromSpanGroups(tree))
+				require.NoError(t, err)
+				want = append(want, sections...)
+			}
+
+			got, err := ComputeCriticalPathFromTraces(traceFromSpanGroups(tt.roots...))
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestComputeCriticalPath_RepeatedRootIDComputedOnce(t *testing.T) {
+	root, child := newSpanID(1), newSpanID(2)
+	traces := ptrace.NewTraces()
+	ss := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty()
+	var noParent pcommon.SpanID
+	appendSpan(ss, root, noParent, 0, 100)
+	appendSpan(ss, child, root, 10, 90)
+	// A second span with the root's ID and no parent is still the same span:
+	// CreateCPSpanMap keeps the first occurrence, so the root is walked once.
+	appendSpan(ss, root, noParent, 20, 80)
+
+	got, err := ComputeCriticalPathFromTraces(traces)
+	require.NoError(t, err)
+
+	want, err := ComputeCriticalPathFromTraces(traceFromSpanGroups([]treeSpan{{1, 0, 0, 100}, {2, 1, 10, 90}}))
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
 func TestComputeCriticalPath_EmptyTrace(t *testing.T) {
 	traces := ptrace.NewTraces()
 
