@@ -223,7 +223,7 @@ message QueryResponse {
   // have no value.
   Row totals = 5;
   // The number of rows of the result, over all its pages. Set together with
-  // `totals`, in the first message only.
+  // `totals`, or alone when the request has no group_by, in the first message only.
   uint64 total_rows = 6;
 }
 
