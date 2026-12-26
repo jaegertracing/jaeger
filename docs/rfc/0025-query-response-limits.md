@@ -107,7 +107,7 @@ RFC 0026 holds a new method of a service, and the behavior that a change gives t
 | Spans in one trace (`max_trace_size`) | Operator; 100,000 by default | Every request that loads traces by ID, raw or adjusted, and the traces that the query service loads to compute trace summaries (3.4) | Exists; adjusted traces only; no limit by default |
 | Spans in one page of a span search (`max_page_size`) | Operator; 10,000 by default | `FindSpans` | The constant 10,000 |
 | Trace IDs in one request (`max_trace_ids`) | Operator; 10,000 by default | `GetTraces` of `api_v3` and `GetTracesChunked` of the `remote-storage` binary | Does not exist |
-| Bytes in one message (`max_message_size`) | Operator; 3 MiB by default, below the 4 MiB default receive limit of a gRPC client, which leaves room for the envelope of the message | The new calls of `api_v3` and of the remote storage API | Does not exist |
+| Bytes in one message (`max_message_size`) | Operator; 4 MiB less 1 KiB by default, which is below the 4 MiB default receive limit of a gRPC client and leaves 1 KiB for the envelope of the message | The new calls of `api_v3` and of the remote storage API | Does not exist |
 | Duration of one request (`request_timeout`) | Operator, with a default (open question 5); a client's own deadline applies when it ends sooner | Every request to the query API, and `GetTracesChunked` of the `remote-storage` binary | Does not exist |
 
 The table leaves three decisions to state:
