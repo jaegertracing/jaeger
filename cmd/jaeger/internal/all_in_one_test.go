@@ -61,6 +61,7 @@ func TestAllInOne(t *testing.T) {
 	t.Run("verifyGetTraceAPIV3", verifyGetTraceAPIV3)
 	t.Run("verifyGetSamplingStrategyAPI", verifyGetSamplingStrategyAPI)
 	t.Run("verifyGetServicesAPIV3", verifyGetServicesAPIV3)
+	t.Run("verifyDeepDependenciesAPI", verifyDeepDependenciesAPI)
 }
 
 func healthCheck(t *testing.T) {
@@ -196,4 +197,43 @@ func verifyGetServicesAPIV3(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &servicesResponse))
 	require.Len(t, servicesResponse.Services, 1)
 	assert.Contains(t, servicesResponse.Services[0], "jaeger")
+}
+
+func verifyDeepDependenciesAPI(t *testing.T) {
+	check := func(t *testing.T, rawURL, wantFocal string) {
+		t.Helper()
+		r, body := httpGet(t, rawURL)
+		require.Equal(t, http.StatusOK, r.StatusCode)
+
+		var payload struct {
+			Dependencies []struct {
+				Path []struct {
+					Service   string `json:"service"`
+					Operation string `json:"operation"`
+				} `json:"path"`
+				Attributes []struct {
+					Key   string `json:"key"`
+					Value string `json:"value"`
+				} `json:"attributes"`
+			} `json:"dependencies"`
+		}
+		require.NoError(t, json.Unmarshal(body, &payload))
+		require.NotEmpty(t, payload.Dependencies)
+
+		for _, dep := range payload.Dependencies {
+			require.NotEmpty(t, dep.Path)
+			require.NotEmpty(t, dep.Attributes)
+			found := false
+			for _, entry := range dep.Path {
+				if entry.Service == wantFocal {
+					found = true
+					break
+				}
+			}
+			assert.True(t, found, "expected focal service %q in path %+v", wantFocal, dep.Path)
+		}
+	}
+
+	check(t, queryAddr+"/api/deep-dependencies", "sample-focal-service")
+	check(t, queryAddr+"/api/deep-dependencies?service=jaeger", "jaeger")
 }
