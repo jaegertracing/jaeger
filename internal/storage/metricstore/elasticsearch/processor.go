@@ -169,11 +169,16 @@ func calculateErrorRateValue(errorPoint, callPoint *metrics.MetricPoint) float64
 	return errorValue / callValue
 }
 
+// rateLookbackSteps returns the number of steps that the window of a rate over
+// params.RatePer spans, at least one.
+func rateLookbackSteps(params metricstore.BaseQueryParameters) int {
+	lookback := int(math.Ceil(float64(params.RatePer.Milliseconds()) / float64(params.Step.Milliseconds())))
+	return max(lookback, 1)
+}
+
 // calcCallRate defines the rate calculation logic and pass in applySlidingWindow.
 func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParameters) *metrics.MetricFamily {
-	lookback := int(math.Ceil(float64(params.RatePer.Milliseconds()) / float64(params.Step.Milliseconds())))
-	// Ensure lookback >= 1
-	lookback = int(math.Max(float64(lookback), 1))
+	lookback := rateLookbackSteps(params)
 
 	windowSizeSeconds := float64(lookback) * params.Step.Seconds()
 
@@ -212,16 +217,17 @@ func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParamete
 	return applySlidingWindow(mf, lookback+1, rateCalculator)
 }
 
-// trimMetricPointsBefore removes metric points older than startMillis from each metric in the MetricFamily.
+// trimMetricPointsBefore removes the metric points at or before startMillis from each metric in the MetricFamily.
+// A point at startMillis belongs to the bucket that ends there, which is outside the time range.
 func trimMetricPointsBefore(mf *metrics.MetricFamily, startMillis int64) *metrics.MetricFamily {
 	for _, metric := range mf.Metrics {
 		points := metric.MetricPoints
-		// Find first index where point >= startMillis
+		// Find first index where point > startMillis
 		cutoff := 0
 		for ; cutoff < len(points); cutoff++ {
 			point := points[cutoff]
 			pointMillis := point.Timestamp.Seconds*1000 + int64(point.Timestamp.Nanos)/1000000
-			if pointMillis >= startMillis {
+			if pointMillis > startMillis {
 				break
 			}
 		}
