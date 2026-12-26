@@ -180,7 +180,7 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 }
 
 // findSpans returns one page of the spans, across all traces, that start
-// within [query.StartTimeMin, query.StartTimeMax] (a zero bound is unbounded)
+// within [query.StartTimeMin, query.StartTimeMax) (a zero bound is unbounded)
 // and match query.Filter. Matches are sorted by sortingKey; the page starts after
 // the cursor `after` (at the beginning when nil) and holds at most
 // query.Pagination.PageSize spans when that is positive. A zero PageSize
@@ -301,7 +301,7 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 	if !startTimeMin.IsZero() && startTime.Before(startTimeMin) {
 		return false
 	}
-	if !startTimeMax.IsZero() && startTime.After(startTimeMax) {
+	if !startTimeMax.IsZero() && !startTime.Before(startTimeMax) {
 		return false
 	}
 	return true
