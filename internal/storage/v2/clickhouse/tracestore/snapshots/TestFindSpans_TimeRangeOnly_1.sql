@@ -71,6 +71,6 @@ FROM
     spans s
 WHERE 1=1
 	AND s.start_time >= fromUnixTimestamp64Nano(?)
-	AND s.start_time <= fromUnixTimestamp64Nano(?)
+	AND s.start_time < fromUnixTimestamp64Nano(?)
 ORDER BY s.start_time DESC, s.trace_id ASC, s.id ASC
 LIMIT ?

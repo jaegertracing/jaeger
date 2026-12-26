@@ -6,5 +6,5 @@ WHERE 1=1
 		s.service_name = ?
 	)
 	AND s.start_time >= fromUnixTimestamp64Nano(?)
-	AND s.start_time <= fromUnixTimestamp64Nano(?)
+	AND s.start_time < fromUnixTimestamp64Nano(?)
 LIMIT ?
