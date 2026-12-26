@@ -571,6 +571,25 @@ func TestGetTraceTopologyHandler_Handle_WithOrphans(t *testing.T) {
 	assert.Equal(t, spanIDToHex("nonexistent")+"/"+spanIDToHex(orphanSpanID), orphan.Path)
 }
 
+func TestGetTraceTopologyHandler_Handle_SpanKind(t *testing.T) {
+	traceID := testTraceID
+	spanConfigs := []spanConfig{
+		{spanID: "root001", operation: "/api/checkout", kind: ptrace.SpanKindServer},
+		{spanID: "client01", parentSpanID: "root001", operation: "db.query", kind: ptrace.SpanKindClient},
+	}
+
+	testTrace := createTestTraceWithSpans(traceID, spanConfigs)
+	mock := newMockYieldingTraces(testTrace)
+	handler := &getTraceTopologyHandler{queryService: mock}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceTopologyInput{TraceID: traceID})
+
+	require.NoError(t, err)
+	require.Len(t, output.Spans, 2)
+	assert.Equal(t, "Server", findSpanByName(output.Spans, "/api/checkout").SpanKind)
+	assert.Equal(t, "Client", findSpanByName(output.Spans, "db.query").SpanKind)
+}
+
 func TestGetTraceTopologyHandler_Handle_ErrorStatus(t *testing.T) {
 	traceID := testTraceID
 	rootSpanID := "root001"
