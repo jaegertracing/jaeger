@@ -433,6 +433,54 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Resource().Attr("error").Eq("false"),
 		},
 		{
+			name:   "error != true excludes error=true without requiring an error tag",
+			filter: p.Span().Attr("error").Ne("true"),
+		},
+		{
+			name:   "error != false matches error=true without requiring an error tag",
+			filter: p.Span().Attr("error").Ne("false"),
+		},
+		{
+			name:   "unqualified error != true excludes error=true across span and resource levels",
+			filter: p.Attr("error").Ne("true"),
+		},
+		{
+			name:   "error not_in true excludes error=true without requiring an error tag",
+			filter: p.Span().Attr("error").NotIn("true"),
+		},
+		{
+			name:   "error not_in false matches error=true without requiring an error tag",
+			filter: p.Span().Attr("error").NotIn("false"),
+		},
+		{
+			name:   "error not_in both booleans matches nothing",
+			filter: p.Span().Attr("error").NotIn("true", "false"),
+		},
+		{
+			name:   "error not_in mixed boolean and literal excludes both without requiring an error tag",
+			filter: p.Span().Attr("error").NotIn("true", "oops"),
+		},
+		{
+			name:   "exists on span error matches every span",
+			filter: p.Span().Attr("error").Exists(),
+		},
+		{
+			name:   "exists on unqualified error matches every span",
+			filter: p.Attr("error").Exists(),
+		},
+		{
+			name:   "resource error != true remains an ordinary attribute",
+			filter: p.Resource().Attr("error").Ne("true"),
+		},
+		{
+			name:   "exists on resource error remains an ordinary attribute",
+			filter: p.Resource().Attr("error").Exists(),
+		},
+		{
+			name:   "non-boolean error != oops keeps literal matching against virtual error",
+			filter: p.Span().Attr("error").Ne("oops"),
+		},
+		{
 			name:              "ordering an attribute ranges over its numeric sub-field",
 			filter:            p.Span().Attr("http.response.size").Gt("500"),
 			numericAttributes: true,

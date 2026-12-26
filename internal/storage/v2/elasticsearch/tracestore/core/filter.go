@@ -172,6 +172,20 @@ func (s *SpanReader) buildFilterQuery(predicate *expression.Call) (esquery.Query
 		if err != nil {
 			return nil, err
 		}
+		if isSpanErrorTagRef(ref) {
+			text, err := constantText(value)
+			if err != nil {
+				return nil, err
+			}
+			if isError, ok := asErrorTagBool(ref, text); ok {
+				return s.errorTagQuery(attributeLocations[ref.level], ref.name, !isError), nil
+			}
+			equal, err := s.buildComparison(expression.OpEq, ref, value)
+			if err != nil {
+				return nil, err
+			}
+			return esquery.NewBoolQuery().MustNot(equal), nil
+		}
 		present, err := s.buildExists(ref)
 		if err != nil {
 			return nil, err
@@ -251,10 +265,27 @@ func (s *SpanReader) buildMembership(predicate *expression.Call) (esquery.Query,
 		}
 	}
 	members := make([]esquery.Query, 0, len(list.Values))
+	allErrorBool := isSpanErrorTagRef(ref)
+	var hasTrue, hasFalse bool
 	for _, value := range list.Values {
 		element, err := tracestore.ReadFilterElement(list, fieldType, value)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+		}
+		if allErrorBool {
+			text, err := constantText(element)
+			if err != nil {
+				return nil, err
+			}
+			if isError, ok := asErrorTagBool(ref, text); ok {
+				if isError {
+					hasTrue = true
+				} else {
+					hasFalse = true
+				}
+			} else {
+				allErrorBool = false
+			}
 		}
 		member, err := s.buildComparison(expression.OpEq, ref, element)
 		if err != nil {
@@ -264,6 +295,15 @@ func (s *SpanReader) buildMembership(predicate *expression.Call) (esquery.Query,
 	}
 	if predicate.Op == expression.OpIn {
 		return anyOf(members), nil
+	}
+	if isSpanErrorTagRef(ref) {
+		if allErrorBool {
+			if hasTrue && hasFalse {
+				return esquery.NewBoolQuery().MustNot(esquery.NewMatchAllQuery()), nil
+			}
+			return s.errorTagQuery(attributeLocations[ref.level], ref.name, !hasTrue), nil
+		}
+		return esquery.NewBoolQuery().MustNot(anyOf(members)), nil
 	}
 	return holdsSomethingElse(present, anyOf(members)), nil
 }
@@ -401,6 +441,9 @@ func pointInTime(value expression.Expression) (time.Time, error) {
 }
 
 func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
+	if isSpanErrorTagRef(ref) {
+		return esquery.NewMatchAllQuery(), nil
+	}
 	switch {
 	case ref.attribute:
 		return s.buildAttributeExists(ref)
@@ -432,16 +475,10 @@ func (s *SpanReader) buildAttributeComparison(
 	if !ok {
 		return nil, errUnsupportedLevel(ref.level)
 	}
-	if isError, ok := asErrorTagEquality(op, ref, value); ok {
-		// The write path records the error tag only for a span whose status is an error
-		// (getTagFromStatusCode), so a span that succeeded carries no error tag and matching
-		// error=false literally returns nothing. Read it as the complement — every span that
-		// is not an error — as the legacy tag search and the in-memory store both do (#9096).
-		errored := s.attributeQuery(locations, ref.name, termMatch("true"))
-		if isError {
-			return errored, nil
+	if op == expression.OpEq {
+		if isError, ok := asErrorTagBool(ref, value); ok {
+			return s.errorTagQuery(locations, ref.name, isError), nil
 		}
-		return esquery.NewBoolQuery().MustNot(errored), nil
 	}
 	match, err := s.attributeValueMatch(op, ref, value)
 	if err != nil {
@@ -679,18 +716,12 @@ func buildStartTimeComparison(op expression.Operator, value expression.Expressio
 	return compare(startTimeField, model.TimeAsEpochMicroseconds(instant)), nil
 }
 
-// asErrorTagEquality reports through ok whether a predicate tests the error tag for a
-// boolean, the one attribute whose absence carries meaning, and through isError which side of
-// it was asked for. The tag is written on the span, so a resource-level reference is not it.
-func asErrorTagEquality(
-	op expression.Operator,
-	ref reference,
-	value string,
-) (isError bool, ok bool) {
-	if op != expression.OpEq || ref.name != errorTag {
-		return false, false
-	}
-	if ref.level != "" && ref.level != expression.LevelSpan {
+func isSpanErrorTagRef(ref reference) bool {
+	return ref.attribute && ref.name == errorTag && (ref.level == "" || ref.level == expression.LevelSpan)
+}
+
+func asErrorTagBool(ref reference, value string) (isError bool, ok bool) {
+	if !isSpanErrorTagRef(ref) {
 		return false, false
 	}
 	isError, err := strconv.ParseBool(value)
@@ -698,6 +729,18 @@ func asErrorTagEquality(
 		return false, false
 	}
 	return isError, true
+}
+
+// The write path records the error tag only for a span whose status is an error
+// (getTagFromStatusCode), so a span that succeeded carries no error tag and matching error=false
+// literally returns nothing. Read it as the complement — every span that is not an error — as
+// the legacy tag search and the in-memory store both do (#9096).
+func (s *SpanReader) errorTagQuery(locations attributeLocation, key string, isError bool) esquery.Query {
+	errored := s.attributeQuery(locations, key, termMatch("true"))
+	if isError {
+		return errored
+	}
+	return esquery.NewBoolQuery().MustNot(errored)
 }
 
 // allOf and anyOf combine clauses, returning the one clause there is rather than wrapping a
