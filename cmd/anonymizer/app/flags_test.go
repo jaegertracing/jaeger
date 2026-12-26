@@ -36,7 +36,7 @@ func TestOptionsWithFlags(t *testing.T) {
 	c.ParseFlags([]string{
 		"--query-host-port=192.168.1.10:16686",
 		"--output-dir=/data",
-		"--trace-id=6ef2debb698f2f7c",
+		"--trace-id=00000000000000006ef2debb698f2f7c",
 		"--hash-standard-tags",
 		"--hash-custom-tags",
 		"--hash-logs",
@@ -48,7 +48,7 @@ func TestOptionsWithFlags(t *testing.T) {
 
 	assert.Equal(t, "192.168.1.10:16686", o.QueryGRPCHostPort)
 	assert.Equal(t, "/data", o.OutputDir)
-	assert.Equal(t, "6ef2debb698f2f7c", o.TraceID)
+	assert.Equal(t, "00000000000000006ef2debb698f2f7c", o.TraceID)
 	assert.True(t, o.HashStandardTags)
 	assert.True(t, o.HashCustomTags)
 	assert.True(t, o.HashLogs)

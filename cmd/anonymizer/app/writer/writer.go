@@ -4,17 +4,14 @@
 package writer
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sync"
 
-	"github.com/gogo/protobuf/jsonpb"
+	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 
-	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/anonymizer"
 )
 
@@ -29,7 +26,10 @@ type Config struct {
 	AnonymizerOpts anonymizer.Options `yaml:"anonymizer" name:"anonymizer"`
 }
 
-// Writer is a span Writer that obfuscates the span and writes it to a JSON file.
+// Writer is a trace Writer that obfuscates the trace and writes it to a JSON file.
+//
+// Both files hold a single OTLP JSON document, which cannot be appended to span by span, so the
+// traces are collected in memory and written out when the Writer is closed.
 type Writer struct {
 	config         Config
 	lock           sync.Mutex
@@ -37,8 +37,11 @@ type Writer struct {
 	capturedFile   *os.File
 	anonymizedFile *os.File
 	anonymizer     *anonymizer.Anonymizer
+	captured       ptrace.Traces
+	anonymized     ptrace.Traces
 	spanCount      int
 	closed         bool
+	flushErr       error
 }
 
 // New creates an Writer
@@ -61,15 +64,6 @@ func New(config Config, logger *zap.Logger) (*Writer, error) {
 	}
 	logger.Sugar().Infof("Writing anonymized spans to file %s", config.AnonymizedFile)
 
-	_, err = cf.WriteString("[")
-	if err != nil {
-		return nil, fmt.Errorf("cannot write tp output file: %w", err)
-	}
-	_, err = af.WriteString("[")
-	if err != nil {
-		return nil, fmt.Errorf("cannot write tp output file: %w", err)
-	}
-
 	options := anonymizer.Options{
 		HashStandardTags: config.AnonymizerOpts.HashStandardTags,
 		HashCustomTags:   config.AnonymizerOpts.HashCustomTags,
@@ -83,11 +77,13 @@ func New(config Config, logger *zap.Logger) (*Writer, error) {
 		capturedFile:   cf,
 		anonymizedFile: af,
 		anonymizer:     anonymizer.New(config.MappingFile, options, logger),
+		captured:       ptrace.NewTraces(),
+		anonymized:     ptrace.NewTraces(),
 	}, nil
 }
 
-// WriteSpan anonymized the span and appends it as JSON to w.file.
-func (w *Writer) WriteSpan(msg *model.Span) error {
+// WriteTraces anonymizes the traces and adds them, and the traces as captured, to the output.
+func (w *Writer) WriteTraces(traces ptrace.Traces) error {
 	w.lock.Lock()
 	defer w.lock.Unlock()
 
@@ -98,34 +94,22 @@ func (w *Writer) WriteSpan(msg *model.Span) error {
 		return errors.New("writer is closed")
 	}
 
-	out := new(bytes.Buffer)
-	if err := new(jsonpb.Marshaler).Marshal(out, msg); err != nil {
-		return err
+	captured := ptrace.NewTraces()
+	traces.CopyTo(captured)
+	if w.config.MaxSpansCount > 0 {
+		truncate(captured, w.config.MaxSpansCount-w.spanCount)
 	}
-	if w.spanCount > 0 {
-		_, _ = w.capturedFile.WriteString(",\n")
-	}
-	_, _ = w.capturedFile.Write(out.Bytes())
-	_ = w.capturedFile.Sync()
+	spanCount := captured.SpanCount()
 
-	span := w.anonymizer.AnonymizeSpan(msg)
+	anonymized := ptrace.NewTraces()
+	captured.CopyTo(anonymized)
+	w.anonymizer.AnonymizeTraces(anonymized)
 
-	dat, err := json.Marshal(span)
-	if err != nil {
-		return err
-	}
-	if w.spanCount > 0 {
-		_, _ = w.anonymizedFile.WriteString(",\n")
-	}
-	if _, err := w.anonymizedFile.Write(dat); err != nil {
-		return err
-	}
-	_ = w.anonymizedFile.Sync()
+	captured.ResourceSpans().MoveAndAppendTo(w.captured.ResourceSpans())
+	anonymized.ResourceSpans().MoveAndAppendTo(w.anonymized.ResourceSpans())
 
-	w.spanCount++
-	if w.spanCount%100 == 0 {
-		w.logger.Info("progress", zap.Int("numSpans", w.spanCount))
-	}
+	w.spanCount += spanCount
+	w.logger.Info("progress", zap.Int("numSpans", w.spanCount))
 
 	if w.config.MaxSpansCount > 0 && w.spanCount >= w.config.MaxSpansCount {
 		w.logger.Info("Saved enough spans, exiting...")
@@ -136,11 +120,30 @@ func (w *Writer) WriteSpan(msg *model.Span) error {
 	return nil
 }
 
+// truncate keeps the first maxSpans spans of the traces, and drops the scope and resource entries
+// left without spans.
+func truncate(traces ptrace.Traces, maxSpans int) {
+	kept := 0
+	traces.ResourceSpans().RemoveIf(func(rs ptrace.ResourceSpans) bool {
+		rs.ScopeSpans().RemoveIf(func(ss ptrace.ScopeSpans) bool {
+			ss.Spans().RemoveIf(func(ptrace.Span) bool {
+				kept++
+				return kept > maxSpans
+			})
+			return ss.Spans().Len() == 0
+		})
+		return rs.ScopeSpans().Len() == 0
+	})
+}
+
 // Close closes the captured and anonymized files. It is safe to call multiple times.
-func (w *Writer) Close() {
+// The files are written once, by the first call of Close or by WriteTraces when it reaches
+// MaxSpansCount, and every call of Close returns the error from writing and closing them.
+func (w *Writer) Close() error {
 	w.lock.Lock()
 	defer w.lock.Unlock()
 	w.closeLocked()
+	return w.flushErr
 }
 
 func (w *Writer) closeLocked() {
@@ -150,15 +153,27 @@ func (w *Writer) closeLocked() {
 	w.closed = true
 
 	if w.capturedFile != nil {
-		_, _ = w.capturedFile.WriteString("\n]\n")
-		_ = w.capturedFile.Close()
+		w.flushErr = flushTraces(w.capturedFile, w.captured)
+		w.flushErr = errors.Join(w.flushErr, w.capturedFile.Close())
 	}
 	if w.anonymizedFile != nil {
-		_, _ = w.anonymizedFile.WriteString("\n]\n")
-		_ = w.anonymizedFile.Close()
+		w.flushErr = errors.Join(w.flushErr, flushTraces(w.anonymizedFile, w.anonymized))
+		w.flushErr = errors.Join(w.flushErr, w.anonymizedFile.Close())
 	}
 	if w.anonymizer != nil {
 		w.anonymizer.Stop()
 		w.anonymizer.SaveMapping()
 	}
+}
+
+func flushTraces(file *os.File, traces ptrace.Traces) error {
+	var marshaler ptrace.JSONMarshaler
+	dat, err := marshaler.MarshalTraces(traces)
+	if err != nil {
+		return fmt.Errorf("cannot marshal traces: %w", err)
+	}
+	if _, err := file.Write(dat); err != nil {
+		return fmt.Errorf("cannot write output file: %w", err)
+	}
+	return nil
 }

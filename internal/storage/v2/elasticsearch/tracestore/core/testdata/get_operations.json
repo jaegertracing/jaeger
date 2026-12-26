@@ -22,6 +22,11 @@
         },
         "terms": {
           "field": "operationName",
+          "order": [
+            {
+              "_key": "asc"
+            }
+          ],
           "size": 10
         }
       }

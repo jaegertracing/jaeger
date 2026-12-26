@@ -178,6 +178,9 @@ func (s *ServiceOperationStorage) getOperations(
 	var operationQuery query.Query = serviceQuery
 	aggregation := query.NewTermsAggregation(operationNameField).Size(uint64(max(0, maxDocCount)))
 	if params.SpanKind == "" {
+		// Every globally first N key also ranks within the first N on each shard
+		// containing it. Count ordering can drop a shard's kinds for a retained name.
+		aggregation.Order("_key", query.Ascending)
 		aggregation.SubAggregation(spanKindsAggregation, query.NewTermsAggregation(spanKindField).Size(maxSpanKinds))
 	} else {
 		operationQuery = query.NewBoolQuery().Filter(serviceQuery, query.NewTermQuery(spanKindField, params.SpanKind))

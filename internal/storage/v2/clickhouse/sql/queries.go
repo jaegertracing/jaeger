@@ -389,6 +389,39 @@ const SearchTraceIDsBase = `SELECT DISTINCT
 FROM spans s
 WHERE 1=1`
 
+// SelectTraceIDPage is the start of the statement that finds one page of the traces that have
+// a matching span. It selects, for each trace, the latest start time among its matching spans
+// and the trace ID, which are the two values that the traces are ordered by and that the next
+// page continues from.
+const SelectTraceIDPage = `SELECT
+    max(s.start_time),
+    s.trace_id
+FROM spans s
+WHERE 1=1`
+
+// SelectTraceSummaries is the start of the statement that computes one summary row per trace.
+// The caller appends the WHERE clause that selects the spans and a GROUP BY on the trace ID. An
+// orphan is a span that has a parent ID, and that ID is not the ID of any span of the trace.
+const SelectTraceSummaries = `
+WITH
+    argMinIf((s.service_name, s.name), s.start_time, s.parent_span_id = '') AS root_span,
+    sumMap([s.service_name], [toUInt64(1)], [toUInt64(s.status_code = 'Error')]) AS services,
+    sumMap([s.id, s.parent_span_id], [toUInt64(1), 0], [toUInt64(0), 1]) AS span_id_counts
+SELECT
+    s.trace_id AS trace_id,
+    root_span.1 AS root_service_name,
+    root_span.2 AS root_operation_name,
+    min(s.start_time) AS min_start_time,
+    max(addNanoseconds(s.start_time, s.duration)) AS max_end_time,
+    count() AS span_count,
+    countIf(s.status_code = 'Error') AS error_span_count,
+    arraySum(arrayMap((id, id_span_count, child_count) -> if(id_span_count = 0 AND id != '', child_count, 0), span_id_counts.1, span_id_counts.2, span_id_counts.3)) AS orphan_span_count,
+    services.1 AS service_names,
+    services.2 AS service_span_counts,
+    services.3 AS service_error_span_counts
+FROM
+    spans s`
+
 // SelectTraceIDTimestamps looks up global trace bounds only for the selected IDs.
 const SelectTraceIDTimestamps = `SELECT
     trace_id,
@@ -452,6 +485,19 @@ SELECT
 FROM system.columns
 WHERE database = currentDatabase() AND table = ? AND name = ?`
 
+// SelectHoistedTextIndex returns the tokenizer of the text index that the given table has on
+// the given expression, and which of the preprocessor and postprocessor arguments the index
+// has, and no row when the table has no such index. The expressions are compared as SelectHoistedColumn
+// compares them. Both values are taken out of type_full, which holds the index type as the
+// operator wrote it, with any other argument.
+const SelectHoistedTextIndex = `
+SELECT
+    extract(type_full, 'tokenizer\\s*=\\s*''?(\\w+)') AS tokenizer,
+    extractAll(type_full, '\\b((?:pre|post)processor)\\s*=') AS processor_arguments
+FROM system.data_skipping_indices
+WHERE database = currentDatabase() AND table = ? AND type = 'text'
+    AND formatQuerySingleLine(concat('SELECT ', expr)) = formatQuerySingleLine(concat('SELECT ', ?))`
+
 // SelectAttributeGroupType returns how the spans table declares the str_attributes group, and
 // no row when the table does not exist. The server lists a Nested group as the array
 // str_attributes.key, or as str_attributes when flatten_nested is off.
@@ -483,8 +529,8 @@ SELECT
 FROM
     dependencies
 WHERE
-    timestamp >= ?
-    AND timestamp < ?`
+    timestamp >= fromUnixTimestamp64Nano(?)
+    AND timestamp < fromUnixTimestamp64Nano(?)`
 
 const InsertDependencies = `
 INSERT INTO
@@ -500,8 +546,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -519,8 +565,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -538,8 +584,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -557,8 +603,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -576,8 +622,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY
@@ -595,8 +641,8 @@ SELECT
 FROM
     spans
 WHERE
-    start_time >= ?
-    AND start_time < ?
+    start_time >= fromUnixTimestamp64Nano(?)
+    AND start_time < fromUnixTimestamp64Nano(?)
     AND service_name IN (?)
     AND kind IN (?)
 GROUP BY

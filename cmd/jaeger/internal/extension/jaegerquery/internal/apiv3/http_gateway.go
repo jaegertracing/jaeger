@@ -42,7 +42,7 @@ const (
 
 // HTTPGateway exposes APIv3 HTTP endpoints.
 type HTTPGateway struct {
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 	Logger       *zap.Logger
 	Tracer       trace.TracerProvider
 	BasePath     string
@@ -316,7 +316,11 @@ func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
 			SpanKind: operations[i].SpanKind,
 		}
 	}
-	h.marshalResponse(&api_v3.GetOperationsResponse{Operations: apiOperations}, w, r)
+	// The UI requires a string spanKind even when the storage backend returns an unknown kind.
+	writeJSON(w, r, func(out io.Writer) {
+		marshaler := jsonpb.Marshaler{EmitDefaults: true}
+		_ = marshaler.Marshal(out, &api_v3.GetOperationsResponse{Operations: apiOperations})
+	})
 }
 
 // TraceIDFromString parses a trace ID from either a hex string or a base64 string.

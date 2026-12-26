@@ -32,7 +32,7 @@ import (
 // apart from the rest of the corpus — its own trace ID, its own service name, or a marker
 // attribute — and each assertion searches on that.
 type Corpus struct {
-	// Example is the fixture the service, operation, single-trace and summary assertions read.
+	// Example is the fixture the service, operation and single-trace assertions read.
 	Example ptrace.Traces
 
 	// OperationKinds is a trace with shared and unspecified-only operation names.
@@ -47,6 +47,13 @@ type Corpus struct {
 	// lookup that carries Start and End.
 	Bounded ptrace.Traces
 
+	// SubSecondWindow is two one-span traces of one service that start within the same second,
+	// the earlier trace first, for the searches whose time window begins and ends inside that
+	// second.
+	SubSecondWindow []ptrace.Traces
+	// SubSecondWindowBase is the start of that second, which the search windows are offset from.
+	SubSecondWindowBase time.Time
+
 	// CrossService is two traces from different services that share a marker attribute, for the
 	// RFC 0013 search that carries no service name.
 	CrossService []ptrace.Traces
@@ -57,8 +64,20 @@ type Corpus struct {
 	// in code.
 	NonFinite ptrace.Traces
 
-	// Pagination holds five traces under a dedicated service, including a start-time tie.
+	// Summary is a five-span trace over three services with two parentless spans, two error
+	// spans and one orphan, for the assertion that compares every field of a trace summary.
+	Summary ptrace.Traces
+	// SummaryBase is the instant that the spans of Summary are offset from, which the expected
+	// summary states its two timestamps against.
+	SummaryBase time.Time
+
+	// Pagination holds the traces of a dedicated service, including a start-time tie and a trace
+	// with two spans.
 	Pagination map[string]ptrace.Traces
+
+	// SearchTimeRange holds five one-span traces under a dedicated service: one on each bound of
+	// a time range, one inside it, and one a millisecond outside each bound.
+	SearchTimeRange map[string]ptrace.Traces
 
 	// SpanOrdering holds alternating resources, tied sort fields and duplicate occurrences.
 	SpanOrdering []ptrace.Traces
@@ -91,11 +110,19 @@ const (
 
 	operationKindsService  = "operation-kinds-service"
 	largeTraceService      = "large-trace-service"
+	subSecondWindowService = "subsecond-window-service"
 	nonFiniteService       = "non-finite-service"
 	duplicateSpansService  = "duplicate-spans-service"
+	searchTimeRangeService = "search-time-range-service"
 	largeTraceSpanCount    = 10008
 	duplicateTraceSpans    = 200
 	duplicateSpanFrequency = 20
+)
+
+var (
+	summaryTraceID      = pcommon.TraceID{0x5A, 0x01}
+	summaryRootSpanID   = pcommon.SpanID{0x5A, 3}
+	summaryAbsentSpanID = pcommon.SpanID{0x5A, 0xFF}
 )
 
 // BuildCorpus assembles the corpus without writing anything, and without needing a storage
@@ -126,8 +153,8 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 
 	// The large and duplicate traces are built from example_trace, so they are retagged onto a
 	// service and a trace ID of their own. Sharing example_trace's identity is what made the
-	// per-test purge load-bearing: their spans landed under the trace the single-trace and
-	// summary assertions read.
+	// per-test purge load-bearing: their spans landed under the trace the single-trace
+	// assertion reads.
 	entries, err := fixtures.ReadDir(filterCorpusDir)
 	require.NoError(t, err)
 	for _, entry := range entries {
@@ -144,13 +171,18 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 		c.Duplicates = buildSyntheticTrace(t, duplicateTraceSpans, duplicateSpanFrequency, duplicateSpansService, 0xD1)
 	}
 	c.Bounded = buildBoundedTrace()
+	c.SubSecondWindowBase = time.Now().Add(-time.Hour).Truncate(time.Second)
+	c.SubSecondWindow = buildSubSecondWindowTraces(c.SubSecondWindowBase)
 	c.CrossService = buildCrossServiceTraces()
 	c.hasNonFinite = !skipsTest(caps, nonFiniteTest)
 	if c.hasNonFinite {
 		c.NonFinite = buildNonFiniteTrace()
 	}
 	c.QueryTraces["complete_search"] = buildCompleteSearchTrace()
+	c.SummaryBase = time.Now().Add(-time.Hour).Truncate(time.Second)
+	c.Summary = buildSummaryTrace(c.SummaryBase)
 	c.Pagination = buildPaginationTraces()
+	c.SearchTimeRange = buildSearchTimeRangeTraces()
 	c.SpanOrdering = buildSpanOrderingTraces()
 
 	return c
@@ -245,6 +277,27 @@ func buildBoundedTrace() ptrace.Traces {
 	return trace
 }
 
+// buildSubSecondWindowTraces are two one-span traces of one service that start 100 ms and 600 ms
+// into the second that starts at base, so that a search window inside that second can hold either
+// trace alone. The offsets are whole milliseconds, because some backends compare start times in
+// milliseconds.
+func buildSubSecondWindowTraces(base time.Time) []ptrace.Traces {
+	traces := make([]ptrace.Traces, 0, 2)
+	for i, offset := range []time.Duration{100 * time.Millisecond, 600 * time.Millisecond} {
+		trace := ptrace.NewTraces()
+		rs := trace.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, subSecondWindowService)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{0x5B, byte(i + 1)})
+		span.SetSpanID(pcommon.SpanID{0x5B, byte(i + 1)})
+		span.SetName("subsecond-window-operation")
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(offset)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(offset + time.Millisecond)))
+		traces = append(traces, trace)
+	}
+	return traces
+}
+
 // buildCrossServiceTraces are two traces of different services carrying one shared attribute, so
 // that a search on the attribute alone must return both.
 func buildCrossServiceTraces() []ptrace.Traces {
@@ -302,33 +355,180 @@ func buildNonFiniteTrace() ptrace.Traces {
 	return trace
 }
 
+// buildSummaryTrace returns the trace whose summary testFindTraceSummaries expects. Only the two
+// spans of summary-service-a match the search, which fails a reader that summarizes the matching
+// spans and not the trace. The root is not the first row, does not have the lowest span ID and
+// is not the earliest span, and the orphan span starts first and ends last, which fails a reader
+// that takes the root or a timestamp from the span that is first by position, by ID or by start
+// time alone.
+func buildSummaryTrace(base time.Time) ptrace.Traces {
+	trace := ptrace.NewTraces()
+	// Every child lies within its parent, so the clock-skew adjuster of jaeger-query moves no span.
+	for _, fixture := range []struct {
+		service  string
+		name     string
+		id       pcommon.SpanID
+		parent   pcommon.SpanID
+		start    time.Duration
+		duration time.Duration
+		status   ptrace.StatusCode
+	}{
+		{
+			service:  "summary-service-c",
+			name:     "summary-late-root",
+			id:       pcommon.SpanID{0x5A, 1},
+			start:    6 * time.Second,
+			duration: time.Second,
+		},
+		{
+			service:  "summary-service-a",
+			name:     "summary-child",
+			id:       pcommon.SpanID{0x5A, 4},
+			parent:   summaryRootSpanID,
+			start:    3 * time.Second,
+			duration: time.Second,
+			status:   ptrace.StatusCodeError,
+		},
+		{
+			service:  "summary-service-b",
+			name:     "summary-root",
+			id:       summaryRootSpanID,
+			start:    2 * time.Second,
+			duration: 10 * time.Second,
+		},
+		{
+			service:  "summary-service-c",
+			name:     "summary-orphan",
+			id:       pcommon.SpanID{0x5A, 2},
+			parent:   summaryAbsentSpanID,
+			start:    time.Second,
+			duration: 22 * time.Second,
+			status:   ptrace.StatusCodeError,
+		},
+		{
+			service:  "summary-service-a",
+			name:     "summary-child",
+			id:       pcommon.SpanID{0x5A, 5},
+			parent:   summaryRootSpanID,
+			start:    4 * time.Second,
+			duration: time.Second,
+		},
+	} {
+		rs := trace.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, fixture.service)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(summaryTraceID)
+		span.SetSpanID(fixture.id)
+		span.SetParentSpanID(fixture.parent)
+		span.SetName(fixture.name)
+		span.Status().SetCode(fixture.status)
+		start := base.Add(fixture.start)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(fixture.duration)))
+	}
+	return trace
+}
+
+// buildPaginationTraces returns the traces that assertPagination pages through. Every span matches
+// the search. The trace with two spans is ordered by its later span, and its earlier span
+// starts before the second-oldest trace, so a trace search that resumes by comparing span rows
+// with the cursor, and not traces, returns the trace a second time.
 func buildPaginationTraces() map[string]ptrace.Traces {
 	base := time.Now().Add(-time.Hour).Truncate(time.Second)
 	traces := make(map[string]ptrace.Traces)
 	for _, fixture := range []struct {
 		name    string
-		seconds int
+		starts  []time.Duration
 		traceID byte
 	}{
-		{name: "oldest", seconds: 1, traceID: 1},
-		{name: "second-oldest", seconds: 2, traceID: 2},
-		{name: "tied-lower-id", seconds: 3, traceID: 3},
-		{name: "tied-higher-id", seconds: 3, traceID: 4},
-		{name: "newest", seconds: 4, traceID: 5},
+		{
+			name:    "oldest",
+			starts:  []time.Duration{time.Second},
+			traceID: 1,
+		},
+		{
+			name:    "second-oldest",
+			starts:  []time.Duration{2 * time.Second},
+			traceID: 2,
+		},
+		{
+			name:    "tied-lower-id",
+			starts:  []time.Duration{3 * time.Second},
+			traceID: 3,
+		},
+		{
+			name:    "tied-higher-id",
+			starts:  []time.Duration{3 * time.Second},
+			traceID: 4,
+		},
+		{
+			name:    "newest",
+			starts:  []time.Duration{4 * time.Second},
+			traceID: 5,
+		},
+		{
+			name:    "two-spans",
+			starts:  []time.Duration{2500 * time.Millisecond, 1500 * time.Millisecond},
+			traceID: 6,
+		},
 	} {
 		trace := ptrace.NewTraces()
 		rs := trace.ResourceSpans().AppendEmpty()
 		rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, "pagination-service")
-		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-		span.SetTraceID(pcommon.TraceID{0xE1, fixture.traceID})
-		span.SetSpanID(pcommon.SpanID{1})
-		span.SetName("pagination-operation")
-		start := base.Add(time.Duration(fixture.seconds) * time.Second)
-		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
-		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+		for i, offset := range fixture.starts {
+			span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID(pcommon.TraceID{0xE1, fixture.traceID})
+			span.SetSpanID(pcommon.SpanID{byte(i + 1)})
+			span.SetName("pagination-operation")
+			start := base.Add(offset)
+			span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+			span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+		}
 		traces[fixture.name] = trace
 	}
 	return traces
+}
+
+// buildSearchTimeRangeTraces puts the spans outside the range a millisecond from a bound, which
+// is the coarsest unit that a backend stores a start time in. Both bounds are whole seconds, so
+// each is a whole unit of every backend and no backend rounds it.
+func buildSearchTimeRangeTraces() map[string]ptrace.Traces {
+	lowerBound := time.Now().Add(-time.Hour).Truncate(time.Second)
+	upperBound := lowerBound.Add(10 * time.Second)
+	traces := make(map[string]ptrace.Traces)
+	for _, fixture := range []struct {
+		name    string
+		start   time.Time
+		traceID byte
+	}{
+		{name: "before-lower", start: lowerBound.Add(-time.Millisecond), traceID: 1},
+		{name: "on-lower", start: lowerBound, traceID: 2},
+		{name: "inside", start: lowerBound.Add(5 * time.Second), traceID: 3},
+		{name: "on-upper", start: upperBound, traceID: 4},
+		{name: "after-upper", start: upperBound.Add(time.Millisecond), traceID: 5},
+	} {
+		traces[fixture.name] = buildOneSpanTrace(
+			searchTimeRangeService,
+			"search-time-range-operation",
+			pcommon.TraceID{0xE3, fixture.traceID},
+			fixture.start,
+		)
+	}
+	return traces
+}
+
+// buildOneSpanTrace returns a trace of one span that lasts a millisecond.
+func buildOneSpanTrace(service, operation string, traceID pcommon.TraceID, start time.Time) ptrace.Traces {
+	trace := ptrace.NewTraces()
+	rs := trace.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, service)
+	span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetTraceID(traceID)
+	span.SetSpanID(pcommon.SpanID{1})
+	span.SetName(operation)
+	span.SetStartTimestamp(pcommon.NewTimestampFromTime(start))
+	span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(time.Millisecond)))
+	return trace
 }
 
 // All returns every trace in the corpus, in the order the write phase writes them.
@@ -347,13 +547,21 @@ func (c *Corpus) All() []ptrace.Traces {
 	if c.Bounded != (ptrace.Traces{}) {
 		all = append(all, c.Bounded)
 	}
+	all = append(all, c.SubSecondWindow...)
 	all = append(all, c.CrossService...)
 	if c.hasNonFinite {
 		all = append(all, c.NonFinite)
 	}
 	all = append(all, c.SpanOrdering...)
+	// A corpus built by hand may leave Summary unset, like Bounded.
+	if c.Summary != (ptrace.Traces{}) {
+		all = append(all, c.Summary)
+	}
 	for _, name := range slices.Sorted(maps(c.Pagination)) {
 		all = append(all, c.Pagination[name])
+	}
+	for _, name := range slices.Sorted(maps(c.SearchTimeRange)) {
+		all = append(all, c.SearchTimeRange[name])
 	}
 	for _, name := range slices.Sorted(maps(c.QueryTraces)) {
 		all = append(all, c.QueryTraces[name])
