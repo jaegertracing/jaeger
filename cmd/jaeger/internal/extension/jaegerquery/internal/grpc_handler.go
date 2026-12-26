@@ -78,9 +78,9 @@ func (g *GRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QuerySer
 	query := querysvc.GetTraceParams{
 		TraceIDs: []tracestore.GetTraceParams{
 			{
-				TraceID: v1adapter.FromV1TraceID(r.TraceID),
-				Start:   r.StartTime,
-				End:     r.EndTime,
+				TraceID:      v1adapter.FromV1TraceID(r.TraceID),
+				MinStartTime: r.StartTime,
+				MaxStartTime: r.EndTime,
 			},
 		},
 		RawTraces: r.RawTraces,
@@ -113,9 +113,9 @@ func (g *GRPCHandler) ArchiveTrace(ctx context.Context, r *api_v2.ArchiveTraceRe
 		return nil, errUninitializedTraceID
 	}
 	query := tracestore.GetTraceParams{
-		TraceID: v1adapter.FromV1TraceID(r.TraceID),
-		Start:   r.StartTime,
-		End:     r.EndTime,
+		TraceID:      v1adapter.FromV1TraceID(r.TraceID),
+		MinStartTime: r.StartTime,
+		MaxStartTime: r.EndTime,
 	}
 
 	err := g.queryService.ArchiveTrace(ctx, query)

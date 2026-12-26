@@ -148,7 +148,7 @@ func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, 
 	q.appendSelectSpans()
 	q.appendClause("WHERE s.trace_id = ?")
 	args := []any{params.TraceID}
-	args = q.appendTimeRange(args, params.Start, params.End)
+	args = q.appendTimeRange(args, params.MinStartTime, params.MaxStartTime)
 	return q.String(), args
 }
 
@@ -172,10 +172,10 @@ func (q *sqlBuilder) appendWhereTraces(traceIDs []tracestore.FoundTraceID) []any
 		q.WriteString("(s.trace_id = ?")
 		args = append(args, trace.TraceID.String())
 		// Missing metadata leaves only this trace unbounded.
-		if !trace.Start.IsZero() && !trace.End.IsZero() {
+		if !trace.MinStartTime.IsZero() && !trace.MaxStartTime.IsZero() {
 			// Positional time.Time arguments are truncated to seconds by clickhouse-go.
 			q.WriteString(" AND s.start_time >= fromUnixTimestamp64Nano(?) AND s.start_time <= fromUnixTimestamp64Nano(?)")
-			args = append(args, trace.Start.UnixNano(), trace.End.UnixNano())
+			args = append(args, trace.MinStartTime.UnixNano(), trace.MaxStartTime.UnixNano())
 		}
 		q.WriteString(")")
 	}

@@ -459,9 +459,9 @@ func readRowIntoTraceID(rows driver.Rows) (tracestore.FoundTraceID, error) {
 		return tracestore.FoundTraceID{}, fmt.Errorf("failed to decode trace ID: %w", err)
 	}
 	return tracestore.FoundTraceID{
-		TraceID: id,
-		Start:   start,
-		End:     end,
+		TraceID:      id,
+		MinStartTime: start,
+		MaxStartTime: end,
 	}, nil
 }
 

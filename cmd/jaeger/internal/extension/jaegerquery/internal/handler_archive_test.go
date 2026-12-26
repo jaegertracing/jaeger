@@ -78,8 +78,8 @@ func TestArchiveTrace_SuccessWithTimeWindow(t *testing.T) {
 			}
 			p := params[0]
 			return p.TraceID == v1adapter.FromV1TraceID(mockTraceID) &&
-				p.Start.Equal(time.UnixMicro(1)) &&
-				p.End.Equal(time.UnixMicro(2))
+				p.MinStartTime.Equal(time.UnixMicro(1)) &&
+				p.MaxStartTime.Equal(time.UnixMicro(2))
 		})).Return(tracesIter(makeMockPTrace())).Once()
 		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String()+"?start=1&end=2", []string{}, &response)

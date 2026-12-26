@@ -115,15 +115,15 @@ type Reader interface {
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know the approximate time range of the trace.
 //
-// Start and End are hints and not search conditions, and both are inclusive: End can be
-// the start timestamp of the last span of the trace (RFC 0027 §3.8).
+// MinStartTime and MaxStartTime are hints, not search conditions; their
+// interpretation is backend-dependent (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
-	// Start of the time interval to search for trace ID. Optional.
-	Start time.Time
-	// End of the time interval to search for trace ID. Optional.
-	End time.Time
+	// Lower bound on the start timestamp of spans of the trace. Optional.
+	MinStartTime time.Time
+	// Upper bound on the start timestamp of spans of the trace. Optional.
+	MaxStartTime time.Time
 }
 
 // MaxSearchDepth is the largest SearchDepth the query API and the gRPC storage
@@ -256,13 +256,12 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
 //
-// When a Reader sets them, Start is at or before the earliest start timestamp of the spans
-// of the trace and End is at or after the latest, so that a GetTraces call with the same
-// values returns every span that the Reader held when it set them (RFC 0027 §3.8).
+// When a Reader returns these hints, pass them back to that backend's
+// GetTraces method; their meaning is backend-dependent (RFC 0027 §3.8).
 type FoundTraceID struct {
-	TraceID pcommon.TraceID
-	Start   time.Time
-	End     time.Time
+	TraceID      pcommon.TraceID
+	MinStartTime time.Time
+	MaxStartTime time.Time
 }
 
 // OperationQueryParams contains parameters of query operations, empty spanKind means get operations for all kinds of span.

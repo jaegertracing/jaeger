@@ -85,8 +85,8 @@ func (tr *TraceReader) GetTraces(
 		for _, traceID := range traceIDs {
 			query = append(query, &storage.GetTraceParams{
 				TraceId:   traceID.TraceID[:],
-				StartTime: traceID.Start,
-				EndTime:   traceID.End,
+				StartTime: traceID.MinStartTime,
+				EndTime:   traceID.MaxStartTime,
 			})
 		}
 		rpcCtx, cancel := context.WithCancel(ctx)
@@ -191,9 +191,9 @@ func (tr *TraceReader) FindTraceIDs(
 		foundTraceIDs := make([]tracestore.FoundTraceID, len(resp.TraceIds))
 		for i, foundTraceID := range resp.TraceIds {
 			foundTraceIDs[i] = tracestore.FoundTraceID{
-				TraceID: traceIDFromBytes(foundTraceID.TraceId),
-				Start:   foundTraceID.Start,
-				End:     foundTraceID.End,
+				TraceID:      traceIDFromBytes(foundTraceID.TraceId),
+				MinStartTime: foundTraceID.Start,
+				MaxStartTime: foundTraceID.End,
 			}
 		}
 		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{

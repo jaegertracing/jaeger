@@ -351,9 +351,9 @@ func (aH *APIHandler) parseGetTraceParameters(w http.ResponseWriter, r *http.Req
 	}
 	query.TraceIDs = []tracestore.GetTraceParams{
 		{
-			TraceID: v1adapter.FromV1TraceID(traceID),
-			Start:   startTime,
-			End:     endTime,
+			TraceID:      v1adapter.FromV1TraceID(traceID),
+			MinStartTime: startTime,
+			MaxStartTime: endTime,
 		},
 	}
 	query.RawTraces = raw

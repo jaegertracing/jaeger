@@ -134,8 +134,8 @@ func (r *traceReader) GetTraces(
 			r.logger.Info("Calling api_v3.GetTrace", zap.String("trace_id", idStr))
 			stream, err := r.client.GetTrace(ctx, &api_v3.GetTraceRequest{
 				TraceId:   idStr,
-				StartTime: idParams.Start,
-				EndTime:   idParams.End,
+				StartTime: idParams.MinStartTime,
+				EndTime:   idParams.MaxStartTime,
 			})
 			if !r.consumeTraces(yield, stream, err) {
 				return

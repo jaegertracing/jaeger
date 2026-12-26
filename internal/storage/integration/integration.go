@@ -301,9 +301,9 @@ func (s *StorageIntegration) testGetTraceWithBounds(t *testing.T) {
 	expected := s.Corpus.Bounded
 	spans := expected.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	params := tracestore.GetTraceParams{
-		TraceID: jptrace.GetTraceID(expected),
-		Start:   spans.At(0).StartTimestamp().AsTime(),
-		End:     spans.At(spans.Len() - 1).StartTimestamp().AsTime(),
+		TraceID:      jptrace.GetTraceID(expected),
+		MinStartTime: spans.At(0).StartTimestamp().AsTime(),
+		MaxStartTime: spans.At(spans.Len() - 1).StartTimestamp().AsTime(),
 	}
 	s.assertTrace(t, params, expected, func(t *testing.T, actual ptrace.Traces) {
 		CompareTraces(t, expected, actual)

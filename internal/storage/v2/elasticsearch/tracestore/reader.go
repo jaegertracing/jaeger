@@ -58,8 +58,8 @@ func (r *TraceReader) GetTraces(ctx context.Context, params ...tracestore.GetTra
 			lookups = append(lookups, core.TraceLookup{
 				TraceID: dbmodel.TraceID(param.TraceID.String()),
 				TimeRange: core.TimeRange{
-					Start: param.Start,
-					End:   param.End,
+					Start: param.MinStartTime,
+					End:   param.MaxStartTime,
 				},
 			})
 		}

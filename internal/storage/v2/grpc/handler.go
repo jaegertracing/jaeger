@@ -64,9 +64,9 @@ func (h *Handler) GetTraces(
 	traceIDs := make([]tracestore.GetTraceParams, len(req.Query))
 	for i, query := range req.Query {
 		traceIDs[i] = tracestore.GetTraceParams{
-			TraceID: traceIDFromBytes(query.TraceId),
-			Start:   query.StartTime,
-			End:     query.EndTime,
+			TraceID:      traceIDFromBytes(query.TraceId),
+			MinStartTime: query.StartTime,
+			MaxStartTime: query.EndTime,
 		}
 	}
 	for traces, err := range h.traceReader.GetTraces(srv.Context(), traceIDs...) {
@@ -253,8 +253,8 @@ func (h *Handler) FindTraceIDs(
 		for _, traceID := range chunk.Results {
 			foundTraceIDs = append(foundTraceIDs, &storage.FoundTraceID{
 				TraceId: traceID.TraceID[:],
-				Start:   traceID.Start,
-				End:     traceID.End,
+				Start:   traceID.MinStartTime,
+				End:     traceID.MaxStartTime,
 			})
 		}
 		nextPageToken = string(chunk.NextPageToken)

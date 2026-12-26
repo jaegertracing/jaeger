@@ -1571,8 +1571,8 @@ func TestFindTraceSummaries_ErrUnsupported_Paginated(t *testing.T) {
 	start := time.Unix(100, 0)
 	end := time.Unix(200, 0)
 	reader := paginatedUnsupportedReader(t,
-		[]tracestore.FoundTraceID{{TraceID: traceID, Start: start, End: end}}, "next-page")
-	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{{TraceID: traceID, Start: start, End: end}}).
+		[]tracestore.FoundTraceID{{TraceID: traceID, MinStartTime: start, MaxStartTime: end}}, "next-page")
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{{TraceID: traceID, MinStartTime: start, MaxStartTime: end}}).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 			yield([]ptrace.Traces{trace}, nil)
 		})).Once()

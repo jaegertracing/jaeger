@@ -46,9 +46,9 @@ func (h *Handler) GetTrace(request *api_v3.GetTraceRequest, stream api_v3.QueryS
 	query := querysvc.GetTraceParams{
 		TraceIDs: []tracestore.GetTraceParams{
 			{
-				TraceID: v1adapter.FromV1TraceID(traceID),
-				Start:   request.GetStartTime(),
-				End:     request.GetEndTime(),
+				TraceID:      v1adapter.FromV1TraceID(traceID),
+				MinStartTime: request.GetStartTime(),
+				MaxStartTime: request.GetEndTime(),
 			},
 		},
 		RawTraces: request.GetRawTraces(),

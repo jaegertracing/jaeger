@@ -139,9 +139,9 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 				"endTime":   "2000-04-05T21:55:16.999999992+08:00",
 			},
 			expectedQuery: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   time.Date(2000, time.January, 2, 12, 30, 8, 999999998, time.UTC),
-				End:     time.Date(2000, time.April, 5, 13, 55, 16, 999999992, time.UTC),
+				TraceID:      traceID,
+				MinStartTime: time.Date(2000, time.January, 2, 12, 30, 8, 999999998, time.UTC),
+				MaxStartTime: time.Date(2000, time.April, 5, 13, 55, 16, 999999992, time.UTC),
 			},
 		},
 		{
@@ -151,9 +151,9 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 				"end_time":   "2000-04-05T21:55:16.999999992+08:00",
 			},
 			expectedQuery: tracestore.GetTraceParams{
-				TraceID: traceID,
-				Start:   time.Date(2000, time.January, 2, 12, 30, 8, 999999998, time.UTC),
-				End:     time.Date(2000, time.April, 5, 13, 55, 16, 999999992, time.UTC),
+				TraceID:      traceID,
+				MinStartTime: time.Date(2000, time.January, 2, 12, 30, 8, 999999998, time.UTC),
+				MaxStartTime: time.Date(2000, time.April, 5, 13, 55, 16, 999999992, time.UTC),
 			},
 		},
 		{

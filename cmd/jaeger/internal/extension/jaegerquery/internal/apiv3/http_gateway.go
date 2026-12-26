@@ -205,14 +205,14 @@ func (h *HTTPGateway) getTrace(w http.ResponseWriter, r *http.Request) {
 		if h.tryHandleError(w, err, http.StatusBadRequest) {
 			return
 		}
-		request.TraceIDs[0].Start = timeParsed.UTC()
+		request.TraceIDs[0].MinStartTime = timeParsed.UTC()
 	}
 	if endTime, paramName := getQueryParam(q, paramEndTime, paramEndTimeDeprecated); endTime != "" {
 		timeParsed, err := parseTimeQueryParam(endTime, paramName)
 		if h.tryHandleError(w, err, http.StatusBadRequest) {
 			return
 		}
-		request.TraceIDs[0].End = timeParsed.UTC()
+		request.TraceIDs[0].MaxStartTime = timeParsed.UTC()
 	}
 	if rawStr, paramName := getQueryParam(q, paramRawTraces, paramRawTracesDeprecated); rawStr != "" {
 		rawTraces, err := strconv.ParseBool(rawStr)
