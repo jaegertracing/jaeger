@@ -16,6 +16,7 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/badger/samplingstore"
 )
 
 func TestEncodingTypes(t *testing.T) {
@@ -232,5 +233,23 @@ func TestOldReads(t *testing.T) {
 		// Now make sure we didn't use the older timestamps from the DB
 		assert.Equal(t, uint64(nuTid.Unix()), cache.services["service1"])
 		assert.Equal(t, uint64(nuTid.Unix()), cache.operations["service1"]["operation1"])
+	})
+}
+
+// The sampling store shares the database, and its keys are shorter than index keys.
+func TestFindTraceIDsWithOnlySamplingData(t *testing.T) {
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		err := samplingstore.NewSamplingStore(store).InsertThroughput(nil)
+		require.NoError(t, err)
+		rw := NewTraceReader(store, NewCacheStore(store, time.Hour), true)
+
+		ids, err := rw.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:  "frontend",
+			StartTimeMin: time.Now().Add(-time.Hour),
+			StartTimeMax: time.Now(),
+		})
+
+		require.NoError(t, err)
+		assert.Empty(t, ids)
 	})
 }
