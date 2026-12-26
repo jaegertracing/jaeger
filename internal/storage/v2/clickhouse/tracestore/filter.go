@@ -375,14 +375,19 @@ func isErrorAttribute(ref expression.AttributeRef) bool {
 
 // buildErrorAttributeComparison lowers an equality on the legacy error attribute to the status
 // column. The accepted values deliberately mirror the memory store: an untyped boolean spelling or
-// an explicitly boolean constant. Any other value, such as a malformed spelling or an explicitly
-// string constant, matches nothing instead of being read as a literal attribute.
+// an explicitly boolean constant. Any other scalar, such as a malformed spelling or an explicitly
+// string constant, matches nothing instead of being read as a literal attribute. An operand that
+// an attribute equality refuses, such as a list or a duration, is refused here too, so that a
+// negation around it cannot turn a refusal into a match of every span.
 func (q *sqlBuilder) buildErrorAttributeComparison(
 	indent int,
 	args []any,
 	valueExpr expression.Expression,
 ) ([]any, error) {
-	value, valid := errorAttributeValue(valueExpr)
+	value, valid, err := errorAttributeValue(valueExpr)
+	if err != nil {
+		return nil, err
+	}
 	q.appendNewlineAndIndent(indent)
 	if !valid {
 		q.WriteString("1 = 0")
@@ -398,16 +403,20 @@ func (q *sqlBuilder) buildErrorAttributeComparison(
 
 // errorAttributeValue reads the constant compared with the legacy error attribute as a bool,
 // and reports through valid whether it could. An untyped constant is read with strconv.ParseBool,
-// as the memory store reads one compared with a bool value.
-func errorAttributeValue(valueExpr expression.Expression) (value bool, valid bool) {
+// as the memory store reads one compared with a bool value. A string, int or double constant is
+// valid input that no bool equals; any other operand is refused with the error attributeCandidates
+// returns for it.
+func errorAttributeValue(valueExpr expression.Expression) (value bool, valid bool, err error) {
 	switch v := valueExpr.(type) {
 	case *expression.BoolValue:
-		return v.Value, true
+		return v.Value, true, nil
 	case *expression.AnyValue:
-		value, err := strconv.ParseBool(v.Value)
-		return value, err == nil
+		value, parseErr := strconv.ParseBool(v.Value)
+		return value, parseErr == nil, nil
+	case *expression.StringValue, *expression.IntValue, *expression.DoubleValue:
+		return false, false, nil
 	default:
-		return false, false
+		return false, false, errTypedConstant(valueExpr)
 	}
 }
 

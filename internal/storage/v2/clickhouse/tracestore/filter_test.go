@@ -804,6 +804,11 @@ func TestBuildFilterCondition_ErrorAttribute(t *testing.T) {
 			predicate: p.Span().Attr("error").Eq(p.String("true")),
 			wantSQL:   "1 = 0",
 		},
+		{
+			name:      "integer constant matches nothing",
+			predicate: call(expression.OpEq, &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}, &expression.IntValue{Value: 1}),
+			wantSQL:   "1 = 0",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -873,6 +878,31 @@ func TestBuildFilterCondition_ErrorAttributeUnderNot(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantSQL, strings.Join(strings.Fields(q.String()), " "))
 			assert.Equal(t, tt.wantArgs, args)
+		})
+	}
+}
+
+// TestBuildFilterCondition_ErrorAttributeRefusesNonScalar pins that an equality of the legacy
+// error attribute with an operand that an attribute equality refuses is refused as well, rather
+// than lowered to a condition that matches nothing, which a negation would turn into a match of
+// every span.
+func TestBuildFilterCondition_ErrorAttributeRefusesNonScalar(t *testing.T) {
+	errorRef := &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}
+	tests := []struct {
+		name   string
+		filter *expression.Call
+	}{
+		{name: "list", filter: call(expression.OpEq, errorRef, &expression.List{Values: []string{"true"}})},
+		{name: "duration", filter: call(expression.OpEq, errorRef, &expression.DurationValue{Value: time.Second})},
+		{name: "timestamp", filter: call(expression.OpEq, errorRef, &expression.TimestampValue{Value: now})},
+		{name: "list under not", filter: p.Not(call(expression.OpEq, errorRef, &expression.List{Values: []string{"true"}}))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestReader()
+			q := newNestedSQLBuilder()
+			_, err := lowerFilter(t, r, &q, tt.filter)
+			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 		})
 	}
 }
