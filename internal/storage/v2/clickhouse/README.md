@@ -58,6 +58,27 @@ table whose rows belong to one trace or one point in time. Application reads and
 against the public name are routed and fanned out across the cluster's shards. Materialized
 views attach to the storage tables, never to a `Distributed` table.
 
+By default a query on a `Distributed` table goes to every shard, including a query that
+filters by trace ID, although `spans` and `trace_id_timestamps` shard by
+`cityHash64(trace_id)` and so keep every row of one trace on one shard. The top-level
+option `optimize_skip_unused_shards: true` (default `false`) sends the ClickHouse setting
+`optimize_skip_unused_shards = 1` with the three statements that filter by trace ID: reading
+one trace, reading the traces a search found, and looking up the time bounds of those
+traces. ClickHouse then sends each of them only to the shards that can hold the requested
+trace IDs. Other statements still go to every shard. The option is top-level rather than
+inside `table_engine.cluster`, so it also applies with `create_schema: false`.
+
+Enable it only when every row of `spans` and `trace_id_timestamps` is placed by
+`cityHash64(trace_id)` under the cluster definition in use now. Otherwise a lookup can miss
+spans of a trace without an error. Two cases break that condition:
+
+- The cluster definition in `remote_servers` changed after the rows were written. Adding or
+  removing a shard, or changing a shard weight, moves which shard a trace ID maps to, and
+  ClickHouse does not move the existing rows. Lookups of older traces can then go to the
+  wrong shard until those rows expire by TTL or are redistributed.
+- The tables are loaded by something other than Jaeger writing through the `Distributed`
+  tables, for example a pipeline that inserts into the local tables directly.
+
 Jaeger inserts with the ClickHouse default for `distributed_foreground_insert`: a
 `Distributed` table acknowledges an insert once the rows are queued on the node that received
 them, and forwards them to their shards in the background, so the rows become readable shortly

@@ -77,6 +77,21 @@ type Configuration struct {
 	// creates a table in this layout; an existing table is not converted, and the backend
 	// does not start on a table in the other layout.
 	AttributeLayout string `mapstructure:"attribute_layout"`
+	// OptimizeSkipUnusedShards, when true, sends the ClickHouse setting
+	// optimize_skip_unused_shards = 1 with the statements that filter by trace ID: reading one
+	// trace, reading the traces a search found, and looking up their time bounds. On a sharded
+	// cluster, ClickHouse then sends each of those queries only to the shards whose
+	// cityHash64(trace_id) matches a trace ID in the condition, instead of to every shard.
+	// The default is false.
+	//
+	// Enable it only when every row of spans and trace_id_timestamps is placed by
+	// cityHash64(trace_id) under the cluster definition in use now. Otherwise a lookup can
+	// miss spans of a trace without an error. That happens when the cluster definition in
+	// remote_servers changed after the rows were written, because adding or removing a shard
+	// or changing a weight moves the mapping and ClickHouse does not move existing rows, and
+	// when the tables were loaded by something other than Jaeger writing through the
+	// Distributed tables, for example a pipeline that inserts into the local tables directly.
+	OptimizeSkipUnusedShards bool `mapstructure:"optimize_skip_unused_shards"`
 }
 
 // attributeLayout returns the layout that AttributeLayout names. An empty value is the
@@ -161,9 +176,10 @@ type ReplicatedEngine struct {
 // ClusterConfig makes create_schema create every table twice: a storage table named
 // <table>_local with the engine that TableEngine selects, and a Distributed table under
 // the public name, which routes each insert to one shard of the named cluster and sends
-// each query to all of them. It is meant for a cluster with more than one shard; a
-// single shard with replicas needs only the replicated engine. It is independent of the
-// engine choice: merge_tree or replicated decides whether a shard keeps replicas of its
+// each query to every shard, unless OptimizeSkipUnusedShards lets ClickHouse skip the
+// shards that cannot hold a requested trace ID. It is meant for a cluster with more than
+// one shard; a single shard with replicas needs only the replicated engine. It is
+// independent of the engine choice: merge_tree or replicated decides whether a shard keeps replicas of its
 // rows, and this block decides whether the rows are divided between shards (RFC 0022 §6).
 type ClusterConfig struct {
 	// Name is the cluster that the Distributed tables forward to, as defined in the

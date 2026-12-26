@@ -81,6 +81,10 @@ type ReaderConfig struct {
 	// HoistedColumns lists the hoisted columns of the spans table. A search for the attribute
 	// of one of them compares the column.
 	HoistedColumns []HoistedColumn
+	// OptimizeSkipUnusedShards sends optimize_skip_unused_shards = 1 with the statements that
+	// filter by trace ID, so that a sharded cluster reads them only on the shards that can
+	// hold those trace IDs.
+	OptimizeSkipUnusedShards bool
 }
 
 type Reader struct {
@@ -116,6 +120,18 @@ func NewReader(conn driver.Conn, layout AttributeLayout, cfg ReaderConfig, telse
 		logger:        telset.Logger,
 		tracer:        telset.TracerProvider.Tracer(tracerName),
 	}
+}
+
+// skipUnusedShardsContext returns ctx with the ClickHouse setting optimize_skip_unused_shards = 1
+// when the reader is configured to skip unused shards, and ctx unchanged otherwise. The setting
+// travels with the one query that receives the returned context, not with the connection.
+func (r *Reader) skipUnusedShardsContext(ctx context.Context) context.Context {
+	if !r.config.OptimizeSkipUnusedShards {
+		return ctx
+	}
+	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+		"optimize_skip_unused_shards": 1,
+	}))
 }
 
 // runStatement keeps the values that the caller searched for off the span of the statement.
@@ -238,7 +254,7 @@ func (r *Reader) GetTraces(
 	return func(yield func([]ptrace.Traces, error) bool) {
 		for _, traceID := range traceIDs {
 			query, args := r.buildGetTracesQuery(traceID)
-			if err := r.runStatement(ctx, statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
+			if err := r.runStatement(r.skipUnusedShardsContext(ctx), statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
 				if !errors.Is(err, errStopReading) {
 					yield(nil, err)
 				}
@@ -306,7 +322,7 @@ func (r *Reader) FindTraces(
 			return
 		}
 		q, args := r.buildFindTracesQuery(traceIDs)
-		err = r.runStatement(ctx, statementTraceSpans, q, args, nil, yieldSpanRow(yield))
+		err = r.runStatement(r.skipUnusedShardsContext(ctx), statementTraceSpans, q, args, nil, yieldSpanRow(yield))
 		if err != nil && !errors.Is(err, errStopReading) {
 			yield(nil, err)
 		}
@@ -435,7 +451,7 @@ func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.Fo
 		ids = append(ids, trace.TraceID.String())
 		positions[trace.TraceID] = i
 	}
-	err := r.runStatement(ctx, statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, nil, func(rows driver.Rows) error {
+	err := r.runStatement(r.skipUnusedShardsContext(ctx), statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, nil, func(rows driver.Rows) error {
 		trace, err := readRowIntoTraceID(rows)
 		if err != nil {
 			return err
