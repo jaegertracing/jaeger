@@ -17,24 +17,30 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/criticalpath"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
 // mockGetCriticalPathQueryService is a mock implementation for testing get_critical_path
 type mockGetCriticalPathQueryService struct {
-	traces []ptrace.Traces
-	err    error
+	traces    []ptrace.Traces
+	truncated bool
+	err       error
 }
 
 func (m *mockGetCriticalPathQueryService) GetTraces(
 	_ context.Context,
 	_ querysvc.GetTraceParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
+) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+	return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 		if m.err != nil {
 			yield(nil, m.err)
 			return
 		}
-		yield(m.traces, nil)
+		agg := make([]jptrace.AggregatedTrace, len(m.traces))
+		for i, t := range m.traces {
+			agg[i] = jptrace.AggregatedTrace{Traces: t, Truncated: m.truncated}
+		}
+		yield(agg, nil)
 	}
 }
 
@@ -423,4 +429,39 @@ func TestGetCriticalPathHandler_BuildOutput_MissingSpan(t *testing.T) {
 	// Should only have 1 segment for the existing span
 	assert.Len(t, output.Segments, 1)
 	assert.Equal(t, span.SpanID().String(), output.Segments[0].SpanID)
+}
+
+func TestGetCriticalPathHandler_Handle_Truncated(t *testing.T) {
+	traceID := "00000000000000000000000000000001"
+
+	t.Run("truncated trace sets Truncated true", func(t *testing.T) {
+		mock := &mockGetCriticalPathQueryService{
+			traces:    []ptrace.Traces{ptrace.NewTraces(), createCriticalPathTestTrace(), createCriticalPathTestTrace()},
+			truncated: true,
+		}
+		handler := &getCriticalPathHandler{queryService: mock}
+
+		_, output, err := handler.handle(context.Background(), nil, types.GetCriticalPathInput{
+			TraceID: traceID,
+		})
+
+		require.NoError(t, err)
+		assert.True(t, output.Truncated)
+		assert.NotEmpty(t, output.Segments)
+	})
+
+	t.Run("complete trace sets Truncated false", func(t *testing.T) {
+		mock := &mockGetCriticalPathQueryService{
+			traces:    []ptrace.Traces{createCriticalPathTestTrace()},
+			truncated: false,
+		}
+		handler := &getCriticalPathHandler{queryService: mock}
+
+		_, output, err := handler.handle(context.Background(), nil, types.GetCriticalPathInput{
+			TraceID: traceID,
+		})
+
+		require.NoError(t, err)
+		assert.False(t, output.Truncated)
+	})
 }

@@ -137,7 +137,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_span_details",
 		Description: "Fetch full span data (attributes, events, links, status) for specific spans. " +
-			"Returns verbose output per span.",
+			"Returns verbose output per span. " +
+			"When truncated is true, the trace exceeded the server's max_trace_size limit and spans beyond the limit were not loaded.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetSpanDetailsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
@@ -155,9 +156,10 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_trace_errors",
 		Description: "Get full details for all error-status spans in a trace. " +
 			"Results may be truncated to the server limit; " +
-			"compare total_error_count with the number of returned spans to detect truncation. " +
+			"compare total_error_count with the number of returned spans to detect per-request truncation. " +
 			"Spans are ordered leaf-first: errors with no errored descendants come first, deepest first, " +
-			"so a truncated subset keeps likely root causes and drops the errors they propagated into.",
+			"so a truncated subset keeps likely root causes and drops the errors they propagated into. " +
+			"When truncated is true, the trace exceeded the server's max_trace_size limit and the result covers only the partial trace loaded.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceErrorsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
@@ -168,7 +170,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"(e.g. 'rootID/parentID/spanID'). " +
 			"Results may be truncated to the server limit, keeping a depth-first prefix " +
 			"(later roots and sibling subtrees are omitted); " +
-			"compare total_span_count with the number of returned spans to detect truncation. " +
+			"compare total_span_count with the number of returned spans to detect per-request truncation. " +
+			"When truncated is true, the trace exceeded the server's max_trace_size limit and total_span_count and spans cover only the partial trace loaded. " +
 			"Does NOT include attributes, events, or links.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
@@ -177,7 +180,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_critical_path",
 		Description: "Identify the critical latency path through a trace: the chain of spans " +
 			"that determined end-to-end duration. " +
-			"Higher self_time_us values indicate where time is concentrated on the critical path.",
+			"Higher self_time_us values indicate where time is concentrated on the critical path. " +
+			"When truncated is true, the trace exceeded the server's max_trace_size limit and the critical path covers only the partial trace loaded.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
 

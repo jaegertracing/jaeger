@@ -23,7 +23,7 @@ import (
 
 // queryServiceGetTracesInterface defines the interface we need from QueryService for get_span_details
 type queryServiceGetTracesInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]
 }
 
 // getSpanDetailsHandler implements the get_span_details MCP tool.
@@ -68,32 +68,36 @@ func (h *getSpanDetailsHandler) handle(
 
 	tracesIter := h.queryService.GetTraces(ctx, params)
 
-	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
 	// Collect spans matching the requested span IDs
 	var spanDetails []types.SpanDetail
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for batch, err := range tracesIter {
 		if err != nil {
 			// For singular lookups, return error directly
 			return nil, types.GetSpanDetailsOutput{}, fmt.Errorf("failed to get trace: %w", err)
 		}
 
-		traceFound = true
+		for _, agg := range batch {
+			if agg.Traces.SpanCount() == 0 {
+				continue
+			}
+			traceFound = true
+			truncated = truncated || agg.Truncated
 
-		// Iterate through all spans in the trace
-		for pos, span := range jptrace.SpanIter(trace) {
-			spanIDStr := span.SpanID().String()
+			// Iterate through all spans in the trace
+			for pos, span := range jptrace.SpanIter(agg.Traces) {
+				spanIDStr := span.SpanID().String()
 
-			// Check if this span ID is in the requested set
-			if _, found := spanIDSet[spanIDStr]; found {
-				detail := buildSpanDetail(pos, span)
-				spanDetails = append(spanDetails, detail)
+				// Check if this span ID is in the requested set
+				if _, found := spanIDSet[spanIDStr]; found {
+					detail := buildSpanDetail(pos, span)
+					spanDetails = append(spanDetails, detail)
 
-				// Remove from set to track which spans we've found
-				delete(spanIDSet, spanIDStr)
+					// Remove from set to track which spans we've found
+					delete(spanIDSet, spanIDStr)
+				}
 			}
 		}
 	}
@@ -103,8 +107,9 @@ func (h *getSpanDetailsHandler) handle(
 	}
 
 	output := types.GetSpanDetailsOutput{
-		TraceID: input.TraceID,
-		Spans:   spanDetails,
+		TraceID:   input.TraceID,
+		Spans:     spanDetails,
+		Truncated: truncated,
 	}
 
 	// Report any span IDs that were not found

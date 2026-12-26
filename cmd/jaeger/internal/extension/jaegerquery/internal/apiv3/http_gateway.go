@@ -121,7 +121,7 @@ func (h *HTTPGateway) returnTrace(td ptrace.Traces, w http.ResponseWriter, r *ht
 	h.marshalResponse(response, w, r)
 }
 
-func (h *HTTPGateway) returnTraces(traces []ptrace.Traces, err error, w http.ResponseWriter, r *http.Request) {
+func (h *HTTPGateway) returnTraces(traces []jptrace.AggregatedTrace, err error, w http.ResponseWriter, r *http.Request) {
 	if h.tryHandleError(w, err, http.StatusInternalServerError) {
 		return
 	}
@@ -140,7 +140,7 @@ func (h *HTTPGateway) returnTraces(traces []ptrace.Traces, err error, w http.Res
 	// https://github.com/jaegertracing/jaeger/issues/6467
 	combinedTrace := ptrace.NewTraces()
 	for _, t := range traces {
-		resources := t.ResourceSpans()
+		resources := t.Traces.ResourceSpans()
 		for i := 0; i < resources.Len(); i++ {
 			resource := resources.At(i)
 			resource.CopyTo(combinedTrace.ResourceSpans().AppendEmpty())
