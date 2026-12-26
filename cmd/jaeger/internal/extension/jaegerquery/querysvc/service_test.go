@@ -971,6 +971,66 @@ func TestArchiveTrace_ArchiveOnlyTraceNotFound(t *testing.T) {
 	tqs.archiveTraceWriter.AssertNotCalled(t, "WriteTraces")
 }
 
+func TestGetTraces_InvalidTimeRange(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name  string
+		start time.Time
+		end   time.Time
+	}{
+		{name: "inverted", start: now, end: now.Add(-time.Minute)},
+		{name: "equal", start: now, end: now},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tqs := initializeTestService()
+			iter := tqs.queryService.GetTraces(t.Context(), GetTraceParams{
+				TraceIDs: []tracestore.GetTraceParams{{
+					TraceID: testTraceID,
+					Start:   tc.start,
+					End:     tc.end,
+				}},
+			})
+			var gotErr error
+			for _, err := range iter {
+				if err != nil {
+					gotErr = err
+					break
+				}
+			}
+			require.ErrorIs(t, gotErr, tracestore.ErrInvalidQuery)
+			tqs.traceReader.AssertNotCalled(t, "GetTraces")
+		})
+	}
+}
+
+func TestArchiveTrace_InvalidTimeRange(t *testing.T) {
+	now := time.Now().UTC()
+	tests := []struct {
+		name  string
+		start time.Time
+		end   time.Time
+	}{
+		{name: "inverted", start: now, end: now.Add(-time.Minute)},
+		{name: "equal", start: now, end: now},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tqs := initializeTestService(withArchiveTraceWriter())
+			err := tqs.queryService.ArchiveTrace(t.Context(), tracestore.GetTraceParams{
+				TraceID: testTraceID,
+				Start:   tc.start,
+				End:     tc.end,
+			})
+			require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+			tqs.traceReader.AssertNotCalled(t, "GetTraces")
+			tqs.archiveTraceWriter.AssertNotCalled(t, "WriteTraces")
+		})
+	}
+}
+
 func TestGetDependencies(t *testing.T) {
 	tqs := initializeTestService()
 	expected := []model.DependencyLink{
