@@ -283,6 +283,70 @@ func TestBulkIndexerFailureMetrics(t *testing.T) {
 	assert.Positive(t, logs.FilterMessageSnippet("part of bulk request failed").Len())
 }
 
+// TestBulkIndexerLogsItemRejectionReason asserts that a per-item rejection logs
+// the type, reason and caused_by the backend returned for that item. esutil
+// passes a nil error for such an item, so without these fields the log would
+// carry only the status, which does not say why the document was rejected.
+func TestBulkIndexerLogsItemRejectionReason(t *testing.T) {
+	longReason := strings.Repeat("r", maxErrorPayloadBytes+10)
+	tests := []struct {
+		name     string
+		item     string
+		expected map[string]any
+	}{
+		{
+			name: "type, reason and caused_by",
+			item: `{"status":429,"error":{"type":"cluster_block_exception",` +
+				`"reason":"index [idx] blocked by: [TOO_MANY_REQUESTS/12/disk usage exceeded flood-stage watermark]",` +
+				`"caused_by":{"type":"disk_watermark_exception","reason":"disk full"}}}`,
+			expected: map[string]any{
+				"index":            "idx",
+				"status":           int64(http.StatusTooManyRequests),
+				"error_type":       "cluster_block_exception",
+				"error_reason":     "index [idx] blocked by: [TOO_MANY_REQUESTS/12/disk usage exceeded flood-stage watermark]",
+				"caused_by_type":   "disk_watermark_exception",
+				"caused_by_reason": "disk full",
+			},
+		},
+		{
+			name: "empty parts are omitted",
+			item: `{"status":400,"error":{"type":"mapper_parsing_exception","reason":"failed to parse field [duration]"}}`,
+			expected: map[string]any{
+				"index":        "idx",
+				"status":       int64(http.StatusBadRequest),
+				"error_type":   "mapper_parsing_exception",
+				"error_reason": "failed to parse field [duration]",
+			},
+		},
+		{
+			name: "long reason is truncated",
+			item: `{"status":400,"error":{"type":"illegal_argument_exception","reason":"` + longReason + `"}}`,
+			expected: map[string]any{
+				"index":        "idx",
+				"status":       int64(http.StatusBadRequest),
+				"error_type":   "illegal_argument_exception",
+				"error_reason": longReason[:maxErrorPayloadBytes] + "…",
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, url := bulkServer(t, func(w http.ResponseWriter) {
+				w.Write([]byte(`{"took":1,"errors":true,"items":[{"index":` + test.item + `}]}`))
+			})
+			core, logs := observer.New(zap.ErrorLevel)
+			b, err := NewBulkIndexer(makeClient(t, url, "", "", es.ElasticV7), BulkIndexerConfig{}, metrics.NullFactory, zap.New(core))
+			require.NoError(t, err)
+			b.Add(BulkItem{Index: "idx", Body: map[string]any{"a": 1}})
+			require.NoError(t, b.Close())
+
+			entries := logs.FilterMessageSnippet("part of bulk request failed").All()
+			require.Len(t, entries, 1)
+			assert.Equal(t, test.expected, entries[0].ContextMap())
+		})
+	}
+}
+
 // TestBulkIndexerConflictIsIdempotent asserts a 409 version_conflict (op_type:
 // create against a deterministic _id already present) is counted as a successful
 // idempotent write, not an error — RFC 0007 §4.7.

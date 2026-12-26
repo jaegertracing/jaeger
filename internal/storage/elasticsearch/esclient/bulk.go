@@ -177,7 +177,7 @@ func (b *BulkIndexer) Add(item BulkItem) {
 				b.onItemConflict(item.Index)
 				return
 			}
-			b.onItemFailure(item.Index, resp.Status, itemErr)
+			b.onItemFailure(item.Index, resp, itemErr)
 		},
 	})
 	if err != nil {
@@ -210,11 +210,36 @@ func (b *BulkIndexer) onItemSuccess() {
 // whole-request flush failure (its notifyItemsOnError fans a transport/non-2xx
 // error out to each item), so both cases are counted here. Flush latency is
 // recorded once per flush in onFlushEnd (latency-err on whole failure).
-func (b *BulkIndexer) onItemFailure(index string, status int, err error) {
+//
+// For a per-item rejection esutil passes a nil err and puts the backend's
+// explanation in resp.Error, so that is logged too (see itemErrorFields).
+func (b *BulkIndexer) onItemFailure(index string, resp esutil.BulkIndexerResponseItem, err error) {
 	b.metrics.Attempts.Inc(1)
 	b.metrics.Errors.Inc(1)
-	b.logger.Error("Elasticsearch part of bulk request failed",
-		zap.String("index", index), zap.Int("status", status), zap.Error(err))
+	fields := []zap.Field{zap.String("index", index), zap.Int("status", resp.Status), zap.Error(err)}
+	fields = append(fields, itemErrorFields(resp)...)
+	b.logger.Error("Elasticsearch part of bulk request failed", fields...)
+}
+
+// itemErrorFields returns the type, reason and caused_by of the error the backend
+// returned for one bulk item, omitting the parts it left empty. Each value is
+// truncated to maxErrorPayloadBytes, as the synchronous writer truncates its
+// rejection reasons, because the backend can return an arbitrarily long reason.
+// Only the first level of caused_by is logged: esutil decodes no deeper, so a
+// cause nested further down never reaches this callback.
+func itemErrorFields(resp esutil.BulkIndexerResponseItem) []zap.Field {
+	var fields []zap.Field
+	for _, f := range []struct{ key, value string }{
+		{"error_type", resp.Error.Type},
+		{"error_reason", resp.Error.Reason},
+		{"caused_by_type", resp.Error.Cause.Type},
+		{"caused_by_reason", resp.Error.Cause.Reason},
+	} {
+		if f.value != "" {
+			fields = append(fields, zap.String(f.key, truncateBytes(f.value, maxErrorPayloadBytes)))
+		}
+	}
+	return fields
 }
 
 // onItemConflict counts a document rejected with a 409 version_conflict as a
