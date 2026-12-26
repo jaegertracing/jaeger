@@ -17,7 +17,7 @@ func TestOptionsWithDefaultFlags(t *testing.T) {
 	c := cobra.Command{}
 	o.AddFlags(&c)
 
-	assert.Equal(t, "localhost:16686", o.QueryGRPCHostPort)
+	assert.Equal(t, "localhost:16685", o.QueryGRPCHostPort)
 	assert.Equal(t, "/tmp", o.OutputDir)
 	assert.False(t, o.HashStandardTags)
 	assert.False(t, o.HashCustomTags)

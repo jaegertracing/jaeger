@@ -39,7 +39,7 @@ func (o *Options) AddFlags(command *cobra.Command) {
 	command.Flags().StringVar(
 		&o.QueryGRPCHostPort,
 		queryGRPCHostPortFlag,
-		"localhost:16686",
+		"localhost:16685",
 		"The host:port of the jaeger-query endpoint",
 	)
 	command.Flags().StringVar(
