@@ -8,6 +8,7 @@
       },
       {
         "nested": {
+          "ignore_unmapped": true,
           "path": "process.tags",
           "query": {
             "bool": {

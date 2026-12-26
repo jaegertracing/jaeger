@@ -11,6 +11,7 @@
       },
       {
         "nested": {
+          "ignore_unmapped": true,
           "path": "tags",
           "query": {
             "bool": {
