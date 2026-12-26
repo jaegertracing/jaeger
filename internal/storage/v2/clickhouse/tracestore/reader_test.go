@@ -483,6 +483,90 @@ func TestGetTraces_YieldFalseSkipsRowsError(t *testing.T) {
 	require.Equal(t, 1, called)
 }
 
+// contextRecordingDriver is a connection that keeps the context of the query it runs, as the
+// driver does to cancel the query on the server once the context is done.
+type contextRecordingDriver struct {
+	*clickhousetest.Driver
+	rows *contextAwareRows
+}
+
+func (d *contextRecordingDriver) Query(ctx context.Context, query string, args ...any) (chdriver.Rows, error) {
+	if _, err := d.Driver.Query(ctx, query, args...); err != nil {
+		return nil, err
+	}
+	d.rows.ctx = ctx
+	return d.rows, nil
+}
+
+// contextAwareRows records whether the query was cancelled when the rows were closed. Close
+// returns the error of the cancelled query, as the driver does after a cancellation.
+type contextAwareRows struct {
+	*clickhousetest.Rows[*dbmodel.SpanRow]
+	ctx                  context.Context
+	cancelledBeforeClose bool
+}
+
+func (r *contextAwareRows) Close() error {
+	r.cancelledBeforeClose = r.ctx.Err() != nil
+	if err := r.Rows.Close(); err != nil {
+		return err
+	}
+	return r.ctx.Err()
+}
+
+func TestGetTraces_CancelsQueryOnlyWhenConsumerStopsEarly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// stopAfter is the number of spans after which the consumer stops, or 0 to read them all.
+		stopAfter         int
+		expectedSpans     int
+		expectedCancelled bool
+	}{
+		{
+			name:              "consumer stops early",
+			stopAfter:         1,
+			expectedSpans:     1,
+			expectedCancelled: true,
+		},
+		{
+			name:              "consumer reads every span",
+			expectedSpans:     len(multipleSpans),
+			expectedCancelled: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows := &contextAwareRows{Rows: &clickhousetest.Rows[*dbmodel.SpanRow]{
+				Data:   multipleSpans,
+				ScanFn: scanSpanRowFn(),
+			}}
+			conn := &contextRecordingDriver{
+				Driver: &clickhousetest.Driver{
+					QueryResponses: map[string]*clickhousetest.QueryResponse{
+						nestedSelectSpansByTraceID: {},
+					},
+				},
+				rows: rows,
+			}
+
+			reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+			getTracesIter := reader.GetTraces(t.Context(), tracestore.GetTraceParams{TraceID: traceID})
+
+			var gotTraces []ptrace.Traces
+			getTracesIter(func(traces []ptrace.Traces, err error) bool {
+				// The error of the cancelled query does not reach the consumer.
+				require.NoError(t, err)
+				gotTraces = append(gotTraces, traces...)
+				return tc.stopAfter == 0 || len(gotTraces) < tc.stopAfter
+			})
+
+			require.Len(t, gotTraces, tc.expectedSpans)
+			require.True(t, rows.Closed)
+			assert.Equal(t, tc.expectedCancelled, rows.cancelledBeforeClose,
+				"the query is cancelled before the rows are closed only when the consumer stops early")
+		})
+	}
+}
+
 func TestGetServices(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1532,6 +1616,8 @@ func TestReadRows(t *testing.T) {
 		scan     func(chdriver.Rows) error
 		scanned  int
 		expected []error
+		// cancelled reports whether readRows cancels the query.
+		cancelled bool
 	}{
 		{
 			name:    "every row scanned",
@@ -1551,23 +1637,29 @@ func TestReadRows(t *testing.T) {
 			expected: []error{assert.AnError},
 		},
 		{
-			name:     "stop reading closes the rows and returns only the stop signal",
-			rows:     &clickhousetest.Rows[string]{Data: []string{"a", "b"}, RowsErr: assert.AnError, CloseErr: assert.AnError},
-			scan:     func(chdriver.Rows) error { return errStopReading },
-			scanned:  1,
-			expected: []error{errStopReading},
+			name:      "stop reading closes the rows and returns only the stop signal",
+			rows:      &clickhousetest.Rows[string]{Data: []string{"a", "b"}, RowsErr: assert.AnError, CloseErr: assert.AnError},
+			scan:      func(chdriver.Rows) error { return errStopReading },
+			scanned:   1,
+			expected:  []error{errStopReading},
+			cancelled: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			scanned := 0
+			cancelled := false
 			err := readRows(tc.rows, "test", func(rows chdriver.Rows) error {
 				scanned++
 				if tc.scan != nil {
 					return tc.scan(rows)
 				}
 				return nil
+			}, func() {
+				require.False(t, tc.rows.Closed, "the query is cancelled before the rows are closed")
+				cancelled = true
 			})
 			require.Equal(t, tc.scanned, scanned)
+			require.Equal(t, tc.cancelled, cancelled)
 			require.True(t, tc.rows.Closed)
 			if len(tc.expected) == 0 {
 				require.NoError(t, err)

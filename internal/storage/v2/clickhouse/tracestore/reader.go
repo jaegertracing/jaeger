@@ -143,12 +143,17 @@ func (r *Reader) runStatement(
 	progress := &statementProgress{}
 	ctx = clickhouse.Context(ctx, clickhouse.WithProgress(progress.addPacket))
 
+	// The query runs under its own context, so that a consumer that stops early cancels it.
+	// Closing the rows alone does not stop the query: the driver reads the rest of the result.
+	queryCtx, cancelQuery := context.WithCancel(ctx)
+	defer cancelQuery()
+
 	failureDescription := "failed to query " + statement.queriedData
-	rows, err := r.conn.Query(ctx, query, args...)
+	rows, err := r.conn.Query(queryCtx, query, args...)
 	if err != nil {
 		err = fmt.Errorf("%s: %w", failureDescription, err)
 	} else {
-		err = readRows(rows, statement.rowKind, scan)
+		err = readRows(rows, statement.rowKind, scan, cancelQuery)
 	}
 	// A consumer that wants no more rows ends the statement early, which is not a failure.
 	if err != nil && !errors.Is(err, errStopReading) {
@@ -472,13 +477,15 @@ var errStopReading = errors.New("stop reading rows")
 
 // readRows passes every row to scan and then closes the result set. The error it returns joins
 // the first scan error with the iteration and close errors, and kind names the rows in the
-// iteration error, as in "failed to read span rows". A scan error of errStopReading is returned
-// alone, after closing the rows.
-func readRows(rows driver.Rows, kind string, scan func(driver.Rows) error) error {
+// iteration error, as in "failed to read span rows". A scan error of errStopReading calls
+// cancelQuery before closing the rows, so that the server stops sending the rest of the
+// result, and is returned alone: the error of the cancelled query is not one.
+func readRows(rows driver.Rows, kind string, scan func(driver.Rows) error, cancelQuery context.CancelFunc) error {
 	var errs []error
 	for rows.Next() {
 		if err := scan(rows); err != nil {
 			if errors.Is(err, errStopReading) {
+				cancelQuery()
 				_ = rows.Close()
 				return errStopReading
 			}
