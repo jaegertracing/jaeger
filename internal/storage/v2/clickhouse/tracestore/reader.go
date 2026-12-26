@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -236,6 +237,32 @@ func (r *Reader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
+		// The inferred bounds are written into a copy so that the caller's slice is never
+		// modified: QueryService reuses the caller's entries for its archive fallback.
+		traceIDs = slices.Clone(traceIDs)
+		// Entries for which the caller gave no time range are bounded by the time range of
+		// the trace itself, looked up from trace_id_timestamps like FindTraces does. One
+		// lookup serves all of them.
+		unbounded := make([]int, 0, len(traceIDs))
+		lookups := make([]tracestore.FoundTraceID, 0, len(traceIDs))
+		for i, traceID := range traceIDs {
+			if traceID.Start.IsZero() && traceID.End.IsZero() {
+				unbounded = append(unbounded, i)
+				lookups = append(lookups, tracestore.FoundTraceID{TraceID: traceID.TraceID})
+			}
+		}
+		if len(lookups) > 0 {
+			bounded, err := r.attachTraceBounds(ctx, lookups)
+			if err != nil {
+				yield(nil, fmt.Errorf("failed to query trace timestamps: %w", err))
+				return
+			}
+			// An ID without a row in trace_id_timestamps keeps zero bounds and the query
+			// stays unbounded, matching the pre-change behavior.
+			for j, i := range unbounded {
+				traceIDs[i].Start, traceIDs[i].End = bounded[j].Start, bounded[j].End
+			}
+		}
 		for _, traceID := range traceIDs {
 			query, args := r.buildGetTracesQuery(traceID)
 			if err := r.runStatement(ctx, statementTrace, query, args, nil, yieldSpanRow(yield)); err != nil {
@@ -430,17 +457,19 @@ func (r *Reader) queryTraceIDs(
 // place. An ID without a row keeps zero bounds.
 func (r *Reader) attachTraceBounds(ctx context.Context, traceIDs []tracestore.FoundTraceID) ([]tracestore.FoundTraceID, error) {
 	ids := make([]string, 0, len(traceIDs))
-	positions := make(map[pcommon.TraceID]int, len(traceIDs))
+	positions := make(map[pcommon.TraceID][]int, len(traceIDs))
 	for i, trace := range traceIDs {
-		ids = append(ids, trace.TraceID.String())
-		positions[trace.TraceID] = i
+		if _, ok := positions[trace.TraceID]; !ok {
+			ids = append(ids, trace.TraceID.String())
+		}
+		positions[trace.TraceID] = append(positions[trace.TraceID], i)
 	}
 	err := r.runStatement(ctx, statementTraceBounds, sql.SelectTraceIDTimestamps, []any{ids}, nil, func(rows driver.Rows) error {
 		trace, err := readRowIntoTraceID(rows)
 		if err != nil {
 			return err
 		}
-		if i, ok := positions[trace.TraceID]; ok {
+		for _, i := range positions[trace.TraceID] {
 			traceIDs[i] = trace
 		}
 		return nil
