@@ -205,12 +205,16 @@ func toolResultMessageID(toolCallID acp.ToolCallId) string {
 // registered rather than the namespaced name the MCP endpoint advertised.
 // Unprefixed names (telemetry tools) are returned unchanged.
 //
-// A name that is exactly UIToolPrefix would strip to "", which AG-UI tool-call
-// events reject and which would break SSE encoding. The ACP client
-// receives agent notifications directly, so it falls back to the original
-// (still non-empty) name rather than terminating the run over a malformed
+// A name that is empty or exactly UIToolPrefix would produce "", which AG-UI
+// tool-call events reject and which would break SSE encoding. The ACP client
+// receives agent notifications directly, so an empty name falls back to
+// "unknown" (matching valueOrUnknown) and a prefix-only name falls back to the
+// original non-empty string rather than terminating the run over a malformed
 // upstream tool name.
 func stripUIToolPrefix(name string) string {
+	if name == "" {
+		return "unknown"
+	}
 	if stripped, ok := strings.CutPrefix(name, UIToolPrefix); ok && stripped != "" {
 		return stripped
 	}
@@ -237,21 +241,27 @@ func marshalToolArgsDelta(raw any) string {
 // readable (concatenating with no delimiter would mash distinct paragraphs
 // like "Found 3 services" + "Top latency: 1.2s" into one run-on string).
 // Anything else is JSON-encoded so the frontend always receives a
-// deterministic string instead of a nested object.
+// deterministic string instead of a nested object. If the envelope carries text
+// blocks and all of them are empty, an empty string is returned so the caller
+// can skip TOOL_CALL_RESULT instead of JSON-encoding the empty blocks.
 func flattenToolResultContent(raw any) string {
 	if envelope, ok := raw.(map[string]any); ok {
 		if blocks, ok := envelope["content"].([]any); ok {
 			texts := make([]string, 0, len(blocks))
+			hasTextBlock := false
 			for _, block := range blocks {
 				blockMap, ok := block.(map[string]any)
 				if !ok {
 					continue
 				}
 				if text, ok := blockMap["text"].(string); ok {
-					texts = append(texts, text)
+					hasTextBlock = true
+					if text != "" {
+						texts = append(texts, text)
+					}
 				}
 			}
-			if len(texts) > 0 {
+			if hasTextBlock {
 				return strings.Join(texts, "\n")
 			}
 		}
