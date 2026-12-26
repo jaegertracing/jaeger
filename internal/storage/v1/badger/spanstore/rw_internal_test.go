@@ -176,7 +176,7 @@ func TestMergeJoin(t *testing.T) {
 		binary.BigEndian.PutUint32(right[i], uint32(i))
 	}
 
-	merged := mergeJoinIds(left, right)
+	merged := mergeJoinIDs(left, right)
 	chk.Len(merged, 16)
 
 	// Check order
@@ -184,12 +184,12 @@ func TestMergeJoin(t *testing.T) {
 
 	// Test simple non-equality different size
 
-	merged = mergeJoinIds(left[1:2], right[13:])
+	merged = mergeJoinIDs(left[1:2], right[13:])
 	chk.Empty(merged)
 
 	// Different size, some equalities
 
-	merged = mergeJoinIds(left[0:3], right[1:7])
+	merged = mergeJoinIDs(left[0:3], right[1:7])
 	chk.Len(merged, 2)
 	chk.Equal(uint32(2), binary.BigEndian.Uint32(merged[1]))
 }

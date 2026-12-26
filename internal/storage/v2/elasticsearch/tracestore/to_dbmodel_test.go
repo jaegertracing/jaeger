@@ -767,11 +767,11 @@ func BenchmarkInternalTracesToDbSpans(b *testing.B) {
 }
 
 func writeActualData(t *testing.T, name string, data []byte) {
-	var prettyJson bytes.Buffer
-	err := json.Indent(&prettyJson, data, "", "  ")
+	var prettyJSON bytes.Buffer
+	err := json.Indent(&prettyJSON, data, "", "  ")
 	require.NoError(t, err)
 	path := "fixtures/actual_" + name + ".json"
-	err = os.WriteFile(path, prettyJson.Bytes(), 0o644)
+	err = os.WriteFile(path, prettyJSON.Bytes(), 0o644)
 	require.NoError(t, err)
 	t.Log("Saved the actual " + name + " to " + path)
 }

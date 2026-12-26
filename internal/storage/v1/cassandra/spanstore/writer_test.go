@@ -22,7 +22,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
-var traceId = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
+var traceID = [16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}
 
 type spanWriterTest struct {
 	session   *mocks.Session
@@ -178,7 +178,7 @@ func TestSpanWriter(t *testing.T) {
 		t.Run(testCase.caption, func(t *testing.T) {
 			withSpanWriter(t, 0, func(w *spanWriterTest) {
 				span := &dbmodel.Span{
-					TraceID:       traceId,
+					TraceID:       traceID,
 					OperationName: "operation-a",
 					Tags: []dbmodel.KeyValue{
 						{
@@ -323,7 +323,7 @@ func TestStorageMode_IndexOnly(t *testing.T) {
 		w.writer.serviceNamesWriter = func(_ /* serviceName */ string) error { return nil }
 		w.writer.operationNamesWriter = func(_ dbmodel.Operation) error { return nil }
 		span := &dbmodel.Span{
-			TraceID: traceId,
+			TraceID: traceID,
 			Process: dbmodel.Process{
 				ServiceName: "service-a",
 			},
@@ -366,7 +366,7 @@ func TestStorageMode_IndexOnly_WithFilter(t *testing.T) {
 		w.writer.serviceNamesWriter = func(_ /* serviceName */ string) error { return nil }
 		w.writer.operationNamesWriter = func(_ dbmodel.Operation) error { return nil }
 		span := &dbmodel.Span{
-			TraceID: traceId,
+			TraceID: traceID,
 			Process: dbmodel.Process{
 				ServiceName: "service-a",
 			},
@@ -387,7 +387,7 @@ func TestStorageMode_StoreWithoutIndexing(t *testing.T) {
 			return nil
 		}
 		span := &dbmodel.Span{
-			TraceID: traceId,
+			TraceID: traceID,
 			Process: dbmodel.Process{
 				ServiceName: "service-a",
 			},

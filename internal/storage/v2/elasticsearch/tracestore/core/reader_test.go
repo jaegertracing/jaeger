@@ -45,7 +45,7 @@ import (
 
 const (
 	defaultMaxDocCount = 10_000
-	testingTraceId     = "testing-id"
+	testingTraceID     = "testing-id"
 )
 
 var exampleESSpan = []byte(
@@ -280,7 +280,7 @@ func TestSpanReader_GetTrace(t *testing.T) {
 		mockMultiSearchService(r).Return([]esclient.SearchResponse{
 			{Hits: esclient.HitsResult{Hits: hits}},
 		}, nil)
-		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
+		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceID)}
 		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(query...)))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
@@ -296,8 +296,8 @@ func TestSpanReader_GetTrace(t *testing.T) {
 
 func TestSpanReader_multiRead_followUp_query(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
-		traceID1 := dbmodel.TraceID(testingTraceId + "1")
-		traceID2 := dbmodel.TraceID(testingTraceId + "2")
+		traceID1 := dbmodel.TraceID(testingTraceID + "1")
+		traceID2 := dbmodel.TraceID(testingTraceID + "2")
 		date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
 		spanID1 := dbmodel.Span{
 			SpanID:    "0",
@@ -1397,7 +1397,7 @@ func TestSpanReader_GetTraceNilHits(t *testing.T) {
 			{Hits: esclient.HitsResult{}},
 		}, nil)
 
-		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
+		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceID)}
 		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(query...)))
 		require.NoError(t, err)
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
@@ -1419,7 +1419,7 @@ func TestSpanReader_GetTraceMultiSearchItemError(t *testing.T) {
 			},
 		}, nil)
 
-		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
+		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceID)}
 		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(query...)))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.ErrorContains(t, err, "status 503")
@@ -1434,7 +1434,7 @@ func TestSpanReader_GetTraceInvalidSpanError(t *testing.T) {
 			{Hits: esclient.HitsResult{Hits: []esclient.SearchHit{{Source: data}}}},
 		}, nil)
 
-		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceId)}
+		query := []dbmodel.TraceID{dbmodel.TraceID(testingTraceID)}
 		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(query...)))
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.Error(t, err, "invalid span")

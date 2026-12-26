@@ -326,21 +326,21 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 	}
 
 	if traceQuery.OperationName != "" {
-		traceIds, err := s.queryByServiceNameAndOperation(ctx, traceQuery)
+		traceIDs, err := s.queryByServiceNameAndOperation(ctx, traceQuery)
 		if err != nil {
 			return nil, err
 		}
 		if traceQuery.Attributes.Len() > 0 {
-			tagTraceIds, err := s.queryByTagsAndLogs(ctx, traceQuery)
+			tagTraceIDs, err := s.queryByTagsAndLogs(ctx, traceQuery)
 			if err != nil {
 				return nil, err
 			}
 			return dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{
-				traceIds,
-				tagTraceIds,
+				traceIDs,
+				tagTraceIDs,
 			}), nil
 		}
-		return traceIds, nil
+		return traceIDs, nil
 	}
 	if traceQuery.Attributes.Len() > 0 {
 		return s.queryByTagsAndLogs(ctx, traceQuery)
