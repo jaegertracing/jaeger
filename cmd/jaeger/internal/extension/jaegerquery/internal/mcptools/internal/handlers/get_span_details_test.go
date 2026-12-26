@@ -696,3 +696,41 @@ func TestParseSpanID(t *testing.T) {
 		require.EqualError(t, err, "span ID must not be all zero")
 	})
 }
+
+func TestGetSpanDetailsHandler_Handle_ReportsTruncation(t *testing.T) {
+	tests := []struct {
+		name          string
+		truncated     bool
+		expectedError string
+	}{
+		{
+			name:          "complete trace",
+			expectedError: "spans not found: [" + spanIDToHex("span002") + "]",
+		},
+		{
+			name:      "truncated trace",
+			truncated: true,
+			expectedError: "spans not found: [" + spanIDToHex("span002") + "]; " +
+				"the trace was truncated to the server's span limit, " +
+				"so these spans may be among the ones that were not loaded",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newMockYieldingTraces(createTestTraceWithSpans(testTraceID, []spanConfig{
+				{spanID: "span001", operation: "/api/test"},
+			}))
+			mock.truncated = tt.truncated
+			handler := &getSpanDetailsHandler{queryService: mock, maxSpanDetailsPerRequest: 50}
+
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetSpanDetailsInput{
+				TraceID: testTraceID,
+				SpanIDs: []string{spanIDToHex("span001"), spanIDToHex("span002")},
+			})
+			require.NoError(t, err)
+			require.Len(t, output.Spans, 1)
+			assert.Equal(t, tt.truncated, output.Truncated)
+			assert.Equal(t, tt.expectedError, output.Error)
+		})
+	}
+}

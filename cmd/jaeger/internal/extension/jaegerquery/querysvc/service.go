@@ -166,28 +166,69 @@ func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
-	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		foundTraceIDs, proceed := qs.receiveTraces(
-			getTracesIter, yield, params.RawTraces,
-			canStopReaderAtMaxTraceSize(params.TraceIDs),
-		)
-		if proceed && qs.options.ArchiveTraceReader != nil {
-			var missingTraceIDs []tracestore.GetTraceParams
-			for _, id := range params.TraceIDs {
-				if _, found := foundTraceIDs[id.TraceID]; !found {
-					missingTraceIDs = append(missingTraceIDs, id)
-				}
+		qs.loadTraces(ctx, params, func(traces []ptrace.Traces, _ bool, err error) bool {
+			return yield(traces, err)
+		})
+	}
+}
+
+// TraceResult is one aggregated trace returned by GetAggregatedTraces.
+type TraceResult struct {
+	Trace ptrace.Traces
+	// Truncated is true if the trace had more than MaxTraceSize spans and only the first
+	// MaxTraceSize spans were returned. The trace also carries the truncation warning
+	// on its first span, as it does when returned by GetTraces.
+	Truncated bool
+}
+
+// GetAggregatedTraces is GetTraces with RawTraces set to false, for a caller that needs to
+// know whether MaxTraceSize truncated a trace without searching its spans for the warning.
+// Each result holds one complete, adjusted trace.
+// The iterator is single-use: once consumed, it cannot be used again.
+func (qs QueryService) GetAggregatedTraces(
+	ctx context.Context,
+	traceIDs ...tracestore.GetTraceParams,
+) iter.Seq2[TraceResult, error] {
+	return func(yield func(TraceResult, error) bool) {
+		params := GetTraceParams{TraceIDs: traceIDs}
+		qs.loadTraces(ctx, params, func(traces []ptrace.Traces, truncated bool, err error) bool {
+			if err != nil {
+				return yield(TraceResult{}, err)
 			}
-			if len(missingTraceIDs) > 0 {
-				getArchiveTracesIter := qs.interceptTraceResults(
-					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
-				)
-				qs.receiveTraces(
-					getArchiveTracesIter, yield, params.RawTraces,
-					canStopReaderAtMaxTraceSize(missingTraceIDs),
-				)
+			// Without RawTraces, receiveTraces yields one aggregated trace at a time.
+			return yield(TraceResult{Trace: traces[0], Truncated: truncated}, nil)
+		})
+	}
+}
+
+// loadTraces implements GetTraces and GetAggregatedTraces. The truncated argument of yield
+// is meaningful only when params.RawTraces is false.
+func (qs QueryService) loadTraces(
+	ctx context.Context,
+	params GetTraceParams,
+	yield func(traces []ptrace.Traces, truncated bool, err error) bool,
+) {
+	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
+	foundTraceIDs, proceed := qs.receiveTraces(
+		getTracesIter, yield, params.RawTraces,
+		canStopReaderAtMaxTraceSize(params.TraceIDs),
+	)
+	if proceed && qs.options.ArchiveTraceReader != nil {
+		var missingTraceIDs []tracestore.GetTraceParams
+		for _, id := range params.TraceIDs {
+			if _, found := foundTraceIDs[id.TraceID]; !found {
+				missingTraceIDs = append(missingTraceIDs, id)
 			}
+		}
+		if len(missingTraceIDs) > 0 {
+			getArchiveTracesIter := qs.interceptTraceResults(
+				ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
+			)
+			qs.receiveTraces(
+				getArchiveTracesIter, yield, params.RawTraces,
+				canStopReaderAtMaxTraceSize(missingTraceIDs),
+			)
 		}
 	}
 }
@@ -269,7 +310,9 @@ func (qs QueryService) FindTraces(
 			return
 		}
 		tracesIter := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-		qs.receiveTraces(tracesIter, yield, query.RawTraces, false)
+		qs.receiveTraces(tracesIter, func(traces []ptrace.Traces, _ bool, err error) bool {
+			return yield(traces, err)
+		}, query.RawTraces, false)
 	}
 }
 
@@ -606,16 +649,16 @@ func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, loo
 
 func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
-	yield func([]ptrace.Traces, error) bool,
+	yield func(traces []ptrace.Traces, truncated bool, err error) bool,
 	rawTraces bool,
 	stopWhenTruncated bool,
 ) (map[pcommon.TraceID]struct{}, bool) {
 	foundTraceIDs := make(map[pcommon.TraceID]struct{})
 	proceed := true
 
-	processTraces := func(traces []ptrace.Traces, err error) bool {
+	processTraces := func(traces []ptrace.Traces, truncated bool, err error) bool {
 		if err != nil {
-			proceed = yield(nil, err)
+			proceed = yield(nil, false, err)
 			return proceed
 		}
 		for _, trace := range traces {
@@ -627,20 +670,19 @@ func (qs QueryService) receiveTraces(
 				return true
 			})
 		}
-		proceed = yield(traces, nil)
+		proceed = yield(traces, truncated, nil)
 		return proceed
 	}
 
 	if rawTraces {
-		seq(processTraces)
-	} else {
-		aggregate := jptrace.AggregateTracesWithLimit
-		if stopWhenTruncated {
-			aggregate = jptrace.AggregateSingleTraceWithLimit
-		}
-		aggregate(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
-			return processTraces([]ptrace.Traces{trace}, err)
+		seq(func(traces []ptrace.Traces, err error) bool {
+			return processTraces(traces, false, err)
 		})
+	} else {
+		jptrace.AggregateTracesWithTruncation(seq, qs.options.MaxTraceSize, stopWhenTruncated)(
+			func(trace jptrace.AggregatedTrace, err error) bool {
+				return processTraces([]ptrace.Traces{trace.Trace}, trace.Truncated, err)
+			})
 	}
 
 	return foundTraceIDs, proceed

@@ -462,6 +462,21 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	assert.Len(t, output.Spans, 3)
 }
 
+func TestGetTraceErrorsHandler_Handle_ReportsTruncation(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		mock := newMockYieldingTraces(createTestTrace(testTraceID, "test-service", "/api/test", true))
+		mock.truncated = truncated
+		handler := &getTraceErrorsHandler{queryService: mock}
+
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+			TraceID: testTraceID,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, output.TotalErrorCount)
+		assert.Equal(t, truncated, output.Truncated)
+	}
+}
+
 // TestGetTraceErrorsHandler_Handle_RootCausePrioritized verifies that independent error
 // leaves are selected before propagated errors, even when the propagated errors are deeper.
 func TestGetTraceErrorsHandler_Handle_RootCausePrioritized(t *testing.T) {

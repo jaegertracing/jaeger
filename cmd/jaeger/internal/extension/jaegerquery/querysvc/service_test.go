@@ -1284,6 +1284,122 @@ func TestGetTraces_StopsArchiveReaderAtMaxTraceSize(t *testing.T) {
 	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
 }
 
+func TestGetAggregatedTraces_ReportsTruncation(t *testing.T) {
+	const maxTraceSize = 3
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	tests := []struct {
+		name              string
+		maxTraceSize      int
+		chunkCount        int
+		traceIDs          []tracestore.GetTraceParams
+		expectedSpans     int
+		expectedTruncated bool
+	}{
+		{
+			name:              "single trace over the limit",
+			maxTraceSize:      maxTraceSize,
+			chunkCount:        10,
+			traceIDs:          []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedSpans:     maxTraceSize,
+			expectedTruncated: true,
+		},
+		{
+			name:          "single trace at the limit",
+			maxTraceSize:  maxTraceSize,
+			chunkCount:    maxTraceSize,
+			traceIDs:      []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedSpans: maxTraceSize,
+		},
+		{
+			name:              "several trace IDs",
+			maxTraceSize:      maxTraceSize,
+			chunkCount:        10,
+			traceIDs:          []tracestore.GetTraceParams{{TraceID: testTraceID}, {TraceID: otherTraceID}},
+			expectedSpans:     maxTraceSize,
+			expectedTruncated: true,
+		},
+		{
+			name:          "no limit",
+			maxTraceSize:  0,
+			chunkCount:    10,
+			traceIDs:      []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedSpans: 10,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chunks, _ := chunksOfTrace(testTraceID, tt.chunkCount)
+			traceReader := &tracestoremocks.Reader{}
+			traceReader.On("GetTraces", mock.Anything, tt.traceIDs).
+				Return(chunks).Once()
+			queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+				MaxTraceSize: tt.maxTraceSize,
+			})
+
+			var results []TraceResult
+			for result, err := range queryService.GetAggregatedTraces(context.Background(), tt.traceIDs...) {
+				require.NoError(t, err)
+				results = append(results, result)
+			}
+			require.Len(t, results, 1)
+			assert.Equal(t, tt.expectedSpans, results[0].Trace.SpanCount())
+			assert.Equal(t, tt.expectedTruncated, results[0].Truncated)
+			// The span warning stays in place for GetTraces callers.
+			firstSpan := results[0].Trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
+			assert.Equal(t, tt.expectedTruncated, hasWarning)
+		})
+	}
+}
+
+func TestGetAggregatedTraces_ReportsTruncationOfArchiveTrace(t *testing.T) {
+	const maxTraceSize = 3
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	traceIDs := []tracestore.GetTraceParams{{TraceID: otherTraceID}, {TraceID: testTraceID}}
+
+	primaryChunks, _ := chunksOfTrace(otherTraceID, 1)
+	traceReader := &tracestoremocks.Reader{}
+	traceReader.On("GetTraces", mock.Anything, traceIDs).
+		Return(primaryChunks).Once()
+
+	archiveChunks, _ := chunksOfTrace(testTraceID, 10)
+	archiveTraceReader := &tracestoremocks.Reader{}
+	archiveTraceReader.On("GetTraces", mock.Anything, traceIDs[1:]).
+		Return(archiveChunks).Once()
+
+	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+		MaxTraceSize:       maxTraceSize,
+		ArchiveTraceReader: archiveTraceReader,
+	})
+	var results []TraceResult
+	for result, err := range queryService.GetAggregatedTraces(context.Background(), traceIDs...) {
+		require.NoError(t, err)
+		results = append(results, result)
+	}
+	require.Len(t, results, 2)
+	assert.False(t, results[0].Truncated)
+	assert.True(t, results[1].Truncated)
+	assert.Equal(t, maxTraceSize, results[1].Trace.SpanCount())
+}
+
+func TestGetAggregatedTraces_ReturnsReaderError(t *testing.T) {
+	readerErr := errors.New("reader failed")
+	traceIDs := []tracestore.GetTraceParams{{TraceID: testTraceID}}
+	traceReader := &tracestoremocks.Reader{}
+	traceReader.On("GetTraces", mock.Anything, traceIDs).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			yield(nil, readerErr)
+		})).Once()
+	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{})
+
+	var gotErr error
+	for result, err := range queryService.GetAggregatedTraces(context.Background(), traceIDs...) {
+		assert.Equal(t, TraceResult{}, result)
+		gotErr = err
+	}
+	require.ErrorIs(t, gotErr, readerErr)
+}
+
 func TestQueryServiceGetServicesReturnsEmptySlice(t *testing.T) {
 	reader := new(tracestoremocks.Reader)
 	reader.

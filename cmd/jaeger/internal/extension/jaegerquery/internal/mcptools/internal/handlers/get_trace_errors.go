@@ -67,24 +67,25 @@ func (h *getTraceErrorsHandler) handle(
 		return nil, types.GetTraceErrorsOutput{}, err
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
-
-	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
+	// GetAggregatedTraces reassembles the full trace so TotalErrorCount reflects every error
+	// span that was loaded.
+	//
 	// Pass 1: collect all error candidates.
 	var candidates []errorCandidate
 	var parentOf map[string]string
 	traceFound := false
+	truncated := false
 
-	for trace, err := range aggregatedIter {
+	for result, err := range h.queryService.GetAggregatedTraces(ctx, params.TraceIDs...) {
 		if err != nil {
 			return nil, types.GetTraceErrorsOutput{}, err
 		}
 
 		traceFound = true
+		truncated = truncated || result.Truncated
+
 		traceHasErrors := false
-		for pos, span := range jptrace.SpanIter(trace) {
+		for pos, span := range jptrace.SpanIter(result.Trace) {
 			if err := ctx.Err(); err != nil {
 				return nil, types.GetTraceErrorsOutput{}, err
 			}
@@ -104,7 +105,7 @@ func (h *getTraceErrorsHandler) handle(
 		if parentOf == nil {
 			parentOf = make(map[string]string)
 		}
-		for _, span := range jptrace.SpanIter(trace) {
+		for _, span := range jptrace.SpanIter(result.Trace) {
 			parentID := ""
 			if !span.ParentSpanID().IsEmpty() {
 				parentID = span.ParentSpanID().String()
@@ -141,6 +142,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Spans:           errorSpans,
+		Truncated:       truncated,
 	}
 
 	return nil, output, nil

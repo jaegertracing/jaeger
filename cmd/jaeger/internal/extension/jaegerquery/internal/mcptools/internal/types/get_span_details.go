@@ -18,6 +18,8 @@ type GetSpanDetailsOutput struct {
 	TraceID string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
 	Spans   []SpanDetail `json:"spans,omitempty" jsonschema:"List of span details"`
 	Error   string       `json:"error,omitempty" jsonschema:"Error message if some spans were not found"`
+	// Truncated is true when max_trace_size cut the trace, so a requested span may not have been loaded.
+	Truncated bool `json:"truncated" jsonschema:"True if the trace has more spans than the server allows per trace (max_trace_size), so this result covers only the first spans that were loaded"`
 }
 
 // SpanDetail contains full OTLP span data including attributes, events, and links.
