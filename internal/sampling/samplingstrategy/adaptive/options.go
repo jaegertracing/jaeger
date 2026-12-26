@@ -64,12 +64,14 @@ type Options struct {
 	MinSamplesPerSecond float64 `mapstructure:"min_samples_per_second"`
 
 	// LeaderLeaseRefreshInterval is the duration to sleep if this processor is elected leader before
-	// attempting to renew the lease on the leader lock. NB. This should be less than FollowerLeaseRefreshInterval
-	// to reduce lock thrashing.
+	// attempting to renew the lease on the leader lock. NB. This must be less than the effective
+	// lease TTL (truncate(FollowerLeaseRefreshInterval, 1s) - 1s for FollowerLeaseRefreshInterval >= 2s)
+	// so leadership does not expire locally before renewal and to reduce lock thrashing.
 	LeaderLeaseRefreshInterval time.Duration `mapstructure:"leader_lease_refresh_interval"`
 
 	// FollowerLeaseRefreshInterval is the duration to sleep if this processor is a follower
-	// (ie. failed to gain the leader lock).
+	// (ie. failed to gain the leader lock), and is also used as the distributed lock lease TTL.
+	// Must be at least 2s.
 	FollowerLeaseRefreshInterval time.Duration `mapstructure:"follower_lease_refresh_interval"`
 }
 
