@@ -87,6 +87,7 @@ class Query:
         self._search_depth = search_depth
         self._raw_traces = raw_traces
         self._filter = filter
+        self._reject_mixed_filter()
 
     # -- structured filter ---------------------------------------------------
 
