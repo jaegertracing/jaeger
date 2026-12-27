@@ -155,39 +155,44 @@ A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the
 The options are:
 
 - **`GetTraces` at every layer.** RFC 0025 §3.5 and §3.7 define this option. API v3 gains `GetTraces` with the shape of the storage call, and `GetTrace` is deprecated. The remote storage API gains `GetTracesChunked`, because the response of its `GetTraces` cannot say that a trace was cut. A chunk of a response holds spans of one trace and says whether that trace was cut. The response is one stream of bounded messages and has no page token.
-- **`FindSpans` with a limit per trace.** `FindSpans` replaces `GetTraces` in API v3 and in the storage API. A caller filters by trace IDs and orders by trace ID and then start time. The reader keeps the first spans of each trace up to the limit, and applies the page after that cut, so the page token needs no count per trace. The response gains the list of the IDs of the cut traces.
+- **`FindSpans` with a limit per trace.** `FindSpans` replaces `GetTraces` in API v3 and in the storage API. A caller filters by trace IDs and orders by trace ID and then start time. The reader keeps the first spans of each trace up to the limit, and applies the page after that cut. A reader that can do both in one query needs no count per trace in the page token. The response gains the list of the IDs of the cut traces.
+- **`FindSpans` in the storage API only.** API v3 and the query service gain `GetTraces` as in the first option. `tracestore.Reader` and the remote storage API lose `GetTraces`, and the query service serves a load with `FindSpans`. The limit is an optional field of the storage request, which the query service sets on every load of traces by ID, the loads for trace summaries included. A search and an archive leave it empty, so they are not cut. The response of the reader lists the cut traces.
 - **One `GetTrace` call per trace.** API v3 gains no call, and the storage API keeps `GetTraces`.
 
 For example, trace A has 25 spans and trace B has 15, the limit is 20, and the page size is 10. With `FindSpans`, the first two pages hold 20 spans of A, the second names A as cut, and the next two pages hold B.
 
-| Criterion | `GetTraces` at every layer | `FindSpans` with a limit per trace | One `GetTrace` call per trace |
-|---|:-:|:-:|:-:|
-| Every reader that loads traces today can still load them | 🟢 | ❌¹ | 🟢 |
-| Several traces are loaded by one request | 🟢 | 🟨² | ❌ |
-| The spans above the limit can still be loaded, and a trace can be archived whole | 🟢 | ❌³ | 🟢 |
-| The query service adjusts the traces, for clock skew and duplicate spans | 🟢 | ❌⁴ | 🟢 |
-| Each trace can carry its own time hint | 🟢 | ❌⁵ | 🟢 |
-| The limit per trace applies to loads and to no search | 🟢 | ❌⁶ | 🟢 |
-| The limit per trace can be applied on every backend that loads traces | 🟢 | ❌⁷ | 🟢 |
-| The public API and the storage API have the same shape | 🟢 | 🟢 | 🟨⁸ |
-| The spans that a cut trace keeps are defined | 🟨⁹ | 🟢 | 🟨⁹ |
-| Needs no new public call or field | ❌ | 🟨¹⁰ | 🟨¹¹ |
+| Criterion | `GetTraces` at every layer | `FindSpans` in the storage API only | `FindSpans` at every layer | One `GetTrace` call per trace |
+|---|:-:|:-:|:-:|:-:|
+| Every reader that loads traces today can load them with no new code | 🟢 | ❌¹ | ❌¹ | 🟢 |
+| Several traces are loaded by one request | 🟢 | 🟨² | 🟨² | ❌ |
+| The spans above the limit can still be loaded, and a trace can be archived whole | 🟨³ | 🟢¹ | ❌⁴ | 🟨³ |
+| The query service adjusts the traces, for clock skew and duplicate spans | 🟢 | 🟢⁵ | ❌⁶ | 🟢 |
+| Each trace can carry its own time hint | 🟢 | ❌⁷ | 🟨⁸ | 🟢 |
+| The limit per trace applies to loads and to no search | 🟢 | 🟢 | ❌⁹ | 🟢 |
+| The limit per trace can be applied on every backend that loads traces | 🟢 | 🟨¹⁰ | 🟨¹⁰ | 🟢 |
+| The storage API has one method that returns the spans of named traces and of a search | ❌ | 🟢 | 🟢 | ❌ |
+| The public API and the storage API have the same shape | 🟢 | ❌ | 🟢 | 🟨¹¹ |
+| The spans that a cut trace keeps are defined | 🟨¹² | 🟢 | 🟢 | 🟨¹² |
+| Needs no new public call or field | ❌ | ❌ | 🟨¹³ | 🟨¹⁴ |
 
 🟢 good, 🟨 partial, ❌ poor.
 
-- ¹ The Cassandra reader and the adapter for readers of the v1 storage API serve `GetTraces` and not `FindSpans`.
+- ¹ The Cassandra reader, the adapter for readers of the v1 storage API, and a storage plugin that serves `GetTraces` only have no `FindSpans`. Each must serve at least a filter on trace IDs, with the order, the limit per trace and page tokens. A page holds at most 10,000 spans, so without page tokens a longer trace cannot be loaded or archived whole. A reader also needs a capability that says it serves this filter and no other span search. The code that backs `GetTraces` of a reader is where that starts.
 - ² A load larger than one page takes several requests, and each request cuts the traces again. 100 traces of 10,000 spans take 100 requests at a page size of 10,000.
-- ³ RFC 0025 §3.1 and §3.4 use `FindSpans`, filtered on one trace ID, to load the spans above the limit and to archive a trace.
-- ⁴ `FindSpans` returns spans as stored (RFC 0016 §7), so this option needs a new path that collects each trace from its pages and adjusts it.
-- ⁵ A request has one time range. Section 5.4 limits its width to 30 days, so one request cannot load traces that are further apart. Open question 4 recommends that `FindSpans` still require a range, so a caller without a start time could not load a trace.
-- ⁶ A search for the spans with an error in one trace would be cut too, unless the reader applies the limit according to the shape of the filter.
-- ⁷ The Elasticsearch/OpenSearch reader has the engine sort and cut each page with `search_after`, and no step limits the spans of each trace before the page. No way to add one is designed.
-- ⁸ The storage API takes several trace IDs, and API v3 takes one.
-- ⁹ The reader keeps whichever spans it reads first. The method could require the earliest spans, as the `FindSpans` option does.
-- ¹⁰ `FindSpansResponse` gains the list of the cut traces.
-- ¹¹ `GetTrace` has no field that says that a trace was cut. The query service reports it today with a warning on a span, and RFC 0025 keeps that warning on `GetTrace`.
+- ³ On a backend without span search, the spans above the limit cannot be requested (RFC 0025 §3.1).
+- ⁴ RFC 0025 §3.1 and §3.4 use `FindSpans`, filtered on one trace ID, to load the spans above the limit and to archive a trace.
+- ⁵ The order by trace ID keeps the spans of one trace together, so the query service holds one trace at a time.
+- ⁶ `FindSpans` returns spans as stored (RFC 0016 §7), so this option needs a new path that collects each trace from its pages and adjusts it.
+- ⁷ A time hint guides a lookup, and both of its instants can be the start of a span (RFC 0027 §3.8). The time range of a search filters spans and excludes its end. A query service that passes a hint as a range can drop spans without marking the trace as cut, and traces with different hints take one request each.
+- ⁸ A request by trace ID needs no time range (RFC 0027 §3.7), so it can omit the range and give up the hints.
+- ⁹ A search for the spans with an error in one trace would be cut too, unless the reader applies the limit according to the shape of the filter.
+- ¹⁰ The Elasticsearch/OpenSearch reader has the engine sort and cut each page with `search_after`, and no step limits the spans of each trace before the page. It would have to load one trace at a time and keep the count of that trace in the page token. Keeping the earliest spans also makes the Cassandra reader read the whole trace, which it stores by span ID.
+- ¹¹ The storage API takes several trace IDs, and API v3 takes one.
+- ¹² The reader keeps whichever spans it reads first. The method could require the earliest spans, as the `FindSpans` options do.
+- ¹³ `FindSpansResponse` gains the list of the cut traces.
+- ¹⁴ `GetTrace` has no field that says that a trace was cut. The query service reports it today with a warning on a span, and RFC 0025 keeps that warning on `GetTrace`.
 
-This RFC recommends **`GetTraces` at every layer**, which confirms the design of RFC 0025. Against `FindSpans`, it would take trace loading away from readers that have no span search, a limit that protects a load would cut searches, and no call would be left that reads past the limit. One call per trace gives a client no way to load a page of traces in one request. The recommended option adds a public call, which RFC 0025 delivers. It is a lookup by ID and not a search method, so objectives O3 and O6 still hold.
+This RFC recommends **`GetTraces` at every layer**, which confirms the design of RFC 0025. With `FindSpans` at every layer, a limit that protects a load would cut searches, and no call would be left that reads past the limit. `FindSpans` in the storage API only avoids both, and it is the closer choice: it removes one method from every reader. It is also the better option for archiving and for loading past the limit. Its cost is that `FindSpans` takes over everything that loading needs, which is a limit per trace and a list of the cut traces, that every reader and storage plugin must then serve `FindSpans` for trace IDs with page tokens, and that the time hint of each trace is lost or costs a request per trace. The request would be `GetTraces` under the name of `FindSpans`, with a page on top. One call per trace gives a client no way to load a page of traces in one request. The recommended option adds a public call, which RFC 0025 delivers. It is a lookup by ID and not a search method, so objectives O3 and O6 still hold.
 
 ---
 
@@ -564,7 +569,7 @@ Each question states the answer that this RFC recommends.
    Recommended: `Query` accepts all three, and a reader declares whether it serves `having` and a request without `filter`. The limit on the time range and the time limit of section 5.4 bound the third kind on a backend that aggregates at query time.
 2. **Does a span condition have to hold on one span?** With two conditions in `filter`, "the model is `m1`" and "the tool is `search`", a session can match because one span satisfies both, or because one span satisfies the first and another span the second. `filter` is a condition on one span, so only the first reading is expressible. The trace search has the same question, and the capability `SameSpanConjunction` records which reading a reader implements for `TraceQueryParameters`. Recommended: `Query` has the one-span reading only. The second reading is a condition on the entity. A client writes it as two hidden columns, each a count with a column `filter`, and a `having` that requires both above zero.
 3. **Which backends compute rows at ingestion?** Section 5.5 describes the mechanism and no milestone builds it. Recommended: a later RFC for each backend that needs it, because the record, its update on a late span, and its retention are storage design. The Elasticsearch/OpenSearch reader is the first candidate, since such records also give it pages of rows in the order of an aggregate (section 8).
-4. **Does `FindSpans` need no time range for named trace IDs?** A caller that holds a trace ID does not always know when the trace started, so sections 5.4 and 5.5.1 exempt such a search of both methods, with a capability. A storage plugin written before the exemption expects a range on `FindSpans` and could return nothing for empty bounds. The alternative exempts `Query` only, which every reader implements anew: it needs no capability and leaves `FindSpans` as it is, and the two methods then differ in one more rule. Recommended: exempt `Query` only, since `GetTraces` already returns the spans of a known trace ID without a time range.
+4. **Does a search by trace ID with no time range need a capability?** RFC 0027 §3.7 exempts a span search by trace ID from the time range, and section 5.4 does the same for `Query`. A storage plugin written before the exemption expects a range on `FindSpans` and could return nothing for empty bounds. Section 5.5.1 therefore adds a capability, and the query service refuses the search for a reader that does not declare it. The alternative is no capability, which leaves such a plugin to answer with no spans. Recommended: the capability.
 
 ---
 
