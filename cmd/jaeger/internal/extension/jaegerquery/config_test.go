@@ -34,7 +34,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "Non empty-config",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{},
 				Storage: Storage{
 					TracesPrimary: "some-storage",
 				},
@@ -44,7 +44,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath no leading slash",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "no-leading-slash", MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{BasePath: "no-leading-slash"},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -52,7 +52,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath trailing slash normalized",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/", MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/"},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr:      "",
@@ -61,7 +61,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath duplicate slashes rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger//foo", MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger//foo"},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -69,7 +69,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath double leading slash rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "//jaeger", MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{BasePath: "//jaeger"},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -77,7 +77,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath path traversal rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/../other", MaxSpansPerTrace: 100000},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/../other"},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -103,8 +103,7 @@ func TestValidateLegacyTenancy(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			MaxSpansPerTrace: 100000,
-			TenancyLegacy:    tenancy.Options{Enabled: true},
+			TenancyLegacy: tenancy.Options{Enabled: true},
 		},
 	}
 
@@ -119,14 +118,14 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			MaxSpansPerTrace:   500,
+			MaxSpansPerTrace:   configoptional.Some(500),
 			LegacyMaxTraceSize: configoptional.Some(300),
 		},
 	}
 	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
 	require.ErrorContains(t, cfg.Validate(), "max_spans_per_trace and max_trace_size cannot both be set")
 
-	cfg.MaxSpansPerTrace = queryapp.DefaultMaxSpansPerTrace
+	cfg.MaxSpansPerTrace = configoptional.None[int]()
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
 }
@@ -140,7 +139,7 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 		Storage:      Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
-	cfg.MaxSpansPerTrace = 100000
+	cfg.MaxSpansPerTrace = configoptional.None[int]()
 	cfg.AI = configoptional.Some(jaegerai.Config{
 		AgentURL:           jaegerai.DefaultAgentURL,
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,

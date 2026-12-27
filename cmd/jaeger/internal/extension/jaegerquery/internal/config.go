@@ -69,10 +69,10 @@ type QueryOptions struct {
 	// LegacyMaxTraceSize is the old name of MaxSpansPerTrace. It has no value unless the
 	// configuration sets max_trace_size, so ResolvedMaxSpansPerTrace can tell it apart from the default.
 	LegacyMaxTraceSize configoptional.Optional[int] `mapstructure:"max_trace_size"`
-	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 means unlimited
-	// when the feature gate that requires it is disabled. If a trace has more spans than this limit,
-	// it will be truncated and a warning will be added.
-	MaxSpansPerTrace int `mapstructure:"max_spans_per_trace" valid:"optional"`
+	// MaxSpansPerTrace is the maximum number of spans allowed per trace. It has no value unless the
+	// configuration sets it, and ResolvedMaxSpansPerTrace applies DefaultMaxSpansPerTrace otherwise.
+	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
+	MaxSpansPerTrace configoptional.Optional[int] `mapstructure:"max_spans_per_trace"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -85,12 +85,11 @@ type QueryOptions struct {
 	OTLPProxy configoptional.Optional[OTLPProxyConfig] `mapstructure:"otlp_proxy"`
 }
 
-// DefaultMaxSpansPerTrace is the value of max_spans_per_trace when the configuration does not set it.
+// DefaultMaxSpansPerTrace is the limit on the spans of a trace when neither key is set.
 const DefaultMaxSpansPerTrace = 100000
 
 func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
-		MaxSpansPerTrace:   DefaultMaxSpansPerTrace,
 		MaxClockSkewAdjust: 0, // disabled by default
 		AI: configoptional.Default(jaegerai.Config{
 			AgentURL:            jaegerai.DefaultAgentURL,
@@ -134,38 +133,30 @@ var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterDescription("max_spans_per_trace is required; set it to a value above 0."),
 )
 
-// legacyMaxTraceSizeSet reports whether the configuration sets max_trace_size.
-func (c *QueryOptions) legacyMaxTraceSizeSet() bool {
-	return c.LegacyMaxTraceSize.HasValue()
-}
-
-// maxSpansPerTraceSet reports whether max_spans_per_trace differs from its default.
-// The factory applies the default, so a value equal to the default counts as unset.
-func (c *QueryOptions) maxSpansPerTraceSet() bool {
-	return c.MaxSpansPerTrace != DefaultMaxSpansPerTrace
-}
-
-// ResolvedMaxSpansPerTrace returns max_trace_size when it is set and
-// max_spans_per_trace is at its default, and max_spans_per_trace otherwise.
+// ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set, then
+// max_trace_size when it is set, and DefaultMaxSpansPerTrace otherwise.
 func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
-	if legacy := c.LegacyMaxTraceSize.Get(); legacy != nil && !c.maxSpansPerTraceSet() {
-		return *legacy
+	if v := c.MaxSpansPerTrace.Get(); v != nil {
+		return *v
 	}
-	return c.MaxSpansPerTrace
+	if v := c.LegacyMaxTraceSize.Get(); v != nil {
+		return *v
+	}
+	return DefaultMaxSpansPerTrace
 }
 
 // ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
-// is set while RejectLegacyMaxTraceSizeGate is enabled, and when no limit is
-// set while RequireMaxSpansPerTraceGate is enabled. A value of 0 counts as unset.
+// is set while RejectLegacyMaxTraceSizeGate is enabled, and when the resolved
+// limit is 0 or less while RequireMaxSpansPerTraceGate is enabled.
 func ValidateMaxSpansPerTrace(c *QueryOptions) error {
-	if c.legacyMaxTraceSizeSet() && c.maxSpansPerTraceSet() {
+	if c.MaxSpansPerTrace.HasValue() && c.LegacyMaxTraceSize.HasValue() {
 		return fmt.Errorf(
 			"max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, "+
 				"which max_spans_per_trace replaces (feature gate %s)",
 			RejectLegacyMaxTraceSizeGate.ID(),
 		)
 	}
-	if c.legacyMaxTraceSizeSet() && RejectLegacyMaxTraceSizeGate.IsEnabled() {
+	if c.LegacyMaxTraceSize.HasValue() && RejectLegacyMaxTraceSizeGate.IsEnabled() {
 		return fmt.Errorf(
 			"max_trace_size is not accepted: use max_spans_per_trace instead, "+
 				"or disable the feature gate %s",

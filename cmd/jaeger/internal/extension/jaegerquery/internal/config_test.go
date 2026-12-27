@@ -46,10 +46,10 @@ func TestResolvedMaxSpansPerTrace(t *testing.T) {
 		options  QueryOptions
 		expected int
 	}{
-		{name: "neither key set", options: QueryOptions{}, expected: 0},
-		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: 500}, expected: 500},
-		{name: "legacy key only", options: QueryOptions{MaxSpansPerTrace: DefaultMaxSpansPerTrace, LegacyMaxTraceSize: configoptional.Some(300)}, expected: 300},
-		{name: "both keys set, new key wins", options: QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: configoptional.Some(300)}, expected: 500},
+		{name: "neither key set", options: QueryOptions{}, expected: DefaultMaxSpansPerTrace},
+		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: configoptional.Some(500)}, expected: 500},
+		{name: "legacy key only", options: QueryOptions{LegacyMaxTraceSize: configoptional.Some(300)}, expected: 300},
+		{name: "both keys set, new key wins", options: QueryOptions{MaxSpansPerTrace: configoptional.Some(500), LegacyMaxTraceSize: configoptional.Some(300)}, expected: 500},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -65,25 +65,25 @@ func TestValidateMaxSpansPerTrace(t *testing.T) {
 		options     QueryOptions
 		expectedErr string
 	}{
-		{name: "gate off, legacy key set", gateEnabled: false, options: QueryOptions{MaxSpansPerTrace: DefaultMaxSpansPerTrace, LegacyMaxTraceSize: configoptional.Some(300)}},
-		{name: "gate on, new key only", gateEnabled: true, options: QueryOptions{MaxSpansPerTrace: 500}},
-		{name: "gate off, new key only", gateEnabled: false, options: QueryOptions{MaxSpansPerTrace: 500}},
+		{name: "gate off, legacy key set", gateEnabled: false, options: QueryOptions{LegacyMaxTraceSize: configoptional.Some(300)}},
+		{name: "gate on, new key only", gateEnabled: true, options: QueryOptions{MaxSpansPerTrace: configoptional.Some(500)}},
+		{name: "gate off, new key only", gateEnabled: false, options: QueryOptions{MaxSpansPerTrace: configoptional.Some(500)}},
 		{
 			name:        "gate on, legacy key set",
 			gateEnabled: true,
-			options:     QueryOptions{MaxSpansPerTrace: DefaultMaxSpansPerTrace, LegacyMaxTraceSize: configoptional.Some(300)},
+			options:     QueryOptions{LegacyMaxTraceSize: configoptional.Some(300)},
 			expectedErr: "max_trace_size is not accepted: use max_spans_per_trace instead, or disable the feature gate jaeger.query.rejectLegacyMaxTraceSize",
 		},
 		{
 			name:        "gate off, both keys set",
 			gateEnabled: false,
-			options:     QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: configoptional.Some(300)},
+			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(500), LegacyMaxTraceSize: configoptional.Some(300)},
 			expectedErr: "max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, which max_spans_per_trace replaces (feature gate jaeger.query.rejectLegacyMaxTraceSize)",
 		},
 		{
 			name:        "gate on, both keys set",
 			gateEnabled: true,
-			options:     QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: configoptional.Some(300)},
+			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(500), LegacyMaxTraceSize: configoptional.Some(300)},
 			expectedErr: "max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, which max_spans_per_trace replaces (feature gate jaeger.query.rejectLegacyMaxTraceSize)",
 		},
 	}
@@ -107,17 +107,18 @@ func TestValidateRequireMaxSpansPerTrace(t *testing.T) {
 		expectedErr string
 	}{
 		{
-			name:        "no keys",
-			options:     QueryOptions{},
+			name:        "explicit zero",
+			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(0)},
 			expectedErr: "max_spans_per_trace must be set to a value above 0, or temporarily disable the feature gate jaeger.query.requireMaxSpansPerTrace",
 		},
+		{name: "no keys, default applies", options: QueryOptions{}},
 		{
 			name:        "negative new key",
-			options:     QueryOptions{MaxSpansPerTrace: -1},
+			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(-1)},
 			expectedErr: "max_spans_per_trace must be set to a value above 0, or temporarily disable the feature gate jaeger.query.requireMaxSpansPerTrace",
 		},
-		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: 500}},
-		{name: "legacy key only, reject gate off", options: QueryOptions{MaxSpansPerTrace: DefaultMaxSpansPerTrace, LegacyMaxTraceSize: configoptional.Some(300)}},
+		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: configoptional.Some(500)}},
+		{name: "legacy key only, reject gate off", options: QueryOptions{LegacyMaxTraceSize: configoptional.Some(300)}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
