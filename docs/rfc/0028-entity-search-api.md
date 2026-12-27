@@ -30,7 +30,7 @@ Three requirements do not fit this set:
 
 ### 1.1 Objectives
 
-- **O1.** Every search method that this RFC adds will satisfy the rules of [RFC 0026](./0026-service-behavior-rules.md) on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except for the departures that section 8.1 lists. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
+- **O1.** Every search method that this RFC adds will satisfy the rules of [RFC 0026](./0026-service-behavior-rules.md) on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except for the departures that section 7.1 lists. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
 - **O2.** One method will serve a trace search at each level of detail. The caller will list the values that it wants for each trace, and a list of trace IDs will be the request whose response will hold only the trace ID.
 - **O3.** A search for a new kind of entity will need no new RPC, no new method of the storage API, no new HTTP route, and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 will compile to the same methods, aggregates and `GROUP BY` included.
@@ -306,7 +306,7 @@ The following requests show what `Query` will serve. Each expression is written 
 
 **The spans that the aggregates cover.** With `AGGREGATE_OVER_MATCHING_SPANS`, each aggregate will cover the spans that match the filter, which is the `GROUP BY` of SQL. With `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`, the filter will select the keys, and each aggregate will cover every span of the time range that has one of those keys, which is the two-phase search of section 3. The filter will apply to the first phase only. A condition that must also hold in the second phase must go into the key: with the project of a span as a second key column, the aggregates of a session will cover only the spans of that session that have the same project. Unlike in SQL, a span that has no value for a key column is counted in no row.
 
-**Two levels of condition.** `filter` is a condition on a span, and `having` is a condition on the columns of a row, the key columns included. "The sessions that called the model `m1` and used more than a million tokens" has the model in `filter` and the sum of tokens in `having`. `having` compares entries of `select`, each named by a `ColumnReference`, with constants and with each other. The trace search of today has only the first level. Section 7 lists what is open about the two levels.
+**Two levels of condition.** `filter` is a condition on a span, and `having` is a condition on the columns of a row, the key columns included. "The sessions that called the model `m1` and used more than a million tokens" has the model in `filter` and the sum of tokens in `having`. `having` compares entries of `select`, each named by a `ColumnReference`, with constants and with each other. The trace search of today has only the first level. `Query` will accept either level or both, so "the sessions with more than a million tokens" is a request with `having` and no `filter`; a backend that aggregates at query time reads every span of the time range for it. `filter` is a condition on one span. To find the sessions in which one span has the model `m1` and another has the tool `search`, a request has two hidden columns, each a count with a column `filter`, and a `having` that requires both above zero.
 
 **Order.** `order_by` names columns by alias. A reader that cannot return rows in the requested order must refuse the request and must not return them in another order. Section 5.5 states one exception, for the search for trace IDs.
 
@@ -366,7 +366,7 @@ A reader must declare what it serves in `SearchCapabilities`. M1 will add nine f
 | The level of `Query` that the reader serves, one of the three below | |
 | A column `filter` | |
 | `having` | |
-| A request that has no `filter` (section 7, question 1) | |
+| A request that has no `filter` | |
 | Arithmetic | yes |
 | `totals` | yes |
 | `json_extract` | yes |
@@ -459,23 +459,7 @@ Each milestone will be one or more PRs and will leave `main` working. M5 will fo
 
 ---
 
-## 7. Open questions
-
-Each question states the answer that this RFC recommends.
-
-1. **Which conditions does an entity search take?** A condition will be on a span (`filter`) or on the aggregates of a row (`having`). Three kinds of request follow:
-   - *A span condition only*, such as the trace search of today. Every backend that searches spans can find the keys.
-   - *Both*, as in the example of section 5.2.
-   - *An entity condition only*, such as "the sessions with more than a million tokens". A backend that aggregates at query time will have to read every span of the time range for it. A backend with records written at ingestion would answer it from the records.
-
-   Recommended: `Query` will accept all three, and a reader will declare whether it serves `having` and a request without `filter`. The limit on the time range and the time limit of section 5.4 will bound the third kind on a backend that aggregates at query time.
-2. **Does a span condition have to hold on one span?** With two conditions in `filter`, "the model is `m1`" and "the tool is `search`", a session can match because one span satisfies both, or because one span satisfies the first and another span the second. `filter` will be a condition on one span, so only the first reading will be expressible. The trace search has the same question, and the capability `SameSpanConjunction` records which reading a reader implements for `TraceQueryParameters`. Recommended: `Query` will have the one-span reading only. The second reading is a condition on the entity. A client will write it as two hidden columns, each a count with a column `filter`, and a `having` that requires both above zero.
-3. **Which backends compute rows at ingestion?** [Appendix A](#rows-computed-when-spans-are-written-section-55) describes the mechanism and no milestone builds it. Recommended: a later RFC for each backend that needs it, because the record, its update on a late span, and its retention are storage design. The Elasticsearch/OpenSearch reader is the first candidate, since such records would also give it pages of rows in the order of an aggregate (section 8).
-4. **Does a search by trace ID with no time range need a capability?** RFC 0027 §3.7 exempts a span search by trace ID from the time range, and section 5.4 will do the same for `Query`. A storage plugin written before the exemption expects a range on `FindSpans` and could return nothing for empty bounds. M1 will therefore add a capability (section 5.5.1), and the query service will refuse the search for a reader that does not declare it. The alternative is no capability, which would leave such a plugin to answer with no spans. Recommended: the capability.
-
----
-
-## 8. Limitations
+## 7. Limitations
 
 - **Nothing new is served before M2, and sessions need a backend that aggregates.** In M3 only the ClickHouse reader serves every request. On every other backend `Query` serves rows of traces, and rows of spans where the reader serves `FindSpans`.
 - **Every reader that serves rows of traces has to implement `first` and a column `filter` for the columns of a trace summary.**
@@ -501,7 +485,7 @@ Each question states the answer that this RFC recommends.
 - **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12), the limit on requests in progress (R13), and the rate limit per client (R14).
 - **RFC 0025 is not merged.** This RFC names its sections and milestones, and it has to follow them if they change.
 
-### 8.1 Departures from RFC 0026
+### 7.1 Departures from RFC 0026
 
 The methods that this RFC adds will not satisfy these rules of [RFC 0026](./0026-service-behavior-rules.md):
 
@@ -615,7 +599,7 @@ Capabilities and levels:
 - The query service will prepare the filter for a reader of the level "trace IDs" as it does for `FindTraceIDs` today: it will rewrite the filter into the fields that the reader supports, or will refuse the request.
 - A row of a trace differs from a trace summary in the spans that it covers (section 5.6), so the code that backs `FindTraceSummaries` of a reader does not serve the level "rows of traces" as it is.
 - A reader of the level "any key" reads from the backend only the columns that the request names.
-- The trace-ID search is the second example of section 5.1. The page token of a reader for it is a position in the order of RFC 0014 §3.3, which is why a reader that returns a token must use that order. Section 8 states the order of each reader today.
+- The trace-ID search is the second example of section 5.1. The page token of a reader for it is a position in the order of RFC 0014 §3.3, which is why a reader that returns a token must use that order. Section 7 states the order of each reader today.
 - The columns of a trace summary that have a column `filter` are the number of spans with an error, and the name and the service of the root span. The request for the services of each trace has the trace ID and the service as its key.
 
 Rows of spans that the query service computes from `FindSpans`:
@@ -640,7 +624,7 @@ Rows of traces that the query service computes from `GetTraces`:
 
 ### Rows computed when spans are written (section 5.5)
 
-No milestone builds this (section 7, question 3).
+No milestone builds this. A later RFC can add it for each backend that needs it, because the record, its update on a late span, and its retention are storage design. The Elasticsearch/OpenSearch reader is the first candidate, since such records would also give it pages of rows in the order of an aggregate (section 7).
 
 - A backend that cannot aggregate when a query runs can still serve rows. Its writer will keep one record per key and will update the aggregates of that record with each span that it stores, as the per-trace document of RFC 0014 §11 would for a trace.
 - Its reader will serve an entity search in two steps: it will run `filter` over the spans to find the keys, and will read the row of each key from the records. `having` and `order_by` will run over the records and will need no span.
