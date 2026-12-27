@@ -30,7 +30,7 @@ Three requirements do not fit this set:
 
 ### 1.1 Objectives
 
-- **O1.** Every search method that this RFC adds will satisfy the rules of [RFC 0026](./0026-service-behavior-rules.md) on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except where section 8 names a rule that a method will not satisfy. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
+- **O1.** Every search method that this RFC adds will satisfy the rules of [RFC 0026](./0026-service-behavior-rules.md) on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except for the departures that section 8.1 lists. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
 - **O2.** One method will serve a trace search at each level of detail. The caller will list the values that it wants for each trace, and a list of trace IDs will be the request whose response will hold only the trace ID.
 - **O3.** A search for a new kind of entity will need no new RPC, no new method of the storage API, no new HTTP route, and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 will compile to the same methods, aggregates and `GROUP BY` included.
@@ -547,8 +547,13 @@ Each question states the answer that this RFC recommends.
 - **A row covers the time range of the request (RFC 0027 §3.5).** A session or a trace that began before the range gets a row over a part of its spans, and the row does not say so. A client that moves from `FindTraceSummaries` to `Query` therefore gets another span count and another start time for a trace that has spans on both sides of a bound (section 5.6).
 - **A session row covers the spans that have the key.** A deployment that sets the attribute of the session on the root span only gets rows over one span per trace. A row over the whole traces of a session needs a third phase that reads every span of every such trace.
 - **A caller has to know the key.** With no named kind of entity (section 5.8), a client that searches for sessions has to know which attribute names a session in the deployment (section 3). Whether the OpenTelemetry attribute registry or the semantic conventions for GenAI define an attribute that names a turn is not known.
-- **A row of a trace can still be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row (R4).
-- **The tenant rule (R12) has no reader that satisfies it.** Only the memory reader and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
-- **A caller cannot tell a database outage from other server errors.** When the database is down, neither the query service nor the remote storage server answers with `UNAVAILABLE`, the status that tells a caller to retry (R8). `FindSpans` and `Query` will behave as the existing methods do, because this RFC adds no such mapping.
 - **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12), the limit on requests in progress (R13), and the rate limit per client (R14).
 - **RFC 0025 is not merged.** This RFC names its sections and milestones, and it has to follow them if they change.
+
+### 8.1 Departures from RFC 0026
+
+The methods that this RFC adds will not satisfy these rules of [RFC 0026](./0026-service-behavior-rules.md):
+
+- **R4 (memory): a row of a trace can be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row.
+- **R8 (error codes): a caller cannot tell a database outage from other server errors.** When the database is down, neither the query service nor the remote storage server answers with `UNAVAILABLE`, the status that tells a caller to retry. `FindSpans` and `Query` will behave as the existing methods do, because this RFC adds no such mapping.
+- **R12 (tenants): most readers do not use the tenant.** Only the memory reader and the client of remote storage use it. [RFC 0024](./0024-multi-tenancy.md) owns that work.
