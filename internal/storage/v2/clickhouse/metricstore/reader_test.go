@@ -468,6 +468,7 @@ func TestLookbackBuckets(t *testing.T) {
 		{name: "RatePer exact multiple of step", step: 60, ratePer: ptr(3 * time.Minute), want: 3},
 		{name: "RatePer rounds up to next step", step: 60, ratePer: ptr(90 * time.Second), want: 2},
 		{name: "zero step", step: 0, ratePer: ptr(time.Minute), want: 1},
+		{name: "zero RatePer", step: 60, ratePer: ptr(time.Duration(0)), want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -743,4 +744,61 @@ func TestGetCallRates_RatePerEqualFractionalStepUsesSingleQuery(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, drv.RecordedQueries, 1)
 	assert.Contains(t, drv.RecordedQueries[0], "count(*) / ?")
+}
+
+func TestGetCallRates_RatePerErrors(t *testing.T) {
+	errorTests := []struct {
+		name     string
+		response *clickhousetest.QueryResponse
+		err      string
+	}{
+		{
+			name:     "query error",
+			response: &clickhousetest.QueryResponse{Err: assert.AnError},
+			err:      "failed to query",
+		},
+		{
+			name: "scan error",
+			response: &clickhousetest.QueryResponse{
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data:    []metricsRow{{ServiceName: "frontend"}},
+					ScanErr: assert.AnError,
+				},
+			},
+			err: "failed to scan metrics row",
+		},
+	}
+	for _, tt := range errorTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(tt.response.Reset)
+			drv := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectCallCounts: tt.response,
+				},
+			}
+			_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+				BaseQueryParameters: windowedParams(),
+			})
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+// With no Step the default 60s step applies, so a RatePer over a minute takes
+// the windowed path.
+func TestGetCallRates_RatePerWithDefaultStep(t *testing.T) {
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCounts: {Rows: &clickhousetest.Rows[metricsRow]{}},
+		},
+	}
+	params := windowedParams()
+	params.Step = nil
+	_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedArgs, 1)
+	assert.Equal(t, uint64(60), drv.RecordedArgs[0][0])
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
 }
