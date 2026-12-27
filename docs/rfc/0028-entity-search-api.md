@@ -79,7 +79,11 @@ Two things follow.
 
 ---
 
-## 4. Options
+## 4. The search methods
+
+This section decides which search methods the API has, and then whether the storage API needs the same set.
+
+### 4.1 The methods of the search API
 
 The search API can take four shapes.
 
@@ -111,7 +115,7 @@ This RFC recommends **option C, `FindSpans` and `Query`**. Two criteria decide a
 
 The recommended shape accepts three costs. Nothing new will be served until the row result is built. `FindTraceSummaries`, which RFC 0011 delivered and the UI calls, will be deprecated, and the UI and the MCP tools will have to move to rows. The query service will need code that computes the columns of a trace summary from spans, for a backend that cannot (section 5.5). The two criteria that the recommended shape loses are costs of the migration, which will end when the clients have moved. The criteria that the other shapes lose are properties of the API, which would stay.
 
-### 4.1 One or two search methods in the storage API
+### 4.2 One or two search methods in the storage API
 
 API v3 returns spans as OTLP, so it will keep two methods. `tracestore.Reader` and the remote storage API are internal to a deployment and its storage plugins, and they could have `Query` alone. A whole span would then be a column of a row.
 
