@@ -53,6 +53,8 @@ jobs:
 
       - name: Set up Go for coverage tools
         uses: ./.github/actions/setup-go
+        with:
+          build-cache: none
 
       - name: Install coverage tools
         run: make install-coverage-tools
