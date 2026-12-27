@@ -83,7 +83,7 @@ Two things follow.
 
 This section decides which search methods the API has, and then whether the storage API needs the same set.
 
-### 4.1 The methods of the search API
+### 4.1 A method per entity or general methods
 
 The search API can take four shapes.
 
