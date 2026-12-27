@@ -126,7 +126,7 @@ The new default and the wider reach are breaking for every deployment in three w
 
 A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. This RFC limits the number of spans that each load returns for one trace, at a maximum that the operator configures, and reports which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
 
-The options are A to D:
+The options are:
 
 - **A. `GetTraces` at every layer.** Sections 3.6 and 3.8 define option A. API v3 gains `GetTraces` with the shape of the storage call, and `GetTrace` is deprecated once the UI and the MCP tools use `GetTraces` (section 3.6). The remote storage API gains `GetTracesChunked`, because the response of its `GetTraces` cannot say that a trace was truncated. A chunk of a response holds spans of one trace and says whether that trace was truncated. The response is one stream of bounded messages and has no page token.
 - **B. `FindSpans` in the storage API only.** API v3 and the query service gain `GetTraces` as in option A. `tracestore.Reader` and the remote storage API lose `GetTraces`, and the query service serves a load with `FindSpans`. The storage request for `FindSpans` gains an optional limit per trace. The query service sets it on every load of traces by ID, the loads for trace summaries included. A search and an archive leave it empty, so they are not truncated. The response of the reader lists the truncated traces.
@@ -175,7 +175,7 @@ This RFC recommends **option A, `GetTraces` at every layer**. With option C, a l
 ```go
 type GetTracesParams struct {
     TraceIDs         []GetTraceParams // trace ID and the optional Start and End, as today
-    MaxSpansPerTrace int              // 0 means that the reader applies its own default
+    MaxSpansPerTrace int              // 0 means that the backend applies its own default
 }
 
 type TraceChunk struct {
