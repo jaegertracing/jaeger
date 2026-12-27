@@ -284,11 +284,11 @@ The following requests show what `Query` will serve. Each expression is written 
 
 | The caller wants | Request |
 |---|---|
-| The name and the duration of each span of service `checkout` with an error, as a table | `select`: `name AS name`, `duration AS duration`. `filter`: service is `checkout` and status is error. |
-| The IDs of the traces that have a span of service `checkout` with an error, the latest first | `select`: `trace_id AS trace_id`, and `max(start_time) AS latest` as a hidden column. `group_by`: `trace_id`. `filter`: service is `checkout` and status is error. `order_by`: `latest`, `desc`. |
-| A summary of each of those traces | `select`: `trace_id AS trace_id`, `min(start_time) AS start`, `max(end_time) AS end`, `count() AS spans`, and `count() AS errors` with the column `filter` "status is error". `group_by`: `trace_id`. The same `filter`. `aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. |
-| The sessions that called the model `m1`, with their tokens, the largest first | `select`: `attributes['gen_ai.conversation.id'] AS session`, `min(start_time) AS start`, `sum(attributes['gen_ai.usage.input_tokens']) AS input`. `group_by`: `session`. `filter`: `attributes['gen_ai.request.model']` is `m1`. `order_by`: `input`, `desc`. `aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. |
-| The number of spans with an error, by service | `select`: `service AS service`, `count() AS errors`. `group_by`: `service`. `filter`: status is error. `aggregate_over`: `AGGREGATE_OVER_MATCHING_SPANS`. |
+| The name and the duration of each span of service `checkout` with an error, as a table | `select`: `name AS name`, `duration AS duration`<br>`filter`: service is `checkout` and status is error |
+| The IDs of the traces that have a span of service `checkout` with an error, the latest first | `select`: `trace_id AS trace_id`, and `max(start_time) AS latest` as a hidden column<br>`group_by`: `trace_id`<br>`filter`: service is `checkout` and status is error<br>`order_by`: `latest`, `desc` |
+| A summary of each of those traces | `select`: `trace_id AS trace_id`, `min(start_time) AS start`, `max(end_time) AS end`, `count() AS spans`, and `count() AS errors` with the column `filter` "status is error"<br>`group_by`: `trace_id`<br>`filter`: the same as above<br>`aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` |
+| The sessions that called the model `m1`, with their tokens, the largest first | `select`: `attributes['gen_ai.conversation.id'] AS session`, `min(start_time) AS start`, `sum(attributes['gen_ai.usage.input_tokens']) AS input`<br>`group_by`: `session`<br>`filter`: `attributes['gen_ai.request.model']` is `m1`<br>`order_by`: `input`, `desc`<br>`aggregate_over`: `AGGREGATE_OVER_ALL_SPANS_WITH_KEY` |
+| The number of spans with an error, by service | `select`: `service AS service`, `count() AS errors`<br>`group_by`: `service`<br>`filter`: status is error<br>`aggregate_over`: `AGGREGATE_OVER_MATCHING_SPANS` |
 
 ### 5.2 The request
 
