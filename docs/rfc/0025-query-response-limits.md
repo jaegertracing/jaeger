@@ -124,7 +124,7 @@ The new default and the wider reach will be breaking for every deployment in thr
 
 ### 3.2 Loading traces by ID
 
-A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. This RFC will limit the number of spans that each load returns for one trace, at a maximum that the operator configures, and will report which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
+A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. Each load will return at most a maximum number of spans for one trace, which the operator configures, and the response will report which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
 
 The options are:
 
@@ -164,7 +164,7 @@ For example, trace A has 25 spans and trace B has 15, the limit is 20, and the p
 - ¹¹ The storage API takes several trace IDs, and API v3 takes one.
 - ¹² The reader keeps whichever spans it reads first. The method would require the earliest spans, as options B and C do.
 - ¹³ `FindSpansResponse` would gain the list of the truncated traces.
-- ¹⁴ `GetTrace` has no field that says that a trace was truncated. The query service reports it today with a warning on a span, and this RFC will keep that warning on `GetTrace`.
+- ¹⁴ `GetTrace` has no field that says that a trace was truncated. The query service reports it today with a warning on a span, and `GetTrace` will keep that warning.
 
 This RFC recommends **option A, `GetTraces` at every layer**. With option C, a limit that protects a load would cut searches, and no call would be left that reads past the limit. Option B would avoid both, and it would be the closer choice: it would remove one method from every reader. It would also be the better option for archiving and for loading past the limit. Its cost would be that `FindSpans` in the storage API takes over everything that loading needs, which is a limit per trace and a list of the truncated traces; that every reader and storage plugin would then have to serve `FindSpans` for trace IDs with page tokens; and that the time hint of each trace would be lost or would cost a request per trace. The request would be `GetTraces` under the name of `FindSpans`, with a page on top. One call per trace would give a client no way to load a page of traces in one request. Option A will add a public call, which sections 3.6 and 3.8 deliver. The rows that decide the pick are the time hint row and the same-shape row, where option A scores 🟢 and option B scores ❌. The rows that option A loses are the single-method row and the new-public-call row, and they matter less, because a lookup by ID is not a search. The objectives of RFC 0028 cover new search: O3 says that a search for a new kind of entity needs no new RPC, storage method, route or MCP tool, and O6 says that the primary search methods form a small set. A lookup by ID falls outside both.
 
@@ -271,7 +271,7 @@ message TraceChunk {
 
 ### 3.7 `FindTraces`
 
-`FindTraces` runs a search and returns every span of every trace that matched, so one response holds up to the search depth times `max_spans_per_trace` spans. A search for trace IDs followed by `GetTraces` returns the same spans, and the Jaeger UI will no longer call `FindTraces`. It will be removed from `tracestore.Reader` and from the query service, and nothing will be added to the storage API in its place. Every load of whole traces will then go through `GetTraces`, so the rest of this RFC will change one method and not two.
+`FindTraces` runs a search and returns every span of every trace that matched, so one response holds up to the search depth times `max_spans_per_trace` spans. A search for trace IDs followed by `GetTraces` returns the same spans, and the Jaeger UI will no longer call `FindTraces`. It will be removed from `tracestore.Reader` and from the query service, and nothing will be added to the storage API in its place. Every load of whole traces will then go through `GetTraces`, so the rest of the design will change one method and not two.
 
 Until the call is gone from the query API, its handlers will call `FindTraceIDs` and then `GetTraces` of the query service, so the limits of `GetTraces` will apply to it. The feature gate `jaeger.query.disableFindTraces` will make the call of `api_v3` answer `Unimplemented`, and the gate will move to Beta and to Stable by date. Once it is Stable, the rpc will be marked as deprecated in the IDL and the remaining code will be deleted. The `FindTraces` rpc of the remote storage API will be deprecated in the same way.
 
@@ -325,9 +325,9 @@ Each question states the choice that this RFC recommends. A question is removed 
 
 ## 6. Out of scope
 
-**Where the adjusters run.** Three adjusters need a whole trace: clock skew, duplicate spans, and span IDs shared by a client and a server span. They are the reason that an adjusted trace is collected in the query service. Moving them to the consumers of a trace would remove that step, at the price of a second implementation in the UI and of a behavior change for `api_v3` clients. The limits of this RFC will bound the collected trace, so the design does not depend on that move.
+**Where the adjusters run.** Three adjusters need a whole trace: clock skew, duplicate spans, and span IDs shared by a client and a server span. They are the reason that an adjusted trace is collected in the query service. Moving them to the consumers of a trace would remove that step, at the price of a second implementation in the UI and of a behavior change for `api_v3` clients. The limits in section 3 will bound the collected trace, so the design does not depend on that move.
 
-**The memory used by concurrent requests.** The limits of this RFC will bound one response. They will not bound the sum over the requests that the query service serves at the same time, which is the second half of what issue [#1051](https://github.com/jaegertracing/jaeger/issues/1051) asks for. A limit on one response is a precondition for that work: once the largest response is known, a limit on the number of concurrent requests gives a predictable worst case.
+**The memory used by concurrent requests.** The limits in section 3 will bound one response. They will not bound the sum over the requests that the query service serves at the same time, which is the second half of what issue [#1051](https://github.com/jaegertracing/jaeger/issues/1051) asks for. A limit on one response is a precondition for that work: once the largest response is known, a limit on the number of concurrent requests gives a predictable worst case.
 
 **A limit on the width of the time range of a search.** A maximum on the width of a time range (R2, query) is not part of this RFC. `request_timeout` (3.5) will end a search that runs too long.
 
