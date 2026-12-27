@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-22
-- **Last Updated:** 2026-12-22
+- **Last Updated:** 2026-12-27
 - **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md), RFC 0025 (Limits on Query Responses, [#10644](https://github.com/jaegertracing/jaeger/pull/10644)), [RFC 0026 (Behavioral Rules for Jaeger Services)](./0026-service-behavior-rules.md), [RFC 0027 (The Meaning of a Time Range in a Query)](./0027-time-range-semantics.md)
 
 ---
