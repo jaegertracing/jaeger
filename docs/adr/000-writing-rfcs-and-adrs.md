@@ -61,9 +61,9 @@ A document filed as an ADR that is really a proposal is split: the proposal move
 - A document is never renumbered or moved, because code comments, issues, and pages outside the repository cite its path.
 - The title is `# RFC N: Title` or `# ADR-N: Title`. The header is a bulleted list directly under the title.
 - A header adds link fields such as Issue, Related, Supersedes, Superseded by, Graduated into, or Graduated from where they apply.
-- RFC statuses are Draft, Partially Implemented, Implemented, and Superseded. ADR statuses are Proposed, Accepted, Implemented, Documented existing implementation, and Superseded.
+- RFC statuses, each with its index marker, are 📝 Draft, 🚧 Partially Implemented, ✅ Implemented, and ♻️ Superseded. ADR statuses are Proposed, Accepted, Implemented, Documented existing implementation, and Superseded.
 - An ADR may add Alternatives Considered and References.
-- Every document has an entry in the index of its directory. An RFC entry starts with a status marker, which changes in the same pull request as the status.
+- Every document has an entry in the index of its directory. An RFC entry starts with the marker of its status. The marker changes in the same pull request as the `Status` field, which is the source of truth.
 
 ### Tense
 
