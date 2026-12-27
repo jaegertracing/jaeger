@@ -275,7 +275,9 @@ message ColumnInfo {
 
 message Row {
   repeated opentelemetry.proto.common.v1.AnyValue values = 1; // in the order of columns
-  bool partial = 2; // computed from a part of the spans (section 5.5)
+  // True when a limit, such as max_trace_size, stopped the reading of spans, so that
+  // the values of the row do not cover every span of its key (section 5.3).
+  bool partial = 2;
 }
 
 // New fields of the messages of FindSpans. M1 assigns their numbers.
