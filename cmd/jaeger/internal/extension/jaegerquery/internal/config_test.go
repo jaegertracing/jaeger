@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestDefaultQueryOptions(t *testing.T) {
@@ -36,4 +37,65 @@ func TestDefaultQueryOptions(t *testing.T) {
 func TestOTLPProxyConfigValidate(t *testing.T) {
 	require.NoError(t, (&OTLPProxyConfig{Target: DefaultOTLPProxyTarget}).Validate())
 	require.EqualError(t, (&OTLPProxyConfig{Target: ""}).Validate(), "otlp_proxy.target is required")
+}
+
+func TestResolvedMaxSpansPerTrace(t *testing.T) {
+	tests := []struct {
+		name     string
+		options  QueryOptions
+		expected int
+	}{
+		{name: "neither key set", options: QueryOptions{}, expected: 0},
+		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: 500}, expected: 500},
+		{name: "legacy key only", options: QueryOptions{LegacyMaxTraceSize: 300}, expected: 300},
+		{name: "both keys set, new key wins", options: QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: 300}, expected: 500},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, tt.options.ResolvedMaxSpansPerTrace())
+		})
+	}
+}
+
+func TestValidateMaxSpansPerTrace(t *testing.T) {
+	tests := []struct {
+		name        string
+		gateEnabled bool
+		options     QueryOptions
+		expectedErr string
+	}{
+		{name: "gate off, no keys", gateEnabled: false, options: QueryOptions{}},
+		{name: "gate off, legacy key set", gateEnabled: false, options: QueryOptions{LegacyMaxTraceSize: 300}},
+		{name: "gate on, new key only", gateEnabled: true, options: QueryOptions{MaxSpansPerTrace: 500}},
+		{name: "gate off, new key only", gateEnabled: false, options: QueryOptions{MaxSpansPerTrace: 500}},
+		{
+			name:        "gate on, legacy key set",
+			gateEnabled: true,
+			options:     QueryOptions{LegacyMaxTraceSize: 300},
+			expectedErr: "max_trace_size is not accepted: use max_spans_per_trace instead, or disable the feature gate jaeger.query.rejectLegacyMaxTraceSize",
+		},
+		{
+			name:        "gate off, both keys set",
+			gateEnabled: false,
+			options:     QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: 300},
+			expectedErr: "max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, which max_spans_per_trace replaces (feature gate jaeger.query.rejectLegacyMaxTraceSize)",
+		},
+		{
+			name:        "gate on, both keys set",
+			gateEnabled: true,
+			options:     QueryOptions{MaxSpansPerTrace: 500, LegacyMaxTraceSize: 300},
+			expectedErr: "max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, which max_spans_per_trace replaces (feature gate jaeger.query.rejectLegacyMaxTraceSize)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutils.SetFeatureGate(t, RejectLegacyMaxTraceSizeGate, tt.gateEnabled)
+			err := ValidateMaxSpansPerTrace(&tt.options)
+			if tt.expectedErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.expectedErr)
+		})
+	}
 }

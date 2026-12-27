@@ -6,12 +6,14 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confignet"
 	"go.opentelemetry.io/collector/config/configoptional"
+	"go.opentelemetry.io/collector/featuregate"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
@@ -64,9 +66,12 @@ type QueryOptions struct {
 	TenancyLegacy tenancy.Options `mapstructure:"multi_tenancy"`
 	// MaxClockSkewAdjust is the maximum duration by which jaeger-query will adjust a span.
 	MaxClockSkewAdjust time.Duration `mapstructure:"max_clock_skew_adjust"  valid:"optional"`
-	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
+	// LegacyMaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
-	MaxTraceSize int `mapstructure:"max_trace_size" valid:"optional"`
+	LegacyMaxTraceSize int `mapstructure:"max_trace_size" valid:"optional"`
+	// MaxSpansPerTrace is the new name of LegacyMaxTraceSize, and is always accepted.
+	// ResolvedMaxSpansPerTrace chooses between the two keys.
+	MaxSpansPerTrace int `mapstructure:"max_spans_per_trace" valid:"optional"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -104,4 +109,43 @@ func DefaultQueryOptions() QueryOptions {
 			},
 		},
 	}
+}
+
+// RejectLegacyMaxTraceSizeGate rejects max_trace_size when it is enabled, as
+// RejectLegacyLocationsGate does for the legacy multi_tenancy blocks.
+var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.query.rejectLegacyMaxTraceSize",
+	featuregate.StageAlpha,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription("Rejects max_trace_size; use max_spans_per_trace instead."),
+)
+
+// ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set and
+// max_trace_size otherwise. Validation rejects both keys set, so at most one
+// of them is non-zero when this runs.
+func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
+	if c.MaxSpansPerTrace != 0 {
+		return c.MaxSpansPerTrace
+	}
+	return c.LegacyMaxTraceSize
+}
+
+// ValidateMaxSpansPerTrace fails when both keys are set, and when max_trace_size
+// is set while RejectLegacyMaxTraceSizeGate is enabled. A value of 0 counts as unset.
+func ValidateMaxSpansPerTrace(c *QueryOptions) error {
+	if c.MaxSpansPerTrace != 0 && c.LegacyMaxTraceSize != 0 {
+		return fmt.Errorf(
+			"max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, "+
+				"which max_spans_per_trace replaces (feature gate %s)",
+			RejectLegacyMaxTraceSizeGate.ID(),
+		)
+	}
+	if c.LegacyMaxTraceSize != 0 && RejectLegacyMaxTraceSizeGate.IsEnabled() {
+		return fmt.Errorf(
+			"max_trace_size is not accepted: use max_spans_per_trace instead, "+
+				"or disable the feature gate %s",
+			RejectLegacyMaxTraceSizeGate.ID(),
+		)
+	}
+	return nil
 }

@@ -113,6 +113,22 @@ func TestValidateLegacyTenancy(t *testing.T) {
 	require.ErrorContains(t, cfg.Validate(), "move the block to jaeger_storage.multi_tenancy")
 }
 
+func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
+	cfg := &Config{
+		Storage: Storage{TracesPrimary: "some-storage"},
+		QueryOptions: queryapp.QueryOptions{
+			MaxSpansPerTrace:   500,
+			LegacyMaxTraceSize: 300,
+		},
+	}
+	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
+	require.ErrorContains(t, cfg.Validate(), "max_spans_per_trace and max_trace_size cannot both be set")
+
+	cfg.MaxSpansPerTrace = 0
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
+}
+
 // The collector validates a component's config with confmap.Validate, which
 // recurses into nested Validate methods — that recursion, not Config.Validate,
 // is what carries ai.mcp's own rules in production. Asserting it here keeps

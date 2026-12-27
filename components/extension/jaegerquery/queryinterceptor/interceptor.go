@@ -167,9 +167,9 @@ type Interceptor interface {
 	// context and traces unchanged for a no-op.
 	//
 	// OnTraceResult does not always receive every span of a trace. When one trace is
-	// loaded by ID and exceeds max_trace_size, the query service stops loading it at
-	// the limit, so a decision about the whole trace cannot depend on the spans
-	// beyond the limit.
+	// loaded by ID and exceeds the span limit (max_spans_per_trace, or max_trace_size
+	// while that key is accepted), the query service stops loading it at the limit,
+	// so a decision about the whole trace cannot depend on the spans beyond the limit.
 	OnTraceResult(ctx context.Context, traces []ptrace.Traces) (context.Context, []ptrace.Traces, error)
 
 	// OnSpanQuery runs before a span search (RFC 0016) executes, with the same
