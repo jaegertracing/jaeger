@@ -3,7 +3,7 @@
 - **Status:** Partially Implemented, M1 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-21
-- **Last Updated:** 2026-12-24
+- **Last Updated:** 2026-12-26
 - **Related:** [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0018 (Streaming Responses in the API v3 HTTP Gateway)](./0018-streaming-http-api.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md)
 
 ---
@@ -141,7 +141,7 @@ This RFC recommends its own rules. The first row decides against both options th
 
 - ✅ **M1 — Review guidance.** M1 adds a reference to the rules to [`REVIEW.md`](../../REVIEW.md), so that a reviewer holds a change to a service against them. It adds to [`AGENTS.md`](../../AGENTS.md) the request that the author reads the rules before writing such a change and that its description names the rules that apply, as `AGENTS.md` already asks for operational risk. Delivered in [#10623](https://github.com/jaegertracing/jaeger/pull/10623).
 - **M2 — Inventory of deviations.** M2 checks each service against the rules and adds what it finds to section 7, in one pull request per service. A finding enters the inventory after a maintainer has checked it. The reviews are collected in [#10640](https://github.com/jaegertracing/jaeger/issues/10640).
-- **M3 — ADR.** When the wording of the rules has settled, this RFC graduates into an ADR that states the rules and carries the inventory (see [Graduating into an ADR](./README.md#graduating-into-an-adr)).
+- **M3 — ADR.** When the wording of the rules has settled, this RFC graduates into an ADR that states the rules and carries the inventory (see [From proposal to record](../adr/000-writing-rfcs-and-adrs.md#from-proposal-to-record)).
 
 ---
 
@@ -156,17 +156,44 @@ The inventory is incomplete until M2 is delivered. Apart from section 7.2, a ser
 - **7.1.1 `GetServices`, `GetOperations` and `GetDependencies` of API v3 (R1).** Each method returns its whole result in one message, with no pages, no stream and no documented maximum (`proto/api_v3/query_service.proto` in `jaeger-idl`). Observed at `60a75445d`.
 - **7.1.2 The limits of a search are constants (section 3).** The largest search depth that the query service accepts and the largest page of a paginated search are the constants `MaxSearchDepth` and `MaxPageSize`, and an operator cannot change either (`internal/storage/v2/api/tracestore/reader.go`). Observed at `a0f9f024f`.
 - **7.1.3 `max_trace_size` can be turned off (section 3).** The value 0, which is the default, means no limit (`cmd/jaeger/internal/extension/jaegerquery/internal/config.go`). Observed at `a0f9f024f`.
-- **7.1.4 The width of the time range of a search has no maximum (R2).** A search takes any time range, so a search over a wide range runs until the backend answers or the client gives up. Accepted for RFC 0025, whose section 6 leaves a maximum to a later decision. Observed at `a0f9f024f`.
+- **7.1.4 The spans of a trace (R1).** `GetTrace` and `FindTraces` have no pages for the spans of one trace. `max_trace_size` is unset by default, and a request with `raw_traces` skips it even when an operator sets it. Unless the request sets `raw_traces`, the query service sends each trace as one message, and the HTTP gateway always writes all traces of a response into one body (`cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`, `internal/apiv3/http_gateway.go` in the same extension). Observed at `5e7773b2a`.
+- **7.1.5 Sizes in a search (R2).** The query service sets no maximum on the width of the time range, on the number of attributes, or on the length of a list inside a filter (`cmd/jaeger/internal/extension/jaegerquery/querysvc/conversion.go`, `internal/storage/v2/api/tracestore/filter_validate.go`). Observed at `5e7773b2a`. A search that takes a wide time range runs until the backend answers or the client gives up. Accepted for RFC 0025, whose section 6 leaves a maximum to a later decision.
+- **7.1.6 Joining a trace (R4).** Unless the request sets `raw_traces`, the query service holds the spans of a trace in memory to join them. `max_trace_size` bounds the joined trace only when an operator sets it, and it bounds no chunk of the storage reader: the memory and Cassandra readers yield a whole trace as one chunk (`cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`). Observed at `5e7773b2a`.
+- **7.1.7 Responses of the HTTP gateway (R4).** The HTTP gateway collects the whole result of `GetTrace`, `FindTraces`, `FindTraceSummaries`, and `FindSpans` in memory before it writes the response (`cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/http_gateway.go`). Observed at `5e7773b2a`.
+- **7.1.8 Summaries that the query service computes (R4).** When the storage backend cannot compute summaries, the query service loads every span of each matching trace to compute its summary, and does not apply `max_trace_size` (`cmd/jaeger/internal/extension/jaegerquery/querysvc/summary.go`). Observed at `5e7773b2a`.
+- **7.1.9 No time limit (R5).** The query service sets no time limit on a request. It passes the context of the request to the storage reader, so only the client and the reader can end the work (`cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`). Observed at `5e7773b2a`.
+- **7.1.10 A trace that fails to load from Cassandra (R7).** When the Cassandra reader cannot load one of the traces that a search matched, `FindTraces` logs the error and leaves the trace out, and so do the summaries that the query service computes from its result. The response does not name the trace. A search that can load none of its matches returns an empty result over gRPC and status 404 over HTTP, and neither reports the failed load (`internal/storage/v1/cassandra/spanstore/reader.go`). Observed at `5e7773b2a`.
+- **7.1.11 Empty search over HTTP (R7).** `FindTraces` over HTTP returns status 404 when no trace matches (`cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/http_gateway.go`). Observed at `5e7773b2a`.
+- **7.1.12 Failures over HTTP (R8).** The HTTP gateway returns status 500 for an error of the storage reader that does not refuse the query, deny access, or report a missing trace. A passed deadline and an unavailable backend therefore look like any other server error (`cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/http_gateway.go`). Observed at `5e7773b2a`.
+- **7.1.13 Unavailable backend over gRPC (R8).** The query service does not map an outage of a storage backend to `UNAVAILABLE`. Such an error reaches the client as `UNKNOWN` unless it already carries a gRPC status or a context error (`cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/grpc_handler.go`). `GetCapabilities` returns `INTERNAL` for every error other than an unsupported call (`internal/apiv3/capabilities.go` in the same extension). Observed at `5e7773b2a`.
+- **7.1.14 Tenant of a trace (R12).** The Elasticsearch/OpenSearch, Cassandra, ClickHouse, and Badger readers do not use the tenant of the request. With tenancy enabled, a client of one tenant can therefore receive a trace that another tenant wrote to the same backend (`internal/storage/v2/`). Observed at `5e7773b2a`.
+- **7.1.15 Requests in progress (R13).** The query service sets no limit on the number of requests in progress. The gRPC setting `max_concurrent_streams` is unset by default and counts the streams of one connection only (`cmd/jaeger/internal/extension/jaegerquery/internal/server.go`). Observed at `5e7773b2a`.
 
 ### 7.2 Every service
 
 - **7.2.1 Rate limit per client (R14).** No service can limit the rate of requests from one client: the `jaeger` binary registers no component that limits a rate (`cmd/jaeger/internal/components.go`). Observed at `60a75445d`.
 
+### 7.3 Remote storage
+
+This section covers the remote storage API and the server of it, which the `remote_storage` extension and the `remote-storage` binary run.
+
+- **7.3.1 `GetServices`, `GetOperations`, and `GetDependencies` (R1).** Each method returns its whole result in one message, with no pages, no stream, and no documented maximum (`internal/storage/v2/grpc/handler.go`). Observed at `5e7773b2a`.
+- **7.3.2 Sizes in a query (R2).** The server sets no maximum on the number of trace IDs of `GetTraces`, on the width of the time range, on the number of attributes, or on the length of a list inside a filter (`internal/storage/v2/grpc/handler.go`). Observed at `5e7773b2a`.
+- **7.3.3 Page size (R2).** The server passes `page_size` to the storage reader as the client sent it. The reduction to `MaxPageSize` happens in the query service and in only some readers, and the memory reader returns a page of any size that the client asks for (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/memory/`). Observed at `5e7773b2a`.
+- **7.3.4 Sizes inside a span (R3).** `Export` enforces no maximum on any size inside a span (`internal/storage/v2/grpc/handler.go`, `internal/jptrace/sanitizer/`). Observed at `5e7773b2a`.
+- **7.3.5 Partial success (R3).** `Export` never reports a partial success. When the writer returns an error for some spans, the request fails, and the error does not list those spans. The Elasticsearch/OpenSearch writer also lets the request succeed when it drops a span that it cannot encode, and in asynchronous mode, where the bulk write happens after `Export` has returned (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/elasticsearch/tracestore/core/writer.go`, `internal/storage/elasticsearch/esclient/bulk.go`). Observed at `5e7773b2a`.
+- **7.3.6 Size of a chunk (R4).** The server sends each chunk of the storage reader as one message, and neither the server nor the reader interface sets a maximum on a chunk. The memory and Cassandra readers yield a whole trace as one chunk (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/api/tracestore/reader.go`). Observed at `5e7773b2a`.
+- **7.3.7 No time limit (R5).** The server sets no time limit on a request (`cmd/remote-storage/app/server.go`). Observed at `5e7773b2a`.
+- **7.3.8 A trace that fails to load from Cassandra (R7).** `FindTraces` over a Cassandra backend leaves out a matched trace that it cannot load, as in 7.1.10 (`internal/storage/v1/cassandra/spanstore/reader.go`). Observed at `5e7773b2a`.
+- **7.3.9 Unavailable backend (R8).** The server does not map an outage of a storage backend to `UNAVAILABLE`. Such an error reaches the client as `UNKNOWN` unless it already carries a gRPC status or a context error (`internal/storage/v2/grpc/handler.go`). `GetCapabilities` returns `INTERNAL` for every error other than an unsupported call. Observed at `5e7773b2a`.
+- **7.3.10 Tenant of a trace (R12).** With tenancy enabled, the server checks the tenant of a request, but the backends of 7.1.14 do not use it, so a client of one tenant can receive a trace that another tenant wrote (`internal/storage/v2/`). Observed at `5e7773b2a`.
+- **7.3.11 Requests in progress (R13).** The server sets no limit on the number of requests in progress. `max_concurrent_streams` is unset by default and counts the streams of one connection only (`cmd/remote-storage/app/server.go`). Observed at `5e7773b2a`.
+
 ---
 
 ## 8. Limitations
 
-- **The rules are compared with one service only.** That service is the query service and its API v3, and section 7.1 holds what the comparison produced. Applying them to the other services may show that a rule is too strict, or cannot be decided for some method, and the rule then changes.
+- **The rules are compared with two services only.** Those are the query service with its API v3, and the remote storage server; sections 7.1 and 7.3 hold what the comparisons produced. Applying the rules to the other services may show that a rule is too strict, or cannot be decided for some method, and the rule then changes.
 - **No tool enforces the rules.** They depend on review, because none of the options of section 5 comes with a tool that reads the memory, the time or the failures of a service from its code.
 - **The sources change.** The RFC links to the AIPs and to the AWS article as living pages and does not pin a version of them, so a rule can come to differ from the page that it links. Footnote ⁴ of section 5 names the work that this leaves to Jaeger.
 - **R13 rests on a derivation.** Its source states a rate limit per client, and the limit on requests in progress is this RFC's reading of it. The article [Using load shedding to avoid overload](https://aws.amazon.com/builders-library/using-load-shedding-to-avoid-overload/) of the Amazon Builders' Library covers the subject directly, and this RFC does not compare R13 with it.
