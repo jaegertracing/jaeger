@@ -28,11 +28,9 @@ Three requirements do not fit this set:
 - **A caller wants to state how much detail a trace search returns.** A caller that needs only the IDs of the matching traces has no method for that in API v3. The storage API has three methods for one trace search: `FindTraceIDs`, `FindTraceSummaries`, and `FindTraces`.
 - **New kinds of entity are coming.** A GenAI application records a session, which holds many traces, and a turn, which is one exchange inside a session. An evaluation UI asks for a `SELECT` over spans with aggregates ([RFC 0019](./0019-sql-query-surface.md)). A method per kind of entity would repeat the request checks, the capability that a reader declares, the route, and the MCP tool each time.
 
-RFC 0026 is the standard that a new or changed method is reviewed against. It makes no claim about the methods that exist. Its section 7 lists the deviations that are known, and that list is incomplete until its milestone M2. Appendix A compares the search and storage methods with its rules.
-
 ### 1.1 Objectives
 
-- **O1.** Every search method that this RFC adds will satisfy the rules of RFC 0026 on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except where section 8 names a rule that a method will not satisfy. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
+- **O1.** Every search method that this RFC adds will satisfy the rules of [RFC 0026](./0026-service-behavior-rules.md) on limits, results, error codes, page tokens, and tenants (R1, R2, R4 to R8, R11, R12), except where section 8 names a rule that a method will not satisfy. A change that implements such a departure must record it in the inventory of RFC 0026 §7, as RFC 0026 §4 requires.
 - **O2.** One method will serve a trace search at each level of detail. The caller will list the values that it wants for each trace, and a list of trace IDs will be the request whose response will hold only the trace ID.
 - **O3.** A search for a new kind of entity will need no new RPC, no new method of the storage API, no new HTTP route, and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 will compile to the same methods, aggregates and `GROUP BY` included.
@@ -363,8 +361,7 @@ The fields of the request follow these rules:
 
 ### 5.4 Limits
 
-Each rule binds the receiving service. The query service and the remote storage server must run the same request checks for `FindSpans` and for `Query`, each through one function that the two services share, so that a direct client of the remote storage server is held to the same maxima (R2). Appendix A shows that most checks of today's searches run only in the query service.
-
+Each rule binds the receiving service. The query service and the remote storage server must run the same request checks for `FindSpans` and for `Query`, each through one function that the two services share, so that a direct client of the remote storage server is held to the same maxima (R2).
 - The receiving service must reject a request that has no time range, with one exception: a request whose `filter` can match only spans of the trace IDs that it names will need none. A backend finds a trace by its ID without a time range, and a caller that holds a trace ID does not always know when the trace started. The receiving service must decide the exception from the filter alone:
   - A comparison of the trace ID with a constant, by `eq` or `in`, names trace IDs.
   - An `and` names trace IDs when one of its operands does: `trace_id = a AND service = x` will be exempt, because every span that it matches is in trace `a`.
@@ -551,36 +548,7 @@ Each question states the answer that this RFC recommends.
 - **A session row covers the spans that have the key.** A deployment that sets the attribute of the session on the root span only gets rows over one span per trace. A row over the whole traces of a session needs a third phase that reads every span of every such trace.
 - **A caller has to know the key.** With no named kind of entity (section 5.8), a client that searches for sessions has to know which attribute names a session in the deployment (section 3). Whether the OpenTelemetry attribute registry or the semantic conventions for GenAI define an attribute that names a turn is not known.
 - **A row of a trace can still be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row (R4).
-- **The tenant rule (R12) has no reader that satisfies it.** Appendix A shows that only the memory reader and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
+- **The tenant rule (R12) has no reader that satisfies it.** Only the memory reader and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
 - **A caller cannot tell a database outage from other server errors.** When the database is down, neither the query service nor the remote storage server answers with `UNAVAILABLE`, the status that tells a caller to retry (R8). `FindSpans` and `Query` will behave as the existing methods do, because this RFC adds no such mapping.
 - **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12), the limit on requests in progress (R13), and the rate limit per client (R14).
 - **RFC 0025 is not merged.** This RFC names its sections and milestones, and it has to follow them if they change.
-
----
-
-## Appendix A. The existing methods compared with RFC 0026
-
-The comparison covers two services: the query service behind API v3, which has a gRPC handler and an HTTP gateway, and the remote storage server with the `tracestore.Reader` that it serves. A backend is named in a cell only where its code was read for that cell.
-
-| Rule | API v3 | Remote storage API |
-|---|---|---|
-| R1 response size | ❌ `GetServices`, `GetOperations`, and `GetDependencies` return one message with no pages and no maximum. 🟨 `GetTrace` returns a stream, but the query service sends a whole trace as one message unless the request sets `raw_traces`. 🟨 `FindTraces` limits the number of traces (`search_depth`, default 100, maximum 10,000) and not the number of spans. 🟢 `FindTraceSummaries` and `FindSpans` return pages. | ❌ The same three methods. 🟨 `FindTraceIDs` is unary, and `search_depth` or `page_size` limits it. |
-| R2 query sizes | 🟨 The query service rejects a `search_depth` above 10,000 and a filter nested deeper than 20 levels or ordered by more than 4 terms, and reduces a `page_size` above 10,000. It sets no maximum on the width of the time range, on the number of attributes, or on the length of a list inside a filter. | ❌ The reduction of `page_size`, the checks of the pagination fields, and the validation of `order_by` run only in the query service, so a direct client of the remote storage server is not held to them. `GetTraces` accepts any number of trace IDs. |
-| R3 ingestion | Not applicable. | ❌ `Export` enforces no maximum inside a span and reports no partial success: the list of spans that a writer did not store does not reach the client. |
-| R4 memory | ❌ The query service collects each trace whole unless `raw_traces` is set, and `max_trace_size` is 0 by default, which means no limit. The HTTP gateway collects every trace of a response before it writes one. For a reader that cannot compute summaries, the query service loads every span of each matching trace to compute one summary (`computeSummaries`). | 🟨 A stream sends one chunk of the reader at a time, and the interface sets no maximum on a chunk. The handler of `FindTraceIDs` collects every ID before it answers. |
-| R5 time | 🟨 The query service has no time limit of its own and passes the deadline of the client to the reader. A request that reaches that deadline fails with `DEADLINE_EXCEEDED` over gRPC when the error of the reader wraps the error of the context, and with status 500 over HTTP. | 🟨 The server has no time limit. Jaeger's client sets 5 s on a unary call and nothing on a stream. |
-| R6 truncation | 🟨 A trace that `max_trace_size` cut carries a warning attribute on its first span. No response has a field for it. | ❌ Neither `PageChunk` nor a response message has a field for it. |
-| R7 partial results | 🟨 A `FindTraces` search that matches nothing returns status 404 over HTTP. A page of summaries that the query service computes does not name a trace ID whose spans it could not load. | 🟨 `GetTraces` skips a trace ID that it does not find and does not name an ID that failed to load. |
-| R8 error codes | 🟨 A request that is rejected, refused, or not permitted maps to `InvalidArgument`, `Unimplemented`, or `PermissionDenied`. Every other error is status 500 over HTTP. Over gRPC such an error keeps the code of a gRPC status or of a context error that it wraps, and is `Unknown` otherwise. The handlers of the three unary methods do not apply the mapping. | 🟨 The same mapping, which the handlers of `GetTraces`, `GetServices`, `GetOperations`, `GetDependencies`, and `Export` do not apply. Neither service maps an outage of a backend to `UNAVAILABLE` itself. |
-| R9 idempotency | Not applicable. | 🟨 The `Writer` interface states that a write is idempotent, and whether it is depends on the backend. |
-| R10 retries | 🟢 The query service retries nothing. | 🟢 Neither the client nor the server retries a call. |
-| R11 page tokens | 🟢 A token is opaque, holds a fingerprint of the query that produced it, and holds no tenant. The reader checks the fingerprint. | 🟢 The same. |
-| R12 tenants | 🟨 Over gRPC, authentication and the tenancy check run before the handler. Of the readers, only the memory reader and the client of remote storage use the tenant. | 🟨 The same check. The standalone `remote-storage` binary cannot load an authenticator extension, so mutual TLS is its only means of authentication. |
-| R13 overload | ❌ No limit on the requests in progress. | ❌ No limit. |
-| R14 rate limits | ❌ No service can limit the rate of requests from one client (RFC 0026 §7.2.1). | ❌ The same. |
-
-🟢 satisfied, 🟨 satisfied in part, ❌ not satisfied.
-
-Two facts fit no row of the table. API v3 has no method that returns trace IDs. The HTTP gateway registers no route for `GetDependencies` and none of the `POST` bindings that the `.proto` file declares.
-
-Three cells rest on a part of the code. The comparison did not read how each reader reports a timeout and an outage (R5, R8); the readers under `internal/storage/v2/` settle that. It read only the Elasticsearch/OpenSearch reader for a limit on the list methods, and that reader passes a maximum number of documents. It did not read in which order the HTTP server of the query service runs authentication and the tenancy check (R12).
