@@ -373,7 +373,7 @@ A reader must declare what it serves in `SearchCapabilities`. M1 will add nine f
 | Order by an expression other than the four fields of RFC 0016 §6.3 (section 5.1) | only |
 | A search by trace ID that has no time range (section 5.4) | |
 
-A reader must refuse a request that has a column `filter`, arithmetic, `totals`, or `json_extract` when it does not serve it, except for the columns of a trace summary (below).
+A reader must refuse a request that has a column `filter`, `having`, arithmetic, `totals`, or `json_extract`, or that has no `filter`, when it does not serve it. The one exception is the column `filter` of the columns of a trace summary (below).
 
 The three levels are:
 
