@@ -10,7 +10,7 @@
 
 ## Abstract
 
-Jaeger searches for spans and for traces, and it has to search for further kinds of entity: a GenAI session, a turn of a session, and the result of a `SELECT` statement with aggregates. RFC 0026 states the rules that a service is held to at its limits. This RFC states the objectives of the search API and the principles that follow from those rules, compares the shapes that the API can take, and proposes one.
+Jaeger searches for spans and for traces, and it has to search for further kinds of entity: a GenAI session, a turn of a session, and the result of a `SELECT` statement with aggregates. This RFC states the objectives and the principles of the search API, compares the shapes that the API can take, and proposes one.
 
 The proposed API will search with `FindSpans`, which returns spans, and with `Query`, the row-returning RPC that RFC 0016 leaves for later. The request of `Query` will have the clauses of a `SELECT` statement over spans. A caller will group the spans by a key and will list the aggregates that it wants for each value of the key. With the trace ID as the key, a row will describe a trace. With the attribute that names a conversation as the key and, for example, a sum of tokens, a row will describe a session. `FindTraceSummaries`, `FindTraceIDs`, and `FindTraces` will be deprecated, and they will be served on top of the two methods until they are removed.
 
