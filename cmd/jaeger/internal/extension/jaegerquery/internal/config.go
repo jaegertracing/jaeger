@@ -117,7 +117,7 @@ var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.rejectLegacyMaxTraceSize",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("Rejects max_trace_size; use max_spans_per_trace instead."),
+	featuregate.WithRegisterDescription("max_trace_size is deprecated; switch to max_spans_per_trace."),
 )
 
 // RequireMaxSpansPerTraceGate requires max_spans_per_trace to be set to a value above 0
@@ -126,7 +126,7 @@ var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.requireMaxSpansPerTrace",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("Requires max_spans_per_trace to be set to a value above 0."),
+	featuregate.WithRegisterDescription("max_spans_per_trace is required; set it to a value above 0."),
 )
 
 // ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set and
