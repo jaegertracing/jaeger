@@ -4,8 +4,6 @@
 
 ## RFCs in This Repository
 
-Each entry is marked with the RFC's status: ✅ Implemented · 🚧 Partially implemented · 📝 Draft · ♻️ Superseded. The RFC's own `Status` header is the source of truth; open the document for the milestone-level detail.
-
 - 📝 [0001: GenAI Observability Data Layer](./0001-genai-data-layer.md) - Store and query GenAI evaluation results and benchmark datasets, correlated with traces, without adding an external SQL database
 - ✅ [0002: AI Gateway — Frontend-Driven Contextual Tools](./0002-ai-gateway-contextual-tools.md) - Per-turn UI tool registration via ACP extension method; its §5 tool-routing decision was later superseded by [RFC 0008](./0008-ai-gateway-mcp-tool-routing.md)
 - 🚧 [0003: Simplify Running Jaeger With the AI Sidecar](./0003-simplify-ai-sidecar-setup.md) - Reduce the setup steps needed for a first local run of Jaeger with an AI sidecar
