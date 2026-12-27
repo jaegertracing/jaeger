@@ -51,7 +51,7 @@ Each principle names the rule of RFC 0026 that it follows from. Section 5 applie
 4. **The RPC must decide the type of the response.** A field of the request can select which values an item holds. It must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both for this reason.
 5. **A kind of entity is a key and a set of aggregates.** The result of an entity search must be one row per value of the key, and not the spans. A new kind of entity must be a new key and new aggregates in a request, and not a new method. Section 3 defines the model.
 6. **The primitive comes first.** The request must state the key and the aggregates as expressions. A name for a kind of entity, a name for one of its values, and a preset list of values are each a shorthand for such a request. This RFC adds none of them (section 5.8).
-7. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. Where the query service computes a row, it must read at most a configured number of spans for the row, and the omitted-spans mark of section 5.3 applies to the row. (R4, R6)
+7. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. Where the query service computes a row, it must read at most a configured number of spans for the row, and the incomplete-aggregates mark of section 5.3 applies to the row. (R4, R6)
 8. **A request message must fit its result.** `FindSpans` returns spans and `Query` will return rows, so each will have a request of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. One function must enforce the maxima of R2 on those parts.
 
 ---
@@ -257,9 +257,9 @@ message ColumnInfo {
 
 message Row {
   repeated opentelemetry.proto.common.v1.AnyValue values = 1; // in the order of columns
-  // True when a limit stopped the reading of spans, so that the values of
+  // True when a limit stopped the reading of spans, so that the aggregates of
   // the row do not cover every span of its key (section 5.3).
-  bool spans_omitted = 2;
+  bool aggregates_incomplete = 2;
 }
 
 // New fields of the messages of FindSpans. M1 assigns their numbers.
@@ -331,7 +331,7 @@ The following requests show what `Query` will serve. Each expression is written 
 
 In a request with no `group_by` and no aggregate, a row is a span, and the reader must return `total_rows` and no row `totals`. A request with an aggregate and no `group_by` must not ask for `totals`. The rules on `total_rows` also apply to `FindSpans`.
 
-**Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). The query service or a reader must set `Row.spans_omitted` on a row that it computed from fewer spans than the time range holds for the key, as the query service will when it stops at `max_spans_per_trace` (section 5.5), the setting that RFC 0025 introduces in place of `max_trace_size`. This is "the omitted-spans mark".
+**Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). The query service or a reader must set `Row.aggregates_incomplete` on a row that it computed from fewer spans than the time range holds for the key, as the query service will when it stops at `max_spans_per_trace` (section 5.5), the setting that RFC 0025 introduces in place of `max_trace_size`. This is "the incomplete-aggregates mark".
 
 ### 5.4 Limits
 
@@ -387,7 +387,7 @@ For a request with no `group_by` and no aggregate, the query service must comput
 
 #### 5.5.3 Rows of traces from a reader that returns only trace IDs
 
-For a reader that declares "trace IDs", the query service will compute the rows of traces itself, with the columns of a trace summary only, and will serve the second request that returns the services of each of those traces (section 5.6). It will ask the reader for a page of trace IDs, will load those traces with `GetTraces`, and will compute the columns from the loaded spans. It must stop reading a trace at `max_spans_per_trace` spans and must apply the omitted-spans mark to the rows of that trace. It must refuse every other request that groups spans, because the reader cannot aggregate and the query service must not load every matching span. It must also refuse `having`, `order_by`, and `totals` on this path, because it computes one page of traces at a time.
+For a reader that declares "trace IDs", the query service will compute the rows of traces itself, with the columns of a trace summary only, and will serve the second request that returns the services of each of those traces (section 5.6). It will ask the reader for a page of trace IDs, will load those traces with `GetTraces`, and will compute the columns from the loaded spans. It must stop reading a trace at `max_spans_per_trace` spans and must apply the incomplete-aggregates mark to the rows of that trace. It must refuse every other request that groups spans, because the reader cannot aggregate and the query service must not load every matching span. It must also refuse `having`, `order_by`, and `totals` on this path, because it computes one page of traces at a time.
 
 ### 5.6 The existing search methods
 
@@ -439,7 +439,7 @@ Each item below is a shorthand for a `Query` request that a client can write wit
 3. The query service and a reader that aggregates when the query runs must take the key and the aggregates from the expressions of the request, and must not depend on a kind of entity.
 4. API v3 and the storage API must not have a request field that selects a different response message. A request field can select which values a row holds.
 5. API v3 and the storage API must not gain a method or a message for a new kind of entity. The one capability that a new kind of entity can need is that of a reader that computes rows when spans are written ([Appendix A](#rows-computed-when-spans-are-written-section-55)).
-6. The query service and a reader must follow the omitted-spans mark (section 5.3).
+6. The query service and a reader must follow the incomplete-aggregates mark (section 5.3).
 7. The query service must compute only the columns of a trace summary, over the traces of one page of trace IDs, from at most `max_spans_per_trace` spans of a trace.
 8. The service that receives a search request must enforce its limits, the remote storage server included.
 
