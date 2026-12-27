@@ -5,6 +5,8 @@
 package app
 
 import (
+	"fmt"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -80,6 +82,12 @@ func TestValidateMaxSpansPerTrace(t *testing.T) {
 			gateEnabled: false,
 			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some[uint](500), LegacyMaxTraceSize: configoptional.Some(300)},
 			expectedErr: "max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, which max_spans_per_trace replaces (feature gate jaeger.query.rejectLegacyMaxTraceSize)",
+		},
+		{
+			name:        "value above int range",
+			gateEnabled: true,
+			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(^uint(0))},
+			expectedErr: fmt.Sprintf("max_spans_per_trace must not exceed %d", math.MaxInt),
 		},
 		{
 			name:        "gate on, both keys set",

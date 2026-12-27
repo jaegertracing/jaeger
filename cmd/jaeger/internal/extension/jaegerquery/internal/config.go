@@ -7,6 +7,7 @@ package app
 import (
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/collector/config/configgrpc"
@@ -149,8 +150,12 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 
 // ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
 // is set while RejectLegacyMaxTraceSizeGate is enabled, and when the resolved
-// max_spans_per_trace is 0 while RequireMaxSpansPerTraceGate is enabled.
+// max_spans_per_trace is 0 while RequireMaxSpansPerTraceGate is enabled, and when
+// max_spans_per_trace is larger than the int that ResolvedMaxSpansPerTrace returns.
 func ValidateMaxSpansPerTrace(c *QueryOptions) error {
+	if v := c.MaxSpansPerTrace.Get(); v != nil && *v > math.MaxInt {
+		return fmt.Errorf("max_spans_per_trace must not exceed %d", math.MaxInt)
+	}
 	if c.MaxSpansPerTrace.HasValue() && c.LegacyMaxTraceSize.HasValue() {
 		return fmt.Errorf(
 			"max_spans_per_trace and max_trace_size cannot both be set: remove max_trace_size, "+
