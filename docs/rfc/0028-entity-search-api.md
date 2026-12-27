@@ -146,7 +146,7 @@ The options are:
 - ³ A row holds one span with its resource and its instrumentation scope. A `FindSpans` response may group adjacent spans under one copy of both (RFC 0016 §6.4), which the memory reader does not do today.
 - ⁴ Each has to move to `Query`. The move can be staged as the removal of `FindTraceIDs` is (M7).
 
-This RFC recommends **two methods with the same order and count**. It gives what a caller can see of a single method, which is one set of rules for order and count. A single method would in addition remove one method signature, while a reader would still build both kinds of result, and it would need a new type of value for a span. It would also put the maximum on the width of the time range on `FindSpans`, which has none (section 8).
+This RFC recommends **two methods with the same order and count**. It gives what a caller can see of a single method, which is one set of rules for order and count. A single method would in addition remove one method signature, while a reader would still build both kinds of result, and it would need a new type of value for a span.
 
 ---
 
@@ -280,11 +280,12 @@ message Row {
 //                      in the first message of the first page only
 ```
 
-`FindSpans` changes in three ways. The first two let it order and count spans as `Query` orders and counts rows of spans:
+`FindSpans` changes in four ways. The first two let it order and count spans as `Query` orders and counts rows of spans:
 
 - **Order.** The `order_by` of `FindSpans` (RFC 0016 §6.2) holds expressions, and RFC 0016 §6.3 accepts four span fields. It now accepts every expression that `select` accepts in a row of one span: a field, an attribute, arithmetic over values of the span, and `json_extract` without `[*]`. A span with no value comes last in both directions. The reader appends the same terms after those of the caller as today, so spans with equal values keep one order.
 - **Count.** A request with `totals` gets `total_rows`.
 - **Time range.** A search for named trace IDs needs none (section 5.4).
+- **Limits.** A time range or an `order_by` above its maximum is rejected (section 5.4). A search over a wide time range that works today therefore fails when it is wider than the configured maximum.
 
 A search for "the 20 spans with the most input tokens, with all their attributes, and the number of spans that matched" is then one request of `FindSpans`.
 
@@ -372,7 +373,7 @@ Each rule binds the receiving service. The query service and the remote storage 
   - A `not` names no trace ID.
 
   Such a request covers every span of the named traces, in both phases of `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. The maximum on the length of a list inside a filter bounds the number of trace IDs (R2). The same exception holds for `FindSpans`.
-- The receiving service must reject a request whose time range is wider than a configured maximum, or whose `select`, `group_by`, `order_by` or a list inside a filter is longer than a documented maximum (R2). The maximum on `order_by` and on a list in a filter applies to `FindSpans` too, and the maximum on the width of the time range does not (section 8). RFC 0025 §6 leaves a maximum on the time range out of its scope, because the deadline of a request already ends a search that runs too long, and a maximum also rejects a wide search that the backend answers quickly. This RFC requires the maximum for `Query` all the same: R2 of RFC 0026 names the width of the time range, and an operator who wants no maximum sets a high one.
+- The receiving service must reject a request whose time range is wider than a maximum, or whose `select`, `group_by`, `order_by` or a list inside a filter is longer than a maximum (R2). The operator configures each maximum, and the documentation states it. The maxima on the time range, on `order_by` and on a list in a filter apply to `FindSpans` too. RFC 0025 §6 leaves a maximum on the time range out of its scope, because the deadline of a request already ends a search that runs too long, and a maximum also rejects a wide search that the backend answers quickly. This RFC requires the maximum all the same: R2 of RFC 0026 names the width of the time range, and an operator who wants no maximum sets a high one.
 - The receiving service must reduce a `page_size` above its maximum to the maximum (R2).
 - The receiving service must end the request at its time limit and report `DEADLINE_EXCEEDED` (R5). For the query service, M10 of RFC 0025 adds the limit as `request_timeout` in the HTTP and gRPC servers of the query extension, off by default, and leaves the status of such a request open (its question 4). The remote storage server has no time limit, and M2 of this RFC adds one.
 - The reader must take the tenant from the context of the request, and must not compute a row over the spans of another tenant (R11, R12).
@@ -522,6 +523,7 @@ Each question states the answer that this RFC recommends.
    Recommended: `Query` accepts all three, and a reader declares whether it serves `having` and a request without `filter`. The limit on the time range and the time limit of section 5.4 bound the third kind on a backend that aggregates at query time.
 2. **Does a span condition have to hold on one span?** With two conditions in `filter`, "the model is `m1`" and "the tool is `search`", a session can match because one span satisfies both, or because one span satisfies the first and another span the second. `filter` is a condition on one span, so only the first reading is expressible. The trace search has the same question, and the capability `SameSpanConjunction` records which reading a reader implements for `TraceQueryParameters`. Recommended: `Query` has the one-span reading only. The second reading is a condition on the entity. A client writes it as two hidden columns, each a count with a column `filter`, and a `having` that requires both above zero.
 3. **Which backends compute rows at ingestion?** Section 5.5 describes the mechanism and no milestone builds it. Recommended: a later RFC for each backend that needs it, because the record, its update on a late span, and its retention are storage design. The Elasticsearch/OpenSearch reader is the first candidate, since such records also give it pages of rows in the order of an aggregate (section 8).
+4. **Does `FindSpans` need no time range for named trace IDs?** A caller that holds a trace ID does not always know when the trace started, so sections 5.4 and 5.5.1 exempt such a search of both methods, with a capability. A storage plugin written before the exemption expects a range on `FindSpans` and could return nothing for empty bounds. The alternative exempts `Query` only, which every reader implements anew: it needs no capability and leaves `FindSpans` as it is, and the two methods then differ in one more rule. Recommended: exempt `Query` only, since `GetTraces` already returns the spans of a known trace ID without a time range.
 
 ---
 
@@ -550,7 +552,6 @@ Each question states the answer that this RFC recommends.
 - **A caller has to know the key.** With no named kind of entity (section 5.8), a client that searches for sessions has to know which attribute names a session in the deployment (section 3). Whether the OpenTelemetry attribute registry or the semantic conventions for GenAI define an attribute that names a turn is not known.
 - **A row of a trace can still be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row (R4).
 - **The tenant rule (R12) has no reader that satisfies it.** Appendix A shows that only the memory reader and the client of remote storage use the tenant. [RFC 0024](./0024-multi-tenancy.md) owns that work.
-- **`FindSpans` keeps a gap of R2.** It has no maximum on the width of the time range.
 - **`Query` inherits two departures of the existing methods.** Neither service maps an outage of a backend to `UNAVAILABLE` (R8), and this RFC adds no such mapping. Section 5.4 does not state that authentication and the tenant check run before the request checks (R12), and Appendix A did not read that order in the HTTP server.
 - **The rules outside search stay broken.** Neither this RFC nor RFC 0025 addresses the three list methods (R1), `Export` (R3, R9), the error codes (R8), authentication of the `remote-storage` binary (R12), the limit on requests in progress (R13) and the rate limit per client (R14).
 - **RFC 0025 is not merged.** This RFC names its sections and milestones, and it has to follow them if they change.
