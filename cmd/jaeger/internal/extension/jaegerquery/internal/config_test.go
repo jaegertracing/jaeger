@@ -112,6 +112,7 @@ func TestValidateRequireMaxSpansPerTrace(t *testing.T) {
 			expectedErr: "max_spans_per_trace must be set to a value above 0, or temporarily disable the feature gate jaeger.query.requireMaxSpansPerTrace",
 		},
 		{name: "no keys, default applies", options: QueryOptions{}},
+		{name: "legacy zero keeps meaning no limit", options: QueryOptions{LegacyMaxTraceSize: configoptional.Some(0)}},
 		{
 			name:        "negative new key",
 			options:     QueryOptions{MaxSpansPerTrace: configoptional.Some(-1)},

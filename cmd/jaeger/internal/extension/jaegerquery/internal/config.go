@@ -124,13 +124,14 @@ var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterDescription("max_trace_size is deprecated; switch to max_spans_per_trace."),
 )
 
-// RequireMaxSpansPerTraceGate requires max_spans_per_trace to be set to a value above 0
-// when it is enabled. Without the gate, an unset value means no limit on the spans of a trace.
+// RequireMaxSpansPerTraceGate rejects an explicit max_spans_per_trace of 0 or less when it is
+// enabled. Without the gate, 0 means no limit on the spans of a trace. max_trace_size is not
+// checked, so a legacy 0 keeps meaning no limit while the legacy key is accepted.
 var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.requireMaxSpansPerTrace",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("max_spans_per_trace is required; set it to a value above 0."),
+	featuregate.WithRegisterDescription("Rejects a max_spans_per_trace of 0 or less."),
 )
 
 // ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set, then
@@ -147,7 +148,7 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 
 // ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
 // is set while RejectLegacyMaxTraceSizeGate is enabled, and when the resolved
-// limit is 0 or less while RequireMaxSpansPerTraceGate is enabled.
+// max_spans_per_trace is 0 or less while RequireMaxSpansPerTraceGate is enabled.
 func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 	if c.MaxSpansPerTrace.HasValue() && c.LegacyMaxTraceSize.HasValue() {
 		return fmt.Errorf(
@@ -163,7 +164,7 @@ func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 			RejectLegacyMaxTraceSizeGate.ID(),
 		)
 	}
-	if RequireMaxSpansPerTraceGate.IsEnabled() && c.ResolvedMaxSpansPerTrace() <= 0 {
+	if v := c.MaxSpansPerTrace.Get(); v != nil && *v <= 0 && RequireMaxSpansPerTraceGate.IsEnabled() {
 		return fmt.Errorf(
 			"max_spans_per_trace must be set to a value above 0, "+
 				"or temporarily disable the feature gate %s",
