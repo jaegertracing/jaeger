@@ -72,7 +72,7 @@ type QueryOptions struct {
 	// MaxSpansPerTrace is the maximum number of spans allowed per trace. It has no value unless the
 	// configuration sets it, and ResolvedMaxSpansPerTrace applies DefaultMaxSpansPerTrace otherwise.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
-	MaxSpansPerTrace configoptional.Optional[int] `mapstructure:"max_spans_per_trace"`
+	MaxSpansPerTrace configoptional.Optional[uint] `mapstructure:"max_spans_per_trace"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -124,21 +124,21 @@ var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterDescription("max_trace_size is deprecated; switch to max_spans_per_trace."),
 )
 
-// RequireMaxSpansPerTraceGate rejects an explicit max_spans_per_trace of 0 or less when it is
+// RequireMaxSpansPerTraceGate rejects an explicit max_spans_per_trace of 0 when it is
 // enabled. Without the gate, 0 means no limit on the spans of a trace. max_trace_size is not
 // checked, so a legacy 0 keeps meaning no limit while the legacy key is accepted.
 var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.requireMaxSpansPerTrace",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("Rejects a max_spans_per_trace of 0 or less."),
+	featuregate.WithRegisterDescription("Rejects a max_spans_per_trace of 0."),
 )
 
 // ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set, then
 // max_trace_size when it is set, and DefaultMaxSpansPerTrace otherwise.
 func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 	if v := c.MaxSpansPerTrace.Get(); v != nil {
-		return *v
+		return int(*v)
 	}
 	if v := c.LegacyMaxTraceSize.Get(); v != nil {
 		return *v
@@ -148,7 +148,7 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 
 // ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
 // is set while RejectLegacyMaxTraceSizeGate is enabled, and when the resolved
-// max_spans_per_trace is 0 or less while RequireMaxSpansPerTraceGate is enabled.
+// max_spans_per_trace is 0 while RequireMaxSpansPerTraceGate is enabled.
 func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 	if c.MaxSpansPerTrace.HasValue() && c.LegacyMaxTraceSize.HasValue() {
 		return fmt.Errorf(
@@ -164,7 +164,7 @@ func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 			RejectLegacyMaxTraceSizeGate.ID(),
 		)
 	}
-	if v := c.MaxSpansPerTrace.Get(); v != nil && *v <= 0 && RequireMaxSpansPerTraceGate.IsEnabled() {
+	if v := c.MaxSpansPerTrace.Get(); v != nil && *v == 0 && RequireMaxSpansPerTraceGate.IsEnabled() {
 		return fmt.Errorf(
 			"max_spans_per_trace must be set to a value above 0, "+
 				"or temporarily disable the feature gate %s",

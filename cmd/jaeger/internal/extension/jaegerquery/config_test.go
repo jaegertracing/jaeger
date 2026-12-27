@@ -118,14 +118,14 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			MaxSpansPerTrace:   configoptional.Some(500),
+			MaxSpansPerTrace:   configoptional.Some[uint](500),
 			LegacyMaxTraceSize: configoptional.Some(300),
 		},
 	}
 	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
 	require.ErrorContains(t, cfg.Validate(), "max_spans_per_trace and max_trace_size cannot both be set")
 
-	cfg.MaxSpansPerTrace = configoptional.None[int]()
+	cfg.MaxSpansPerTrace = configoptional.None[uint]()
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
 }
@@ -139,7 +139,7 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 		Storage:      Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
-	cfg.MaxSpansPerTrace = configoptional.None[int]()
+	cfg.MaxSpansPerTrace = configoptional.None[uint]()
 	cfg.AI = configoptional.Some(jaegerai.Config{
 		AgentURL:           jaegerai.DefaultAgentURL,
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,
