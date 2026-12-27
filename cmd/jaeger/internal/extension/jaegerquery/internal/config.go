@@ -115,7 +115,7 @@ func DefaultQueryOptions() QueryOptions {
 // RejectLegacyLocationsGate does for the legacy multi_tenancy blocks.
 var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.rejectLegacyMaxTraceSize",
-	featuregate.StageAlpha,
+	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
 	featuregate.WithRegisterDescription("Rejects max_trace_size; use max_spans_per_trace instead."),
 )
