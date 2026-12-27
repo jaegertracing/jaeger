@@ -81,9 +81,9 @@ Two things follow.
 
 ## 4. The search methods
 
-This section decides which search methods the API has, and then whether the storage API needs the same set.
+This section decides which search methods the whole stack has, from API v3 and the MCP tools down to the storage API, and then whether the storage API can have fewer.
 
-### 4.1 A method per entity or general methods
+### 4.1 Search methods across the whole stack
 
 The search API can take four shapes.
 
