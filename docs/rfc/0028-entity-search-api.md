@@ -554,6 +554,5 @@ Each question states the answer that this RFC recommends.
 
 The methods that this RFC adds will not satisfy these rules of [RFC 0026](./0026-service-behavior-rules.md):
 
-- **R4 (memory): a row of a trace can be computed from a whole trace.** `max_trace_size` is 0 by default, which means no limit, so the query service of a default deployment reads every span of a trace to compute its row.
 - **R8 (error codes): a caller cannot tell a database outage from other server errors.** When the database is down, neither the query service nor the remote storage server answers with `UNAVAILABLE`, the status that tells a caller to retry. `FindSpans` and `Query` will behave as the existing methods do, because this RFC adds no such mapping.
 - **R12 (tenants): most readers do not use the tenant.** Only the memory reader and the client of remote storage use it. [RFC 0024](./0024-multi-tenancy.md) owns that work.
