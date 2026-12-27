@@ -112,7 +112,7 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 
 The table leaves three decisions to state:
 
-- **The limit on spans applies to each trace, not to a whole response (P4).** The response will be a stream that holds one trace at a time, so the number of trace IDs will not raise the memory that Jaeger uses. It will raise the number of lookups in the storage, which `max_trace_ids` will bound. The default of `max_trace_ids` will be the largest number of traces that one search returns (`tracestore.MaxSearchDepth`). As a result, the traces of any search can be loaded in one request.
+- **The limit on spans must apply to each trace, not to a whole response (P4).** The response will be a stream that holds one trace at a time, so the number of trace IDs will not raise the memory that Jaeger uses. It will raise the number of lookups in the storage, which `max_trace_ids` will bound. The default of `max_trace_ids` will be the largest number of traces that one search returns (`tracestore.MaxSearchDepth`). As a result, the traces of any search can be loaded in one request.
 - **A client loads the rest of a truncated trace with span search (P5).** It will call `FindSpans` with a filter on the trace ID, one page at a time. That request needs no time range (RFC 0027, section 3.7). As a result, the truncated response will not say where the cut spans are. On a backend that does not support span search, the spans above the limit cannot be requested.
 - **The default of `max_spans_per_trace` and its wider reach will not sit behind a feature gate.** A cut trace is marked today by the warning attribute, and will be marked by the `truncated` field. As a result, a client will see the change.
 
