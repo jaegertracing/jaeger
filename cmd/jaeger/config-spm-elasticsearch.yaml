@@ -11,7 +11,6 @@ service:
 
 extensions:
   jaeger_query:
-    max_spans_per_trace: 10000
     storage:
       traces: elasticsearch_trace_storage
       metrics: elasticsearch_trace_storage

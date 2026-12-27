@@ -20,7 +20,6 @@ import (
 )
 
 func Test_Validate(t *testing.T) {
-	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	tests := []struct {
 		name             string
 		config           *Config
@@ -35,6 +34,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "Non empty-config",
 			config: &Config{
+				QueryOptions: queryapp.QueryOptions{MaxSpansPerTrace: 100000},
 				Storage: Storage{
 					TracesPrimary: "some-storage",
 				},
@@ -44,7 +44,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath no leading slash",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "no-leading-slash"},
+				QueryOptions: queryapp.QueryOptions{BasePath: "no-leading-slash", MaxSpansPerTrace: 100000},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -52,7 +52,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath trailing slash normalized",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/"},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/", MaxSpansPerTrace: 100000},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr:      "",
@@ -61,7 +61,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath duplicate slashes rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger//foo"},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger//foo", MaxSpansPerTrace: 100000},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -69,7 +69,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath double leading slash rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "//jaeger"},
+				QueryOptions: queryapp.QueryOptions{BasePath: "//jaeger", MaxSpansPerTrace: 100000},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -77,7 +77,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath path traversal rejected",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/../other"},
+				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/../other", MaxSpansPerTrace: 100000},
 				Storage:      Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr: "invalid base_path",
@@ -100,11 +100,11 @@ func Test_Validate(t *testing.T) {
 }
 
 func TestValidateLegacyTenancy(t *testing.T) {
-	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			TenancyLegacy: tenancy.Options{Enabled: true},
+			MaxSpansPerTrace: 100000,
+			TenancyLegacy:    tenancy.Options{Enabled: true},
 		},
 	}
 
@@ -120,13 +120,13 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
 			MaxSpansPerTrace:   500,
-			LegacyMaxTraceSize: 300,
+			LegacyMaxTraceSize: configoptional.Some(300),
 		},
 	}
 	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
 	require.ErrorContains(t, cfg.Validate(), "max_spans_per_trace and max_trace_size cannot both be set")
 
-	cfg.MaxSpansPerTrace = 0
+	cfg.MaxSpansPerTrace = queryapp.DefaultMaxSpansPerTrace
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
 }
@@ -136,11 +136,11 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 // is what carries ai.mcp's own rules in production. Asserting it here keeps
 // MCPConfig.Validate from becoming a method nothing ever calls.
 func TestValidateRecursesIntoMCPConfig(t *testing.T) {
-	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	cfg := &Config{
 		Storage:      Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
+	cfg.MaxSpansPerTrace = 100000
 	cfg.AI = configoptional.Some(jaegerai.Config{
 		AgentURL:           jaegerai.DefaultAgentURL,
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,
