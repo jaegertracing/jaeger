@@ -124,7 +124,7 @@ The new default and the wider reach will be breaking for every deployment in thr
 
 ### 3.2 Loading traces by ID
 
-A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. This RFC limits the number of spans that each load returns for one trace, at a maximum that the operator configures, and reports which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
+A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. This RFC will limit the number of spans that each load returns for one trace, at a maximum that the operator configures, and will report which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
 
 The options are:
 
