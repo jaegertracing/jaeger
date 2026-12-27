@@ -37,6 +37,7 @@ extensions:
   #   endpoint: 0.0.0.0:55679
 
   jaeger_query:
+    max_spans_per_trace: 10000
     storage:
       traces: some_store
       traces_archive: another_store

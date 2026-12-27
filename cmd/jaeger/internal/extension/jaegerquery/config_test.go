@@ -20,6 +20,7 @@ import (
 )
 
 func Test_Validate(t *testing.T) {
+	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	tests := []struct {
 		name             string
 		config           *Config
@@ -99,6 +100,7 @@ func Test_Validate(t *testing.T) {
 }
 
 func TestValidateLegacyTenancy(t *testing.T) {
+	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
@@ -134,6 +136,7 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 // is what carries ai.mcp's own rules in production. Asserting it here keeps
 // MCPConfig.Validate from becoming a method nothing ever calls.
 func TestValidateRecursesIntoMCPConfig(t *testing.T) {
+	testutils.SetFeatureGate(t, queryapp.RequireMaxSpansPerTraceGate, false)
 	cfg := &Config{
 		Storage:      Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.DefaultQueryOptions(),

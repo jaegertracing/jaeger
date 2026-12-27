@@ -68,9 +68,8 @@ func (cfg *Config) Validate() error {
 	if err := tenancy.ValidateLegacyOptions(cfg.TenancyLegacy); err != nil {
 		return err
 	}
-	if err := queryapp.ValidateMaxSpansPerTrace(&cfg.QueryOptions); err != nil {
+	if _, err := govalidator.ValidateStruct(cfg); err != nil {
 		return err
 	}
-	_, err := govalidator.ValidateStruct(cfg)
-	return err
+	return queryapp.ValidateMaxSpansPerTrace(&cfg.QueryOptions)
 }

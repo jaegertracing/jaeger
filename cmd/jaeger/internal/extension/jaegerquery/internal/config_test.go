@@ -90,6 +90,40 @@ func TestValidateMaxSpansPerTrace(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			testutils.SetFeatureGate(t, RejectLegacyMaxTraceSizeGate, tt.gateEnabled)
+			testutils.SetFeatureGate(t, RequireMaxSpansPerTraceGate, false)
+			err := ValidateMaxSpansPerTrace(&tt.options)
+			if tt.expectedErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.expectedErr)
+		})
+	}
+}
+
+func TestValidateRequireMaxSpansPerTrace(t *testing.T) {
+	tests := []struct {
+		name        string
+		options     QueryOptions
+		expectedErr string
+	}{
+		{
+			name:        "no keys",
+			options:     QueryOptions{},
+			expectedErr: "max_spans_per_trace must be set to a value above 0, or temporarily disable the feature gate jaeger.query.requireMaxSpansPerTrace",
+		},
+		{
+			name:        "negative new key",
+			options:     QueryOptions{MaxSpansPerTrace: -1},
+			expectedErr: "max_spans_per_trace must be set to a value above 0, or temporarily disable the feature gate jaeger.query.requireMaxSpansPerTrace",
+		},
+		{name: "new key only", options: QueryOptions{MaxSpansPerTrace: 500}},
+		{name: "legacy key only, reject gate off", options: QueryOptions{LegacyMaxTraceSize: 300}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			testutils.SetFeatureGate(t, RejectLegacyMaxTraceSizeGate, false)
+			testutils.SetFeatureGate(t, RequireMaxSpansPerTraceGate, true)
 			err := ValidateMaxSpansPerTrace(&tt.options)
 			if tt.expectedErr == "" {
 				require.NoError(t, err)

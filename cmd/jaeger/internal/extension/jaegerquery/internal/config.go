@@ -120,6 +120,15 @@ var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterDescription("Rejects max_trace_size; use max_spans_per_trace instead."),
 )
 
+// RequireMaxSpansPerTraceGate requires max_spans_per_trace to be set to a value above 0
+// when it is enabled. Without the gate, an unset value means no limit on the spans of a trace.
+var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.query.requireMaxSpansPerTrace",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription("Requires max_spans_per_trace to be set to a value above 0."),
+)
+
 // ResolvedMaxSpansPerTrace returns max_spans_per_trace when it is set and
 // max_trace_size otherwise. Validation rejects both keys set, so at most one
 // of them is non-zero when this runs.
@@ -130,8 +139,9 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 	return c.LegacyMaxTraceSize
 }
 
-// ValidateMaxSpansPerTrace fails when both keys are set, and when max_trace_size
-// is set while RejectLegacyMaxTraceSizeGate is enabled. A value of 0 counts as unset.
+// ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
+// is set while RejectLegacyMaxTraceSizeGate is enabled, and when no limit is
+// set while RequireMaxSpansPerTraceGate is enabled. A value of 0 counts as unset.
 func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 	if c.MaxSpansPerTrace != 0 && c.LegacyMaxTraceSize != 0 {
 		return fmt.Errorf(
@@ -145,6 +155,13 @@ func ValidateMaxSpansPerTrace(c *QueryOptions) error {
 			"max_trace_size is not accepted: use max_spans_per_trace instead, "+
 				"or disable the feature gate %s",
 			RejectLegacyMaxTraceSizeGate.ID(),
+		)
+	}
+	if RequireMaxSpansPerTraceGate.IsEnabled() && c.ResolvedMaxSpansPerTrace() <= 0 {
+		return fmt.Errorf(
+			"max_spans_per_trace must be set to a value above 0, "+
+				"or temporarily disable the feature gate %s",
+			RequireMaxSpansPerTraceGate.ID(),
 		)
 	}
 	return nil
