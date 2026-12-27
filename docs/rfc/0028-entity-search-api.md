@@ -45,7 +45,7 @@ RFC 0026 is the standard that a new or changed method is reviewed against. It ma
 
 Each principle names the rule of RFC 0026 that it follows from. Section 5 holds the design to them.
 
-1. **A result item has a bounded size.** A search returns spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans asks for them in a second request, in pages. (R1, R4)
+1. **A result item has a bounded size.** A search returns spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans asks for them in a second request, in pages or in a stream of bounded messages. (R1, R4)
 2. **The response is a message that Jaeger defines.** It holds the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two. (R1, R6)
 3. **The limits are on the work, not only on the response.** A page size limits what a response holds. An aggregate reads every matching span of its time range to return ten rows, so the width of the time range has a maximum and the request has a time limit. (R2, R5)
 4. **The RPC decides the type of the response.** A field of the request selects which values an item holds. It never selects a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both for this reason.
@@ -147,6 +147,47 @@ The options are:
 - ⁴ Each has to move to `Query`. The move can be staged as the removal of `FindTraceIDs` is (M7).
 
 This RFC recommends **two methods with the same order and count**. It gives what a caller can see of a single method, which is one set of rules for order and count. A single method would in addition remove one method signature, while a reader would still build both kinds of result, and it would need a new type of value for a span.
+
+### 4.2 Loading traces by ID
+
+A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. [RFC 0025](https://github.com/jaegertracing/jaeger/pull/10644) limits the number of spans that each load returns for one trace, at a maximum that the operator configures, and reports which traces the limit cut. A load of several traces therefore needs a method that applies the limit to each trace.
+
+The options are:
+
+- **`GetTraces` at every layer.** RFC 0025 §3.5 and §3.7 define this option. API v3 gains `GetTraces` with the shape of the storage call, and `GetTrace` is deprecated. The remote storage API gains `GetTracesChunked`, because the response of its `GetTraces` cannot say that a trace was cut. A chunk of a response holds spans of one trace and says whether that trace was cut. The response is one stream of bounded messages and has no page token.
+- **`FindSpans` with a limit per trace.** `FindSpans` replaces `GetTraces` in API v3 and in the storage API. A caller filters by trace IDs and orders by trace ID and then start time. The reader keeps the first spans of each trace up to the limit, and applies the page after that cut, so the page token needs no count per trace. The response gains the list of the IDs of the cut traces.
+- **One `GetTrace` call per trace.** API v3 gains no call, and the storage API keeps `GetTraces`.
+
+For example, trace A has 25 spans and trace B has 15, the limit is 20, and the page size is 10. With `FindSpans`, the first two pages hold 20 spans of A, the second names A as cut, and the next two pages hold B.
+
+| Criterion | `GetTraces` at every layer | `FindSpans` with a limit per trace | One `GetTrace` call per trace |
+|---|:-:|:-:|:-:|
+| Every reader that loads traces today can still load them | 🟢 | ❌¹ | 🟢 |
+| Several traces are loaded by one request | 🟢 | 🟨² | ❌ |
+| The spans above the limit can still be loaded, and a trace can be archived whole | 🟢 | ❌³ | 🟢 |
+| The query service adjusts the traces, for clock skew and duplicate spans | 🟢 | ❌⁴ | 🟢 |
+| Each trace can carry its own time hint | 🟢 | ❌⁵ | 🟢 |
+| The limit per trace applies to loads and to no search | 🟢 | ❌⁶ | 🟢 |
+| The limit per trace can be applied on every backend that loads traces | 🟢 | ❌⁷ | 🟢 |
+| The public API and the storage API have the same shape | 🟢 | 🟢 | 🟨⁸ |
+| The spans that a cut trace keeps are defined | 🟨⁹ | 🟢 | 🟨⁹ |
+| Needs no new public call or field | ❌ | 🟨¹⁰ | 🟨¹¹ |
+
+🟢 good, 🟨 partial, ❌ poor.
+
+- ¹ The Cassandra reader and the adapter for readers of the v1 storage API serve `GetTraces` and not `FindSpans`.
+- ² A load larger than one page takes several requests, and each request cuts the traces again. 100 traces of 10,000 spans take 100 requests at a page size of 10,000.
+- ³ RFC 0025 §3.1 and §3.4 use `FindSpans`, filtered on one trace ID, to load the spans above the limit and to archive a trace.
+- ⁴ `FindSpans` returns spans as stored (RFC 0016 §7), so this option needs a new path that collects each trace from its pages and adjusts it.
+- ⁵ A request has one time range. Section 5.4 limits its width to 30 days, so one request cannot load traces that are further apart. Open question 4 recommends that `FindSpans` still require a range, so a caller without a start time could not load a trace.
+- ⁶ A search for the spans with an error in one trace would be cut too, unless the reader applies the limit according to the shape of the filter.
+- ⁷ The Elasticsearch/OpenSearch reader has the engine sort and cut each page with `search_after`, and no step limits the spans of each trace before the page. No way to add one is designed.
+- ⁸ The storage API takes several trace IDs, and API v3 takes one.
+- ⁹ The reader keeps whichever spans it reads first. The method could require the earliest spans, as the `FindSpans` option does.
+- ¹⁰ `FindSpansResponse` gains the list of the cut traces.
+- ¹¹ `GetTrace` has no field that says that a trace was cut. The query service reports it today with a warning on a span, and RFC 0025 keeps that warning on `GetTrace`.
+
+This RFC recommends **`GetTraces` at every layer**, which confirms the design of RFC 0025. Against `FindSpans`, it would take trace loading away from readers that have no span search, a limit that protects a load would cut searches, and no call would be left that reads past the limit. One call per trace gives a client no way to load a page of traces in one request. The recommended option adds a public call, which RFC 0025 delivers. It is a lookup by ID and not a search method, so objectives O3 and O6 still hold.
 
 ---
 
