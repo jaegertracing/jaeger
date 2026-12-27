@@ -119,7 +119,7 @@ The recommended shape accepts three costs. Nothing new will be served until the 
 
 API v3 returns spans as OTLP, so it will keep two methods. `tracestore.Reader` and the remote storage API are internal to a deployment and its storage plugins, and they could have `Query` alone. A whole span would then be a column of a row.
 
-A single method would be possible although the clauses of `Query` will refer to the columns of `select`, because the translation is needed in one direction only. The query service could write every `FindSpans` request as a `QueryRequest`: it would select the span, would add one hidden column for each term of `order_by`, and would name those columns in the `order_by` of the new request. The time range, the `filter`, the pagination, and `totals` would be copied. "The slowest spans first" would become:
+A single method would also work. It would need a translation from `FindSpans` to `Query` only, and not the reverse one, which the clauses of `Query` rule out because they refer to the columns of `select`. The query service could write every `FindSpans` request as a `QueryRequest`: it would select the span, would add one hidden column for each term of `order_by`, and would name those columns in the `order_by` of the new request. The time range, the `filter`, the pagination, and `totals` would be copied. "The slowest spans first" would become:
 
 ```
 select:   span AS span, duration AS o1 (hidden)
