@@ -42,6 +42,7 @@ extensions:
     redact_attributes: [prompt, llm.response]
 
   jaeger_query:
+    max_spans_per_trace: 10000
     storage:
       traces: some_store
     # Ordered list of interceptor extension IDs. Each must implement
