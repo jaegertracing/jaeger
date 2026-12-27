@@ -43,6 +43,8 @@ jobs:
         git fetch --prune --unshallow --tags
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: ${{ matrix.os == 'linux' && matrix.arch == 'amd64' && 'binary' || 'none' }}
 
     - name: Setup Node.js version
       uses: ./.github/actions/setup-node.js

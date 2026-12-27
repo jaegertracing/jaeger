@@ -1,0 +1,502 @@
+image: clickhouse/clickhouse-server:26.3.77@sha256:87196df3ffd59b4dc2652951cca8f7e4ba11440e5a261964603bac49d6ddccdf
+26.3.77.6
+T1a fulltext, hoisted column, index on lower(a)
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T1b fulltext, hoisted column, the condition of T1a joined by AND with another condition
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Expression
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T1c fulltext, hoisted column OR map key, index on lower(a), no index on r
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: Any; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T1d fulltext, hoisted column OR map key, indexes on lower(a) and on lower(m[k])
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: Any; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: m_key
+            Description: text GRANULARITY 100000000
+            Condition: (mode: Any; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: <Combined skip indexes>
+            Description: Final set of granules after AND/OR processing
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T1e fulltext, hoisted column, the condition of T1a under NOT, one granule holds only matching rows
+count	9900
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.g)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: Any; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T1f control: the condition of T1a without NOT, on the table of T1e
+count	100
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.g)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T1g fulltext, hoisted column, the condition of T1a joined by OR with a condition on the primary key
+count	4
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: Any; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T2a fulltext, hoisted column, index on b
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T2b fulltext, hoisted column, index on c with preprocessor lower(c)
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T2c control, not emitted: hasAllTokens(c, ...) without lower, same index
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: c_pre
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T3 fulltext, map key, index on lower(m[k])
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: m_key
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T4 fulltext, map key, indexes on mapValues(mv) and on its lowercased values
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T5a fulltext, nested layout, indexes on n.value and on its lowercased values
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T5b fulltext, nested layout, index on p.value with preprocessor lower(p.value)
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T5c fulltext, event attribute, map layout, index on the lowercased value of the key in every event
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T5d fulltext, event attribute, nested layout, index on the lowercased values of every event
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T5e control, not emitted: hasAllTokens on the indexed array expression of n
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: n_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T5f control, not emitted: hasAllTokens on the indexed array expression of en
+count	3
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: en_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T5g control, not emitted: hasAllTokens on an array whose two values hold one searched word each
+1
+T6a phrase, hoisted column, indexes on lower(a) and on tokens(lower(assumeNotNull(a)))
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T6b phrase, map key, index on lower(m[k])
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T6c phrase, nested layout, indexes of T5a
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T6d phrase, event attribute, map layout, index of T5c
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T6e phrase, event attribute, nested layout, index of T5d
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T6f the phrase condition of T6a joined by AND with the fulltext condition of T1a
+count	2
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.t)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: a_lower
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T7 text index on a Nullable(String) expression: type of the indexed expression, then the index as stored
+Nullable(String)
+a_lower	lower(a)	text(tokenizer = \'splitByNonAlpha\')
+T8a fulltext, hoisted column, index on lower(s) with tokenizer splitByString
+count	0
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.w)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: s_string
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 0/1
+            Granules: 0/100
+          Ranges: 0
+T8b fulltext, hoisted column, same values, index on lower(v) with tokenizer splitByNonAlpha
+count	1
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.w)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: v_alpha
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha", "beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T8c fulltext, hoisted column, same values, no index
+count	1
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.w)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T8d the word alpha-beta, index on lower(s) with tokenizer splitByString
+count	1
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter
+        ReadFromMergeTree (default.w)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Skip
+            Name: s_string
+            Description: text GRANULARITY 100000000
+            Condition: (mode: All; tokens: ["alpha-beta"])
+            Parts: 1/1
+            Granules: 1/100
+          Ranges: 1
+T8e the word alpha-beta, same values, no index
+count	0
+Expression ((Project names + Projection))
+  Aggregating
+    Expression (Before GROUP BY)
+      Filter ((WHERE + Change column names to column identifiers))
+        ReadFromMergeTree (default.w)
+        Indexes:
+          PrimaryKey
+            Condition: true
+            Parts: 1/1
+            Granules: 100/100
+          Ranges: 1
+T9a hasPhrase, one constant string
+Code: 46. DB::Exception: Function with name `hasPhrase` does not exist. In scope SELECT hasPhrase('alpha beta gamma', 'alpha beta'). (UNKNOWN_FUNCTION)
+T9b hasPhrase, array of words
+Code: 46. DB::Exception: Function with name `hasPhrase` does not exist. In scope SELECT hasPhrase('alpha beta gamma', ['alpha', 'beta']). (UNKNOWN_FUNCTION)
+T9c hasPhrase, string that is not a constant
+Code: 46. DB::Exception: Function with name `hasPhrase` does not exist. In scope SELECT hasPhrase('alpha beta gamma', materialize('alpha beta')). (UNKNOWN_FUNCTION)
+T9d hasPhrase on a hoisted column, index on lower(a)
+Code: 46. DB::Exception: Function with name `hasPhrase` does not exist. In scope SELECT 'count', count() FROM x WHERE (a IS NOT NULL) AND hasPhrase(lower(a), 'alpha beta'). (UNKNOWN_FUNCTION)
+T9e the listed word a-b and the value a b: the phrase condition of the reader, then hasPhrase
+0
+Code: 46. DB::Exception: Function with name `hasPhrase` does not exist. In scope SELECT hasPhrase('a b', 'a-b'). (UNKNOWN_FUNCTION)
+T10a two text indexes on lower(a), same tokenizer
+Code: 36. DB::Exception: Column `lower(a)` must not have more than one text index. (BAD_ARGUMENTS)
+T10b two text indexes on lower(a), different tokenizers
+Code: 36. DB::Exception: Column `lower(a)` must not have more than one text index. (BAD_ARGUMENTS)
+T10c one text index on a and one on lower(a)
+accepted
