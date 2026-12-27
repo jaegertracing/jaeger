@@ -1000,7 +1000,7 @@ func TestGetDependenciesForwardsTheReaderError(t *testing.T) {
 }
 
 // Consolidate Underlimit, Overlimit and Exactly at limit tests
-func TestMaxTraceSize(t *testing.T) {
+func TestMaxSpansPerTrace(t *testing.T) {
 	tests := []struct {
 		name           string
 		maxTraceSize   int
@@ -1086,7 +1086,7 @@ func TestMaxTraceSize(t *testing.T) {
 			traceReader := &tracestoremocks.Reader{}
 			dependencyStorage := &depstoremocks.Reader{}
 			options := QueryServiceOptions{
-				MaxTraceSize: tt.maxTraceSize,
+				MaxSpansPerTrace: tt.maxTraceSize,
 			}
 			tqs := &testQueryService{}
 			tqs.queryService = NewQueryService(traceReader, dependencyStorage, options)
@@ -1141,7 +1141,7 @@ func chunksOfTrace(traceID pcommon.TraceID, chunkCount int) (iter.Seq2[[]ptrace.
 	}, &pulledChunks
 }
 
-func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
+func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 	const (
 		chunkCount   = 10
 		maxTraceSize = 3
@@ -1226,8 +1226,8 @@ func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
 			traceReader.On("GetTraces", mock.Anything, tt.traceIDs).
 				Return(chunks).Once()
 			queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
-				MaxTraceSize: tt.maxTraceSize,
-				Interceptors: tt.interceptors,
+				MaxSpansPerTrace: tt.maxTraceSize,
+				Interceptors:     tt.interceptors,
 			})
 
 			gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
@@ -1256,7 +1256,7 @@ func TestGetTraces_StopsReaderAtMaxTraceSize(t *testing.T) {
 	}
 }
 
-func TestGetTraces_StopsArchiveReaderAtMaxTraceSize(t *testing.T) {
+func TestGetTraces_StopsArchiveReaderAtMaxSpansPerTrace(t *testing.T) {
 	const maxTraceSize = 3
 	otherTraceID := pcommon.TraceID([16]byte{2})
 	traceIDs := []tracestore.GetTraceParams{{TraceID: otherTraceID}, {TraceID: testTraceID}}
@@ -1272,7 +1272,7 @@ func TestGetTraces_StopsArchiveReaderAtMaxTraceSize(t *testing.T) {
 		Return(archiveChunks).Once()
 
 	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
-		MaxTraceSize:       maxTraceSize,
+		MaxSpansPerTrace:   maxTraceSize,
 		ArchiveTraceReader: archiveTraceReader,
 	})
 	gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
@@ -1333,7 +1333,7 @@ func TestGetAggregatedTraces_ReportsTruncation(t *testing.T) {
 			traceReader.On("GetTraces", mock.Anything, tt.traceIDs).
 				Return(chunks).Once()
 			queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
-				MaxTraceSize: tt.maxTraceSize,
+				MaxSpansPerTrace: tt.maxTraceSize,
 			})
 
 			var results []TraceResult
@@ -1368,7 +1368,7 @@ func TestGetAggregatedTraces_ReportsTruncationOfArchiveTrace(t *testing.T) {
 		Return(archiveChunks).Once()
 
 	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
-		MaxTraceSize:       maxTraceSize,
+		MaxSpansPerTrace:   maxTraceSize,
 		ArchiveTraceReader: archiveTraceReader,
 	})
 	var results []TraceResult
