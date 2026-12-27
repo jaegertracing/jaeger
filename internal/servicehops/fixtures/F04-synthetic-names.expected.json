@@ -1,0 +1,296 @@
+{
+  "spanIds": {
+    "d1": "08917f07b53bf526",
+    "d2": "08917e07b53bf373",
+    "h1": "08ba8707b55f07d2",
+    "h2": "08ba8607b55f061f",
+    "h3": "08ba8507b55f046c",
+    "n1": "08b37b07b558d4c0",
+    "n2": "08b37e07b558d9d9",
+    "n3": "08b37d07b558d826",
+    "n4": "08b38007b558dd3f",
+    "n5": "08b37f07b558db8c",
+    "p1": "08d59707b575eaba",
+    "p2": "08d59607b575e907",
+    "p3": "08d59507b575e754",
+    "p4": "08d59407b575e5a1",
+    "r": "af63ef4c86020cd5",
+    "s1": "08d8ff07b578d149",
+    "s2": "08d8fc07b578cc30",
+    "s3": "08d8fd07b578cde3",
+    "s4": "08d90207b578d662",
+    "s5": "08d90307b578d815"
+  },
+  "nodes": [
+    {
+      "entry": "af63ef4c86020cd5",
+      "spans": [
+        "af63ef4c86020cd5",
+        "08d8ff07b578d149",
+        "08d8fc07b578cc30",
+        "08d8fd07b578cde3",
+        "08d90207b578d662",
+        "08d90307b578d815",
+        "08d59707b575eaba",
+        "08d59607b575e907",
+        "08d59507b575e754",
+        "08d59407b575e5a1",
+        "08917f07b53bf526",
+        "08917e07b53bf373",
+        "08b37b07b558d4c0",
+        "08b37e07b558d9d9",
+        "08b37d07b558d826",
+        "08b38007b558dd3f",
+        "08b37f07b558db8c",
+        "08ba8707b55f07d2",
+        "08ba8607b55f061f",
+        "08ba8507b55f046c"
+      ],
+      "service": "A",
+      "endpoint": "GET /"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d8ff07b578d149",
+      "synthetic": true,
+      "service": "peer",
+      "endpoint": "s1"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d8fc07b578cc30",
+      "synthetic": true,
+      "service": "topic",
+      "endpoint": "s2"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d8fd07b578cde3",
+      "synthetic": true,
+      "service": "database",
+      "endpoint": "s3"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d90207b578d662",
+      "synthetic": true,
+      "service": "postgresql",
+      "endpoint": "s4"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d90307b578d815",
+      "synthetic": true,
+      "service": "host.example",
+      "endpoint": "s5"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d59707b575eaba",
+      "synthetic": true,
+      "service": "peer",
+      "endpoint": "p1"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d59607b575e907",
+      "synthetic": true,
+      "service": "peer",
+      "endpoint": "p2"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d59507b575e754",
+      "synthetic": true,
+      "service": "peer",
+      "endpoint": "p3"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08d59407b575e5a1",
+      "synthetic": true,
+      "service": "peer",
+      "endpoint": "p4"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08917f07b53bf526",
+      "synthetic": true,
+      "service": "database",
+      "endpoint": "d1"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08917e07b53bf373",
+      "synthetic": true,
+      "service": "postgresql",
+      "endpoint": "d2"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b37b07b558d4c0",
+      "synthetic": true,
+      "service": "new-name",
+      "endpoint": "n1"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b37e07b558d9d9",
+      "synthetic": true,
+      "service": "new-kind",
+      "endpoint": "n2"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b37d07b558d826",
+      "synthetic": true,
+      "service": "name-1",
+      "endpoint": "n3"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b38007b558dd3f",
+      "synthetic": true,
+      "service": "name-2",
+      "endpoint": "n4"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08b37f07b558db8c",
+      "synthetic": true,
+      "service": "name-3",
+      "endpoint": "n5"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ba8707b55f07d2",
+      "synthetic": true,
+      "service": "synthetic-f9ef13ed",
+      "endpoint": "SELECT orders"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ba8607b55f061f",
+      "synthetic": true,
+      "service": "synthetic-f9ef13ed",
+      "endpoint": "SELECT orders"
+    },
+    {
+      "parent": "af63ef4c86020cd5",
+      "caller": "08ba8507b55f046c",
+      "synthetic": true,
+      "service": "synthetic-9d2edfac",
+      "endpoint": "SELECT users"
+    }
+  ],
+  "links": [
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "database"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "host.example"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "name-1"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "name-2"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "name-3"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "new-kind"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "new-name"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "peer"
+      ],
+      "hops": 5
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "postgresql"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "synthetic-9d2edfac"
+      ],
+      "hops": 1
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "synthetic-f9ef13ed"
+      ],
+      "hops": 2
+    },
+    {
+      "caller": [
+        "A"
+      ],
+      "callee": [
+        "topic"
+      ],
+      "hops": 1
+    }
+  ]
+}

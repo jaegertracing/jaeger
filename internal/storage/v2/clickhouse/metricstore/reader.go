@@ -5,6 +5,7 @@ package metricstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -33,7 +34,7 @@ func NewReader(conn driver.Conn) *Reader {
 
 func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.LatenciesQueryParameters) (*metrics.MetricFamily, error) {
 	base := params.BaseQueryParameters
-	start, end := queryWindow(base)
+	start, end := queryWindowUnixNano(base)
 	step := stepSeconds(base)
 	kinds := convertSpanKinds(base.SpanKinds)
 	return r.queryMetrics(ctx, metricsQuery{
@@ -48,7 +49,7 @@ func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.Latencies
 
 func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQueryParameters) (*metrics.MetricFamily, error) {
 	base := params.BaseQueryParameters
-	start, end := queryWindow(base)
+	start, end := queryWindowUnixNano(base)
 	step := stepSeconds(base)
 	kinds := convertSpanKinds(base.SpanKinds)
 	return r.queryMetrics(ctx, metricsQuery{
@@ -63,7 +64,7 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 
 func (r *Reader) GetErrorRates(ctx context.Context, params *metricstore.ErrorRateQueryParameters) (*metrics.MetricFamily, error) {
 	base := params.BaseQueryParameters
-	start, end := queryWindow(base)
+	start, end := queryWindowUnixNano(base)
 	step := stepSeconds(base)
 	kinds := convertSpanKinds(base.SpanKinds)
 	return r.queryMetrics(ctx, metricsQuery{
@@ -74,6 +75,13 @@ func (r *Reader) GetErrorRates(ctx context.Context, params *metricstore.ErrorRat
 		opQuery:   sql.SelectErrorRatesByOperation,
 		args:      []any{step, start, end, base.ServiceNames, kinds},
 	}, base)
+}
+
+// GetDimensions returns the set of pre-configured filterable dimensions.
+// TODO(#7433): the ClickHouse metricstore does not yet support dimension
+// filtering. Returning an empty slice tells the UI to hide the dropdowns.
+func (*Reader) GetDimensions(context.Context) ([]metricstore.Dimension, error) {
+	return nil, nil
 }
 
 type metricsQuery struct {
@@ -92,6 +100,9 @@ func (r *Reader) queryMetrics(
 	cfg metricsQuery,
 	params metricstore.BaseQueryParameters,
 ) (*metrics.MetricFamily, error) {
+	if len(params.Filters) > 0 {
+		return nil, fmt.Errorf("dimension filtering: %w", errors.ErrUnsupported)
+	}
 	name, desc := cfg.baseName, cfg.baseDesc
 	query := cfg.baseQuery
 	if params.GroupByOperation {
@@ -164,18 +175,18 @@ func rowsToMetricFamily(rows driver.Rows, name, desc string, groupByOperation bo
 	}, nil
 }
 
-// queryWindow extracts the start and end time from BaseQueryParameters.
-func queryWindow(p metricstore.BaseQueryParameters) (start, end time.Time) {
-	end = time.Now().UTC()
+// queryWindowUnixNano extracts the start and end time from BaseQueryParameters, in the form
+// that the statements bind.
+func queryWindowUnixNano(p metricstore.BaseQueryParameters) (start, end int64) {
+	endTime := time.Now()
 	if p.EndTime != nil {
-		end = p.EndTime.UTC()
+		endTime = *p.EndTime
 	}
 	lookback := defaultLookback
 	if p.Lookback != nil {
 		lookback = *p.Lookback
 	}
-	start = end.Add(-lookback)
-	return start, end
+	return sql.TimeBoundUnixNano(endTime.Add(-lookback)), sql.TimeBoundUnixNano(endTime)
 }
 
 // stepSeconds extracts the step duration in seconds from BaseQueryParameters.

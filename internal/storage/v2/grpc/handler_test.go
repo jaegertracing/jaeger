@@ -144,6 +144,44 @@ func TestHandler_GetTraces(t *testing.T) {
 	}
 }
 
+func TestHandler_GetTraces_EightByteTraceID(t *testing.T) {
+	start := time.Now()
+	end := start.Add(time.Minute)
+	// 8-byte trace ID must be placed in the low 64-bit half, matching model.TraceIDFromBytes semantics.
+	expectedTraceID := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8})
+	query := []tracestore.GetTraceParams{
+		{
+			TraceID: expectedTraceID,
+			Start:   start,
+			End:     end,
+		},
+	}
+	trace := makeTestTrace()
+	td := jptrace.TracesData(trace)
+
+	reader := new(tracestoremocks.Reader)
+	writer := new(tracestoremocks.Writer)
+	depReader := new(depstoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, query).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			yield([]ptrace.Traces{trace}, nil)
+		})).Once()
+
+	server := NewHandler(reader, writer, depReader)
+	stream := &testStream{}
+	err := server.GetTraces(&storage.GetTracesRequest{
+		Query: []*storage.GetTraceParams{
+			{
+				TraceId:   []byte{1, 2, 3, 4, 5, 6, 7, 8},
+				StartTime: start,
+				EndTime:   end,
+			},
+		},
+	}, stream)
+	require.NoError(t, err)
+	require.Equal(t, []*jptrace.TracesData{&td}, stream.sent)
+}
+
 func TestHandler_GetServices(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -858,6 +896,39 @@ func TestHandler_FindTraceSummaries_NotImplemented(t *testing.T) {
 		"the client reads the status back as the missing capability the reader reported")
 }
 
+func TestHandler_MissingQueryReturnsInvalidArgument(t *testing.T) {
+	// An omitted nested query message is valid protobuf. All three search handlers
+	// must refuse it before they dereference it, without calling the storage reader.
+	assertMissingQuery := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "missing query", status.Convert(err).Message())
+	}
+	t.Run("FindTraces", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		assertMissingQuery(t, handler.FindTraces(&storage.FindTracesRequest{}, &testStream{}))
+		reader.AssertNotCalled(t, "FindTraces", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
+	t.Run("FindTraceIDs", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		_, err := handler.FindTraceIDs(context.Background(), &storage.FindTraceIDsRequest{})
+		assertMissingQuery(t, err)
+		reader.AssertNotCalled(t, "FindTraceIDs", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
+	t.Run("FindTraceSummaries", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		assertMissingQuery(t, handler.FindTraceSummaries(&storage.FindTraceSummariesRequest{}, &summaryStream{}))
+		reader.AssertNotCalled(t, "FindTraceSummaries", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
+}
+
 func TestHandler_FindTraceSummaries_Success(t *testing.T) {
 	now := time.Unix(1000, 0).UTC()
 	want := []tracestore.TraceSummary{
@@ -1163,7 +1234,7 @@ func TestHandler_FindSpansPreservesQuery(t *testing.T) {
 		Filter:       &expression.Call{Op: "custom", Args: []expression.Expression{}},
 		OrderBy: []tracestore.SpanSortOrder{
 			{Expression: &expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"}},
-			{Expression: &expression.FieldRef{Level: expression.LevelSpan, Name: "custom"}, Direction: "custom"},
+			tracestore.OrderBySpanField("custom", "custom"),
 		},
 		Pagination: tracestore.Pagination{PageSize: 5, PageToken: "cursor"},
 	}

@@ -1,0 +1,102 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The service name of a synthetic node (RFC 0023, section 3.3). Every span below
+# the root is a leaf CLIENT span of service A, so each adds one synthetic node.
+trace:
+  - {id: r, service: A, kind: server, name: GET /}
+
+  # Each step of the naming order wins over the steps after it.
+  - id: s1
+    parent: r
+    service: A
+    kind: client
+    attributes:
+      peer.service: peer
+      messaging.destination.name: topic
+      db.namespace: database
+      db.system.name: postgresql
+      server.address: host.example
+  - id: s2
+    parent: r
+    service: A
+    kind: client
+    attributes:
+      messaging.destination.name: topic
+      db.namespace: database
+      db.system.name: postgresql
+      server.address: host.example
+  - id: s3
+    parent: r
+    service: A
+    kind: client
+    attributes: {db.namespace: database, db.system.name: postgresql, server.address: host.example}
+  - {id: s4, parent: r, service: A, kind: client, attributes: {db.system.name: postgresql, server.address: host.example}}
+  - {id: s5, parent: r, service: A, kind: client, attributes: {server.address: host.example}}
+
+  # The four names of the peer service attribute give the same service name.
+  - {id: p1, parent: r, service: A, kind: client, attributes: {server.service.name: peer}}
+  - {id: p2, parent: r, service: A, kind: client, attributes: {service.peer.name: peer}}
+  - {id: p3, parent: r, service: A, kind: client, attributes: {peer.service.name: peer}}
+  - {id: p4, parent: r, service: A, kind: client, attributes: {peer.service: peer}}
+
+  # The old and the new name of the database attributes give the same service name.
+  - {id: d1, parent: r, service: A, kind: client, attributes: {db.name: database}}
+  - {id: d2, parent: r, service: A, kind: client, attributes: {db.system: postgresql}}
+
+  # A span with several names of one attribute: the newest name wins.
+  - {id: n1, parent: r, service: A, kind: client, attributes: {db.namespace: new-name, db.name: old-name}}
+  - {id: n2, parent: r, service: A, kind: client, attributes: {db.system.name: new-kind, db.system: old-kind}}
+  - id: n3
+    parent: r
+    service: A
+    kind: client
+    attributes: {server.service.name: name-1, service.peer.name: name-2, peer.service.name: name-3, peer.service: name-4}
+  - id: n4
+    parent: r
+    service: A
+    kind: client
+    attributes: {service.peer.name: name-2, peer.service.name: name-3, peer.service: name-4}
+  - {id: n5, parent: r, service: A, kind: client, attributes: {peer.service.name: name-3, peer.service: name-4}}
+
+  # No naming attribute: the name is computed from the service and the name of
+  # the caller span, so two spans with one name get one service name, and a
+  # span with another name gets another. An empty attribute names nothing.
+  - {id: h1, parent: r, service: A, kind: client, name: SELECT orders}
+  - {id: h2, parent: r, service: A, kind: client, name: SELECT orders, attributes: {peer.service: ""}}
+  - {id: h3, parent: r, service: A, kind: client, name: SELECT users}
+expect:
+  nodes:
+    - {entry: r, spans: [r, s1, s2, s3, s4, s5, p1, p2, p3, p4, d1, d2, n1, n2, n3, n4, n5, h1, h2, h3]}
+    - {synthetic: true, service: peer, parent: r, caller: s1}
+    - {synthetic: true, service: topic, parent: r, caller: s2}
+    - {synthetic: true, service: database, parent: r, caller: s3}
+    - {synthetic: true, service: postgresql, parent: r, caller: s4}
+    - {synthetic: true, service: host.example, parent: r, caller: s5}
+    - {synthetic: true, service: peer, parent: r, caller: p1}
+    - {synthetic: true, service: peer, parent: r, caller: p2}
+    - {synthetic: true, service: peer, parent: r, caller: p3}
+    - {synthetic: true, service: peer, parent: r, caller: p4}
+    - {synthetic: true, service: database, parent: r, caller: d1}
+    - {synthetic: true, service: postgresql, parent: r, caller: d2}
+    - {synthetic: true, service: new-name, parent: r, caller: n1}
+    - {synthetic: true, service: new-kind, parent: r, caller: n2}
+    - {synthetic: true, service: name-1, parent: r, caller: n3}
+    - {synthetic: true, service: name-2, parent: r, caller: n4}
+    - {synthetic: true, service: name-3, parent: r, caller: n5}
+    - {synthetic: true, service: synthetic-f9ef13ed, parent: r, caller: h1}
+    - {synthetic: true, service: synthetic-f9ef13ed, parent: r, caller: h2}
+    - {synthetic: true, service: synthetic-9d2edfac, parent: r, caller: h3}
+  links:
+    - {caller: [A], callee: [database], hops: 2}
+    - {caller: [A], callee: [host.example], hops: 1}
+    - {caller: [A], callee: [name-1], hops: 1}
+    - {caller: [A], callee: [name-2], hops: 1}
+    - {caller: [A], callee: [name-3], hops: 1}
+    - {caller: [A], callee: [new-kind], hops: 1}
+    - {caller: [A], callee: [new-name], hops: 1}
+    - {caller: [A], callee: [peer], hops: 5}
+    - {caller: [A], callee: [postgresql], hops: 2}
+    - {caller: [A], callee: [synthetic-9d2edfac], hops: 1}
+    - {caller: [A], callee: [synthetic-f9ef13ed], hops: 2}
+    - {caller: [A], callee: [topic], hops: 1}

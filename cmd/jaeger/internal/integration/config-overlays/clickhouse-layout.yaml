@@ -1,0 +1,22 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The Jaeger binary merges this file over a ClickHouse configuration. In the
+# merged configuration both backends use the database that CLICKHOUSE_DATABASE
+# names, whose tables are in the attribute layout that
+# CLICKHOUSE_ATTRIBUTE_LAYOUT names.
+
+extensions:
+  jaeger_storage:
+    backends:
+      some-storage:
+        clickhouse:
+          database: ${env:CLICKHOUSE_DATABASE}
+          attribute_layout: ${env:CLICKHOUSE_ATTRIBUTE_LAYOUT}
+    metric_backends:
+      some-metrics:
+        clickhouse:
+          database: ${env:CLICKHOUSE_DATABASE}
+          # The metric backend opens the same tables, so it has to name their
+          # layout as well.
+          attribute_layout: ${env:CLICKHOUSE_ATTRIBUTE_LAYOUT}

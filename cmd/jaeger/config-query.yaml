@@ -6,11 +6,13 @@ service:
   pipelines:
     traces:
       receivers: [nop]
-      processors: [batch]
+      processors: []
       exporters: [nop]
   telemetry:
     resource:
-      service.name: jaeger-query
+      attributes:
+        - name: service.name
+          value: jaeger-query
     metrics:
       level: detailed
       readers:
@@ -45,7 +47,6 @@ receivers:
   nop:
 
 processors:
-  batch:
 
 exporters:
   nop:

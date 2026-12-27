@@ -1,48 +1,8 @@
 # Request for Comments (RFCs)
 
-This directory contains Request for Comments (RFC) documents for the Jaeger project. An RFC describes a problem, surveys the solution space, and proposes a concrete approach — so that the approach can be discussed and revised before it is built. RFCs are the starting point for new design work in Jaeger; decisions that have already been taken are recorded as ADRs in [`docs/adr/`](../adr/).
-
-## ADR or RFC?
-
-Write an RFC when the work has not been decided yet. Write an ADR when you are recording an outcome — a decision already taken, or a design already in the code.
-
-| | RFC (this directory) | [ADR](../adr/) |
-| --- | --- | --- |
-| **Purpose** | Propose an approach and invite comment before building it | Record a decision already taken, or document a design already in the code |
-| **Written** | Before the work | At or after the decision |
-| **Voice** | "We propose to…", alternatives weighed, one recommended | "We decided…" / "This is how it works", with consequences |
-| **Typical sections** | Abstract, Motivation, Design, Alternatives, Implementation Plan | Context, Decision, Consequences |
-| **Maintenance** | Prose frozen after merge; Status and milestone tracking kept current | Edited in place for a change affecting part of it; see [ADR lifecycle](../adr/README.md#lifecycle) |
-| **End state** | Implemented (optionally graduating into an ADR), Superseded, or abandoned | Extended, or superseded by a later ADR |
-| **File name** | `NNNN-slug.md` (four digits) | `NNN-slug.md` (three digits) |
-
-## Lifecycle
-
-An RFC starts as a proposal, open to comment and revision. Once its approach is adopted, the RFC doubles as the **plan of record for the work**: it decomposes the implementation into independently shippable milestones — in an `Implementation Plan` or `Roadmap` section, and for longer-running efforts a summary `Implementation status` table near the top — and that decomposition is where delivery is tracked.
-
-At the same time, the RFC's narrative is a point-in-time snapshot of the system and the plan as of when it was written, and is read that way later. Those two roles pull in opposite directions, and the split is resolved by editing a merged RFC in one way only:
-
-- **Keep the delivery tracking current.** As each milestone lands, mark it ✅ and link the PR that delivered it, and update the top-level `Status` field — done by the PR implementing the milestone, in that same PR. [RFC 0007](./0007-synchronous-elasticsearch-writes.md) annotates its milestones in place; [RFC 0008](./0008-ai-gateway-mcp-tool-routing.md) keeps a status table up front. Both shapes are fine.
-- **Leave the prose alone.** Do not rewrite the abstract, design sections, or diagrams to track the evolving codebase. When the design changes materially, supersede the RFC with a new one instead of editing the old one into agreement with the code. [RFC 0002](./0002-ai-gateway-contextual-tools.md) is the example: its tool-routing choice is superseded by [RFC 0008](./0008-ai-gateway-mcp-tool-routing.md), and the document itself is retained unchanged, with a note pointing forward.
-
-### Graduating into an ADR
-
-Once an RFC's work is fully delivered, mark it Implemented. An implemented RFC is still a proposal document, though — it carries the whole trade-off analysis and the milestone-by-milestone history, which is not what a reader wanting to know how the system works today should have to wade through. So if the resulting architecture is worth an enduring reference, graduate it: capture the outcome in a fresh [ADR](../adr/) that states the resulting design, and leave the RFC as the record of how that design was arrived at. Do not mutate the RFC into documentation.
-
-The two documents then point at each other through their `Status` fields — the RFC's says "graduated into ADR-NNN", the ADR's says "graduated from RFC NNNN" — so a reader landing on either one finds the other. [RFC 0006](./0006-unified-elasticsearch-client.md) → [ADR-012](../adr/012-unified-elasticsearch-client.md) is the worked example.
-
-Graduation is optional and not the only end state. An RFC may also be superseded by a later RFC, or simply abandoned — in both cases it stays in this directory as a record of what was considered.
-
-## Conventions
-
-- File name `NNNN-short-slug.md`, next number in sequence; title `# RFC NNNN: Title`.
-- Header block: Status, Author(s), Created, Last Updated, plus Issue / Related / Supersedes links where applicable. Statuses in use: Draft, Partially Implemented, Implemented, Superseded.
-- Open with an Abstract, then numbered sections starting at `1. Motivation`.
-- Add an entry to the index below, prefixed with the status marker that matches the header block (see the legend there). When an RFC's status changes, change the marker in the same PR.
+[ADR-000](../adr/000-writing-rfcs-and-adrs.md) holds the rules and workflows for RFCs and [ADRs](../adr/).
 
 ## RFCs in This Repository
-
-Each entry is marked with the RFC's status: ✅ Implemented · 🚧 Partially implemented · 📝 Draft · ♻️ Superseded. The RFC's own `Status` header is the source of truth; open the document for the milestone-level detail.
 
 - 📝 [0001: GenAI Observability Data Layer](./0001-genai-data-layer.md) - Store and query GenAI evaluation results and benchmark datasets, correlated with traces, without adding an external SQL database
 - ✅ [0002: AI Gateway — Frontend-Driven Contextual Tools](./0002-ai-gateway-contextual-tools.md) - Per-turn UI tool registration via ACP extension method; its §5 tool-routing decision was later superseded by [RFC 0008](./0008-ai-gateway-mcp-tool-routing.md)
@@ -60,5 +20,13 @@ Each entry is marked with the RFC's status: ✅ Implemented · 🚧 Partially im
 - 📝 [0014: Search Result Pagination](./0014-search-result-pagination.md) - End-to-end keyset pagination for trace search via an opaque page token, with backend capability declaration for honest degradation; the ES/OS design replaces the approximate terms aggregation with collapse + `search_after`
 - 📝 [0015: Typed Attribute Indexing for Elasticsearch/OpenSearch](./0015-typed-attribute-indexing-elasticsearch.md) - Index attribute values at their own type, not only as keywords, so the ordered and type-qualified predicates of RFC 0005 become answerable on ES/OS
 - 📝 [0016: Span Search — Returning Matching Spans Instead of Traces](./0016-span-search.md) - A `FindSpans` endpoint that keeps the spans a search matched instead of aggregating them into trace identity, paginated by RFC 0014's cursor, with room reserved for the projection and grouping clauses RFC 0005 deferred
-- 📝 [0017: ClickHouse Schema — Comparison With the ClickStack / OTel Exporter Schema](./0017-clickhouse-schema-vs-clickstack.md) - Field-by-field comparison of Jaeger's ClickHouse schema with the OpenTelemetry `clickhouseexporter` schema that ClickStack documents, adopting its codecs, `LowCardinality`, and table settings, and deciding attribute indexing by a `JSON`-type spike with ClickStack's pairwise Bloom filter as the fallback
+- 🚧 [0017: Evolving the ClickHouse Schema](./0017-clickhouse-schema-vs-clickstack.md) - Changes to Jaeger's ClickHouse schema, several influenced by ClickStack: codecs, `LowCardinality` and table settings, configurable attribute hoisting, a `key=value` text index, and typed `Map` columns for attributes, opt-in until a retest gates the default
 - 📝 [0018: Streaming Responses in the API v3 HTTP Gateway](./0018-streaming-http-api.md) - Stream server-streaming API v3 RPCs over HTTP as newline-delimited JSON behind an `Accept`-header opt-in, with in-band errors, per-message-flushed gzip, and the buffered response unchanged for existing clients
+- 📝 [0019: SQL as an Input Query Language for Trace Search](./0019-sql-query-surface.md) - Accept a read-only SQL `SELECT` over a virtual `spans`/`events`/`links`/`traces` schema, compile it in the query service to the RFC 0005 expression tree and the RFC 0016 result-shaping fields, keep joins and the structural tier out of scope, and parse it with an existing pure-Go library rather than a new grammar
+- 📝 [0020: Badger Span Kind Index](./0020-badger-spankind-index.md) - Extend Badger's operation index and cache to support returning and filtering operations by span kind in `GetOperations`
+- 📝 [0021: SPM Dimension Filtering](./0021-spm-dimension-filtering.md) - Add backend API support and operator-declared dimension filtering for Prometheus-backed SPM; UI integration and Elasticsearch/OpenSearch filtering remain separate work
+- 📝 [0022: ClickHouse Schema Migrations](./0022-clickhouse-schema-migrations.md) - Amend the ClickHouse schema after it reached users by keeping the per-object templates as the living schema and adding hand-written per-object deltas per schema version, each applied whole by the binary or by the operator and checked against the templates in CI; weighed against golang-migrate and in-house versioned deltas, the Cassandra full-copy layout, generated deltas and reconciliation
+- 📝 [0023: Service Hops — One Rule for Collapsing a Trace into a Service Graph](./0023-service-hops.md) - Define once how a trace is split into nodes, one per visit to a service, joined by hops, and how the Trace Graph, Trace Diff, the Deep Dependency Graph and the dependency graph group them, with a reference implementation in Go and test fixtures that the other implementations run; the milestones migrate the Memory and Badger stores and jaeger-ui
+- 📝 [0024: Multi-Tenancy — One Owner for the Tenant List](./0024-multi-tenancy.md) - Move the `multi_tenancy` configuration to the `jaeger_storage` extension, so that the servers and the storage backends read one tenant list, set the tenant on the write path in the storage exporter, and let the memory store hold exactly the configured tenants
+- 🚧 [0026: Behavioral Rules for Jaeger Services](./0026-service-behavior-rules.md) - Rules for what a service does at its limits: it bounds the memory, the time and the response size of one request, tells the client when a result is cut short or partial, returns errors that say whether a retry is worthwhile, takes the tenant from the request and never from a page token, keeps the data of one tenant from the clients of another, and limits the work that it accepts at one time; each rule names its source in Google's AIPs, OWASP API4, the Amazon Builders' Library or the OTLP specification, and a new or changed API is reviewed against the rules
+- 🚧 [0027: The Meaning of a Time Range in a Query](./0027-time-range-semantics.md) - Define the time range of a search and of an aggregate query as a half-open range, which a search compares with the `start_time` of a span, with a survey of how other tracing systems read a time range and an inventory of the changes that bring the storage backends, the SQL compiler and the documents in line

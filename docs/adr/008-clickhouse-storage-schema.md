@@ -1,7 +1,7 @@
 # ADR-008: ClickHouse Storage Schema
 
 * **Status**: Implemented
-* **Date**: 2026-04-25 (limitations extended 2026-10-08)
+* **Date**: 2026-04-25 (limitations extended 2026-10-08; operations sort key extended 2026-11-07; hoisted attributes added 2026-11-10; text index of a hoisted attribute added 2026-12-13)
 
 ## Context
 
@@ -140,9 +140,46 @@ The result tells the query builder, for each requested string key, exactly which
 2. For every `(type, level)` pair that parses successfully, emits one `arrayExists(...)` predicate against the corresponding column (e.g. `int_attributes` at the span level, `resource_str_attributes` at the resource level).
 3. `OR`s the predicates together inside a single `AND ( ... )` block per attribute key.
 
-If `attribute_metadata` has no entry for a key (newly-seen key, or the materialized view hasn't caught up yet), or if the supplied value can't be parsed as any of the observed types, the builder falls back to "string at every level" — preserving correctness at the cost of a wider scan. The fallback path is in [`query_builder.go`](../../internal/storage/v2/clickhouse/tracestore/query_builder.go) as `appendStringAttributeFallback`.
+If `attribute_metadata` has no entry for a key (newly-seen key, or the materialized view hasn't caught up yet), or if the supplied value can't be parsed as any of the observed types, the builder falls back to "string at every level" — preserving correctness at the cost of a wider scan. The fallback path is in [`query_builder.go`](../../internal/storage/v2/clickhouse/tracestore/query_builder.go), in `buildStringAttributeCondition`.
+
+### Hoisted Attributes
+
+The typed groups make every attribute searchable, at the cost of reading a group's whole key and value arrays for each span. A deployment that searches a few attributes far more often than the rest can list them in `hoisted_attributes` ([RFC 0017 §5.2](../rfc/0017-clickhouse-schema-vs-clickstack.md)). For each entry, identified by level, key and stored type, the `spans` table has a `MATERIALIZED` column that ClickHouse computes from the typed group on insert:
+
+```sql
+input_tokens Nullable(Int64) MATERIALIZED
+    if(has(int_attributes.key, 'gen_ai.usage.input_tokens'),
+       int_attributes.value[indexOf(int_attributes.key, 'gen_ai.usage.input_tokens')],
+       NULL) CODEC(ZSTD(1))
+```
+
+The typed groups remain the source of truth. The column is a copy: traces are read from the groups, and `attribute_metadata` is filled from them. Only the span and resource levels and the four scalar types can be hoisted.
+
+The column holds one value per span, so hoisting treats the attributes of a level as a map with unique keys, as OTLP requires. If a span carries the same key twice in one typed group, the column holds the first value, and a search for the second value finds that span only while the attribute is not hoisted.
+
+The reader resolves an attribute's type exactly as before, and then, for each level and type it would search, compares the dedicated column when one is configured and the typed group otherwise. A key hoisted at one level or type is still searched in the groups at the others. The condition on the column is `(column IS NOT NULL AND column = ?)`, not a bare equality: a bare equality is `NULL` on a span without the attribute and stays `NULL` under `NOT`, which would drop a span that the array condition keeps.
+
+At startup the backend compares every configured column with `system.columns` and refuses to start on a missing or different column, because a reader that compared a column holding another attribute would return wrong results without an error. It adds the columns only to a table it creates, and it never rewrites existing parts; the operator runs the `ALTER TABLE` and the optional `MATERIALIZE COLUMN` (see the [backend README](../../internal/storage/v2/clickhouse/README.md#hoisted-attributes)). The backend treats the text index of a hoisted string attribute that has a `text_index` section in the same way. It declares the index only in a table that it creates, and the operator adds it to an existing table. The backend refuses to start when the table that stores the spans has no text index on the lowercased column, because a `fulltext` condition then reads every value. It also refuses to start when that index has a tokenizer other than `splitByNonAlpha`, or a `preprocessor` or `postprocessor` argument, because the condition then returns other rows than a scan. When `spans` is a `Distributed` table and the server that the backend connects to has no `spans_local` table, the backend cannot see the table that stores the spans and does not check the index.
 
 ---
+
+#### Naming the Hoisted Columns
+
+The operator names each hoisted column, and the columns share the `spans` table with the backend's own. A later release can therefore add a column whose name an operator already gave to a hoisted column. Three ways to name the columns were compared (🟢 good, 🟨 partial, ❌ poor):
+
+| Criterion | No prefix ✅ (chosen) | Required prefix, such as `mat_` | Prefix recommended, not enforced |
+| --- | --- | --- | --- |
+| A name is short in SQL written by hand and in a UI that lists columns | 🟢 | ❌ | 🟨¹ |
+| An upgrade that adds a column cannot collide with a hoisted column | ❌² | 🟢 | 🟨¹ |
+| A collision is reported, not silent | 🟢³ | 🟢 | 🟢³ |
+| The rule can change after a release without breaking a configuration | 🟨⁴ | 🟢 | 🟨⁴ |
+
+- ¹ It holds only for the operators who follow the recommendation.
+- ² The collision needs the operator to have chosen exactly the name of the new column. A name derived from the attribute key, such as `gen_ai_request_model`, is unlikely to be one.
+- ³ The backend compares the configured names with the columns of its table template at startup, refuses to start on a match and names the entry. A test pins the list of columns that this comparison reads from the template.
+- ⁴ A prefix required later would invalidate every configuration written without one.
+
+The columns have no prefix. The first row decided it: the name is typed in every query against the table and shown wherever columns are listed, while a collision needs a specific coincidence, is reported at startup, and is repaired by dropping the hoisted column and adding it under another name, which rewrites that one column. The cost accepted is that such an upgrade does not start until the operator renames the column.
 
 ## Table Schema
 
@@ -188,11 +225,13 @@ Two skip indexes are defined on the `spans` table:
 
 `start_time` does not need a separate `minmax` index: daily partitioning provides coarse time pruning, and the third component of the primary key provides fine-grained pruning within each partition.
 
+The backend also declares a text index on the lowercased column of each [hoisted attribute](#hoisted-attributes) of type string that has a `text_index` section. ClickHouse answers a `fulltext` condition on that attribute from the index.
+
 ### TTL
 
 The `spans` and `trace_id_timestamps` tables accept an optional TTL on their time columns (`start_time` and `end`, respectively). When configured, ClickHouse automatically deletes rows past the TTL during background merges, so retention has no separate write path.
 
-The remaining tables (`services`, `operations`, `attribute_metadata`, `dependencies`) do not carry a TTL. They are small relative to `spans` — they accumulate at most one row per unique `(service)`, `(service, span_kind)`, or `(attribute_key, type, level)` triple — and `AggregatingMergeTree` deduplicates them in the background, so unbounded growth is not a practical concern in the alpha. If a service or attribute key permanently disappears from the workload, its row in these tables will linger; that is an accepted trade-off for the simpler write path. Adding TTL (or a periodic compaction step) to these tables is something we may revisit if long-running deployments accumulate enough stale entries to hurt query-builder performance.
+The remaining tables (`services`, `operations`, `attribute_metadata`, `dependencies`) do not carry a TTL. They are small relative to `spans` — they accumulate at most one row per unique `(service)`, `(service, span_kind, name)`, or `(attribute_key, type, level)` triple — and `AggregatingMergeTree` deduplicates them in the background, so unbounded growth is not a practical concern in the alpha. If a service or attribute key permanently disappears from the workload, its row in these tables will linger; that is an accepted trade-off for the simpler write path. Adding TTL (or a periodic compaction step) to these tables is something we may revisit if long-running deployments accumulate enough stale entries to hurt query-builder performance.
 
 ---
 
@@ -208,9 +247,62 @@ DDL: [`create_services_table.sql`](../../internal/storage/v2/clickhouse/sql/crea
 
 ### `operations`
 
-Used by `GetOperations`. The composite key `(service_name, span_kind)` covers both query patterns supported by the API: filtering by service alone, or by service + span kind.
+Used by `GetOperations`. The composite key `(service_name, span_kind, name)` deduplicates each unique operation while covering both query patterns supported by the API: filtering by service alone, or by service + span kind.
 
 DDL: [`create_operations_table.sql`](../../internal/storage/v2/clickhouse/sql/create_operations_table.sql), populated by [`create_operations_mv.sql`](../../internal/storage/v2/clickhouse/sql/create_operations_mv.sql).
+
+#### Upgrading Existing Schemas
+
+Schema creation uses `CREATE TABLE IF NOT EXISTS`, so existing deployments with the old `(service_name, span_kind)` sorting key must rebuild the storage table and materialized view manually. With `table_engine.cluster` configured, the storage table is `operations_local`; leave the public `Distributed` table `operations` in place because its columns and target do not change.
+
+Run the rebuild in the Jaeger database during an off-peak maintenance window. Pause span ingestion and let any queued `Distributed` writes finish before taking the backup. Operation lookups may be unavailable or incomplete during the rebuild, and the backup scans all retained spans. The rebuild does not modify the span storage table.
+
+Before dropping anything, save the storage table definition with `SHOW CREATE TABLE operations` (or `SHOW CREATE TABLE operations_local` for the `Distributed` layout) and the view definition with `SHOW CREATE TABLE operations_mv`.
+If the database uses `Atomic` and the replicated storage table's Keeper path contains `{uuid}`, either in its engine arguments or in `default_replica_path`, plan the `CREATE TABLE` before dropping the old table. Run a single `CREATE TABLE ... ON CLUSTER` covering all replicas, or specify the same new table `UUID` in the `CREATE TABLE` on every replica. Separate creates with no explicit UUID can fail or put replicas on different Keeper paths.
+
+Before any `DROP`, export the result of the following query to a backup outside the tables being rebuilt. The operations table has no TTL and may still contain names whose source spans have expired. Conversely, retained spans may contain names already lost from `operations` due to the old sorting key. Exporting both sources before the rebuild preserves the names visible in either source at export time, even if those spans expire before the restore.
+
+```sql
+SELECT service_name, name, span_kind FROM operations
+UNION DISTINCT
+SELECT service_name, name, kind AS span_kind FROM spans;
+```
+
+In the `Distributed` layout, query `operations_local` and `spans_local` instead of the public tables. In a replicated or `Distributed` deployment, run the export once per shard on an up-to-date replica and keep the exports separate by shard. Verify the backup before proceeding.
+
+For single-node deployments using `AggregatingMergeTree` without a `Distributed` table, edit the saved `CREATE TABLE` statement before dropping anything. Change only `ORDER BY` to `(service_name, span_kind, name)` and keep all other clauses, including any custom `storage_policy`. After verifying the backup, drop the view and table:
+
+```sql
+DROP VIEW IF EXISTS operations_mv;
+DROP TABLE IF EXISTS operations;
+```
+
+Run the edited `CREATE TABLE` statement to recreate `operations`, then recreate the materialized view:
+
+```sql
+CREATE MATERIALIZED VIEW IF NOT EXISTS operations_mv TO operations AS
+SELECT
+    name,
+    kind AS span_kind,
+    service_name
+FROM spans
+GROUP BY
+    service_name,
+    name,
+    kind;
+```
+
+Restore the saved tuples into `operations (service_name, name, span_kind)`.
+
+For replicated or `Distributed` deployments, use `operations_local` and `spans_local` in the `Distributed` layout, or `operations` and `spans` otherwise. The view is always named `operations_mv`. Complete each DDL step on all nodes before starting the next. With an `Atomic` database, run the statements on each node, except when using the cluster-wide `CREATE TABLE` described above. With a `Replicated` database, submit each DDL statement once to the database and verify it has taken effect on all nodes before proceeding. Jaeger does not emit `ON CLUSTER` DDL.
+
+1. Drop `operations_mv` with `DROP VIEW IF EXISTS operations_mv`.
+2. Drop the storage table with `DROP TABLE IF EXISTS operations_local SYNC` (or `DROP TABLE IF EXISTS operations SYNC` without the `Distributed` layout). When reusing the Keeper path for a replicated table, wait for the synchronous drops to finish on every replica before recreating the table anywhere. Otherwise old metadata in Keeper can reject the new sorting key.
+3. Recreate the storage table from its saved definition with `ORDER BY (service_name, span_kind, name)`. Preserve the existing engine and any configured Keeper path and replica arguments. If the original DDL used `ReplicatedAggregatingMergeTree` without arguments, keep that form so ClickHouse uses its defaults.
+4. Recreate `operations_mv` using the `GROUP BY` in the snippet above. In the `Distributed` layout, the view must read from `spans_local` and write to `operations_local`.
+5. Restore each shard's saved tuples **once per shard**, directly into that shard's rebuilt storage table (`operations_local` in the `Distributed` layout). For a replicated storage table, confirm the replicas in each shard share the expected Keeper path before restoring on one replica; the inserted rows replicate within the shard.
+
+Verify that the restore succeeded before resuming ingestion. Operation names absent from both sources at export time cannot be recovered by the rebuild or by rolling back the Jaeger binary.
 
 ### `trace_id_timestamps`
 

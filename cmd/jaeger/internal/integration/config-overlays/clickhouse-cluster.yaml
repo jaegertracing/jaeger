@@ -1,0 +1,22 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The jaeger binary merges this file over a ClickHouse configuration. The merged
+# configuration creates the schema of the trace backend on the ClickHouse
+# cluster that CLICKHOUSE_CLUSTER_NAME names.
+
+extensions:
+  jaeger_storage:
+    backends:
+      some-storage:
+        clickhouse:
+          table_engine:
+            # The configuration under this file enables `merge_tree`, and the
+            # backend rejects it together with `replicated`.
+            merge_tree:
+              enabled: false
+            # The block is empty because a Replicated database rejects a Keeper
+            # path and a replica name in the engine.
+            replicated: {}
+            cluster:
+              name: ${env:CLICKHOUSE_CLUSTER_NAME}

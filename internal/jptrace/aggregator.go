@@ -24,16 +24,32 @@ func AggregateTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[ptra
 //
 // The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
 func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+	return aggregateWithLimit(tracesSeq, maxSize, false)
+}
+
+// AggregateSingleTraceWithLimit is AggregateTracesWithLimit for a sequence that holds one
+// trace. It stops consuming tracesSeq as soon as the trace exceeds maxSize, which
+// AggregateTracesWithLimit cannot do, because the sequence gives it no way to skip to
+// the next trace.
+func AggregateSingleTraceWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+	return aggregateWithLimit(tracesSeq, maxSize, true)
+}
+
+func aggregateWithLimit(
+	tracesSeq iter.Seq2[[]ptrace.Traces, error],
+	maxSize int,
+	stopWhenTruncated bool,
+) iter.Seq2[ptrace.Traces, error] {
 	return func(yield func(trace ptrace.Traces, err error) bool) {
 		currentTrace := ptrace.NewTraces()
 		currentTraceID := pcommon.NewTraceIDEmpty()
 		currentSpanCount := 0
 		currentTruncated := false
-		cont := true
+		canYield := true
 
 		tracesSeq(func(traces []ptrace.Traces, err error) bool {
 			if err != nil {
-				cont = yield(ptrace.NewTraces(), err)
+				canYield = yield(ptrace.NewTraces(), err)
 				return false
 			}
 			for _, trace := range traces {
@@ -53,7 +69,7 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 				} else {
 					if currentSpanCount > 0 {
 						if !yield(currentTrace, nil) {
-							cont = false
+							canYield = false
 							return false
 						}
 					}
@@ -72,12 +88,16 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 						currentSpanCount = incomingSpanCount
 					}
 				}
+				if stopWhenTruncated && currentTruncated {
+					// canYield stays true, so the truncated trace is still emitted below.
+					return false
+				}
 			}
 			return true
 		})
 		// Emit the last accumulated trace if non-empty.
-		// `cont` guards against calling yield after consumer already returned false.
-		if cont && currentSpanCount > 0 {
+		// `canYield` guards against calling yield after consumer already returned false.
+		if canYield && currentSpanCount > 0 {
 			yield(currentTrace, nil)
 		}
 	}

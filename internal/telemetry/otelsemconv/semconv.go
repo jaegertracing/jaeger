@@ -20,11 +20,13 @@ const (
 	TelemetryDistroVersionKey = string(semconv.TelemetryDistroVersionKey)
 
 	// Service
-	ServiceNameKey = string(semconv.ServiceNameKey)
+	ServiceNameKey       = string(semconv.ServiceNameKey)
+	ServiceInstanceIDKey = string(semconv.ServiceInstanceIDKey)
 
 	// Database
-	DBQueryTextKey = string(semconv.DBQueryTextKey)
-	DBSystemKey    = "db.system"
+	DBQueryTextKey          = string(semconv.DBQueryTextKey)
+	DBResponseStatusCodeKey = string(semconv.DBResponseStatusCodeKey)
+	DBSystemKey             = "db.system"
 
 	// Network
 	PeerServiceKey = string(semconv.ServicePeerNameKey)
