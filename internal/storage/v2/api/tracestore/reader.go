@@ -255,9 +255,8 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
 //
-// When a Reader sets them, Start is at or before the earliest start timestamp of the spans
-// of the trace and End is at or after the latest, so that a GetTraces call with the same
-// values returns every span that the Reader held when it set them (RFC 0027 §3.8).
+// When a Reader sets them, the hint is the search window that the search used. A GetTraces
+// call with the same values loads the spans that FindTraces loads for that search (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID pcommon.TraceID
 	Start   time.Time
