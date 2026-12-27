@@ -11,7 +11,7 @@
 
 ## Abstract
 
-The query service can return a trace of any size, and a single trace of several hundred thousand spans is enough to exhaust the memory of the query service or the time budget of a request. [RFC 0026](./0026-service-behavior-rules.md) states how a service of Jaeger behaves at a limit. This RFC applies those rules to the calls that load the spans of a trace: the storage API will receive the limit and will stop loading at it, a response that reaches the limit will say so in a field, and a new call of the query API will stream traces in messages of bounded size. Section 1 lists the problems. Section 2 names the rules of RFC 0026 that apply, section 3 is the design, and section 4 splits it into milestones.
+The query service can return a trace of any size, and a single trace of several hundred thousand spans is enough to exhaust the memory of the query service or the time budget of a request. [RFC 0026](./0026-service-behavior-rules.md) states how a service of Jaeger behaves at a limit. The design will apply those rules to the calls that load the spans of a trace: the storage API will receive the limit and will stop loading at it, a response that reaches the limit will say so in a field, and a new call of the query API will stream traces in messages of bounded size. Section 1 lists the problems. Section 2 names the rules of RFC 0026 that apply, section 3 is the design, and section 4 splits it into milestones.
 
 ## 1. Motivation
 
@@ -85,7 +85,7 @@ A request to the query extension has a deadline only when its client sets one, w
 
 ## 2. The rules of RFC 0026 that apply
 
-RFC 0026 applies its rules to each new method of a service and to each change in the behavior of an existing method. This RFC proposes `GetTraces` in `api_v3` and `GetTracesChunked` in the remote storage API, and it proposes to change the limits of the existing calls. The table names each rule that applies and the part of this RFC that satisfies it.
+RFC 0026 applies its rules to each new method of a service and to each change in the behavior of an existing method. `api_v3` will gain `GetTraces`, the remote storage API will gain `GetTracesChunked`, and the limits of the existing calls will change. The table names each rule that applies and the part of this RFC that satisfies it.
 
 | Rule | Problem | How this RFC satisfies it |
 | --- | --- | --- |
@@ -114,7 +114,7 @@ The table leaves three decisions to state:
 
 - **The spans of one `GetTraces` response must have no limit (P4).** The response will be a stream that holds one trace at a time, so the number of trace IDs will not raise the memory that Jaeger uses. It will raise the number of lookups in the storage, which `max_trace_ids` will bound. The default of `max_trace_ids` will be the largest number of traces that one search returns (`tracestore.MaxSearchDepth`). As a result, the result of any search can be loaded in one request.
 - **A client loads the rest of a truncated trace with span search (P5).** It will call `FindSpans` with a filter on the trace ID, one page at a time. That request needs no time range (RFC 0027, section 3.7). As a result, the truncated response will not say where the cut spans are. On a backend that does not support span search, the spans above the limit cannot be requested.
-- **This RFC does not put the default of `max_spans_per_trace` or its wider reach behind a feature gate.** A trace that is cut is marked: today by the warning attribute, and with this RFC by the `truncated` field. As a result, a client can see the change.
+- **The default of `max_spans_per_trace` and its wider reach will not sit behind a feature gate.** A cut trace is marked today by the warning attribute, and will be marked by the `truncated` field. As a result, a client will see the change.
 
 The new default and the wider reach will be breaking for every deployment in three ways. The PR that makes the change will be marked as breaking and will give the migration for each:
 
@@ -164,7 +164,7 @@ For example, trace A has 25 spans and trace B has 15, the limit is 20, and the p
 - ¹¹ The storage API takes several trace IDs, and API v3 takes one.
 - ¹² The reader keeps whichever spans it reads first. The method would require the earliest spans, as options B and C do.
 - ¹³ `FindSpansResponse` would gain the list of the truncated traces.
-- ¹⁴ `GetTrace` has no field that says that a trace was truncated. The query service reports it today with a warning on a span, and this RFC keeps that warning on `GetTrace`.
+- ¹⁴ `GetTrace` has no field that says that a trace was truncated. The query service reports it today with a warning on a span, and this RFC will keep that warning on `GetTrace`.
 
 This RFC recommends **option A, `GetTraces` at every layer**. With option C, a limit that protects a load would cut searches, and no call would be left that reads past the limit. Option B would avoid both, and it would be the closer choice: it would remove one method from every reader. It would also be the better option for archiving and for loading past the limit. Its cost would be that `FindSpans` in the storage API takes over everything that loading needs, which is a limit per trace and a list of the truncated traces; that every reader and storage plugin would then have to serve `FindSpans` for trace IDs with page tokens; and that the time hint of each trace would be lost or would cost a request per trace. The request would be `GetTraces` under the name of `FindSpans`, with a page on top. One call per trace would give a client no way to load a page of traces in one request. Option A will add a public call, which sections 3.6 and 3.8 deliver. The rows that decide the pick are the time hint row and the same-shape row, where option A scores 🟢 and option B scores ❌. The rows that option A loses are the single-method row and the new-public-call row, and they matter less, because a lookup by ID is not a search. The objectives of RFC 0028 cover new search: O3 says that a search for a new kind of entity needs no new RPC, storage method, route or MCP tool, and O6 says that the primary search methods form a small set. A lookup by ID falls outside both.
 
