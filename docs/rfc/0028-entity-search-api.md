@@ -326,18 +326,17 @@ message Row {
 //                      in the first message of the first page only
 ```
 
-`FindSpans` changes in four ways. The first two let it order and count spans as `Query` orders and counts rows of spans:
+`FindSpans` changes in three ways. The first two let it order and count spans as `Query` orders and counts rows of spans:
 
 - **Order.** The `order_by` of `FindSpans` (RFC 0016 §6.2) holds expressions, and RFC 0016 §6.3 accepts four span fields. It now accepts every expression that `select` accepts in a row of one span: a field, an attribute, arithmetic over values of the span, and `json_extract` without `[*]`. A span with no value comes last in both directions. The reader appends the same terms after those of the caller as today, so spans with equal values keep one order.
 - **Count.** A request with `totals` gets `total_rows`.
-- **Time range.** A search for named trace IDs needs none (section 5.4).
 - **Limits.** A time range or an `order_by` above its maximum is rejected (section 5.4). A search over a wide time range that works today therefore fails when it is wider than the configured maximum.
 
 A search for "the 20 spans with the most input tokens, with all their attributes, and the number of spans that matched" is then one request of `FindSpans`.
 
 `Query` has a request message of its own and does not extend `SpanQueryParameters`, the request of `FindSpans`. `FindSpans` returns spans in OTLP and `Query` returns rows, so the two requests differ in the clauses that describe a row: the columns, the key and the condition on a row. They share what describes the spans to read: the time range, the `filter` and its expression language, and the `Pagination` message. They order spans by the same values and count them the same way. The order of `Query` names a column by its alias, and the order of `FindSpans` states the expression. RFC 0016 reserves `projection`, `group_by` and `having` in `SpanQueryParameters` (§5.1) for a row-returning RPC that takes the same message (§4.4 and §5.2). This RFC does not use that reservation for `group_by` and `having`. RFC 0016 §5.2 also reserves a `projection` of plain references for `FindSpans`, which would return spans with fewer fields. No code serves it, and this RFC leaves that reservation as it is: a caller that wants a few values of each span asks `Query` for rows.
 
-[RFC 0027](./0027-time-range-semantics.md) defines the time range, and this RFC adds no rule to it. Its §3.2 states the bounds, and its §3.5 states which spans a `Query` request covers, for both values of `aggregate_over`. This RFC states two exceptions: a row that a backend computed at ingestion (section 5.5), and a search for named trace IDs that has no time range (section 5.4).
+[RFC 0027](./0027-time-range-semantics.md) defines the time range, and this RFC adds no rule to it. Its §3.2 states the bounds, and its §3.5 states which spans a `Query` request covers, for both values of `aggregate_over`. Section 5.5 of this RFC states the one exception, a row that a backend computed at ingestion. RFC 0027 §3.7 lets a span search by trace ID omit the time range, and section 5.4 applies the same to `Query`.
 
 The same method with the same messages is added to `tracestore.Reader` and to the remote storage API.
 
@@ -418,7 +417,7 @@ Each rule binds the receiving service. The query service and the remote storage 
   - An `or` names trace IDs when every one of its operands does: `trace_id = a OR trace_id = b` is exempt, and `trace_id = a OR service = x` is not, because its second operand matches spans of any trace.
   - A `not` names no trace ID.
 
-  Such a request covers every span of the named traces, in both phases of `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. The maximum on the length of a list inside a filter bounds the number of trace IDs (R2). The same exception holds for `FindSpans`.
+  Such a request covers every span of the named traces, in both phases of `AGGREGATE_OVER_ALL_SPANS_WITH_KEY`. The maximum on the length of a list inside a filter bounds the number of trace IDs (R2). RFC 0027 §3.7 states the same exception for a span search.
 - The receiving service must reject a request whose time range is wider than a maximum, or whose `select`, `group_by`, `order_by` or a list inside a filter is longer than a maximum (R2). The operator configures each maximum, and the documentation states it. The maximum on the width of the time range is 30 days by default. The PR that adds it to `FindSpans` is a breaking change, because a wider search that works today then fails. The maxima on the time range, on `order_by` and on a list in a filter apply to `FindSpans` too. RFC 0025 §6 leaves a maximum on the time range out of its scope, because the deadline of a request already ends a search that runs too long, and a maximum also rejects a wide search that the backend answers quickly. This RFC requires the maximum all the same: R2 of RFC 0026 names the width of the time range, and an operator who wants no maximum sets a high one.
 - The receiving service must reduce a `page_size` above its maximum to the maximum (R2).
 - The receiving service must end the request at its time limit and report `DEADLINE_EXCEEDED` (R5). For the query service, M10 of RFC 0025 adds the limit as `request_timeout` in the HTTP and gRPC servers of the query extension, off by default, and leaves the status of such a request open (its question 4). The remote storage server has no time limit, and M2 of this RFC adds one.
