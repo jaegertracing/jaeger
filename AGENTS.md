@@ -100,11 +100,11 @@ Storage behavior belongs in the shared `internal/storage/integration` corpus and
 
 ## RFC / ADR Documents
 
-RFCs (`docs/rfc/`) are proposals; ADRs (`docs/adr/`) are decision records.
+RFCs (`docs/rfc/`) are proposals; ADRs (`docs/adr/`) are decision records. Before writing either, read [ADR-000](./docs/adr/000-writing-rfcs-and-adrs.md).
 
 - When a PR implements a milestone described in an RFC or ADR, update that document in the same PR: mark the milestone ✅ and link the delivering PR. Keep the milestone/status tracking current.
-- Before editing an RFC or an ADR beyond that, read the [RFC lifecycle](./docs/rfc/README.md#lifecycle) and the [ADR lifecycle](./docs/adr/README.md#lifecycle). They say when the prose of a document is rewritten, when it is left alone, and when a new document replaces it.
-- Files in a directory next to an RFC (`docs/rfc/NNNN-short-slug/`) are evidence for the RFC's claims and not product code. Review them for whether each test backs the claim that cites it, not against the coding standards of this file. See [Evidence for claims about other systems](./docs/rfc/README.md#evidence-for-claims-about-other-systems).
+- Before editing an RFC or an ADR beyond that, read [Editing after merge](./docs/adr/000-writing-rfcs-and-adrs.md#editing-after-merge).
+- Files in a directory next to an RFC (`docs/rfc/NNNN-short-slug/`) are evidence for the RFC's claims and not product code. Review them for whether each test backs the claim that cites it, not against the coding standards of this file. See [Evidence for claims about other systems](./docs/adr/000-writing-rfcs-and-adrs.md#evidence-for-claims-about-other-systems).
 
 ## When in Doubt
 
