@@ -27,8 +27,8 @@ func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader)
 	}
 	captured := make([]CapturedHeader, 0, len(headers))
 	for i := range headers {
-		if vals := md.Get(headers[i].inboundGRPCName()); len(vals) > 0 {
-			captured = append(captured, CapturedHeader{Header: &headers[i], Value: vals[0]})
+		if vals := capturedValues(md.Get(headers[i].inboundGRPCName())); len(vals) > 0 {
+			captured = append(captured, CapturedHeader{Header: &headers[i], Values: vals})
 		}
 	}
 	return captured
@@ -90,8 +90,17 @@ func NewStreamClientInterceptor() grpc.StreamClientInterceptor {
 }
 
 func appendOutgoing(ctx context.Context) context.Context {
+	// The values go into the context in one call, because each call to
+	// metadata.AppendToOutgoingContext copies the metadata appended before it.
+	var kv []string
 	for _, c := range CapturedFromContext(ctx) {
-		ctx = metadata.AppendToOutgoingContext(ctx, c.Header.outboundGRPCName(), c.Value)
+		name := c.Header.outboundGRPCName()
+		for _, v := range c.Values {
+			kv = append(kv, name, v)
+		}
 	}
-	return ctx
+	if len(kv) == 0 {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, kv...)
 }

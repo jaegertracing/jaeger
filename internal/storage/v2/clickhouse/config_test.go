@@ -455,3 +455,72 @@ func TestConfiguration_Validate_TTL(t *testing.T) {
 		})
 	}
 }
+
+// TestHoistedAttribute_TextIndexUnmarshal checks which spellings of the text_index key of a
+// hoisted attribute turn the index on, as the collector's confmap reads an optional section
+// from YAML, and that a value that is not a section and a key that the section does not have
+// are refused.
+func TestHoistedAttribute_TextIndexUnmarshal(t *testing.T) {
+	tests := []struct {
+		name string
+		// textIndexLine is the line of the entry that holds the key; empty leaves the key out.
+		textIndexLine    string
+		wantTextIndex    bool
+		wantUnmarshalErr string
+	}{
+		{
+			name: "absent key",
+		},
+		{
+			name:          "empty section",
+			textIndexLine: "text_index: {}",
+			wantTextIndex: true,
+		},
+		{
+			name:          "enabled",
+			textIndexLine: "text_index: {enabled: true}",
+			wantTextIndex: true,
+		},
+		{
+			name:          "disabled",
+			textIndexLine: "text_index: {enabled: false}",
+		},
+		{
+			name:          "key without a value",
+			textIndexLine: "text_index:",
+		},
+		{
+			name:             "boolean in place of a section",
+			textIndexLine:    "text_index: true",
+			wantUnmarshalErr: "expected a map",
+		},
+		{
+			name:             "unknown key in the section",
+			textIndexLine:    "text_index: {tokenizer: ngrams}",
+			wantUnmarshalErr: "invalid keys: tokenizer",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			retrieved, err := confmap.NewRetrievedFromYAML([]byte(`
+hoisted_attributes:
+  - key: gen_ai.prompt
+    level: span
+    type: string
+    column: gen_ai_prompt
+    ` + tt.textIndexLine + "\n"))
+			require.NoError(t, err)
+			conf, err := retrieved.AsConf()
+			require.NoError(t, err)
+			cfg := DefaultConfiguration()
+			err = conf.Unmarshal(&cfg)
+			if tt.wantUnmarshalErr != "" {
+				require.ErrorContains(t, err, tt.wantUnmarshalErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, cfg.HoistedAttributes, 1)
+			require.Equal(t, tt.wantTextIndex, cfg.HoistedAttributes[0].TextIndex.HasValue())
+		})
+	}
+}

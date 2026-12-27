@@ -27,6 +27,8 @@ jobs:
         submodules: true
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test+binary
 
     - uses: ./.github/actions/setup-node.js
 

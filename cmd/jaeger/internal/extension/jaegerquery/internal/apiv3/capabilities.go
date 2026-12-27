@@ -10,7 +10,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -20,7 +19,7 @@ import (
 // exactly what a search is held to.
 type CapabilitiesHandler struct {
 	api_v3.UnimplementedCapabilitiesServer
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 }
 
 var _ api_v3.CapabilitiesServer = (*CapabilitiesHandler)(nil)

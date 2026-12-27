@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -15,8 +16,8 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/anonymizer"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/query"
-	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/uiconv"
 	"github.com/jaegertracing/jaeger/cmd/anonymizer/app/writer"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/version"
 )
 
@@ -30,7 +31,12 @@ func main() {
 		Short: "Jaeger anonymizer hashes fields of a trace for easy sharing",
 		Long:  `Jaeger anonymizer queries Jaeger query for a trace, anonymizes fields, and store in file`,
 		Run: func(_ *cobra.Command, _ /* args */ []string) {
-			prefix := options.OutputDir + "/" + options.TraceID
+			traceID, err := jptrace.TraceIDFromString(options.TraceID)
+			if err != nil {
+				logger.Fatal("invalid --trace-id", zap.Error(err))
+			}
+			// The file names use the parsed ID, so that they do not depend on the case of the flag value.
+			prefix := options.OutputDir + "/" + hex.EncodeToString(traceID[:])
 			conf := writer.Config{
 				MaxSpansCount:  options.MaxSpansCount,
 				CapturedFile:   prefix + ".original.json",
@@ -54,8 +60,8 @@ func main() {
 				logger.Fatal("error while creating query object", zap.Error(err))
 			}
 
-			spans, err := query.QueryTrace(
-				options.TraceID,
+			traces, err := query.QueryTrace(
+				traceID,
 				initTime(options.StartTime),
 				initTime(options.EndTime),
 			)
@@ -66,27 +72,15 @@ func main() {
 				logger.Error("Failed to close grpc client connection", zap.Error(err))
 			}
 
-			for i := range spans {
-				span := &spans[i]
-				if err := w.WriteSpan(span); err != nil {
-					if errors.Is(err, writer.ErrMaxSpansCountReached) {
-						logger.Info("max spans count reached")
-						break
-					}
-					logger.Error("error while writing span", zap.Error(err))
-				}
+			writeErr := w.WriteTraces(traces)
+			if errors.Is(writeErr, writer.ErrMaxSpansCountReached) {
+				logger.Info("max spans count reached")
+				writeErr = nil
 			}
-			w.Close()
-
-			uiCfg := uiconv.Config{
-				CapturedFile: conf.AnonymizedFile,
-				UIFile:       prefix + ".anonymized-ui-trace.json",
-				TraceID:      options.TraceID,
+			if err := errors.Join(writeErr, w.Close()); err != nil {
+				logger.Fatal("error while writing traces", zap.Error(err))
 			}
-			if err := uiconv.Extract(uiCfg, logger); err != nil {
-				logger.Fatal("error while extracing UI trace", zap.Error(err))
-			}
-			logger.Sugar().Infof("Wrote UI-compatible anonymized file to %s", uiCfg.UIFile)
+			logger.Sugar().Infof("Wrote anonymized trace to %s; it can be uploaded to Jaeger UI", conf.AnonymizedFile)
 		},
 	}
 

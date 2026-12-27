@@ -1,0 +1,125 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# The statistics of a node (RFC 0023, section 4.2). Each group of spans shows
+# one case. Times are in milliseconds. The root runs from 0 to 1000, and the
+# expected output is that of the graph by endpoint, in which every node but the
+# two of service L has an endpoint of its own.
+trace:
+  - {id: a, service: A, kind: server, name: GET /, start: 0, duration: 1000}
+
+  # Sequential children: the node waits 20 and then 30, so its self time is 50.
+  - {id: seq, parent: a, service: B, kind: server, name: GET /seq, start: 100, duration: 100}
+  - {id: seq1, parent: seq, service: C, kind: server, name: GET /c1, start: 110, duration: 20}
+  - {id: seq2, parent: seq, service: C, kind: server, name: GET /c2, start: 140, duration: 30}
+
+  # Overlapping children: they cover 210 to 230 and 220 to 250, and the third
+  # is inside the second. Together they cover 40, so the self time is 60.
+  - {id: con, parent: a, service: B, kind: server, name: GET /con, start: 200, duration: 100}
+  - {id: con1, parent: con, service: D, kind: server, name: GET /d1, start: 210, duration: 20}
+  - {id: con2, parent: con, service: D, kind: server, name: GET /d2, start: 220, duration: 30}
+  - {id: con3, parent: con, service: D, kind: server, name: GET /d3, start: 225, duration: 10}
+
+  # A child that ends after its parent: only 390 to 400 counts, so the self
+  # time is 90. The child keeps its own duration of 30.
+  - {id: out, parent: a, service: B, kind: server, name: GET /out, start: 300, duration: 100}
+  - {id: out1, parent: out, service: E, kind: server, name: GET /e, start: 390, duration: 30}
+
+  # A CONSUMER child: the node does not wait for it, so the self time is 100.
+  - {id: msg, parent: a, service: B, kind: server, name: GET /msg, start: 400, duration: 100}
+  - {id: msg1, parent: msg, service: B, kind: producer, name: send, start: 410, duration: 5}
+  - {id: msg2, parent: msg1, service: F, kind: consumer, name: receive, start: 420, duration: 50}
+
+  # A synthetic child: its interval is that of the caller span, so the self
+  # time is 60 and the synthetic node has a duration of 40.
+  - {id: syn, parent: a, service: B, kind: server, name: GET /syn, start: 500, duration: 100}
+  - {id: syn1, parent: syn, service: B, kind: client, name: GET /g, start: 530, duration: 40, attributes: {peer.service: G}}
+
+  # An error in an inner span that the service handled: no error.
+  - {id: han, parent: a, service: B, kind: server, name: GET /handled, start: 600, duration: 10}
+  - {id: han1, parent: han, service: B, kind: internal, start: 601, duration: 1, error: true}
+
+  # A CLIENT caller span in error and an entry span without one, as after a
+  # timeout on the client: an error of the callee node.
+  - {id: tmo, parent: a, service: A, kind: client, name: GET /timeout, start: 620, duration: 10, error: true}
+  - {id: tmo1, parent: tmo, service: H, kind: server, name: GET /timeout, start: 622, duration: 5}
+
+  # A failed call to a callee that reports no spans: an error of the synthetic
+  # node.
+  - {id: sel, parent: a, service: A, kind: client, name: SELECT, start: 640, duration: 10, error: true, attributes: {db.namespace: I}}
+
+  # A caller span of another kind in error: no error of the callee node.
+  - {id: int, parent: a, service: A, kind: internal, start: 660, duration: 10, error: true}
+  - {id: int1, parent: int, service: J, kind: server, name: GET /j, start: 662, duration: 5}
+
+  # An entry span in error: an error.
+  - {id: fail, parent: a, service: K, kind: server, name: GET /fail, start: 680, duration: 10, error: true}
+
+  # Two nodes that are merged: the statistics are summed.
+  - {id: l1, parent: a, service: L, kind: server, name: GET /l, start: 700, duration: 10}
+  - {id: l2, parent: a, service: L, kind: server, name: GET /l, start: 720, duration: 20, error: true}
+
+  # A child that starts before its parent: only 800 to 805 counts, so the self
+  # time is 5.
+  - {id: early, parent: a, service: B, kind: server, name: GET /early, start: 800, duration: 10}
+  - {id: early1, parent: early, service: E, kind: server, name: GET /e-early, start: 795, duration: 10}
+
+  # A span that ends before it starts: its interval is empty, so its duration
+  # and its self time are zero, and its child does not count.
+  - {id: neg, parent: a, service: B, kind: server, name: GET /negative, start: 820, duration: -10}
+  - {id: neg1, parent: neg, service: E, kind: server, name: GET /e-negative, start: 812, duration: 5}
+expect:
+  nodes:
+    - {entry: a, spans: [a, tmo, sel, int]}
+    - {entry: seq, spans: [seq], parent: a, caller: a}
+    - {entry: seq1, spans: [seq1], parent: seq, caller: seq}
+    - {entry: seq2, spans: [seq2], parent: seq, caller: seq}
+    - {entry: con, spans: [con], parent: a, caller: a}
+    - {entry: con1, spans: [con1], parent: con, caller: con}
+    - {entry: con2, spans: [con2], parent: con, caller: con}
+    - {entry: con3, spans: [con3], parent: con, caller: con}
+    - {entry: out, spans: [out], parent: a, caller: a}
+    - {entry: out1, spans: [out1], parent: out, caller: out}
+    - {entry: msg, spans: [msg, msg1], parent: a, caller: a}
+    - {entry: msg2, spans: [msg2], parent: msg, caller: msg1}
+    - {entry: syn, spans: [syn, syn1], parent: a, caller: a}
+    - {synthetic: true, service: G, parent: syn, caller: syn1}
+    - {entry: han, spans: [han, han1], parent: a, caller: a}
+    - {entry: tmo1, spans: [tmo1], parent: a, caller: tmo}
+    - {synthetic: true, service: I, parent: a, caller: sel}
+    - {entry: int1, spans: [int1], parent: a, caller: int}
+    - {entry: fail, spans: [fail], parent: a, caller: a}
+    - {entry: l1, spans: [l1], parent: a, caller: a}
+    - {entry: l2, spans: [l2], parent: a, caller: a}
+    - {entry: early, spans: [early], parent: a, caller: a}
+    - {entry: early1, spans: [early1], parent: early, caller: early}
+    - {entry: neg, spans: [neg], parent: a, caller: a}
+    - {entry: neg1, spans: [neg1], parent: neg, caller: neg}
+  graphs:
+    # The root waits for its fourteen child nodes for 580 in all: 500 for the
+    # first five, then 10, 5, 10, 5, 10, 10, 20, 10 and 0.
+    graph-by-endpoint:
+      - {key: [A, GET /], count: 1, duration: 1000, selfTime: 420}
+      - {key: [B, GET /seq], parent: 0, count: 1, duration: 100, selfTime: 50}
+      - {key: [C, GET /c1], parent: 1, count: 1, duration: 20, selfTime: 20}
+      - {key: [C, GET /c2], parent: 1, count: 1, duration: 30, selfTime: 30}
+      - {key: [B, GET /con], parent: 0, count: 1, duration: 100, selfTime: 60}
+      - {key: [D, GET /d1], parent: 4, count: 1, duration: 20, selfTime: 20}
+      - {key: [D, GET /d2], parent: 4, count: 1, duration: 30, selfTime: 30}
+      - {key: [D, GET /d3], parent: 4, count: 1, duration: 10, selfTime: 10}
+      - {key: [B, GET /out], parent: 0, count: 1, duration: 100, selfTime: 90}
+      - {key: [E, GET /e], parent: 8, count: 1, duration: 30, selfTime: 30}
+      - {key: [B, GET /msg], parent: 0, count: 1, duration: 100, selfTime: 100}
+      - {key: [F, receive], parent: 10, count: 1, duration: 50, selfTime: 50}
+      - {key: [B, GET /syn], parent: 0, count: 1, duration: 100, selfTime: 60}
+      - {key: [G, GET /g], parent: 12, count: 1, synthetic: true, duration: 40, selfTime: 40}
+      - {key: [B, GET /handled], parent: 0, count: 1, duration: 10, selfTime: 10}
+      - {key: [H, GET /timeout], parent: 0, count: 1, duration: 5, selfTime: 5, errors: 1}
+      - {key: [I, SELECT], parent: 0, count: 1, synthetic: true, duration: 10, selfTime: 10, errors: 1}
+      - {key: [J, GET /j], parent: 0, count: 1, duration: 5, selfTime: 5}
+      - {key: [K, GET /fail], parent: 0, count: 1, duration: 10, selfTime: 10, errors: 1}
+      - {key: [L, GET /l], parent: 0, count: 2, duration: 30, selfTime: 30, errors: 1}
+      - {key: [B, GET /early], parent: 0, count: 1, duration: 10, selfTime: 5}
+      - {key: [E, GET /e-early], parent: 20, count: 1, duration: 10, selfTime: 10}
+      - {key: [B, GET /negative], parent: 0, count: 1}
+      - {key: [E, GET /e-negative], parent: 22, count: 1, duration: 5, selfTime: 5}

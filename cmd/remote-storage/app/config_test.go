@@ -11,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestLoadConfigFile(t *testing.T) {
@@ -298,6 +301,33 @@ storage:
 			}
 		})
 	}
+}
+
+// The multi_tenancy block inside a gRPC backend is a legacy block in this
+// binary as well, and only the validation of the whole file reaches it.
+func TestLoadConfigFileLegacyTenancyOfGRPCBackend(t *testing.T) {
+	configFile := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(configFile, []byte(`
+multi_tenancy:
+  enabled: true
+storage:
+  backends:
+    remote:
+      grpc:
+        endpoint: localhost:17271
+        multi_tenancy:
+          enabled: true
+`), 0o600))
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, false)
+	cfg, err := LoadConfigFile(context.Background(), configFile)
+	require.NoError(t, err)
+	assert.True(t, cfg.Storage.TraceBackends["remote"].GRPC.TenancyLegacy.Enabled)
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, true)
+	_, err = LoadConfigFile(context.Background(), configFile)
+	require.ErrorContains(t, err, "storage::backends::remote::grpc: multi_tenancy is not accepted in this location")
+	require.ErrorContains(t, err, "(remote-storage binary: top-level multi_tenancy)")
 }
 
 func TestLoadConfigFileMissing(t *testing.T) {

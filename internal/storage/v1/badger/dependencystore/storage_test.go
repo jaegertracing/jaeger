@@ -15,9 +15,13 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/internal/metrics"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
+	"github.com/jaegertracing/jaeger/internal/servicehops/fixtures"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/dependencystore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 // Opens a badger db and runs a test on it.
@@ -117,5 +121,57 @@ func TestDependencyReaderReadsAllTracesInWindow(t *testing.T) {
 			"frontend->database": uint64(traces - 1),
 			"frontend->payments": 1,
 		}, callCounts)
+	})
+}
+
+// The store returns the links that each fixture of RFC 0023 states, among them
+// a link from a service to itself and a link to a callee that reports no spans.
+func TestDependencyReaderServiceHopsFixtures(t *testing.T) {
+	for _, name := range fixtures.Names() {
+		t.Run(name, func(t *testing.T) {
+			traces, err := fixtures.ReadTraces(name)
+			require.NoError(t, err)
+			expected, err := fixtures.ReadExpected(name)
+			require.NoError(t, err)
+			if expected.Links == nil {
+				t.Skip("the fixture states no links")
+			}
+			var expectedLinks []model.DependencyLink
+			for _, link := range expected.Links {
+				expectedLinks = append(expectedLinks, model.DependencyLink{
+					Parent:    link.Caller[0],
+					Child:     link.Callee[0],
+					CallCount: uint64(link.Hops),
+				})
+			}
+
+			runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+				require.NoError(t, v1adapter.NewTraceWriter(sw).WriteTraces(context.Background(), traces))
+				// The window holds every trace that the store can hold.
+				now := time.Now()
+				links, err := dr.GetDependencies(context.Background(), now, now.Sub(time.Unix(1, 0)))
+				require.NoError(t, err)
+				assert.Equal(t, expectedLinks, links)
+			})
+		})
+	}
+}
+
+// While the gate is disabled, the store counts a call only where a span and its
+// parent have different service names. F02-boundaries then loses the four
+// calls inside service A and the call to the callee E, which reports no spans.
+func TestDependencyReaderDependencyGraphGateDisabled(t *testing.T) {
+	testutils.SetFeatureGate(t, servicehops.DependencyGraphGate, false)
+	traces, err := fixtures.ReadTraces("F02-boundaries")
+	require.NoError(t, err)
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+		require.NoError(t, v1adapter.NewTraceWriter(sw).WriteTraces(context.Background(), traces))
+		now := time.Now()
+		links, err := dr.GetDependencies(context.Background(), now, now.Sub(time.Unix(1, 0)))
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []model.DependencyLink{
+			{Parent: "A", Child: "B", CallCount: 2},
+			{Parent: "A", Child: "C", CallCount: 2},
+		}, links)
 	})
 }

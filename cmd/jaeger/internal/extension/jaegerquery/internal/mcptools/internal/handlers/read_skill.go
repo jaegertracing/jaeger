@@ -32,11 +32,15 @@ type readSkillHandler struct {
 // NewReadSkillHandler creates a handler that reads skill files, choosing the
 // tree by path prefix: custom/ comes from custom, everything else from
 // builtins. custom may be nil (no skills_dir configured).
+//
+// The output type is any because the skill body in the text content block must
+// be the whole result of the tool. For a typed output the SDK declares an output
+// schema and sends the output as a structured result beside the text.
 func NewReadSkillHandler(
 	builtins fs.FS,
 	custom fs.FS,
 	maxFileSize int64,
-) mcp.ToolHandlerFor[types.ReadSkillInput, types.ReadSkillOutput] {
+) mcp.ToolHandlerFor[types.ReadSkillInput, any] {
 	h := &readSkillHandler{builtins: builtins, custom: custom, maxFileSize: maxFileSize}
 	return h.handle
 }
@@ -45,17 +49,17 @@ func (h *readSkillHandler) handle(
 	_ context.Context,
 	_ *mcp.CallToolRequest,
 	input types.ReadSkillInput,
-) (*mcp.CallToolResult, types.ReadSkillOutput, error) {
+) (*mcp.CallToolResult, any, error) {
 	f, err := h.open(input.Path)
 	if err != nil {
-		return nil, types.ReadSkillOutput{}, fmt.Errorf("cannot read %q: %w", input.Path, err)
+		return nil, nil, fmt.Errorf("cannot read %q: %w", input.Path, err)
 	}
 	defer f.Close()
 
 	buf := make([]byte, h.maxFileSize+1)
 	n, err := io.ReadFull(f, buf)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return nil, types.ReadSkillOutput{}, fmt.Errorf("cannot read %q: %w", input.Path, err)
+		return nil, nil, fmt.Errorf("cannot read %q: %w", input.Path, err)
 	}
 	// The buffer is maxFileSize+1 so that an oversize file is detectable; the
 	// served content is capped at exactly maxFileSize bytes.
@@ -69,13 +73,14 @@ func (h *readSkillHandler) handle(
 		cut--
 	}
 	content := string(buf[:cut])
+	// Measured against the original size, not the backed-off cut.
 	if n > maxSize {
 		content += fmt.Sprintf("\n\nfile content truncated after %d bytes\n", cut)
 	}
 
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: content}},
-	}, types.ReadSkillOutput{Instructions: content}, nil
+	}, nil, nil
 }
 
 // open routes p to the custom tree when it names the custom/ prefix and to the

@@ -29,6 +29,7 @@ We use AI tools ourselves and assume most contributors do too. Helpful uses incl
 - Letting an agent answer review feedback autonomously, so that its replies go out without **you** reading and approving each one. What matters is not whether a tool wrote the words, but whether **you verified them and hold the position** they take.
 - Pointing an agent at someone else's pull request and posting what it produces. We already run automated review tools; we do not need more generated commentary. Using AI to help you understand a change you are reviewing is fine, as long as the review you post is your own.
 - Submitting a change you cannot explain, contextualize, or justify during review.
+- Filing the bugs that an agent reports without checking each one yourself and without following [Bug reports](./CONTRIBUTING_GUIDELINES.md#bug-reports) in the contributing guidelines. Reproducing a bug that an agent found does not make it worth a maintainer's time.
 
 ## Your responsibility
 
@@ -54,7 +55,6 @@ AI has made opening a pull request nearly free, while reviewing one costs a main
 
 ## Enforcement
 
-- PRs that look like low-effort AI slop will be closed, and we may close them without writing a detailed technical critique first.
-- Repeated violators may be banned from the project.
+If an issue or a pull request does not meet these expectations, maintainers may close it without review. If a user repeatedly violates this policy, we may ban that user from the `jaegertracing` organization.
 
 None of this is aimed at contributors who want to learn the project and engage with us honestly — that is exactly what we are hoping for. If you are new and trying to understand something, ask, and we will help.

@@ -1,0 +1,695 @@
+image: clickhouse/clickhouse-server:26.8.52@sha256:5304fbd26be42d54d18413cb4f15c30c11cbd5e400e9ecb26f8f3c68502a855a
+26.8.52.10
+T1a fulltext, hoisted column, index on lower(a)
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.t)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: a_lower
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T1b fulltext, hoisted column, the condition of T1a joined by AND with another condition
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.t)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8)) AND id MOD 2 = 0
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: a_lower
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T1c fulltext, hoisted column OR map key, index on lower(a), no index on r
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter
+   │  Filter column: a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8)) OR mapContainsKey(r, \'k\') AND hasAllTokens(lower(r[\'k\']), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: a, r, __text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: a_lower
+             Description: text GRANULARITY 100000000
+             Condition: (mode: Any; tokens: ["alpha", "beta"])
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T1d fulltext, hoisted column OR map key, indexes on lower(a) and on lower(m[k])
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter
+   │  Filter column: a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8)) OR mapContainsKey(m, \'k\') AND __text_index_m_key_hasAllTokens_5341ecb6d45815b846670b492ef65c3f
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 1
+         Output: a, m, __text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f, __text_index_m_key_hasAllTokens_5341ecb6d45815b846670b492ef65c3f
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: a_lower
+             Description: text GRANULARITY 100000000
+             Condition: (mode: Any; tokens: ["alpha", "beta"])
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: m_key
+             Description: text GRANULARITY 100000000
+             Condition: (mode: Any; tokens: ["alpha", "beta"])
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: <Combined skip indexes>
+             Description: Final set of granules after AND/OR processing
+             Parts: 1/1
+             Granules: 1/100
+           Ranges: 1
+T1e fulltext, hoisted column, the condition of T1a under NOT, one granule holds only matching rows
+count	9900
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter
+   │  Filter column: NOT (a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8)))
+   └──ReadFromMergeTree (default.g)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: a, __text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: a_lower
+             Description: text GRANULARITY 100000000
+             Condition: (mode: Any; tokens: ["alpha", "beta"])
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T1f control: the condition of T1a without NOT, on the table of T1e
+count	100
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.g)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: a_lower
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T1g fulltext, hoisted column, the condition of T1a joined by OR with a condition on the primary key
+count	4
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter
+   │  Filter column: a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8)) OR id = 7
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: a, id, __text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Skip
+             Name: a_lower
+             Description: text GRANULARITY 100000000
+             Condition: (mode: Any; tokens: ["alpha", "beta"])
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T2a fulltext, hoisted column, index on b
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: b IS NOT NULL AND hasAllTokens(lower(b), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: b
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T2b fulltext, hoisted column, index on c with preprocessor lower(c)
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: c IS NOT NULL AND hasAllTokens(lower(c), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: c
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T2c control, not emitted: hasAllTokens(c, ...) without lower, same index
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.t)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  c IS NOT NULL AND CAST(__text_index_c_pre_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: c_pre
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T3 fulltext, map key, index on lower(m[k])
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.t)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  __text_index_m_key_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AND mapContainsKey(m, \'k\')
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: m_key
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T4 fulltext, map key, indexes on mapValues(mv) and on its lowercased values
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: mapContainsKey(mv, \'k\') AND hasAllTokens(lower(mv[\'k\']), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: mv
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T5a fulltext, nested layout, indexes on n.value and on its lowercased values
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists((\'k\', [\'alpha\', \'beta\']), n.key, n.value)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: n.key, n.value
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T5b fulltext, nested layout, index on p.value with preprocessor lower(p.value)
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists((\'k\', [\'alpha\', \'beta\']), p.key, p.value)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: p.key, p.value
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T5c fulltext, event attribute, map layout, index on the lowercased value of the key in every event
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists((\'m\', \'k\', [\'alpha\', \'beta\']), e)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: e
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T5d fulltext, event attribute, nested layout, index on the lowercased values of every event
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists(((\'k\', [\'alpha\', \'beta\']), \'attrs.key\', \'attrs.value\'), en)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: en
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T5e control, not emitted: hasAllTokens on the indexed array expression of n
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromTextIndexCount (Trivial count from text index (n_lower, tokens = [\'alpha\', \'beta\']))
+T5f control, not emitted: hasAllTokens on the indexed array expression of en
+count	3
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromTextIndexCount (Trivial count from text index (en_lower, tokens = [\'alpha\', \'beta\']))
+T5g control, not emitted: hasAllTokens on an array whose two values hold one searched word each
+1
+T6a phrase, hoisted column, indexes on lower(a) and on tokens(lower(assumeNotNull(a)))
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: a IS NOT NULL AND hasSubstr(tokens(lower(assumeNotNull(a))), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: a
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T6b phrase, map key, index on lower(m[k])
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: mapContainsKey(m, \'k\') AND hasSubstr(tokens(lower(assumeNotNull(m[\'k\']))), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: m
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T6c phrase, nested layout, indexes of T5a
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists((\'k\', [\'alpha\', \'beta\']), n.key, n.value)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: n.key, n.value
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T6d phrase, event attribute, map layout, index of T5c
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists((\'m\', \'k\', [\'alpha\', \'beta\']), e)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: e
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T6e phrase, event attribute, nested layout, index of T5d
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: arrayExists(((\'k\', [\'alpha\', \'beta\']), \'attrs.key\', \'attrs.value\'), en)
+   └──ReadFromMergeTree (default.t)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: en
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T6f the phrase condition of T6a joined by AND with the fulltext condition of T1a
+count	2
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.t)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  hasSubstr(tokens(lower(assumeNotNull(a))), [\'alpha\', \'beta\']) AND a IS NOT NULL AND CAST(__text_index_a_lower_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: a_lower
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T7 text index on a Nullable(String) expression: type of the indexed expression, then the index as stored
+Nullable(String)
+a_lower	lower(a)	text(tokenizer = \'splitByNonAlpha\')
+T8a fulltext, hoisted column, index on lower(s) with tokenizer splitByString
+count	0
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.w)
+      Read type: Default
+      Parts: 0 | Granules: 0
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  s IS NOT NULL AND CAST(__text_index_s_string_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: s_string
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 0/1
+          Granules: 0/100
+        Ranges: 0
+T8b fulltext, hoisted column, same values, index on lower(v) with tokenizer splitByNonAlpha
+count	1
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.w)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  v IS NOT NULL AND CAST(__text_index_v_alpha_hasAllTokens_5341ecb6d45815b846670b492ef65c3f AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: v_alpha
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T8c fulltext, hoisted column, same values, no index
+count	1
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: u IS NOT NULL AND hasAllTokens(lower(u), [\'alpha\', \'beta\'])
+   └──ReadFromMergeTree (default.w)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: u
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T8d the word alpha-beta, index on lower(s) with tokenizer splitByString
+count	1
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.w)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  s IS NOT NULL AND CAST(__text_index_s_string_hasAllTokens_d36c61bd5653edbb4a71c3da84224a69 AS Nullable(UInt8))
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: s_string
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha-beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T8e the word alpha-beta, same values, no index
+count	0
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──Filter ((WHERE + Change column names to column identifiers))
+   │  Filter column: u IS NOT NULL AND hasAllTokens(lower(u), [\'alpha-beta\'])
+   └──ReadFromMergeTree (default.w)
+         Read type: Default
+         Parts: 1 | Granules: 100
+         Output: u
+         Indexes:
+           PrimaryKey
+             Condition: true
+             Parts: 1/1
+             Granules: 100/100
+           Ranges: 1
+T9a hasPhrase, one constant string
+1
+T9b hasPhrase, array of words
+Code: 43. DB::Exception: A value of illegal type was provided as 2nd argument 'phrase' to function 'hasPhrase'. Expected: const String, got: Array(String): In scope SELECT hasPhrase('alpha beta gamma', ['alpha', 'beta']). (ILLEGAL_TYPE_OF_ARGUMENT)
+T9c hasPhrase, string that is not a constant
+Code: 44. DB::Exception: A value of illegal type was provided as 2nd argument 'phrase' to function 'hasPhrase'. Expected: const String, got: String: In scope SELECT hasPhrase('alpha beta gamma', materialize('alpha beta')). (ILLEGAL_COLUMN)
+T9d hasPhrase on a hoisted column, index on lower(a)
+count	1
+Output: count()
+
+Aggregating
+│  Keys:
+│  Aggregates: count()
+│  Skip merging: 0
+└──ReadFromMergeTree (default.x)
+      Read type: Default
+      Parts: 1 | Granules: 1
+      Output: Empty
+      Prewhere filter
+      Prewhere filter column:  hasPhrase(lower(a), \'alpha beta\', \'splitByNonAlpha\') AND a IS NOT NULL AND __text_index_a_lower_hasPhrase_d19de7eefb17d06b4af26ca3c8b82f76
+      Indexes:
+        PrimaryKey
+          Condition: true
+          Parts: 1/1
+          Granules: 100/100
+        Skip
+          Name: a_lower
+          Description: text GRANULARITY 100000000
+          Condition: (mode: All; tokens: ["alpha", "beta"])
+          Parts: 1/1
+          Granules: 1/100
+        Ranges: 1
+T9e the listed word a-b and the value a b: the phrase condition of the reader, then hasPhrase
+0
+1
+T10a two text indexes on lower(a), same tokenizer
+Code: 36. DB::Exception: Column `lower(a)` must not have more than one text index. (BAD_ARGUMENTS)
+T10b two text indexes on lower(a), different tokenizers
+Code: 36. DB::Exception: Column `lower(a)` must not have more than one text index. (BAD_ARGUMENTS)
+T10c one text index on a and one on lower(a)
+accepted

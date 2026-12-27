@@ -1,0 +1,511 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "A"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "af63dc4c8601ec8c",
+              "name": "GET /",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600000000000",
+              "endTimeUnixNano": "1767225601000000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "5700b319446bb79f",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /timeout",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600620000000",
+              "endTimeUnixNano": "1767225600630000000",
+              "status": {
+                "code": 2
+              }
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "823b7f195ce2008b",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "SELECT",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600640000000",
+              "endTimeUnixNano": "1767225600650000000",
+              "attributes": [
+                {
+                  "key": "db.namespace",
+                  "value": {
+                    "stringValue": "I"
+                  }
+                }
+              ],
+              "status": {
+                "code": 2
+              }
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "2b9fff192bd4c83e",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "int",
+              "kind": 1,
+              "startTimeUnixNano": "1767225600660000000",
+              "endTimeUnixNano": "1767225600670000000",
+              "status": {
+                "code": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "B"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "823b8a195ce2133c",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /seq",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600100000000",
+              "endTimeUnixNano": "1767225600200000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "f604f1190d01642b",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /con",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600200000000",
+              "endTimeUnixNano": "1767225600300000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "19f79b1921bbcfff",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /out",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600300000000",
+              "endTimeUnixNano": "1767225600400000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "07e05a191745be82",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /msg",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600400000000",
+              "endTimeUnixNano": "1767225600500000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "a7f7cba28b830a29",
+              "parentSpanId": "07e05a191745be82",
+              "name": "send",
+              "kind": 4,
+              "startTimeUnixNano": "1767225600410000000",
+              "endTimeUnixNano": "1767225600415000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "827f81195d1bd0bd",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /syn",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600500000000",
+              "endTimeUnixNano": "1767225600600000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "da78ea1936435de4",
+              "parentSpanId": "827f81195d1bd0bd",
+              "name": "GET /g",
+              "kind": 3,
+              "startTimeUnixNano": "1767225600530000000",
+              "endTimeUnixNano": "1767225600570000000",
+              "attributes": [
+                {
+                  "key": "peer.service",
+                  "value": {
+                    "stringValue": "G"
+                  }
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "33580e192fef8cc4",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /handled",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600600000000",
+              "endTimeUnixNano": "1767225600610000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "2e2ce9cc740c844f",
+              "parentSpanId": "33580e192fef8cc4",
+              "name": "han1",
+              "kind": 1,
+              "startTimeUnixNano": "1767225600601000000",
+              "endTimeUnixNano": "1767225600602000000",
+              "status": {
+                "code": 2
+              }
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "7f3359536a80d41c",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /early",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600800000000",
+              "endTimeUnixNano": "1767225600810000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "2138e5192571d261",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /negative",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600820000000",
+              "endTimeUnixNano": "1767225600810000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "C"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "2d3eb618d4265f17",
+              "parentSpanId": "823b8a195ce2133c",
+              "name": "GET /c1",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600110000000",
+              "endTimeUnixNano": "1767225600130000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "2d3eb718d42660ca",
+              "parentSpanId": "823b8a195ce2133c",
+              "name": "GET /c2",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600140000000",
+              "endTimeUnixNano": "1767225600170000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "D"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "0bc9c791195d182e",
+              "parentSpanId": "f604f1190d01642b",
+              "name": "GET /d1",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600210000000",
+              "endTimeUnixNano": "1767225600230000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "0bc9c691195d167b",
+              "parentSpanId": "f604f1190d01642b",
+              "name": "GET /d2",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600220000000",
+              "endTimeUnixNano": "1767225600250000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "0bc9c591195d14c8",
+              "parentSpanId": "f604f1190d01642b",
+              "name": "GET /d3",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600225000000",
+              "endTimeUnixNano": "1767225600235000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "E"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "db8c59b452221b0a",
+              "parentSpanId": "19f79b1921bbcfff",
+              "name": "GET /e",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600390000000",
+              "endTimeUnixNano": "1767225600420000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "a514f5bdf8e88877",
+              "parentSpanId": "7f3359536a80d41c",
+              "name": "GET /e-early",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600795000000",
+              "endTimeUnixNano": "1767225600805000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "e57f99baa0685df0",
+              "parentSpanId": "2138e5192571d261",
+              "name": "GET /e-negative",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600812000000",
+              "endTimeUnixNano": "1767225600817000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "F"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "a7f7c8a28b830510",
+              "parentSpanId": "a7f7cba28b830a29",
+              "name": "receive",
+              "kind": 5,
+              "startTimeUnixNano": "1767225600420000000",
+              "endTimeUnixNano": "1767225600470000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "H"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "41e801ef43091caa",
+              "parentSpanId": "5700b319446bb79f",
+              "name": "GET /timeout",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600622000000",
+              "endTimeUnixNano": "1767225600627000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "J"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "f5a686c57a8ff17d",
+              "parentSpanId": "2b9fff192bd4c83e",
+              "name": "GET /j",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600662000000",
+              "endTimeUnixNano": "1767225600667000000",
+              "status": {}
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "K"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "ef0166791679f92d",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /fail",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600680000000",
+              "endTimeUnixNano": "1767225600690000000",
+              "status": {
+                "code": 2
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "L"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {},
+          "spans": [
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "08ad0f07b553b18e",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /l",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600700000000",
+              "endTimeUnixNano": "1767225600710000000",
+              "status": {}
+            },
+            {
+              "traceId": "deb2c35239a527f391b2a83b46b2b441",
+              "spanId": "08ad0e07b553afdb",
+              "parentSpanId": "af63dc4c8601ec8c",
+              "name": "GET /l",
+              "kind": 2,
+              "startTimeUnixNano": "1767225600720000000",
+              "endTimeUnixNano": "1767225600740000000",
+              "status": {
+                "code": 2
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
