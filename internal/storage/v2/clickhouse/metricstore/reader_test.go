@@ -577,6 +577,8 @@ func TestGetCallRates_RatePerSmoothing(t *testing.T) {
 
 	require.Len(t, drv.RecordedQueries, 1)
 	assert.Contains(t, drv.RecordedQueries[0], sql.SelectCallCounts)
+	// ClickHouse count() is UInt64, which the driver will not scan into a float64.
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
 	recordedArgs := drv.RecordedArgs[0]
 	require.Len(t, recordedArgs, 5)
 	assert.Equal(t, uint64(60), recordedArgs[0])
@@ -634,6 +636,7 @@ func TestGetCallRates_RatePerGroupByOperation(t *testing.T) {
 
 	require.Len(t, drv.RecordedQueries, 1)
 	assert.Contains(t, drv.RecordedQueries[0], "name,")
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
 	assert.Equal(t, "service_operation_call_rate", result.Name)
 	require.Len(t, result.Metrics, 2)
 
@@ -721,4 +724,23 @@ func TestGetCallRates_RatePerClampsWindowOutsideUnixNanoRange(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, drv.RecordedArgs, 1)
 	assert.Equal(t, int64(math.MaxInt64), drv.RecordedArgs[0][2])
+}
+
+// RatePer equal to a fractional Step is not wider than Step, even though Step
+// is truncated to whole seconds for the query.
+func TestGetCallRates_RatePerEqualFractionalStepUsesSingleQuery(t *testing.T) {
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallRates: {Rows: &clickhousetest.Rows[metricsRow]{}},
+		},
+	}
+	params := testQueryParams
+	params.Step = ptr(2500 * time.Millisecond)
+	params.RatePer = ptr(2500 * time.Millisecond)
+	_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedQueries, 1)
+	assert.Contains(t, drv.RecordedQueries[0], "count(*) / ?")
 }

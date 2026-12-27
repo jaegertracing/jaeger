@@ -70,7 +70,10 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 	base := params.BaseQueryParameters
 	start, end := queryWindowUnixNano(base)
 	step := stepSeconds(base)
-	lookback := lookbackBuckets(step, base.RatePer)
+	lookback := 1
+	if base.RatePer != nil && *base.RatePer > requestedStep(base) {
+		lookback = lookbackBuckets(step, base.RatePer)
+	}
 	kinds := convertSpanKinds(base.SpanKinds)
 
 	if lookback <= 1 {
@@ -114,6 +117,16 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 	return groupedToMetricFamily(rates, name, desc, base.GroupByOperation), nil
 }
 
+// requestedStep is Step as the caller sent it, before stepSeconds truncates it
+// to whole seconds. RatePer is compared against this, so a RatePer equal to a
+// fractional Step still counts as no wider than Step.
+func requestedStep(p metricstore.BaseQueryParameters) time.Duration {
+	if p.Step != nil && *p.Step > 0 {
+		return *p.Step
+	}
+	return time.Duration(defaultStepSeconds) * time.Second
+}
+
 // lookbackBuckets converts a RatePer window into a number of Step-wide
 // buckets to sum over. A nil RatePer, or one no wider than Step (no
 // meaningful smoothing requested), keeps the pre-existing behavior of a
@@ -153,18 +166,14 @@ func windowCallRates(
 		}
 
 		var windowed []*metrics.MetricPoint
-		history := make([]float64, 0, lookback)
+		// sum is the calls in the last 'lookback' buckets: add the bucket that
+		// enters the window and take out the one that leaves it.
+		var sum float64
 		for tick := firstTick - int64(lookback-1)*stepSecs; tick <= lastTick; tick += stepSecs {
-			history = append(history, byTick[tick])
-			if len(history) > lookback {
-				history = history[len(history)-lookback:]
-			}
+			sum += byTick[tick]
+			sum -= byTick[tick-int64(lookback)*stepSecs]
 			if tick < firstTick {
 				continue
-			}
-			var sum float64
-			for _, c := range history {
-				sum += c
 			}
 			windowed = append(windowed, &metrics.MetricPoint{
 				Timestamp: &types.Timestamp{Seconds: tick},
