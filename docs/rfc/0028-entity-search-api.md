@@ -83,12 +83,12 @@ Two things follow.
 
 The search API can take four shapes.
 
-- **A method per entity and per level of detail.** This is the shape of today: `FindTraceIDs`, `FindTraceSummaries`, and `FindSpans`, to which `FindSessions`, `FindTurns`, and the row-returning RPC of RFC 0016 would be added.
-- **A typed method per entity, with a view.** `FindTraceSummaries` would take a view, which is a preset list of fields, and its ID view would replace `FindTraceIDs`. `FindSessions` and `FindTurns` would each return a summary message of their own, with a view. The row-returning RPC would be added for the aggregates of SQL.
-- **`FindSpans` and one method for rows.** `FindSpans` would return spans. One row-returning RPC would return rows, for every key and for the aggregates of SQL. Every other search method would be deprecated and served on top of these two.
-- **One `Search` method.** The request would name the entity and the level of detail, and the response would hold a `oneof` of spans, summaries, and rows.
+- **A: a method per entity and per level of detail.** This is the shape of today: `FindTraceIDs`, `FindTraceSummaries`, and `FindSpans`, to which `FindSessions`, `FindTurns`, and the row-returning RPC of RFC 0016 would be added.
+- **B: a typed method per entity, with a view.** `FindTraceSummaries` would take a view, which is a preset list of fields, and its ID view would replace `FindTraceIDs`. `FindSessions` and `FindTurns` would each return a summary message of their own, with a view. The row-returning RPC would be added for the aggregates of SQL.
+- **C: `FindSpans` and `Query`.** `FindSpans` would return spans. `Query`, the row-returning RPC, would return rows, for every key and for the aggregates of SQL. Every other search method would be deprecated and served on top of these two.
+- **D: one `Search` method.** The request would name the entity and the level of detail, and the response would hold a `oneof` of spans, summaries, and rows.
 
-| Criterion | A method per entity and per level of detail | A typed method per entity, with a view | `FindSpans` and one method for rows | One `Search` method |
+| Criterion | A: method per entity and level | B: typed method per entity, with a view | C: `FindSpans` and `Query` | D: one `Search` method |
 |---|:-:|:-:|:-:|:-:|
 | The RPC decides the type of the response (principle 4) | 🟢 | 🟢 | 🟢 | ❌ |
 | Trace IDs need no method of their own (O2) | ❌ | 🟢 | 🟢 | 🟢 |
@@ -107,7 +107,7 @@ The search API can take four shapes.
 - ⁴ The UI and the MCP tools decode `TraceSummary` today. The deprecated methods will keep answering until those clients decode rows.
 - ⁵ A row needs an encoding of a typed value and the metadata of a column, and neither exists.
 
-This RFC recommends **`FindSpans` and one method for rows**. Two criteria decide against the two shapes with a method per entity: "a new entity needs no new RPC" and "an entity can have aggregates that differ by deployment". A session has no fixed message, and each typed method would repeat the request checks, the capability, the route, and the tool. The criterion on the type of the response decides against one `Search` method. RFC 0011 and RFC 0016 §4.4 each decided against a response whose type the request selects.
+This RFC recommends **option C, `FindSpans` and `Query`**. Two criteria decide against options A and B, which have a method per entity: "a new entity needs no new RPC" and "an entity can have aggregates that differ by deployment". A session has no fixed message, and each typed method would repeat the request checks, the capability, the route, and the tool. The criterion on the type of the response decides against option D. RFC 0011 and RFC 0016 §4.4 each decided against a response whose type the request selects.
 
 The recommended shape accepts three costs. Nothing new will be served until the row result is built. `FindTraceSummaries`, which RFC 0011 delivered and the UI calls, will be deprecated, and the UI and the MCP tools will have to move to rows. The query service will need code that computes aggregates from spans, for a backend that cannot (section 5.5). The two criteria that the recommended shape loses are costs of the migration, which will end when the clients have moved. The criteria that the other shapes lose are properties of the API, which would stay.
 
