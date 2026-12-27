@@ -245,6 +245,52 @@ Jaeger does not control a remote storage server, so the limits of such a server 
 7. The server that receives a request sets its deadline. The query service sets none and passes the context of the request to every storage call.
 8. The query service sets `Truncated` itself. An interceptor does not receive the field and cannot clear it.
 
+### 3.9 Loading traces by ID
+
+A load of traces by ID is a lookup and not a search. `tracestore.Reader` and the remote storage API have `GetTraces`, which takes several trace IDs, and API v3 has `GetTrace`, which takes one. This RFC limits the number of spans that each load returns for one trace, at a maximum that the operator configures, and reports which traces the limit truncated. The current `GetTraces` response has no field that reports a truncated trace, so a load of several traces needs a method that applies the limit to each trace and reports each truncated trace.
+
+The options are:
+
+- **`GetTraces` at every layer.** Sections 3.5 and 3.7 define this option. API v3 gains `GetTraces` with the shape of the storage call, and `GetTrace` is deprecated once the UI and the MCP tools use `GetTraces` (section 3.5). The remote storage API gains `GetTracesChunked`, because the response of its `GetTraces` cannot say that a trace was truncated. A chunk of a response holds spans of one trace and says whether that trace was truncated. The response is one stream of bounded messages and has no page token.
+- **`FindSpans` with a limit per trace.** `FindSpans` replaces `GetTraces` in API v3 and in the storage API. A caller filters by trace IDs and orders by trace ID and then start time. The reader keeps the first spans of each trace up to the limit, and applies the page after that cut. A reader that applies the per-trace cut and the page in one query keeps no count of each trace in the page token. A reader that cannot carries that count, as footnote 10 says. The response gains the list of the IDs of the truncated traces.
+- **`FindSpans` in the storage API only.** API v3 and the query service gain `GetTraces` as in the first option. `tracestore.Reader` and the remote storage API lose `GetTraces`, and the query service serves a load with `FindSpans`. The storage request for `FindSpans` gains an optional limit per trace. The query service sets it on every load of traces by ID, the loads for trace summaries included. A search and an archive leave it empty, so they are not truncated. The response of the reader lists the truncated traces.
+- **One `GetTrace` call per trace.** API v3 gains no call, and the storage API keeps `GetTraces`. The client sends one `GetTrace` request for each trace ID, and each request loads one trace with the limit.
+
+For example, trace A has 25 spans and trace B has 15, the limit is 20, and the page size is 10. With `FindSpans`, the first two pages hold 20 spans of A, the second lists A among the truncated traces, and the next two pages hold B.
+
+| Criterion | `GetTraces` at every layer | `FindSpans` in the storage API only | `FindSpans` at every layer | One `GetTrace` call per trace |
+|---|:-:|:-:|:-:|:-:|
+| Every reader that loads traces today can load them with no new code | 🟨¹ | ❌¹ | ❌¹ | 🟨¹ |
+| Several traces are loaded by one request | 🟢 | 🟨² | 🟨² | ❌ |
+| The spans above the limit can still be loaded, and a trace can be archived whole | 🟨³ | 🟢¹ | ❌⁴ | 🟨³ |
+| The query service adjusts the traces, for clock skew and duplicate spans | 🟢 | 🟢⁵ | ❌⁶ | 🟢 |
+| Each trace can carry its own time hint, a start and an end that guide a lookup (RFC 0027 §3.8) | 🟢 | ❌⁷ | 🟨⁸ | 🟢 |
+| The limit per trace applies to loads and to no search | 🟢 | 🟢 | ❌⁹ | 🟢 |
+| The limit per trace can be applied on every backend that loads traces | 🟢 | 🟨¹⁰ | 🟨¹⁰ | 🟢 |
+| The storage API has one method that returns the spans of named traces and of a search | ❌ | 🟢 | 🟢 | ❌ |
+| The public API and the storage API have the same shape | 🟢 | ❌ | 🟢 | 🟨¹¹ |
+| The spans that a truncated trace keeps are defined | 🟨¹² | 🟢 | 🟢 | 🟨¹² |
+| Needs no new public call or field | ❌ | ❌ | 🟨¹³ | 🟨¹⁴ |
+
+🟢 good, 🟨 partial, ❌ poor.
+
+- ¹ The Cassandra reader, the adapter for readers of the v1 storage API, and a storage plugin that serves `GetTraces` only have no `FindSpans`. Each must serve at least a filter on trace IDs, with the order, the limit per trace and page tokens. A page holds at most 10,000 spans, so without page tokens a longer trace cannot be loaded or archived whole. A reader also needs a capability that says it serves this filter and no other span search. The code that backs `GetTraces` of a reader is where that starts. For `GetTraces` at every layer, each reader changes its signature and stops at the limit (sections 3.2 and 3.3).
+- ² A load whose spans do not fit in one page takes several requests, and each request applies the limit to the traces it holds again. For example, a trace of 30,000 spans at the limit of 20,000 spans takes two requests at a page size of 10,000 spans, and each request holds a part of the trace.
+- ³ On a backend without span search, the spans above the limit cannot be requested (section 3.1).
+- ⁴ Sections 3.1 and 3.4 use `FindSpans`, filtered on one trace ID, to load the spans above the limit and to archive a trace.
+- ⁵ The order by trace ID keeps the spans of one trace together, so the query service holds one trace at a time.
+- ⁶ `FindSpans` returns spans as stored (RFC 0016 §7), so this option needs a new path that collects each trace from its pages and adjusts it.
+- ⁷ A time hint guides a lookup, and both of its instants can be the start of a span (RFC 0027 §3.8). The time range of a search filters spans and excludes its end. A query service that passes a hint as a range can drop spans without marking the trace as truncated, and traces with different hints take one request each.
+- ⁸ A request by trace ID needs no time range (RFC 0027 §3.7), so it can omit the range and give up the hints.
+- ⁹ A search for the spans with an error in one trace would be truncated too, unless the reader applies the limit according to the shape of the filter.
+- ¹⁰ The Elasticsearch/OpenSearch reader has the engine sort and cut each page with `search_after`, and no step limits the spans of each trace before the page. It would have to load one trace at a time and keep the count of that trace in the page token. Keeping the earliest spans also makes the Cassandra reader read the whole trace, which it stores by span ID.
+- ¹¹ The storage API takes several trace IDs, and API v3 takes one.
+- ¹² The reader keeps whichever spans it reads first. The method could require the earliest spans, as the `FindSpans` options do.
+- ¹³ `FindSpansResponse` gains the list of the truncated traces.
+- ¹⁴ `GetTrace` has no field that says that a trace was truncated. The query service reports it today with a warning on a span, and this RFC keeps that warning on `GetTrace`.
+
+This RFC recommends **`GetTraces` at every layer**. With `FindSpans` at every layer, a limit that protects a load would cut searches, and no call would be left that reads past the limit. `FindSpans` in the storage API only avoids both, and it is the closer choice: it removes one method from every reader. It is also the better option for archiving and for loading past the limit. Its cost is that `FindSpans` takes over everything that loading needs, which is a limit per trace and a list of the truncated traces, that every reader and storage plugin must then serve `FindSpans` for trace IDs with page tokens, and that the time hint of each trace is lost or costs a request per trace. The request would be `GetTraces` under the name of `FindSpans`, with a page on top. One call per trace gives a client no way to load a page of traces in one request. The recommended option adds a public call, which sections 3.5 and 3.7 deliver. The rows that decide the pick are the time hint row and the same-shape row, where this option scores 🟢 and the storage-only option scores ❌. The rows that this option loses are the single-method row and the new-public-call row, and they matter less, because a lookup by ID is not a search. The objectives of RFC 0028 cover new search: O3 says that a search for a new kind of entity needs no new RPC, storage method, route or MCP tool, and O6 says that the primary search methods form a small set. A lookup by ID falls outside both.
+
 ## 4. Milestones
 
 Each milestone is one or more PRs and leaves `main` working. M1 to M4 are in order; the others depend only on the milestone that each names.
