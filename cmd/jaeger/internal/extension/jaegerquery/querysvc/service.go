@@ -40,9 +40,9 @@ type QueryServiceOptions struct {
 	ArchiveTraceWriter tracestore.Writer
 	// MaxClockSkewAdjust is the maximum duration by which to adjust a span.
 	MaxClockSkewAdjust time.Duration
-	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
+	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
-	MaxTraceSize int
+	MaxSpansPerTrace int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
@@ -170,7 +170,7 @@ func (qs QueryService) GetTraces(
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
 			getTracesIter, yield, params.RawTraces,
-			canStopReaderAtMaxTraceSize(params.TraceIDs),
+			canStopReaderAtMaxSpansPerTrace(params.TraceIDs),
 		)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
@@ -185,17 +185,17 @@ func (qs QueryService) GetTraces(
 				)
 				qs.receiveTraces(
 					getArchiveTracesIter, yield, params.RawTraces,
-					canStopReaderAtMaxTraceSize(missingTraceIDs),
+					canStopReaderAtMaxSpansPerTrace(missingTraceIDs),
 				)
 			}
 		}
 	}
 }
 
-// canStopReaderAtMaxTraceSize reports whether a reader that was asked for traceIDs can be
-// stopped as soon as a trace exceeds MaxTraceSize. A reader that was asked for several
+// canStopReaderAtMaxSpansPerTrace reports whether a reader that was asked for traceIDs can be
+// stopped as soon as a trace exceeds MaxSpansPerTrace. A reader that was asked for several
 // trace IDs cannot, because stopping it drops the traces after the truncated one.
-func canStopReaderAtMaxTraceSize(traceIDs []tracestore.GetTraceParams) bool {
+func canStopReaderAtMaxSpansPerTrace(traceIDs []tracestore.GetTraceParams) bool {
 	return len(traceIDs) == 1
 }
 
@@ -638,7 +638,7 @@ func (qs QueryService) receiveTraces(
 		if stopWhenTruncated {
 			aggregate = jptrace.AggregateSingleTraceWithLimit
 		}
-		aggregate(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
+		aggregate(seq, qs.options.MaxSpansPerTrace)(func(trace ptrace.Traces, err error) bool {
 			return processTraces([]ptrace.Traces{trace}, err)
 		})
 	}
