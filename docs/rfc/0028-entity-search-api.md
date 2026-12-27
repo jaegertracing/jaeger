@@ -36,7 +36,7 @@ RFC 0026 is the standard that a new or changed method is reviewed against. It ma
 - **O2.** One method will serve a trace search at each level of detail. The caller will list the values that it wants for each trace, and a list of trace IDs will be the request whose response will hold only the trace ID.
 - **O3.** A search for a new kind of entity will need no new RPC, no new method of the storage API, no new HTTP route, and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 will compile to the same methods, aggregates and `GROUP BY` included.
-- **O5.** A primary search method must not return the spans of an entity. `FindTraces` returns them today.
+- **O5.** The primary search methods will follow the rule on the size of a result item (principle 1). `FindTraces` does not follow it today.
 - **O6.** The API will have a small set of primary search methods. Every other search method will be deprecated and served on top of the primary ones. Section 5.6 states one exception, for `FindTraceSummaries` of a reader.
 
 This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its scope and belongs to [RFC 0025](https://github.com/jaegertracing/jaeger/pull/10644).
@@ -47,13 +47,13 @@ This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its sc
 
 Each principle names the rule of RFC 0026 that it follows from. Section 5 applies them to the design.
 
-1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. (R1, R4)
+1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. This is "the rule on the size of a result item". (R1, R4)
 2. **The response must be a message that Jaeger defines.** It must hold the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two. (R1, R6)
 3. **The limits must be on the work, not only on the response.** A page size limits what a response holds. An aggregate reads every matching span of its time range to return ten rows, so the width of the time range must have a maximum and the request must have a time limit. (R2, R5)
 4. **The RPC must decide the type of the response.** A field of the request can select which values an item holds. It must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both for this reason.
 5. **A kind of entity is a key and a set of aggregates.** The result of an entity search must be one row per value of the key, and not the spans. A new kind of entity must be a new key and new aggregates in a request, and not a new method. Section 3 defines the model.
 6. **The primitive comes first.** The request must state the key and the aggregates as expressions. A name for a kind of entity, a name for one of its values, and a preset list of values are each a shorthand for such a request. This RFC adds none of them (section 5.8).
-7. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. Where the query service computes a row, it must read at most a configured number of spans for the row and must mark a row that it computed from a part of the spans. (R4, R6)
+7. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. Where the query service computes a row, it must read at most a configured number of spans for the row, and the partial-row mark of section 5.3 applies to the row. (R4, R6)
 8. **A request message must fit its result.** `FindSpans` returns spans and `Query` will return rows, so each will have a request of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. One function must enforce the maxima of R2 on those parts.
 
 ---
@@ -361,7 +361,7 @@ The fields of the request follow these rules:
 - **Columns.** The columns of a row will be those of `select` that are not hidden, in their order. `ColumnInfo` will give each its alias as the name, and a type. The type will distinguish a timestamp and a duration from other integers, because `AnyValue` does not. M1 will define the values of the `ColumnType` enum.
 - **Rows.** A row will hold one `AnyValue` per column. The number of values in a row will be bounded by the number of columns, which section 5.4 will limit. The size of one value will not be bounded (section 8).
 - **Totals.** A caller that shows a page of rows often shows a line above it, such as "1,234 sessions, 5.6M tokens". The page holds, for example, 20 of the 1,234 rows, so the caller cannot compute that line from it. A request with `totals` will ask the reader for it. The reader must return `total_rows`, the number of rows of the whole result, and the row `totals`. By default, each column of `totals` that is an aggregate expression must be computed over every span that the aggregates of all the rows cover, as if the request had no `group_by`. A count or a sum in `totals` will therefore be the sum of the column over all the rows, and an average or a count of distinct values will be computed over the spans and not over the rows. That default will not give the mean of a value that belongs to a row. With one session from 10:00 to 10:10 and another from 15:00 to 15:20, the column `sub(max(end_time), min(start_time))` will be 10 and 20 minutes in the rows, and 5 hours 20 minutes in `totals`. A column with a `totals_function` of `sum`, `avg`, `min`, or `max` will be combined from the values of the rows instead, and `avg` will give 15 minutes. A row with no value in the column must be left out. The receiving service must reject a `totals_function` on a key column, in a request with no `group_by` or without `totals`, a `sum` or an `avg` of a column whose values are not numbers or durations, and any other function name. With a `having`, the totals must cover only the rows that pass it. The reader must return the totals in the first message of the response to a request that has no page token, and must leave them out of every later page. In a request with no `group_by` and no aggregate, a row will be a span, and the reader must return `total_rows`, the number of matching spans, and no row `totals`. The receiving service must reject `totals` in a request that has an aggregate and no `group_by`, because that request will return one row. A reader must declare whether it serves totals, and must refuse a request that asks for them when it does not. The rules on `total_rows` and the capability will also apply to `FindSpans`.
-- **Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). The query service or a reader must set `Row.partial` on a row that it computed from fewer spans than the time range holds for the key, as the query service will when it stops at `max_trace_size` (section 5.5).
+- **Cut results.** A reader that cannot page a result must return its first page with no page token. When it stopped at a limit of its own, and not at the page size of the request, it must set `truncated` in the last message of the stream (R6). The query service or a reader must set `Row.partial` on a row that it computed from fewer spans than the time range holds for the key, as the query service will when it stops at `max_trace_size` (section 5.5). This is "the partial-row mark".
 
 ### 5.4 Limits
 
@@ -381,7 +381,7 @@ Each rule binds the receiving service. The query service and the remote storage 
 
 ### 5.5 The storage API and backends that cannot aggregate
 
-`tracestore.Reader` will end with two search methods, `FindSpans` and `Query`. Section 5.6 states when `FindTraceSummaries` will leave it.
+The two-method rule (section 5.9) will apply to `tracestore.Reader`. Section 5.6 states when `FindTraceSummaries` will leave it.
 
 A caller of `Query` will always receive rows. Every reader must have the method `Query` and must declare which requests it serves (section 5.5.1). The query service must send a request to `Query` of the reader when the reader declares that it serves the request. For a request that the reader does not serve, the query service will compute the rows itself from a method that the reader does serve, or will refuse the request. The table states which of the three will happen:
 
@@ -432,7 +432,7 @@ For such a backend, the configuration of its writer will therefore hold the defi
 
 For a reader that declares "trace IDs", the query service will compute the rows of traces itself. It will ask the reader for a page of trace IDs, will load those traces with `GetTraces`, and will compute the aggregates from the loaded spans, as it computes a trace summary for a request with pagination today. These rules bind the query service on this path:
 
-- It must stop reading a trace at `max_trace_size` spans and must set `Row.partial` on the rows of that trace (principle 7). M3 of RFC 0025 will pass that limit to the reader.
+- It must stop reading a trace at `max_trace_size` spans and must apply the partial-row mark (section 5.3) to the rows of that trace. M3 of RFC 0025 will pass that limit to the reader.
 - It must leave out of the aggregates a loaded span that started outside the time range of the request (RFC 0027 §3.5), so that a row will hold the same values as the row of a reader that aggregates.
 - It must fail the request when it cannot load a trace of the page, and must not return the page without the row of that trace. R7 requires a response to name the part that is missing, and `QueryResponse` will have no field for a missing row. A trace that `GetTraces` does not find must get no row and must not fail the request.
 - It must refuse a `having`, any `order_by`, and `totals`. It will compute the rows of one page of trace IDs at a time, so it can neither drop rows from a page, nor order rows across pages, nor compute a value over all pages. It will serve arithmetic, and `json_extract` in `select`, because it will evaluate the columns itself. The rows must come in the order of the reader's page of trace IDs.
@@ -487,12 +487,12 @@ Each item below is a shorthand for a `Query` request that a client will be able 
 
 ### 5.9 Binding decisions
 
-1. API v3 and the storage API must have two search methods, `FindSpans` and `Query`. Every other search method must be deprecated and served on top of them, except `FindTraceSummaries` of a reader, which the query service will call until the method is removed (section 5.6).
-2. A search method of API v3 or of the storage API must return spans or rows, and must not return the spans of an entity.
+1. API v3 and the storage API must have two search methods, `FindSpans` and `Query`. Every other search method must be deprecated and served on top of them, except `FindTraceSummaries` of a reader, which the query service will call until the method is removed (section 5.6). This is "the two-method rule".
+2. Every search method of API v3 and of the storage API that is not deprecated must follow the rule on the size of a result item (principle 1).
 3. The query service and a reader that aggregates when the query runs must take the key and the aggregates from the expressions of the request, and must not depend on a kind of entity.
 4. API v3 and the storage API must not have a request field that selects a different response message. A request field can select which values a row holds.
 5. API v3 and the storage API must not gain a method or a message for a new kind of entity. The one capability that a new kind of entity can need is that of a reader that computes rows when spans are written (section 5.5).
-6. The query service and a reader must set `Row.partial` on a row that they computed from fewer spans than the time range holds for the key.
+6. The query service and a reader must follow the partial-row mark (section 5.3).
 7. The query service must compute aggregates only over the traces of one page of trace IDs, from at most `max_trace_size` spans of a trace.
 8. The service that receives a search request must enforce its limits, the remote storage server included.
 
