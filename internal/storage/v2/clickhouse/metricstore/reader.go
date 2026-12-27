@@ -97,7 +97,7 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 	// same bucket the single-query path returns, so the first point is not
 	// dropped when start is not on a step boundary. Each output tick needs
 	// lookback-1 earlier buckets, so the query reaches back that far.
-	stepSecs := int64(step)
+	stepSecs := int64(step) //nolint:gosec // G115: step is a whole-second time.Duration, far below MaxInt64
 	firstTick := alignDown(time.Unix(0, start).Unix(), stepSecs)
 	lastTick := alignDown(time.Unix(0, end).Add(-time.Nanosecond).Unix(), stepSecs)
 	queryStart := sql.TimeBoundUnixNano(time.Unix(firstTick-int64(lookback-1)*stepSecs, 0))
@@ -110,7 +110,7 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 	if err != nil {
 		return nil, err
 	}
-	rates := windowCallRates(counts, step, lookback, firstTick, lastTick)
+	rates := windowCallRates(counts, stepSecs, lookback, firstTick, lastTick)
 	return groupedToMetricFamily(rates, name, desc, base.GroupByOperation), nil
 }
 
@@ -140,11 +140,10 @@ func lookbackBuckets(stepSecs uint64, ratePer *time.Duration) int {
 // not emitted.
 func windowCallRates(
 	counts map[metricsKey][]*metrics.MetricPoint,
-	stepSecs uint64,
+	stepSecs int64,
 	lookback int,
 	firstTick, lastTick int64,
 ) map[metricsKey][]*metrics.MetricPoint {
-	step := int64(stepSecs)
 	windowSeconds := float64(lookback) * float64(stepSecs)
 	out := make(map[metricsKey][]*metrics.MetricPoint, len(counts))
 	for key, points := range counts {
@@ -155,7 +154,7 @@ func windowCallRates(
 
 		var windowed []*metrics.MetricPoint
 		history := make([]float64, 0, lookback)
-		for tick := firstTick - int64(lookback-1)*step; tick <= lastTick; tick += step {
+		for tick := firstTick - int64(lookback-1)*stepSecs; tick <= lastTick; tick += stepSecs {
 			history = append(history, byTick[tick])
 			if len(history) > lookback {
 				history = history[len(history)-lookback:]
