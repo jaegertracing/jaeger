@@ -125,8 +125,9 @@ var RejectLegacyMaxTraceSizeGate = featuregate.GlobalRegistry().MustRegister(
 )
 
 // RequireMaxSpansPerTraceGate rejects an explicit max_spans_per_trace of 0 when it is
-// enabled. Without the gate, 0 means no limit on the spans of a trace. max_trace_size is not
-// checked, so a legacy 0 keeps meaning no limit while the legacy key is accepted.
+// enabled. Without the gate, an explicit 0 means no limit on the spans of a trace. An omitted
+// max_spans_per_trace keeps the default limit either way. max_trace_size is not checked, so a
+// legacy 0 keeps meaning no limit while the legacy key is accepted.
 var RequireMaxSpansPerTraceGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.query.requireMaxSpansPerTrace",
 	featuregate.StageBeta,
