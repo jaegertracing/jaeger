@@ -8,7 +8,9 @@ configuration, external storage, monitoring stack or production credentials.
 `config.yaml` and `ui-config.json` are independent test inputs. The Jaeger config
 accepts OTLP/HTTP traces and serves the query API/UI under `/jaeger`; the empty UI
 config uses the UI defaults without hosted analytics. HotROD runs under `/hotrod`.
-These files belong to core CI, not the hosted demo deployment.
+These files belong to core CI. The hosted demos are deployed from
+[jaegertracing/jaeger-demo](https://github.com/jaegertracing/jaeger-demo), which
+does not use this fixture.
 
 ## Build and test
 

@@ -12,6 +12,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore/spanstoremetrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 )
@@ -19,14 +20,22 @@ import (
 var _ depstore.Writer = (*Writer)(nil)
 
 type Writer struct {
-	conn driver.Conn
+	conn         driver.Conn
+	writeMetrics *spanstoremetrics.WriteMetrics
 }
 
-func NewDependencyWriter(conn driver.Conn) *Writer {
-	return &Writer{conn: conn}
+func NewDependencyWriter(conn driver.Conn, writeMetrics *spanstoremetrics.WriteMetrics) *Writer {
+	return &Writer{
+		conn:         conn,
+		writeMetrics: writeMetrics,
+	}
 }
 
-func (w *Writer) WriteDependencies(ctx context.Context, ts time.Time, dependencies []model.DependencyLink) error {
+func (w *Writer) WriteDependencies(ctx context.Context, ts time.Time, dependencies []model.DependencyLink) (err error) {
+	start := time.Now()
+	defer func() {
+		w.writeMetrics.Emit(err, time.Since(start))
+	}()
 	jsonBytes, err := json.Marshal(dependencyLinksFromModel(dependencies))
 	if err != nil {
 		return fmt.Errorf("failed to marshal dependencies: %w", err)

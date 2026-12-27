@@ -266,7 +266,7 @@ func TestRawClientForwardsHeadersBeforeBaseRoundTripper(t *testing.T) {
 				HTTPName: "X-Forwarded-User",
 				Role:     headerforwarding.RoleUsername,
 			},
-			Value: "alice",
+			Values: []string{"alice"},
 		},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/_search", http.NoBody)

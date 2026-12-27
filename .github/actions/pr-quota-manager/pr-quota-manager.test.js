@@ -593,6 +593,47 @@ describe('processQuotaForAuthor', () => {
     expect(result.results.unchanged).toEqual([1]);
     expect(result.results.blocked).toEqual([2, 3]);
   });
+
+  test('does not process an exempt author who is over the limit', async () => {
+    const mockOctokit = {
+      rest: {
+        pulls: {
+          list: jest.fn()
+            // Open PRs call: 11 open PRs, one more than the highest quota
+            .mockResolvedValueOnce({
+              data: Array.from({ length: 11 }, (_, i) => ({
+                number: i + 1,
+                user: { login: 'ysh-bot' },
+                state: 'open',
+                merged_at: null,
+                labels: []
+              }))
+            })
+            // Closed PRs call (3 merged)
+            .mockResolvedValueOnce({
+              data: Array.from({ length: 3 }, (_, i) => ({
+                number: 100 + i,
+                user: { login: 'ysh-bot' },
+                merged_at: '2024-01-05T00:00:00Z'
+              }))
+            })
+        },
+        issues: {
+          getLabel: jest.fn().mockResolvedValue({ data: { name: LABEL_NAME } }),
+          addLabels: jest.fn().mockResolvedValue({}),
+          listComments: jest.fn().mockResolvedValue({ data: [] }),
+          createComment: jest.fn().mockResolvedValue({})
+        }
+      }
+    };
+
+    const result = await processQuotaForAuthor(mockOctokit, 'owner', 'repo', 'ysh-bot', mockLogger);
+
+    expect(result.results.blocked).toEqual([]);
+    expect(mockOctokit.rest.pulls.list).not.toHaveBeenCalled();
+    expect(mockOctokit.rest.issues.addLabels).not.toHaveBeenCalled();
+    expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
 });
 
 describe('githubActionHandler', () => {
