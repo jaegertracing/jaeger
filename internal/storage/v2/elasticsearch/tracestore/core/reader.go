@@ -542,12 +542,35 @@ func (*SpanReader) buildDurationQuery(durationMin time.Duration, durationMax tim
 }
 
 func (*SpanReader) buildStartTimeQuery(startTimeMin time.Time, startTimeMax time.Time) esquery.Query {
-	minStartTimeMicros := model.TimeAsEpochMicroseconds(startTimeMin)
-	maxStartTimeMicros := model.TimeAsEpochMicroseconds(startTimeMax)
 	// startTimeMillisField is date field in ES mapping.
 	// Using date field in range queries helps to skip search on unnecessary shards at Elasticsearch side.
 	// https://discuss.elastic.co/t/timeline-query-on-timestamped-indices/129328/2
-	return esquery.NewRangeQuery(startTimeMillisField).Gte(minStartTimeMicros / 1000).Lte(maxStartTimeMicros / 1000)
+	return buildStartTimeMillisQuery(startTimeMin).Lt(ceilEpochMilliseconds(startTimeMax))
+}
+
+func (*SpanReader) buildInclusiveStartTimeQuery(startTimeMin time.Time, startTimeMax time.Time) esquery.Query {
+	return buildStartTimeMillisQuery(startTimeMin).Lte(model.TimeAsEpochMicroseconds(startTimeMax) / 1000)
+}
+
+func buildStartTimeMillisQuery(startTimeMin time.Time) *esquery.RangeQuery {
+	minStartTimeMicros := model.TimeAsEpochMicroseconds(startTimeMin)
+	return esquery.NewRangeQuery(startTimeMillisField).Gte(minStartTimeMicros / 1000)
+}
+
+func ceilEpochMicroseconds(t time.Time) uint64 {
+	micros := model.TimeAsEpochMicroseconds(t)
+	if t.Nanosecond()%int(time.Microsecond) != 0 {
+		micros++
+	}
+	return micros
+}
+
+func ceilEpochMilliseconds(t time.Time) uint64 {
+	millis := model.TimeAsEpochMicroseconds(t) / 1000
+	if t.Nanosecond()%int(time.Millisecond) != 0 {
+		millis++
+	}
+	return millis
 }
 
 func (*SpanReader) buildServiceNameQuery(serviceName string) esquery.Query {

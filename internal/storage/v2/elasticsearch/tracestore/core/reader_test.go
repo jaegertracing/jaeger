@@ -2038,25 +2038,55 @@ func TestSpanReader_buildDurationQuery(t *testing.T) {
 }
 
 func TestSpanReader_buildStartTimeQuery(t *testing.T) {
-	expectedStr := `{ "range":
-			{ "startTimeMillis": {
-				         "gte": 1000000,
-				         "lte": 2000000 }
-			}
-		}`
+	withSpanReader(t, func(r *spanReaderTest) {
+		startTimeMin := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+		for _, tc := range []struct {
+			name        string
+			endOffset   time.Duration
+			expectedMax uint64
+		}{
+			{
+				name:        "whole millisecond",
+				endOffset:   time.Second,
+				expectedMax: model.TimeAsEpochMicroseconds(startTimeMin.Add(time.Second)) / 1000,
+			},
+			{
+				name:        "sub-millisecond rounds up",
+				endOffset:   time.Second + time.Nanosecond,
+				expectedMax: model.TimeAsEpochMicroseconds(startTimeMin.Add(time.Second))/1000 + 1,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				actual, err := r.reader.buildStartTimeQuery(startTimeMin, startTimeMin.Add(tc.endOffset)).Source()
+				require.NoError(t, err)
+				expected := map[string]any{
+					"range": map[string]any{
+						"startTimeMillis": map[string]any{
+							"gte": model.TimeAsEpochMicroseconds(startTimeMin) / 1000,
+							"lt":  tc.expectedMax,
+						},
+					},
+				}
+				assert.EqualValues(t, expected, actual)
+			})
+		}
+	})
+}
+
+func TestSpanReader_buildInclusiveStartTimeQuery(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		startTimeMin := time.Time{}.Add(time.Second)
 		startTimeMax := time.Time{}.Add(2 * time.Second)
-		durationQuery := r.reader.buildStartTimeQuery(startTimeMin, startTimeMax)
-		actual, err := durationQuery.Source()
+		actual, err := r.reader.buildInclusiveStartTimeQuery(startTimeMin, startTimeMax).Source()
 		require.NoError(t, err)
-
-		expected := make(map[string]any)
-		json.Unmarshal([]byte(expectedStr), &expected)
-		// We need to do this because we cannot process a json into uint64.
-		expected["range"].(map[string]any)["startTimeMillis"].(map[string]any)["gte"] = model.TimeAsEpochMicroseconds(startTimeMin) / 1000
-		expected["range"].(map[string]any)["startTimeMillis"].(map[string]any)["lte"] = model.TimeAsEpochMicroseconds(startTimeMax) / 1000
-
+		expected := map[string]any{
+			"range": map[string]any{
+				"startTimeMillis": map[string]any{
+					"gte": model.TimeAsEpochMicroseconds(startTimeMin) / 1000,
+					"lte": model.TimeAsEpochMicroseconds(startTimeMax) / 1000,
+				},
+			},
+		}
 		assert.EqualValues(t, expected, actual)
 	})
 }
