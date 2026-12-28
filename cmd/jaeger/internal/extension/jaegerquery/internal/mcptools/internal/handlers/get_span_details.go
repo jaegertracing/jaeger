@@ -168,12 +168,6 @@ func (h *getSpanDetailsHandler) buildQuery(input types.GetSpanDetailsInput) (que
 
 // buildSpanDetail constructs a SpanDetail from a ptrace.Span.
 func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail {
-	// Get service name from resource attributes
-	serviceName := ""
-	if svc, ok := pos.Resource.Resource().Attributes().Get("service.name"); ok {
-		serviceName = svc.Str()
-	}
-
 	// Convert status
 	status := types.SpanStatus{
 		Code:    span.Status().Code().String(),
@@ -206,17 +200,11 @@ func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail
 	// Calculate duration in microseconds
 	durationUs := span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime()).Microseconds()
 
-	// Get parent span ID
-	parentSpanID := ""
-	if !span.ParentSpanID().IsEmpty() {
-		parentSpanID = span.ParentSpanID().String()
-	}
-
 	return types.SpanDetail{
 		SpanID:       span.SpanID().String(),
 		TraceID:      span.TraceID().String(),
-		ParentSpanID: parentSpanID,
-		Service:      serviceName,
+		ParentSpanID: parentSpanIDString(span),
+		Service:      spanServiceName(pos),
 		SpanName:     span.Name(),
 		SpanKind:     jptrace.SpanKindToString(span.Kind()),
 		StartTime:    span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
@@ -226,6 +214,22 @@ func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail
 		Events:       events,
 		Links:        links,
 	}
+}
+
+// spanServiceName returns the service.name resource attribute, or "" if it is missing.
+func spanServiceName(pos jptrace.SpanIterPos) string {
+	if svc, ok := pos.Resource.Resource().Attributes().Get("service.name"); ok {
+		return svc.Str()
+	}
+	return ""
+}
+
+// parentSpanIDString returns the parent span ID, or "" for a root span.
+func parentSpanIDString(span ptrace.Span) string {
+	if span.ParentSpanID().IsEmpty() {
+		return ""
+	}
+	return span.ParentSpanID().String()
 }
 
 // attributesToMap converts pcommon.Map attributes to a Go map[string]any.

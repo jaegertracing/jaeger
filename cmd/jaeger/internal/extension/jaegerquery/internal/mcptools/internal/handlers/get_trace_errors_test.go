@@ -11,10 +11,12 @@ import (
 	"math"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
@@ -182,6 +184,11 @@ func TestGetTraceErrorsHandler_Handle_SingleError(t *testing.T) {
 	}
 
 	testTrace := createTestTraceWithSpans(traceID, spanConfigs)
+	startTime := time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)
+	spans := testTrace.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	for i := 0; i < spans.Len(); i++ {
+		spans.At(i).SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
+	}
 
 	mock := newMockYieldingTraces(testTrace)
 
@@ -201,6 +208,7 @@ func TestGetTraceErrorsHandler_Handle_SingleError(t *testing.T) {
 	assert.Equal(t, "test-service", output.Spans[0].Service)
 	assert.Equal(t, "/api/error", output.Spans[0].SpanName)
 	assert.Equal(t, "Single error", output.Spans[0].StatusMessage)
+	assert.Equal(t, "2026-01-02T03:04:05.000006Z", output.Spans[0].StartTime)
 	assertListingHasNoVerboseFields(t, output.Spans[0])
 }
 

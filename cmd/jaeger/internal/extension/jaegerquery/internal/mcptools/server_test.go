@@ -90,7 +90,7 @@ func TestRegisterTools(t *testing.T) {
 		assert.Contains(t, detailSpanProps, field,
 			"get_span_details output schema must still advertise %s", field)
 	}
-	for _, field := range []string{"span_id", "service", "span_name", "status_message"} {
+	for _, field := range []string{"span_id", "service", "span_name", "start_time", "status_message"} {
 		assert.Contains(t, errorSpanProps, field,
 			"get_trace_errors span listing schema must include %s", field)
 	}

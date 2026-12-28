@@ -153,7 +153,7 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_trace_errors",
-		Description: "List error-status spans in a trace (span id, service, name, status message). " +
+		Description: "List error-status spans in a trace (span id, service, name, start time, status message). " +
 			"Does not include attributes, events, or links; use get_span_details for those. " +
 			"Results may be truncated to the server limit; " +
 			"compare total_error_count with the number of returned spans to detect truncation. " +

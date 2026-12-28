@@ -23,5 +23,6 @@ type ErrorSpan struct {
 	ParentSpanID  string `json:"parent_span_id,omitempty" jsonschema:"Parent span identifier"`
 	Service       string `json:"service" jsonschema:"Service name from resource attributes"`
 	SpanName      string `json:"span_name" jsonschema:"Span name"`
+	StartTime     string `json:"start_time" jsonschema:"Span start time in RFC3339 format"`
 	StatusMessage string `json:"status_message,omitempty" jsonschema:"Error status message"`
 }
