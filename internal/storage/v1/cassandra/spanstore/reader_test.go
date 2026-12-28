@@ -212,6 +212,7 @@ func TestSpanReaderFindTraces(t *testing.T) {
 		loadQueryError                    error
 		expectedCount                     int
 		expectedError                     string
+		expectedErrorPattern              string
 		expectedLogs                      []string
 		breakIter                         bool
 	}{
@@ -306,13 +307,8 @@ func TestSpanReaderFindTraces(t *testing.T) {
 		{
 			caption:        "load trace error",
 			loadQueryError: errors.New("load query error"),
-			expectedCount:  0,
-			expectedLogs: []string{
-				"Failure to read trace",
-				"error reading traces from storage: load query error",
-				`"trace_id":"0000000000000001"`,
-				`"trace_id":"0000000000000002"`,
-			},
+			// FindTraceIDs collects IDs in a map, so either trace can be read first.
+			expectedErrorPattern: `^failed to read trace 000000000000000[12]: error reading traces from storage: load query error$`,
 		},
 		{
 			caption:       "break iter",
@@ -432,11 +428,15 @@ func TestSpanReaderFindTraces(t *testing.T) {
 						break
 					}
 				}
-				if testCase.expectedError == "" {
+				switch {
+				case testCase.expectedErrorPattern != "":
+					require.Error(t, err)
+					assert.Regexp(t, testCase.expectedErrorPattern, err.Error())
+				case testCase.expectedError == "":
 					require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 					require.NoError(t, err)
 					assert.Len(t, res, testCase.expectedCount, "expecting certain number of traces")
-				} else {
+				default:
 					require.EqualError(t, err, testCase.expectedError)
 				}
 				for _, expectedLog := range testCase.expectedLogs {

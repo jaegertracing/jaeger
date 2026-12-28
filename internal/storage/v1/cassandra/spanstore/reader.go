@@ -281,8 +281,8 @@ func (s *SpanReader) FindTraces(ctx context.Context, traceQuery *tracestore.Trac
 		for _, traceID := range dbTraceIDs {
 			spans, err := s.GetTrace(ctx, traceID)
 			if err != nil {
-				s.logger.Error("Failure to read trace", zap.String("trace_id", traceID.String()), zap.Error(err))
-				continue
+				yield(dbmodel.Trace{}, fmt.Errorf("failed to read trace %s: %w", traceID, err))
+				return
 			}
 			if len(spans) == 0 {
 				continue
