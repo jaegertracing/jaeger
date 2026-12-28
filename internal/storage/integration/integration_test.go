@@ -65,6 +65,7 @@ func TestGetServicesUnexpectedServiceDiagnostic(t *testing.T) {
 
 	s := &StorageIntegration{
 		TraceReader: reader,
+		TraceFinder: reader,
 		Corpus:      &Corpus{Example: trace},
 	}
 	s.testGetServices(t)
