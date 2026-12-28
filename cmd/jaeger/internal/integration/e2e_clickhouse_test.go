@@ -25,7 +25,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 		FeatureGates:    paginationGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.ClickHouseE2E(),
+			Capabilities: capabilities.ClickHouse(),
 		},
 	}
 	if integration.ClickHouseClusterName() != "" {
@@ -34,6 +34,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 		// environment.
 		s.ConfigOverlays = append(s.ConfigOverlays, "config-overlays/clickhouse-cluster.yaml")
 		s.PropagateEnvVars = []string{integration.ClickHouseClusterNameEnvVar}
+		s.Capabilities = s.Capabilities.WithoutRepeatableReads()
 	}
 	s.ConfigOverlays = append(s.ConfigOverlays, configOverlays...)
 	s.e2eInitialize(t, storage)
@@ -88,7 +89,8 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	}, compatScenario{
 		Name: "feature gates disabled on both old writer and new reader",
 		Capabilities: capabilities.
-			E2EWithoutNativeFilters().
+			ClickHouse().
+			WithoutNativeFilters().
 			WithoutPagination().
 			WithoutSpanSorting(),
 	})

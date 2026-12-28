@@ -338,6 +338,7 @@ Each milestone lists the conditions under which it is done.
   - The Trace Graph offers the three levels and the switch, and opens at the Endpoint level.
   - Trace Diff shows no difference between two traces that differ only in the attributes of an inner span.
   - On a trace of 80,000 spans, the Trace Graph takes no longer to build than it does today.
+  - ✅ Delivered: the hop module, its copy of the fixtures and the script that refreshes the copy in [jaeger-ui#5091](https://github.com/jaegertracing/jaeger-ui/pull/5091). The module covers the first two conditions. The Trace Graph and Trace Diff pages do not use it yet, so the other four conditions are open.
 - **M4 — Deep Dependency Graph in jaeger-ui.** The path transform builds its paths from the hop module.
   - The transform produces the expected output of the paths derivation for every fixture that states it.
   - jaeger-ui has no boundary rule outside the hop module.
