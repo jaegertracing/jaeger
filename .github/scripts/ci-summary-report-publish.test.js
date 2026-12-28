@@ -404,6 +404,32 @@ describe('computeCoverage', () => {
     expect(r.text).toBe('❌ Coverage 94% (baseline 96%)');
   });
 
+  test('reports a waived decrease', () => {
+    const r = computeCoverage({
+      coverage_skipped: false,
+      coverage_conclusion: 'success',
+      coverage_percentage: 98.8,
+      coverage_baseline: 98.9,
+      coverage_decrease_waived: true,
+    });
+    expect(r.conclusion).toBe('success');
+    expect(r.decreaseWaived).toBe(true);
+    expect(r.text).toBe('⚠️ Coverage 98.8% (baseline 98.9%); the decrease is waived by the `accept-coverage-decrease` label');
+  });
+
+  test('ignores the waiver when the gate failed', () => {
+    const r = computeCoverage({
+      coverage_skipped: false,
+      coverage_conclusion: 'failure',
+      coverage_percentage: 94.0,
+      coverage_baseline: 96.0,
+      coverage_decrease_waived: true,
+    });
+    expect(r.conclusion).toBe('failure');
+    expect(r.decreaseWaived).toBe(false);
+    expect(r.text).toBe('❌ Coverage 94% (baseline 96%)');
+  });
+
   test('skipped when coverage_skipped is true', () => {
     const r = computeCoverage({ coverage_skipped: true, coverage_conclusion: 'success' });
     expect(r.skipped).toBe(true);
@@ -879,6 +905,29 @@ describe('handler publish target', () => {
     const blob = textsFrom(core, github).join('\n');
     expect(blob).not.toContain(ARTIFACT_SHA);
     expect(blob).not.toContain('999');
+  });
+
+  test('creates the PR comment for a waived coverage decrease with nothing else to report', async () => {
+    const core = recordingCore();
+    const github = recordingGithub({ pulls: [pr(42)] });
+    await handler({
+      github, core,
+      context: workflowRunContext(ciRun()),
+      fs: artifactFs({
+        metrics_has_infra_errors: false,
+        metrics_total_changes: 0,
+        coverage_skipped: false,
+        coverage_conclusion: 'success',
+        coverage_percentage: 98.8,
+        coverage_baseline: 98.9,
+        coverage_decrease_waived: true,
+      }),
+    });
+
+    expect(github.rest.issues.createComment).toHaveBeenCalledWith(expect.objectContaining({
+      issue_number: 42,
+      body: expect.stringContaining('the decrease is waived by the `accept-coverage-decrease` label'),
+    }));
   });
 
   test('posts checks but no comment on a push that lists fork PRs', async () => {

@@ -433,5 +433,33 @@
       "NumTraces": 1000
     },
     "ExpectedFixtures": ["link_attributes_trace"]
+  },
+  {
+    "Caption": "Duration range within a time window narrower than the hourly bucket",
+    "Query": {
+      "ServiceName": "query26-service",
+      "OperationName": "",
+      "Tags": null,
+      "StartTimeMin": "2017-01-26T16:00:00Z",
+      "StartTimeMax": "2017-01-26T16:10:00Z",
+      "DurationMin": 4500,
+      "DurationMax": 5500,
+      "NumTraces": 1000
+    },
+    "ExpectedFixtures": ["dur_window_in_trace"]
+  },
+  {
+    "Caption": "Duration range across the hourly bucket",
+    "Query": {
+      "ServiceName": "query26-service",
+      "OperationName": "",
+      "Tags": null,
+      "StartTimeMin": "2017-01-26T15:46:31.639875Z",
+      "StartTimeMax": "2017-01-26T17:46:31.639875Z",
+      "DurationMin": 4500,
+      "DurationMax": 5500,
+      "NumTraces": 1000
+    },
+    "ExpectedFixtures": ["dur_window_in_trace", "dur_window_out_trace"]
   }
 ]

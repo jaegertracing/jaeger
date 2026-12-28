@@ -12,17 +12,20 @@ import (
 )
 
 const (
-	invalidSpanName = "invalid-span-name"
-	invalidTagKey   = "invalid-tag-key"
+	invalidEventName     = "invalid-event-name"
+	invalidSpanName      = "invalid-span-name"
+	invalidStatusMessage = "invalid-status-message"
+	invalidTagKey        = "invalid-tag-key"
 )
 
 // NewUTF8Sanitizer returns a sanitizer function that performs the following sanitizations
 // on the trace data:
-//   - Checks all attributes of the span to ensure that the keys are valid UTF-8 strings
+//   - Checks all resource, scope, span, and event attributes to ensure that the keys are valid UTF-8 strings
 //     and all string typed values are valid UTF-8 strings. If any keys or values are invalid,
 //     they are replaced with a valid UTF-8 string containing debugging data related to the invalidations.
-//   - Explicitly checks that all span names are valid UTF-8 strings. If they are not, they are replaced
-//     with a valid UTF-8 string and debugging information is put into the attributes of the span.
+//   - Explicitly checks that all span names, event names, and status messages are valid UTF-8 strings.
+//     If they are not, they are replaced with valid UTF-8 strings and debugging information is put into
+//     the attributes of the corresponding span or event.
 func NewUTF8Sanitizer() Func {
 	return sanitizeUTF8
 }
@@ -57,13 +60,26 @@ func sanitizeUTF8(traces ptrace.Traces) ptrace.Traces {
 				span := spans.At(k)
 
 				if !utf8.ValidString(span.Name()) {
-					sanitized := []byte(span.Name())
-					newVal := span.Attributes().PutEmptyBytes(invalidSpanName)
-					newVal.Append(sanitized...)
+					preserveInvalidString(span.Attributes(), invalidSpanName, span.Name())
 					span.SetName(invalidSpanName)
 				}
 
+				if !utf8.ValidString(span.Status().Message()) {
+					preserveInvalidString(span.Attributes(), invalidStatusMessage, span.Status().Message())
+					span.Status().SetMessage(invalidStatusMessage)
+				}
+
 				sanitizeAttributes(span.Attributes())
+
+				events := span.Events()
+				for l := 0; l < events.Len(); l++ {
+					event := events.At(l)
+					if !utf8.ValidString(event.Name()) {
+						preserveInvalidString(event.Attributes(), invalidEventName, event.Name())
+						event.SetName(invalidEventName)
+					}
+					sanitizeAttributes(event.Attributes())
+				}
 			}
 		}
 	}
@@ -83,8 +99,16 @@ func tracesNeedUTF8Sanitization(traces ptrace.Traces) bool {
 			}
 
 			for _, span := range scopeSpan.Spans().All() {
-				if !utf8.ValidString(span.Name()) || attributesNeedUTF8Sanitization(span.Attributes()) {
+				if !utf8.ValidString(span.Name()) ||
+					!utf8.ValidString(span.Status().Message()) ||
+					attributesNeedUTF8Sanitization(span.Attributes()) {
 					return true
+				}
+
+				for _, event := range span.Events().All() {
+					if !utf8.ValidString(event.Name()) || attributesNeedUTF8Sanitization(event.Attributes()) {
+						return true
+					}
 				}
 			}
 		}
@@ -107,6 +131,35 @@ func attributesNeedUTF8Sanitization(attributes pcommon.Map) bool {
 	return needsSanitization
 }
 
+func preserveInvalidString(attributes pcommon.Map, key, value string) {
+	newVal := attributes.PutEmptyBytes(unusedKey(attributeKeys(attributes), key))
+	newVal.Append([]byte(value)...)
+}
+
+// attributeKeys returns the set of keys in attributes. Key generators check candidates against it
+// rather than with attributes.Get, which scans the map, so many colliding keys stay linear.
+func attributeKeys(attributes pcommon.Map) map[string]struct{} {
+	keys := make(map[string]struct{}, attributes.Len())
+	for k := range attributes.All() {
+		keys[k] = struct{}{}
+	}
+	return keys
+}
+
+// unusedKey returns key, or key with the smallest numeric suffix that is not in keys,
+// so that the debugging copy of an invalid string never replaces an attribute the sender set.
+func unusedKey(keys map[string]struct{}, key string) string {
+	if _, exists := keys[key]; !exists {
+		return key
+	}
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s-%d", key, i)
+		if _, exists := keys[candidate]; !exists {
+			return candidate
+		}
+	}
+}
+
 func sanitizeAttributes(attributes pcommon.Map) {
 	// collect invalid keys during iteration to avoid changing the keys of the map
 	// while iterating over the map using Range
@@ -119,12 +172,16 @@ func sanitizeAttributes(attributes pcommon.Map) {
 
 		if v.Type() == pcommon.ValueTypeStr && !utf8.ValidString(v.Str()) {
 			sanitized := []byte(v.Str())
-			newVal := attributes.PutEmptyBytes(k)
-			newVal.Append(sanitized...)
+			v.SetEmptyBytes().Append(sanitized...)
 		}
 		return true
 	})
 
+	if len(invalidKeys) == 0 {
+		return
+	}
+
+	keys := attributeKeys(attributes)
 	i := 1
 	for k, v := range invalidKeys {
 		sanitized := []byte(k + ":")
@@ -136,9 +193,17 @@ func sanitizeAttributes(attributes pcommon.Map) {
 		}
 
 		newKey := fmt.Sprintf("%s-%d", invalidTagKey, i)
+		for _, exists := keys[newKey]; exists; _, exists = keys[newKey] {
+			i++
+			newKey = fmt.Sprintf("%s-%d", invalidTagKey, i)
+		}
 		newVal := attributes.PutEmptyBytes(newKey)
 		newVal.Append(sanitized...)
+		keys[newKey] = struct{}{}
 		i++
-		attributes.Remove(k)
 	}
+	attributes.RemoveIf(func(k string, _ pcommon.Value) bool {
+		_, invalid := invalidKeys[k]
+		return invalid
+	})
 }

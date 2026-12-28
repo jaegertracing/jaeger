@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,7 +20,8 @@ import (
 )
 
 func TestGetCapabilities(t *testing.T) {
-	tsc := newTestServerClientWithCapabilities(t, tracestore.SearchCapabilities{
+	tsc := newTestServerClient(t)
+	tsc.qs.On("SearchCapabilities", matchContext).Return(tracestore.SearchCapabilities{
 		WithoutServiceName:  true,
 		SameSpanConjunction: true,
 		Filter: &tracestore.FilterCapabilities{
@@ -31,7 +31,7 @@ func TestGetCapabilities(t *testing.T) {
 		Paginated:   true,
 		SpanSearch:  true,
 		SpanSorting: true,
-	})
+	}, nil).Once()
 
 	response, err := tsc.caps.GetCapabilities(context.Background(), &api_v3.GetCapabilitiesRequest{})
 	require.NoError(t, err)
@@ -50,6 +50,7 @@ func TestGetCapabilities(t *testing.T) {
 
 func TestGetCapabilitiesLeastCapable(t *testing.T) {
 	tsc := newTestServerClient(t)
+	tsc.qs.On("SearchCapabilities", matchContext).Return(tracestore.SearchCapabilities{}, nil).Once()
 
 	response, err := tsc.caps.GetCapabilities(context.Background(), &api_v3.GetCapabilitiesRequest{})
 	require.NoError(t, err)
@@ -63,7 +64,7 @@ func TestGetCapabilitiesReaderErrors(t *testing.T) {
 		code codes.Code
 	}{
 		{
-			name: "a reader that cannot report is Unimplemented",
+			name: "a query service that cannot report is Unimplemented",
 			err:  fmt.Errorf("cannot ask: %w", errors.ErrUnsupported),
 			code: codes.Unimplemented,
 		},
@@ -76,9 +77,7 @@ func TestGetCapabilitiesReaderErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tsc := newTestServerClient(t)
-			// Replace the baseline declaration with the failure under test.
-			tsc.reader.ExpectedCalls = nil
-			tsc.reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{}, tt.err)
+			tsc.qs.On("SearchCapabilities", matchContext).Return(tracestore.SearchCapabilities{}, tt.err).Once()
 
 			response, err := tsc.caps.GetCapabilities(context.Background(), &api_v3.GetCapabilitiesRequest{})
 			assert.Nil(t, response)

@@ -65,6 +65,10 @@ type HandlerParams struct {
 	// listed under ai.auth.request_params, does not reach the check, so a tool
 	// call is refused unless the operator forwards the header ai.auth reads.
 	AuthMiddleware func(http.Handler) http.Handler
+	// TrustedOrigins are origins whose browser requests the chat endpoint accepts
+	// even though they differ from the gateway's own; see chatEndpoint.trustOrigins.
+	// The query server passes its CORS allowed_origins.
+	TrustedOrigins []string
 }
 
 // NewHandler constructs a jaegerai.Handler, building the endpoints it will mount.
@@ -76,6 +80,7 @@ func NewHandler(p HandlerParams) *Handler {
 	basePath := normalizeBasePath(p.BasePath)
 	turns := newTurnRegistry()
 	chat := newChatEndpoint(p.Logger, turns, p.AgentURL, p.AgentHeaders, basePath, p.MaxRequestBodySize)
+	chat.trustOrigins(p.TrustedOrigins)
 	h := &Handler{basePath: basePath, chat: chat, authMiddleware: p.AuthMiddleware}
 	if p.MCP != nil {
 		h.mcp = turnScopedEndpointBuilder{

@@ -37,3 +37,14 @@ func TestFactoryType(t *testing.T) {
 	factory := NewFactory()
 	assert.Equal(t, componentType, factory.Type())
 }
+
+func TestCreateTracesProcessor_InvalidConfig(t *testing.T) {
+	tracesProcessor, err := createTracesProcessor(
+		context.Background(),
+		processortest.NewNopSettings(processortest.NopType),
+		struct{}{},
+		consumertest.NewNop(),
+	)
+	require.ErrorContains(t, err, "unexpected config type")
+	assert.Nil(t, tracesProcessor)
+}

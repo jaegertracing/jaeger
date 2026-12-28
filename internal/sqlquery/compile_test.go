@@ -183,6 +183,53 @@ func TestCompileFilters(t *testing.T) {
 			),
 		},
 		{
+			name: "not like on a built-in field that can be absent holds only where it has a value",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND parent_span_id NOT LIKE 'abc%'
+					AND trace_state NOT ILIKE 'k=%'
+					AND status_message NOT LIKE 'ok'
+					AND scope_name NOT LIKE 'io.%'
+					AND scope_version NOT LIKE '1.%'
+					AND name NOT LIKE '%health'
+					AND service NOT LIKE 'probe%'`,
+			want: p.And(
+				p.Span().ParentSpanID.Exists(),
+				p.Not(p.Span().ParentSpanID.Matches(`^abc[\s\S]*$`)),
+				p.Span().TraceState.Exists(),
+				p.Not(p.Span().TraceState.Matches(`(?i)^k=[\s\S]*$`)),
+				p.Span().StatusMessage.Ne("ok"),
+				p.Scope().Name.Exists(),
+				p.Not(p.Scope().Name.Matches(`^io\.[\s\S]*$`)),
+				p.Scope().Version.Exists(),
+				p.Not(p.Scope().Version.Matches(`^1\.[\s\S]*$`)),
+				p.Not(p.Span().Name.Matches(`^[\s\S]*health$`)),
+				p.Not(p.Resource().Service.Matches(`^probe[\s\S]*$`)),
+			),
+		},
+		{
+			name: "not like on the trace state of a link holds only where it has a value",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND EXISTS (
+						SELECT 1
+						FROM links l
+						WHERE l.trace_state NOT LIKE 'k=%'
+							AND s.span_id = l.span_id
+					)`,
+			want: p.Some(
+				p.Link(),
+				p.And(
+					p.Link().TraceState.Exists(),
+					p.Not(p.Link().TraceState.Matches(`^k=[\s\S]*$`)),
+				),
+			),
+		},
+		{
 			name: "not like and not ilike on an attribute hold only where it is present",
 			sql: `
 				SELECT DISTINCT trace_id
@@ -223,6 +270,42 @@ func TestCompileFilters(t *testing.T) {
 			want: p.And(
 				p.Span().Attr("error").Exists(),
 				p.Not(p.Resource().Attr("k8s.pod.name").Exists()),
+			),
+		},
+		{
+			name: "is null and is not null on a built-in field that can be absent",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND parent_span_id IS NULL
+					AND trace_state IS NOT NULL
+					AND status_message IS NOT NULL
+					AND scope_name IS NULL
+					AND scope_version IS NOT NULL`,
+			want: p.And(
+				p.Not(p.Span().ParentSpanID.Exists()),
+				p.Span().TraceState.Exists(),
+				p.Span().StatusMessage.Exists(),
+				p.Not(p.Scope().Name.Exists()),
+				p.Scope().Version.Exists(),
+			),
+		},
+		{
+			name: "is null on the trace state of a link",
+			sql: `
+				SELECT DISTINCT trace_id
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND EXISTS (
+						SELECT 1
+						FROM links l
+						WHERE l.trace_state IS NULL
+							AND s.span_id = l.span_id
+					)`,
+			want: p.Some(
+				p.Link(),
+				p.Not(p.Link().TraceState.Exists()),
 			),
 		},
 		{
@@ -697,6 +780,51 @@ func TestCompileShapes(t *testing.T) {
 				LIMIT 5`,
 			want: Query{Kind: KindFindTraces, Filter: spanFilter, Limit: 5},
 		},
+		{
+			name: "spans qualified star is FindSpans",
+			sql: `
+				SELECT s.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())
+					AND service = 'checkout'
+				LIMIT 100`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter, Limit: 100},
+		},
+		{
+			name: "spans table star and parenthesized star is FindSpans",
+			sql: `
+				SELECT (spans.*)
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND service = 'checkout'`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter},
+		},
+		{
+			name: "spans parenthesized order by terms",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+					AND service = 'checkout'
+				ORDER BY (duration) DESC, ((start_time))`,
+			want: Query{Kind: KindFindSpans, Filter: spanFilter, OrderBy: []tracestore.SpanSortOrder{
+				{Expression: &ast.FieldRef{Name: ast.SpanFieldDuration, Level: ast.LevelSpan}, Direction: tracestore.SortDescending},
+				{Expression: &ast.FieldRef{Name: ast.SpanFieldStartTime, Level: ast.LevelSpan}, Direction: tracestore.SortAscending},
+			}},
+		},
+		{
+			name: "traces qualified star is FindTraces",
+			sql: `
+				SELECT (t.*)
+				FROM traces t
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans s
+					WHERE between(start_time, now() - '1h', now())
+						AND s.service = 'checkout'
+				)`,
+			want: Query{Kind: KindFindTraces, Filter: spanFilter},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1054,7 +1182,7 @@ func TestRefusals(t *testing.T) {
 				WHERE between(start_time, now() - '1h', now())
 					AND name IS NOT NULL`,
 			at:   "name IS NOT NULL",
-			want: "IS NOT NULL applies to an attribute",
+			want: "IS NOT NULL applies to an attribute or to a column that can have no value, and this column is always present",
 		},
 		{
 			name: "parametric predicate function",
@@ -1098,6 +1226,128 @@ func TestRefusals(t *testing.T) {
 				WHERE between(start_time, now() - '1h', now())`,
 			at:   "t.trace_id",
 			want: "unknown alias \"t\"",
+		},
+		{
+			name: "spans star of another alias",
+			sql: `
+				SELECT x.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "x",
+			want: "unknown alias \"x\"",
+		},
+		{
+			name: "distinct star of another alias",
+			sql: `
+				SELECT DISTINCT x.*
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "x",
+			want: "unknown alias \"x\"",
+		},
+		{
+			name: "traces star of another alias",
+			sql: `
+				SELECT x.*
+				FROM traces t
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans
+					WHERE between(start_time, now() - '1h', now())
+				)`,
+			at:   "x",
+			want: "unknown alias \"x\"",
+		},
+		{
+			name: "spans bare star aliased",
+			sql: `
+				SELECT * AS x
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "x\n",
+			want: "a column alias in SELECT has no effect",
+		},
+		{
+			name: "traces bare star aliased",
+			sql: `
+				SELECT * AS x
+				FROM traces
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans
+					WHERE between(start_time, now() - '1h', now())
+				)`,
+			at:   "x\n",
+			want: "a column alias in SELECT has no effect",
+		},
+		{
+			name: "spans qualified star aliased",
+			sql: `
+				SELECT s.* AS x
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "x\n",
+			want: "a column alias in SELECT has no effect",
+		},
+		{
+			name: "traces qualified star aliased",
+			sql: `
+				SELECT t.* AS x
+				FROM traces t
+				WHERE trace_id IN (
+					SELECT trace_id
+					FROM spans
+					WHERE between(start_time, now() - '1h', now())
+				)`,
+			at:   "x\n",
+			want: "a column alias in SELECT has no effect",
+		},
+		{
+			name: "spans parenthesized qualified star aliased",
+			sql: `
+				SELECT (s.* AS x)
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(s.* AS x)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "spans parenthesized distinct qualified star",
+			sql: `
+				SELECT (DISTINCT s.*)
+				FROM spans s
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(DISTINCT s.*)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "spans parenthesized column aliased",
+			sql: `
+				SELECT (duration AS x)
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())`,
+			at:   "(duration AS x)",
+			want: "SELECT lists columns, or *",
+		},
+		{
+			name: "order by parenthesized column aliased",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+				ORDER BY (duration AS x)`,
+			at:   "(duration AS x)",
+			want: "ORDER BY takes a sortable column",
+		},
+		{
+			name: "order by parenthesized column with second argument list",
+			sql: `
+				SELECT *
+				FROM spans
+				WHERE between(start_time, now() - '1h', now())
+				ORDER BY (duration)(1)`,
+			at:   "(duration)(1)",
+			want: "ORDER BY takes a sortable column",
 		},
 		{
 			name: "distinct trace_id aliased",
@@ -1577,7 +1827,7 @@ func TestRefusals(t *testing.T) {
 				WHERE between(start_time, now() - '1h', now())
 					AND name IS NULL`,
 			at:   "name IS NULL",
-			want: "IS NULL applies to an attribute",
+			want: "IS NULL applies to an attribute or to a column that can have no value, and this column is always present",
 		},
 		{
 			name: "duration without unit",

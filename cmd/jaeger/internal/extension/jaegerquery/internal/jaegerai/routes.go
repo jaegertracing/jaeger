@@ -32,6 +32,9 @@ type RegisterParams struct {
 	QueryService *querysvc.QueryService
 	Tenancy      *tenancy.Manager
 	Telemetry    telemetry.Settings
+	// TrustedOrigins are the query server's CORS allowed_origins, which the chat
+	// endpoint's cross-origin check accepts in addition to its own origin.
+	TrustedOrigins []string
 }
 
 // Routes is what Register hands back to the query server: a closer for what
@@ -93,6 +96,9 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 	var mcpHandler *mcptools.Handler
 	if mcp := aiCfg.MCP.Get(); mcp != nil {
 		mcpParams := mcptools.DefaultServerParams()
+		// Overlay the operator's tunables; an unset one keeps its default so a
+		// zero limit can never make a tool refuse every call.
+		mcp.applyTo(&mcpParams)
 		// Opened once, so a broken path is reported once, at startup. It stays open
 		// for as long as it serves, so it is released with the server rather than at
 		// process exit.
@@ -133,6 +139,7 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 			MCP:                mcpHandler,
 			MCPBaseURL:         aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
 			AuthMiddleware:     authWrap,
+			TrustedOrigins:     p.TrustedOrigins,
 		})
 		aiGateway.RegisterRoutes(r)
 	}

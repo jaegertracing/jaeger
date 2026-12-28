@@ -8,12 +8,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/confmap"
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func Test_Validate(t *testing.T) {
@@ -31,6 +34,7 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "Non empty-config",
 			config: &Config{
+				QueryOptions: queryapp.QueryOptions{},
 				Storage: Storage{
 					TracesPrimary: "some-storage",
 				},
@@ -95,6 +99,37 @@ func Test_Validate(t *testing.T) {
 	}
 }
 
+func TestValidateLegacyTenancy(t *testing.T) {
+	cfg := &Config{
+		Storage: Storage{TracesPrimary: "some-storage"},
+		QueryOptions: queryapp.QueryOptions{
+			TenancyLegacy: tenancy.Options{Enabled: true},
+		},
+	}
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, false)
+	require.NoError(t, cfg.Validate())
+
+	testutils.SetFeatureGate(t, tenancy.RejectLegacyLocationsGate, true)
+	require.ErrorContains(t, cfg.Validate(), "move the block to jaeger_storage.multi_tenancy")
+}
+
+func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
+	cfg := &Config{
+		Storage: Storage{TracesPrimary: "some-storage"},
+		QueryOptions: queryapp.QueryOptions{
+			MaxSpansPerTrace:   configoptional.Some[uint](500),
+			LegacyMaxTraceSize: configoptional.Some(300),
+		},
+	}
+	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
+	require.ErrorContains(t, cfg.Validate(), "max_spans_per_trace and max_trace_size cannot both be set")
+
+	cfg.MaxSpansPerTrace = configoptional.None[uint]()
+	require.NoError(t, cfg.Validate())
+	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
+}
+
 // The collector validates a component's config with confmap.Validate, which
 // recurses into nested Validate methods — that recursion, not Config.Validate,
 // is what carries ai.mcp's own rules in production. Asserting it here keeps
@@ -104,6 +139,7 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 		Storage:      Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.DefaultQueryOptions(),
 	}
+	cfg.MaxSpansPerTrace = configoptional.None[uint]()
 	cfg.AI = configoptional.Some(jaegerai.Config{
 		AgentURL:           jaegerai.DefaultAgentURL,
 		MaxRequestBodySize: jaegerai.DefaultMaxRequestBodySize,
@@ -114,6 +150,14 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 	// "mcp:" names the block at fault; Config.Validate alone reports nothing here.
 	require.ErrorContains(t, err, "mcp: ai.mcp.base_url must be an absolute URL")
 	require.NoError(t, cfg.Validate())
+}
+
+func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	require.Zero(t, cfg.StorageExtensionID)
+	conf := confmap.NewFromStringMap(map[string]any{"storage_extension": "jaeger_storage/a"})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.Equal(t, component.MustNewIDWithName("jaeger_storage", "a"), cfg.StorageExtensionID)
 }
 
 // An ai.auth block without an authenticator is caught where the collector

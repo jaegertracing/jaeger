@@ -36,7 +36,10 @@ if [ "$ATTEMPTS" -lt 1 ]; then
 fi
 
 i=1
-backoff=$BACKOFF
+# Read BACKOFF as decimal: bash treats a leading zero as octal, so 08 aborts the
+# doubling and 010 sleeps 10s then 16s instead of 20s. Only the sleep value is
+# rewritten; the variable the wrapped command sees is left as the caller set it.
+backoff=$((10#$BACKOFF))
 while true; do
   if "$@"; then
     exit 0
