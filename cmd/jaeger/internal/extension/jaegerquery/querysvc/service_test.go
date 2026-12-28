@@ -615,9 +615,6 @@ func TestFindSpans_ProjectionUnsupported(t *testing.T) {
 
 func TestFindTraces_Success(t *testing.T) {
 	tqs := initializeTestService()
-	responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-		yield([]ptrace.Traces{makeTestTrace()}, nil)
-	})
 
 	duration := 20 * time.Millisecond
 	now := time.Now()
@@ -629,7 +626,7 @@ func TestFindTraces_Success(t *testing.T) {
 		DurationMin:   duration,
 		SearchDepth:   200,
 	}
-	tqs.traceReader.On("FindTraces", mock.Anything, queryParams).Return(responseIter).Once()
+	mockTraceSearch(tqs.traceReader, queryParams, []ptrace.Traces{makeTestTrace()})
 
 	query := TraceQueryParams{
 		ServiceName:   "service",
@@ -639,7 +636,7 @@ func TestFindTraces_Success(t *testing.T) {
 		DurationMin:   duration,
 		SearchDepth:   200,
 	}
-	getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
+	getTracesIter := FindTraces(context.Background(), tqs.queryService, query)
 	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
 	require.NoError(t, err)
 	require.Len(t, gotTraces, 1)
@@ -695,23 +692,19 @@ func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
 		t.Run(fmt.Sprintf("rawTraces=%v", test.rawTraces), func(t *testing.T) {
 			trace := makeTestTrace()
 			test.attributes.CopyTo(trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes())
-			responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{trace}, nil)
-			})
 
 			tqs := initializeTestService()
 			duration, err := time.ParseDuration("20ms")
 			require.NoError(t, err)
 			now := time.Now()
-			tqs.traceReader.On("FindTraces", mock.Anything, tracestore.TraceQueryParams{
+			mockTraceSearch(tqs.traceReader, tracestore.TraceQueryParams{
 				ServiceName:   "service",
 				OperationName: "operation",
 				StartTimeMin:  now.Add(-time.Hour),
 				StartTimeMax:  now,
 				DurationMin:   duration,
 				SearchDepth:   200,
-			}).
-				Return(responseIter).Once()
+			}, []ptrace.Traces{trace})
 
 			query := TraceQueryParams{
 				ServiceName:   "service",
@@ -722,7 +715,7 @@ func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
 				SearchDepth:   200,
 				RawTraces:     test.rawTraces,
 			}
-			getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
+			getTracesIter := FindTraces(context.Background(), tqs.queryService, query)
 			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
 			require.NoError(t, err)
 
@@ -826,9 +819,6 @@ func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(fmt.Sprintf("rawTraces=%v", test.rawTraces), func(t *testing.T) {
-			responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield(test.traces, nil)
-			})
 			adjustCalls := 0
 			adj := adjuster.Func(func(_ ptrace.Traces) {
 				adjustCalls++
@@ -839,15 +829,14 @@ func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
 			duration, err := time.ParseDuration("20ms")
 			require.NoError(t, err)
 			now := time.Now()
-			tqs.traceReader.On("FindTraces", mock.Anything, tracestore.TraceQueryParams{
+			mockTraceSearch(tqs.traceReader, tracestore.TraceQueryParams{
 				ServiceName:   "service",
 				OperationName: "operation",
 				StartTimeMin:  now.Add(-time.Hour),
 				StartTimeMax:  now,
 				DurationMin:   duration,
 				SearchDepth:   200,
-			}).
-				Return(responseIter).Once()
+			}, test.traces)
 
 			query := TraceQueryParams{
 				ServiceName:   "service",
@@ -858,7 +847,7 @@ func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
 				SearchDepth:   200,
 				RawTraces:     test.rawTraces,
 			}
-			getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
+			getTracesIter := FindTraces(context.Background(), tqs.queryService, query)
 			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
 			require.NoError(t, err)
 			assert.Equal(t, test.expected, gotTraces)
@@ -1309,9 +1298,9 @@ var (
 )
 
 // TestFindTraces_EnvelopeIsSettledOnce covers the checks every trace search shares regardless
-// of which API it arrived on. A refused query never reaches the reader: FindTraces has no
-// expectation, so a call to it would fail the test. The same rules apply to FindTraceSummaries,
-// which shares prepareSearchQuery, so one method stands for both.
+// of which API it arrived on. A refused query never reaches the reader: a search has no
+// expectation, so a call to the reader would fail the test. The same rules apply to FindTraceSummaries,
+// which shares prepareSearchQuery, so one call stands for both.
 func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 	// window fills in what a case left unset, so a case about the time range sets its own.
 	window := func(q TraceQueryParams) TraceQueryParams {
@@ -1363,7 +1352,7 @@ func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 	for name, test := range refused {
 		t.Run(name, func(t *testing.T) {
 			qs := NewQueryService(new(tracestoremocks.Reader), nil, QueryServiceOptions{})
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), test.query))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, test.query))
 			require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the caller has to change the query")
 			require.ErrorContains(t, err, test.wantErr)
 		})
@@ -1382,7 +1371,7 @@ func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 			var got tracestore.TraceQueryParams
 			reader := forwardsOneTrace(new(tracestoremocks.Reader), &got)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), window(TraceQueryParams{SearchDepth: test.depth})))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, window(TraceQueryParams{SearchDepth: test.depth})))
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got.SearchDepth)
 			// A zero duration bound is "no bound", not a negative one.
@@ -1451,6 +1440,84 @@ func flattenPageChunks[T any](seq iter.Seq2[PageChunk[[]T], error]) ([]T, error)
 		results = append(results, chunk.Results...)
 	}
 	return results, nil
+}
+
+func TestFindTraceIDs_ReturnsEveryChunk(t *testing.T) {
+	var (
+		firstChunk  = []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xa})}}
+		secondChunk = []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xb}), Start: time.Unix(100, 0), End: time.Unix(200, 0)}}
+	)
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			_ = yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: firstChunk}, nil) &&
+				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: secondChunk, NextPageToken: "next-page"}, nil)
+		})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	chunks, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.NoError(t, err)
+	assert.Equal(t, []PageChunk[[]tracestore.FoundTraceID]{
+		{Results: firstChunk},
+		{Results: secondChunk, NextPageToken: "next-page"},
+	}, chunks)
+}
+
+func TestFindTraceIDs_RefusedQuerySkipsStorage(t *testing.T) {
+	reader := declaresSearchWithoutServiceName(new(tracestoremocks.Reader), false)
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	_, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{})))
+	require.ErrorIs(t, err, ErrServiceNameRequired)
+	reader.AssertNotCalled(t, "FindTraceIDs")
+}
+
+func TestFindTraceIDs_ReaderError(t *testing.T) {
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, assert.AnError)
+		})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	_, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.ErrorIs(t, err, assert.AnError)
+}
+
+// TestFindTraceIDs_StoresTheContextOfTheQueryHooks pins what FindTraces relies on to give
+// the result hooks the context that the query hooks returned.
+func TestFindTraceIDs_StoresTheContextOfTheQueryHooks(t *testing.T) {
+	tests := []struct {
+		name       string
+		onQueryCtx func(context.Context) context.Context
+	}{
+		{
+			name: "a query hook derives its context from the one it received",
+			onQueryCtx: func(ctx context.Context) context.Context {
+				return context.WithValue(ctx, ctxKey{}, "from-onquery")
+			},
+		},
+		{
+			// The context of the query hook does not carry the holder, so the holder is
+			// found only in the context that FindTraceIDs received.
+			name: "a query hook returns a context that it did not derive",
+			onQueryCtx: func(context.Context) context.Context {
+				return context.WithValue(context.Background(), ctxKey{}, "from-onquery")
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			next := &fakeReader{}
+			qs := interceptedService(next, fakeInterceptor{onQueryCtx: test.onQueryCtx})
+			ctx := queryContextHolderKey{}.withHolder(t.Context())
+
+			_, err := jiter.CollectWithErrors(qs.FindTraceIDs(ctx, searchQuery(TraceQueryParams{})))
+			require.NoError(t, err)
+			assert.Equal(t, "from-onquery", queryContextHolderKey{}.load(ctx).Value(ctxKey{}))
+			assert.Equal(t, "from-onquery", next.gotFindTraceIDsCtx.Value(ctxKey{}))
+		})
+	}
 }
 
 func TestFindTraceSummaries_NativePath(t *testing.T) {
@@ -1847,15 +1914,12 @@ func TestFindTraceSummaries_ErrUnsupported_YieldStopsIteration(t *testing.T) {
 
 // TestFindTraces_ServiceNameRequired covers the boundary RFC 0013 §3.3 puts here: a search
 // that omits the service name is rejected unless the reader declares it can serve one, and
-// the rejection happens before storage is touched — FindTraces has no expectation set in
-// the rejecting cases, so a call to it would fail the test.
+// the rejection happens before storage is touched — the search has no expectation set in
+// the rejecting cases, so a call to the reader would fail the test.
 func TestFindTraces_ServiceNameRequired(t *testing.T) {
 	serviceless := filterQuery(nil)
 	forwards := func(reader *tracestoremocks.Reader) *tracestoremocks.Reader {
-		reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{makeTestTrace()}, nil)
-			})).Once()
+		mockTraceSearch(reader, mock.AnythingOfType("tracestore.TraceQueryParams"), []ptrace.Traces{makeTestTrace()})
 		return reader
 	}
 
@@ -1874,7 +1938,7 @@ func TestFindTraces_ServiceNameRequired(t *testing.T) {
 			reader.On("SearchCapabilities", mock.Anything).Return(answer.caps, answer.err)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, serviceless))
 			require.ErrorIs(t, err, ErrServiceNameRequired)
 
 			_, err = flattenPageChunks(qs.FindTraceSummaries(context.Background(), serviceless))
@@ -1886,7 +1950,7 @@ func TestFindTraces_ServiceNameRequired(t *testing.T) {
 		reader := declaresSearchWithoutServiceName(forwards(new(tracestoremocks.Reader)), true)
 		qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-		got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
+		got, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, serviceless))
 		require.NoError(t, err)
 		assert.NotEmpty(t, got)
 		reader.AssertExpectations(t)
@@ -1899,7 +1963,7 @@ func TestFindTraces_ServiceNameRequired(t *testing.T) {
 
 		named := serviceless
 		named.ServiceName = "svc"
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), named))
+		_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, named))
 		require.NoError(t, err)
 		reader.AssertExpectations(t)
 	})
@@ -1911,10 +1975,10 @@ func TestFindTraces_ServiceNameRequired(t *testing.T) {
 func TestFindTraces_ServiceNameCapabilityAskedEveryTime(t *testing.T) {
 	serviceless := filterQuery(nil)
 	reader := new(tracestoremocks.Reader)
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Maybe()
+	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(foundTraceIDs([]tracestore.FoundTraceID{{TraceID: testTraceID}})).Maybe()
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{{TraceID: testTraceID}}).
+		Return(traceBatches([]ptrace.Traces{makeTestTrace()})).Maybe()
 	// The backend is unreachable, then comes up and declares the capability.
 	unreachable := reader.On("SearchCapabilities", mock.Anything).
 		Return(tracestore.SearchCapabilities{}, assert.AnError).Once()
@@ -1924,11 +1988,11 @@ func TestFindTraces_ServiceNameCapabilityAskedEveryTime(t *testing.T) {
 
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, serviceless))
 	require.ErrorIs(t, err, ErrServiceNameRequired, "nothing has vouched for the query yet")
 
 	for range 3 {
-		got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
+		got, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, serviceless))
 		require.NoError(t, err)
 		assert.NotEmpty(t, got)
 	}
@@ -1939,13 +2003,10 @@ func TestFindTraces_ServiceNameCapabilityAskedEveryTime(t *testing.T) {
 // forwardsOneTrace sets the reader up to answer a search with a single trace, recording the
 // query it was dispatched with.
 func forwardsOneTrace(reader *tracestoremocks.Reader, dispatched *tracestore.TraceQueryParams) *tracestoremocks.Reader {
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+	mockTraceSearch(reader, mock.AnythingOfType("tracestore.TraceQueryParams"), []ptrace.Traces{makeTestTrace()}).
 		Run(func(args mock.Arguments) {
 			*dispatched = args.Get(1).(tracestore.TraceQueryParams)
-		}).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+		})
 	return reader
 }
 
@@ -1962,7 +2023,7 @@ func TestFindTraces_FilterReachesStorageAsLegacyFields(t *testing.T) {
 	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{}, nil).Maybe()
 
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	got, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	assert.NotEmpty(t, got)
 
@@ -1991,7 +2052,7 @@ func TestFindTraces_FilterReachesADeclaringReader(t *testing.T) {
 	}, nil)
 
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	assert.Equal(t, filter, dispatched.Filter)
 	reader.AssertExpectations(t)
@@ -2012,26 +2073,26 @@ func TestFindTraces_FilterCanNameTheServiceForABackendThatRequiresOne(t *testing
 		declaresSearchWithoutServiceName(reader, false)
 		qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(),
+		_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs,
 			filterQuery(filterOn(expression.LevelResource, expression.ResourceFieldService, "cart"))))
 		require.NoError(t, err)
 		assert.Equal(t, "cart", dispatched.ServiceName)
 		reader.AssertExpectations(t)
 	})
 
-	// No expectation for FindTraces: a call to it would fail the test.
+	// No expectation for a search: a call to the reader would fail the test.
 	t.Run("the filter does not name the service", func(t *testing.T) {
 		reader := declaresSearchWithoutServiceName(new(tracestoremocks.Reader), false)
 		qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
 		attrFilter := tag(expression.OpEq, "http.method", "GET")
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(attrFilter)))
+		_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, filterQuery(attrFilter)))
 		require.ErrorIs(t, err, ErrServiceNameRequired)
 	})
 }
 
 // TestFindTraces_UnservableFilterIsRefusedBeforeStorage pins that a refused filter never
-// reaches the reader: FindTraces has no expectation, so a call to it would fail the test. A
+// reaches the reader: a search has no expectation, so a call to the reader would fail the test. A
 // reader that cannot report its capabilities reads as the least capable one, which is why an
 // unreachable backend refuses the same filter.
 func TestFindTraces_UnservableFilterIsRefusedBeforeStorage(t *testing.T) {
@@ -2050,7 +2111,7 @@ func TestFindTraces_UnservableFilterIsRefusedBeforeStorage(t *testing.T) {
 			reader.On("SearchCapabilities", mock.Anything).Return(answer.caps, answer.err)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 
 			_, err = flattenPageChunks(qs.FindTraceSummaries(context.Background(), query))
