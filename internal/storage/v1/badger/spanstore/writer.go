@@ -102,7 +102,7 @@ func (w *SpanWriter) WriteSpan(ctx context.Context, span *model.Span) error {
 		}
 		err = w.store.Update(func(txn *badger.Txn) error {
 			var err error
-			kinds, operationExpiry, err = mergeOperationIndex(txn, operationKey, kind, expireTime)
+			kinds, operationExpiry, err = mergeOperationIndex(txn, operationKey, len(span.Process.ServiceName), kind, expireTime)
 			if err != nil {
 				return err
 			}

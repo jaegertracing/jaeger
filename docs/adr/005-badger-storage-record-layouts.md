@@ -101,7 +101,7 @@ An index entry is written for each span, keyed by the concatenation of service n
 
 **Value**: versioned span-kind set:
 ```
-[version: 1B = 0x01][flags: 1B]
+[version: 1B = 0x01][flags: 1B][serviceLength: 4B big-endian]
 repeated: [kindLength: 4B big-endian][spanKind: kindLength bytes]
 ```
 
@@ -109,7 +109,7 @@ Kinds are distinct and sorted by their raw string bytes. The first span-level `s
 
 **Purpose**: enables finding trace IDs for a specific service + operation pair within a time range and rebuilding operation/kind discovery after restart. Trace searches still read only the unchanged keys, so older readers can search entries with the new values.
 
-**Note**: because the service name and operation name are concatenated without a separator, a service named `"foo"` with operation `"bar"` produces the same prefix as a service named `"foobar"` with operation `""`. Exact-prefix checks reject longer concatenations but cannot distinguish two service/operation combinations with the same concatenation. This existing limitation remains.
+**Note**: because the service name and operation name are concatenated without a separator, a service named `"foo"` with operation `"bar"` produces the same prefix as a service named `"foobar"` with operation `""`. Exact-prefix checks reject longer concatenations but cannot distinguish two service/operation combinations with the same concatenation. `serviceLength` records which split wrote the value. A write for a different split replaces the entry instead of merging its kinds and expiry, as the old `nil` overwrite did, and prefill skips entries whose `serviceLength` does not match the service being loaded. Trace searches still match both splits; legacy `nil` values cannot be told apart.
 
 **TTL and collisions**: the key has no span ID, so a transaction merges all kinds at the same key and retains the later expiry, with zero meaning no expiry. It also extends the corresponding service entry when necessary. Conflicting transactions retry from a fresh read. Caches update only after a successful commit and never shorten an existing expiry. One expiry covers the entire kind set, so a kind may remain discoverable after its own spans expire.
 

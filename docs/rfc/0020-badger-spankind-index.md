@@ -1,6 +1,6 @@
 # RFC 0020: Badger Span Kind Index
 
-- **Status:** Implemented in [#9972](https://github.com/jaegertracing/jaeger/pull/9972)
+- **Status:** Draft
 - **Author:** Atip Kajitamkul
 - **Created:** 2026-04-18
 - **Last Updated:** 2026-10-30
@@ -78,12 +78,12 @@ Key:
 [startTime:8B][traceID.High:8B][traceID.Low:8B]
 
 Value:
-[version:1B = 0x01][flags:1B]
+[version:1B = 0x01][flags:1B][serviceLength:4B]
 repeated until the end of the value:
     [kindLength:4B][spanKind:kindLength bytes]
 ```
 
-The key would use `25 + len(serviceName) + len(operationName)` bytes, and the value would use `2 + Σ(4 + kindLength)` bytes. Integer fields shown above would use unsigned big-endian encoding. Start time would remain in Unix microseconds.
+The key would use `25 + len(serviceName) + len(operationName)` bytes, and the value would use `6 + Σ(4 + kindLength)` bytes. `serviceLength` is the length of the service name in the key, so a value written for `foo`+`barX` is not merged with one for `foobar`+`X`. Integer fields shown above would use unsigned big-endian encoding. Start time would remain in Unix microseconds.
 
 The legacy bit, `0x01`, would mean that some older spans represented by the entry have no stored kind information. The writer would set this bit when merging with an existing `nil` value and keep it on later writes. All other flag bits would be reserved and set to zero.
 

@@ -665,6 +665,10 @@ func (r *TraceReader) preloadOperations(service string) error {
 				return err
 			}
 			kinds, err := decodeOperationKinds(value)
+			if err == nil && !kinds.belongsTo(len(service)) {
+				// Written for a longer service name that starts with this one.
+				continue
+			}
 			if err != nil || kinds.legacy {
 				r.cache.AddOperation(service, operationName, keyTTL)
 			}

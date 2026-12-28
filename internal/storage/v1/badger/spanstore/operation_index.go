@@ -28,7 +28,17 @@ const (
 
 type operationKinds struct {
 	legacy bool
-	kinds  []string
+	// serviceLength is the length of the service name in the key that wrote this value,
+	// or -1 for a legacy nil value. The key joins service and operation with no separator,
+	// so this tells "foo"+"barX" apart from "foobar"+"X".
+	serviceLength int
+	kinds         []string
+}
+
+// belongsTo reports whether the value was written for a service of this name length.
+// A legacy nil value cannot tell, so it is treated as a match.
+func (k operationKinds) belongsTo(serviceLength int) bool {
+	return k.serviceLength < 0 || k.serviceLength == serviceLength
 }
 
 func (k operationKinds) encode() []byte {
@@ -36,6 +46,9 @@ func (k operationKinds) encode() []byte {
 	if k.legacy {
 		value[1] = operationIndexLegacy
 	}
+	// Badger's key-size limit is smaller than the uint32 length field.
+	//nolint:gosec // G115
+	value = binary.BigEndian.AppendUint32(value, uint32(k.serviceLength))
 	for _, kind := range k.kinds {
 		// Badger's value-size limit is smaller than the uint32 length field.
 		//nolint:gosec // G115
@@ -47,13 +60,19 @@ func (k operationKinds) encode() []byte {
 
 func decodeOperationKinds(value []byte) (operationKinds, error) {
 	if len(value) == 0 {
-		return operationKinds{legacy: true}, nil
+		return operationKinds{legacy: true, serviceLength: -1}, nil
 	}
 	if len(value) < 2 || value[0] != operationIndexVersion || value[1]&^byte(operationIndexLegacy) != 0 {
 		return operationKinds{}, errors.New("invalid operation index header")
 	}
-	result := operationKinds{legacy: value[1]&operationIndexLegacy != 0}
-	for remaining := value[2:]; len(remaining) > 0; {
+	if len(value) < 6 {
+		return operationKinds{}, errors.New("truncated operation service length")
+	}
+	result := operationKinds{
+		legacy:        value[1]&operationIndexLegacy != 0,
+		serviceLength: int(binary.BigEndian.Uint32(value[2:])),
+	}
+	for remaining := value[6:]; len(remaining) > 0; {
 		if len(remaining) < 4 {
 			return operationKinds{}, errors.New("truncated operation kind length")
 		}
@@ -92,19 +111,25 @@ func laterExpiry(a, b uint64) uint64 {
 	return max(a, b)
 }
 
-func mergeOperationIndex(txn *badger.Txn, key []byte, kind string, expiry uint64) (operationKinds, uint64, error) {
-	kinds := operationKinds{}
+// mergeOperationIndex adds kind to the entry at key. An entry written for another
+// service/operation split of the same key is replaced, as it was before kinds were stored,
+// so its kinds and expiry do not leak into this operation.
+func mergeOperationIndex(txn *badger.Txn, key []byte, serviceLength int, kind string, expiry uint64) (operationKinds, uint64, error) {
+	kinds := operationKinds{serviceLength: serviceLength}
 	item, err := txn.Get(key)
 	if err == nil {
 		value, err := item.ValueCopy(nil)
 		if err != nil {
 			return kinds, 0, err
 		}
-		kinds, err = decodeOperationKinds(value)
+		existing, err := decodeOperationKinds(value)
 		if err != nil {
 			return kinds, 0, fmt.Errorf("decode operation index: %w", err)
 		}
-		expiry = laterExpiry(expiry, item.ExpiresAt())
+		if existing.belongsTo(serviceLength) {
+			kinds.legacy, kinds.kinds = existing.legacy, existing.kinds
+			expiry = laterExpiry(expiry, item.ExpiresAt())
+		}
 	} else if !errors.Is(err, badger.ErrKeyNotFound) {
 		return kinds, 0, err
 	}

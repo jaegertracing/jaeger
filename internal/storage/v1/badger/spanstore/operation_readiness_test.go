@@ -20,7 +20,7 @@ func TestOperationIndexReadiness(t *testing.T) {
 	setOperationIndexGate(t, true)
 	for name, value := range map[string][]byte{
 		"legacy":  nil,
-		"partial": (operationKinds{legacy: true, kinds: []string{"client"}}).encode(),
+		"partial": (operationKinds{legacy: true, serviceLength: len("service"), kinds: []string{"client"}}).encode(),
 		"invalid": {0xff},
 	} {
 		t.Run(name, func(t *testing.T) {
