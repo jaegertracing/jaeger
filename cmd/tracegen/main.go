@@ -8,6 +8,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
+	"sync"
 	"time"
 
 	"github.com/go-logr/zapr"
@@ -58,12 +60,45 @@ func main() {
 
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
-	tracers, shutdown := createTracers(cfg, logger)
-	defer shutdown(context.Background())
+	exportErrs := &recordingErrorHandler{}
+	otel.SetErrorHandler(exportErrs)
 
-	if err := tracegen.Run(cfg, tracers, logger); err != nil {
-		logger.Fatal("trace generation failed", zap.Error(err))
+	tracers, shutdown := createTracers(cfg, logger)
+
+	runErr := tracegen.Run(cfg, tracers, logger)
+	// Flush queued spans before deciding the exit status. Export failures are
+	// reported through the OpenTelemetry error handler, not returned by Shutdown.
+	shutdownErr := shutdown(context.Background())
+	if runErr != nil {
+		logger.Fatal("trace generation failed", zap.Error(runErr))
 	}
+	if err := errors.Join(shutdownErr, exportErrs.Err()); err != nil {
+		fmt.Fprintf(os.Stderr, "trace export failed: %s\n", err)
+		os.Exit(1)
+	}
+}
+
+// recordingErrorHandler records OpenTelemetry export errors and preserves the
+// default stderr logging so a rejected batch is still visible.
+type recordingErrorHandler struct {
+	mu   sync.Mutex
+	errs []error
+}
+
+func (h *recordingErrorHandler) Handle(err error) {
+	if err == nil {
+		return
+	}
+	h.mu.Lock()
+	h.errs = append(h.errs, err)
+	h.mu.Unlock()
+	fmt.Fprintf(os.Stderr, "%s\n", err)
+}
+
+func (h *recordingErrorHandler) Err() error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return errors.Join(h.errs...)
 }
 
 func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, func(context.Context) error) {
