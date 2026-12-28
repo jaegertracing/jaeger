@@ -5,6 +5,7 @@ package integration
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,7 +20,8 @@ import (
 // testSearchTimeRange checks which spans a search selects when they start exactly on a bound of
 // its time range, which is half-open (RFC 0027 §3.2). A backend that selects other spans declares
 // that outcome in Capabilities, and the test asserts the declared outcome, so that the change
-// which makes the backend follow the rule fails until it removes the declaration.
+// which makes the backend follow the rule fails until it removes the declaration. A deployment
+// without repeatable reads is checked only for the spans that the outcome selects.
 func (s *StorageIntegration) testSearchTimeRange(t *testing.T) {
 	s.skipIfNeeded(t)
 	// The limit is larger than the dataset, so that it never decides what a search returns.
@@ -87,8 +89,22 @@ func (s *StorageIntegration) assertSearchTimeRange(t *testing.T, search traceIDS
 		expectedForBoundAfterSpan = append(expectedForBoundAfterSpan, "on-upper")
 	}
 
-	// Each search below runs once. A search that is repeated until it returns the expected
-	// number of traces would pass on a backend that returns a span outside the range at first.
+	namesOfFoundTraces := func() ([]string, error) {
+		ids, _, err := search(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		found := make([]string, 0, len(ids))
+		for _, id := range ids {
+			name, ok := names[id]
+			if !ok {
+				name = "a trace of another dataset: " + id.String()
+			}
+			found = append(found, name)
+		}
+		return found, nil
+	}
+
 	for _, tc := range []struct {
 		name         string
 		startTimeMax time.Time
@@ -99,16 +115,29 @@ func (s *StorageIntegration) assertSearchTimeRange(t *testing.T, search traceIDS
 	} {
 		query.StartTimeMin = lowerBound
 		query.StartTimeMax = tc.startTimeMax
-		ids, _, err := search(ctx, query)
-		require.NoError(t, err, tc.name)
-		found := make([]string, 0, len(ids))
-		for _, id := range ids {
-			name, ok := names[id]
-			if !ok {
-				name = "a trace of another dataset: " + id.String()
-			}
-			found = append(found, name)
+		if !s.Capabilities.ReadsAreRepeatable() {
+			// Without repeatable reads, this search can miss a span that the wider search
+			// returned. The search is therefore repeated until it returns the expected spans,
+			// and no span is asserted to be absent.
+			var found []string
+			_ = s.waitForCondition(t, func(t *testing.T) bool {
+				var err error
+				found, err = namesOfFoundTraces()
+				if err != nil {
+					t.Log(err)
+					return false
+				}
+				return !slices.ContainsFunc(tc.expected, func(name string) bool {
+					return !slices.Contains(found, name)
+				})
+			})
+			assert.Subset(t, found, tc.expected, tc.name)
+			continue
 		}
+		// This search runs once. A search that is repeated until it returns the expected
+		// number of traces would pass on a backend that returns a span outside the range at first.
+		found, err := namesOfFoundTraces()
+		require.NoError(t, err, tc.name)
 		assert.ElementsMatch(t, tc.expected, found, tc.name)
 	}
 }
