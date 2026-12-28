@@ -32,6 +32,9 @@ type RegisterParams struct {
 	QueryService *querysvc.QueryService
 	Tenancy      *tenancy.Manager
 	Telemetry    telemetry.Settings
+	// TrustedOrigins are the query server's CORS allowed_origins, which the chat
+	// endpoint's cross-origin check accepts in addition to its own origin.
+	TrustedOrigins []string
 }
 
 // Routes is what Register hands back to the query server: a closer for what
@@ -136,6 +139,7 @@ func Register(ctx context.Context, r *http.ServeMux, p RegisterParams) (*Routes,
 			MCP:                mcpHandler,
 			MCPBaseURL:         aiCfg.ResolveMCPBaseURL(ctx, p.HTTPEndpoint, p.TLSEnabled),
 			AuthMiddleware:     authWrap,
+			TrustedOrigins:     p.TrustedOrigins,
 		})
 		aiGateway.RegisterRoutes(r)
 	}

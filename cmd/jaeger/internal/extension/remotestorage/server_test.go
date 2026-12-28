@@ -12,11 +12,20 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/component/componenttest"
 	"go.opentelemetry.io/collector/config/confignet"
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/internal/grpctest"
@@ -25,6 +34,7 @@ import (
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 type fakeTraceStorageFactory struct {
@@ -70,6 +80,110 @@ func newFakeFactory(name string) *fakeFactory {
 
 type fakeStorageExt struct{}
 
+func (fakeStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
+
+// tenancyStorageExt is a storage extension with a multi_tenancy block.
+type tenancyStorageExt struct {
+	fakeStorageExt
+	options tenancy.Options
+}
+
+func (s tenancyStorageExt) TenancyOptions() tenancy.Options { return s.options }
+
+func TestServerTenancyOptions(t *testing.T) {
+	legacy := tenancy.Options{
+		Enabled: true,
+		Tenants: []string{"globex"},
+	}
+	tests := []struct {
+		name            string
+		storage         tenancy.Options
+		expectedTenant  string
+		expectedWarning string
+		rejectedTenant  string
+	}{
+		{
+			name: "block of the storage extension is enabled",
+			storage: tenancy.Options{
+				Enabled: true,
+				Tenants: []string{"acme"},
+			},
+			expectedTenant:  "acme",
+			rejectedTenant:  "globex",
+			expectedWarning: "multi_tenancy under remote_storage is deprecated and is ignored",
+		},
+		{
+			name:            "block of the storage extension is not enabled",
+			storage:         tenancy.Options{},
+			expectedTenant:  "globex",
+			rejectedTenant:  "acme",
+			expectedWarning: "multi_tenancy under remote_storage is deprecated",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := createDefaultConfig().(*Config)
+			cfg.TenancyLegacy = legacy
+			cfg.Storage = "storage"
+			cfg.NetAddr.Endpoint = "localhost:0"
+			host := storagetest.NewStorageHost().
+				WithExtension(jaegerstorage.ID, tenancyStorageExt{options: test.storage})
+			core, logs := observer.New(zapcore.WarnLevel)
+			s := newServer(cfg, component.TelemetrySettings{
+				Logger:         zap.New(core),
+				MeterProvider:  noopmetric.NewMeterProvider(),
+				TracerProvider: nooptrace.NewTracerProvider(),
+			})
+			require.NoError(t, s.Start(t.Context(), host))
+			require.Equal(t, 1, logs.FilterMessage(test.expectedWarning).Len())
+			t.Cleanup(func() {
+				require.NoError(t, s.Shutdown(context.Background()))
+			})
+
+			conn, err := grpc.NewClient(
+				s.server.GRPCAddr(),
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+			)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, conn.Close())
+			})
+			checkHealthAs := func(tenant string) error {
+				ctx := metadata.AppendToOutgoingContext(t.Context(), "x-tenant", tenant)
+				_, err := grpc_health_v1.NewHealthClient(conn).Check(ctx, &grpc_health_v1.HealthCheckRequest{})
+				return err
+			}
+			require.NoError(t, checkHealthAs(test.expectedTenant))
+			require.Equal(t, codes.PermissionDenied, status.Code(checkHealthAs(test.rejectedTenant)))
+		})
+	}
+}
+
+func TestServerStartFailsWithoutStorageExtension(t *testing.T) {
+	s := newServer(createDefaultConfig().(*Config), component.TelemetrySettings{
+		Logger:         zap.NewNop(),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	err := s.Start(t.Context(), componenttest.NewNopHost())
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage'")
+}
+
+func TestServerStartFailsWithUnknownStorageExtension(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Storage = "storage"
+	cfg.StorageExtensionID = component.MustNewIDWithName("jaeger_storage", "b")
+	s := newServer(cfg, component.TelemetrySettings{
+		Logger:         zap.NewNop(),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	host := storagetest.NewStorageHost().
+		WithExtension(component.MustNewIDWithName("jaeger_storage", "a"), fakeStorageExt{})
+	err := s.Start(t.Context(), host)
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage/b' named by storage_extension")
+}
+
 var _ jaegerstorage.Extension = (*fakeStorageExt)(nil)
 
 func (fakeStorageExt) TraceStorageFactory(name string) (tracestore.Factory, error) {
@@ -96,15 +210,22 @@ func (fakeStorageExt) Shutdown(context.Context) error {
 }
 
 func TestServer_Dependencies(t *testing.T) {
-	expectedDependencies := []component.ID{jaegerstorage.ID}
 	telemetrySettings := component.TelemetrySettings{
 		Logger: zaptest.NewLogger(t, zaptest.WrapOptions(zap.AddCaller())),
 	}
 
-	server := newServer(createDefaultConfig().(*Config), telemetrySettings)
-	dependencies := server.Dependencies()
+	t.Run("unnamed storage extension by default", func(t *testing.T) {
+		server := newServer(createDefaultConfig().(*Config), telemetrySettings)
+		require.Equal(t, []component.ID{jaegerstorage.ID}, server.Dependencies())
+	})
 
-	require.Equal(t, expectedDependencies, dependencies)
+	t.Run("names the configured storage extension", func(t *testing.T) {
+		storageID := component.MustNewIDWithName("jaeger_storage", "a")
+		cfg := createDefaultConfig().(*Config)
+		cfg.StorageExtensionID = storageID
+		server := newServer(cfg, telemetrySettings)
+		require.Equal(t, []component.ID{storageID}, server.Dependencies())
+	})
 }
 
 func TestServer_Start(t *testing.T) {

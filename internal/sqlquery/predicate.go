@@ -730,7 +730,10 @@ func conjuncts(node parser.Expr) []parser.Expr {
 
 // parenthesized returns the one expression a parenthesized group holds.
 func parenthesized(params *parser.ParamExprList) (parser.Expr, bool) {
-	if params.Items == nil || len(params.Items.Items) != 1 {
+	if params.ColumnArgList != nil || params.Items == nil || params.Items.HasDistinct || len(params.Items.Items) != 1 {
+		return nil, false
+	}
+	if col, ok := params.Items.Items[0].(*parser.ColumnExpr); ok && col.Alias != nil {
 		return nil, false
 	}
 	return unwrapColumnExpr(params.Items.Items[0]), true

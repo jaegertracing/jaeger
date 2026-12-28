@@ -29,6 +29,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/sampling/samplingstrategy"
 	"github.com/jaegertracing/jaeger/internal/sampling/samplingstrategy/adaptive"
 	"github.com/jaegertracing/jaeger/internal/sampling/samplingstrategy/file"
+	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/samplingstore"
 )
 
@@ -182,9 +183,20 @@ func (ext *rsExtension) startAdaptiveStrategyProvider(host component.Host) error
 	adaptiveCfg := ext.cfg.Adaptive.Get()
 	storageName := adaptiveCfg.SamplingStore
 
-	storeFactory, err := jaegerstorage.GetSamplingStoreFactory(storageName, host)
+	storageExt, err := jaegerstorage.GetExtension(adaptiveCfg.StorageExtensionID, host)
+	if err != nil {
+		return err
+	}
+	traceStoreFactory, err := storageExt.TraceStorageFactory(storageName)
 	if err != nil {
 		return fmt.Errorf("failed to obtain sampling store factory: %w", err)
+	}
+	storeFactory, ok := traceStoreFactory.(storage.SamplingStoreFactory)
+	if !ok {
+		return fmt.Errorf(
+			"failed to obtain sampling store factory: storage '%s' does not support sampling store",
+			storageName,
+		)
 	}
 
 	store, err := storeFactory.CreateSamplingStore(adaptiveCfg.AggregationBuckets)
@@ -211,7 +223,7 @@ func (ext *rsExtension) startAdaptiveStrategyProvider(host component.Host) error
 		ext.distLock = ep
 	}
 
-	provider := adaptive.NewProvider(adaptiveCfg.Options, ext.telemetry.Logger, ext.distLock, store)
+	provider := adaptive.NewProvider(adaptiveCfg.Options, ext.telemetry.Logger, store)
 	if err := provider.Start(); err != nil {
 		return fmt.Errorf("failed to start the adaptive strategy store: %w", err)
 	}
@@ -287,6 +299,12 @@ func (ext *rsExtension) startGRPCServer(ctx context.Context, host component.Host
 	return nil
 }
 
-func (*rsExtension) Dependencies() []component.ID {
-	return []component.ID{jaegerstorage.ID}
+// Dependencies names the jaeger_storage extension only in the adaptive mode, because
+// the file mode uses no storage and has no storage_extension setting to name one.
+func (ext *rsExtension) Dependencies() []component.ID {
+	adaptiveCfg := ext.cfg.Adaptive.Get()
+	if adaptiveCfg == nil {
+		return nil
+	}
+	return []component.ID{jaegerstorage.DependencyID(adaptiveCfg.StorageExtensionID)}
 }

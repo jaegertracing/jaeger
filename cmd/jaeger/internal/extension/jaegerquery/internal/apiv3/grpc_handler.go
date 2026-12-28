@@ -30,7 +30,7 @@ const errorInfoDomain = "jaeger.api_v3"
 // Handler implements api_v3.QueryServiceServer
 type Handler struct {
 	api_v3.UnimplementedQueryServiceServer
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 }
 
 // remove me
@@ -40,7 +40,7 @@ var _ api_v3.QueryServiceServer = (*Handler)(nil)
 func (h *Handler) GetTrace(request *api_v3.GetTraceRequest, stream api_v3.QueryService_GetTraceServer) error {
 	traceID, err := model.TraceIDFromString(request.GetTraceId())
 	if err != nil {
-		return fmt.Errorf("malform trace ID: %w", err)
+		return status.Errorf(codes.InvalidArgument, "malformed trace ID: %v", err)
 	}
 
 	query := querysvc.GetTraceParams{

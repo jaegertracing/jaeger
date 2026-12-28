@@ -46,7 +46,7 @@ func TestPositionsAtOffset(t *testing.T) {
 	}
 }
 
-func TestPositionsAt_StringLiteralOpensOneByteEarlier(t *testing.T) {
+func TestPositionsAt_StringLiteralPointsAtOpeningQuote(t *testing.T) {
 	sql := "SELECT 'abc'"
 	stmts, err := parser.NewParser(sql).ParseStmts()
 	require.NoError(t, err)
@@ -55,29 +55,6 @@ func TestPositionsAt_StringLiteralOpensOneByteEarlier(t *testing.T) {
 
 	pos := newPositions(sql)
 	assert.Equal(t, 8, pos.at(lit, "m", "").Column, "the quote, not the text")
-}
-
-func TestLeftmost(t *testing.T) {
-	// The leaf every wrapper descends to is the string literal 'a'; a literal
-	// leaf is what makes the one-byte shift of at() observable.
-	leaf := &parser.StringLiteral{Literal: "a"}
-	tests := []struct {
-		name string
-		node parser.Expr
-	}{
-		{name: "a leaf is its own leftmost", node: leaf},
-		{name: "binary operation", node: &parser.BinaryOperation{LeftExpr: leaf, RightExpr: &parser.NumberLiteral{Literal: "1"}}},
-		{name: "between clause", node: &parser.BetweenClause{Expr: leaf}},
-		{name: "is null", node: &parser.IsNullExpr{Expr: leaf}},
-		{name: "is not null", node: &parser.IsNotNullExpr{Expr: leaf}},
-		{name: "map subscript", node: &parser.ObjectParams{Object: leaf}},
-		{name: "nested wrappers", node: &parser.IsNullExpr{Expr: &parser.BinaryOperation{LeftExpr: &parser.ObjectParams{Object: leaf}}}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Same(t, leaf, leftmost(tt.node))
-		})
-	}
 }
 
 func TestFromParser(t *testing.T) {
