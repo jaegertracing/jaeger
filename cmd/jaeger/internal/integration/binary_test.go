@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,7 +62,20 @@ func TestBinaryStop_GracefulOnSigterm(t *testing.T) {
 		"Stop should return as soon as the process exits, not wait out ShutdownTimeout")
 }
 
-// A process that ignores SIGTERM must still be killed: a kill is a kill.
+// recordingTB is a testing.TB that records a call to Errorf and does not fail
+// the test that it wraps, so that a test can assert that Stop reports a
+// failure.
+type recordingTB struct {
+	testing.TB
+	errors []string
+}
+
+func (r *recordingTB) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// A process that ignores SIGTERM must still be killed, and the kill must fail
+// the test.
 func TestBinaryStop_EscalatesToKill(t *testing.T) {
 	shPath := lookPathOrSkip(t, "sh")
 
@@ -85,10 +99,14 @@ func TestBinaryStop_EscalatesToKill(t *testing.T) {
 		return err == nil
 	}, 10*time.Second, 10*time.Millisecond, "shell did not install its SIGTERM trap")
 
+	tb := &recordingTB{TB: t}
 	start := time.Now()
-	b.Stop(t)
+	b.Stop(tb)
 	elapsed := time.Since(start)
 
+	assert.Equal(t,
+		[]string{"test-sigterm-ignoring did not exit within 100ms of SIGTERM, sending SIGKILL"},
+		tb.errors)
 	assert.GreaterOrEqual(t, elapsed, 100*time.Millisecond,
 		"Stop should have waited out ShutdownTimeout before escalating")
 	assert.Less(t, elapsed, 30*time.Second, "SIGKILL escalation should not hang")

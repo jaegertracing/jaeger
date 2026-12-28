@@ -21,6 +21,7 @@ import (
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confighttp/xconfighttp"
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
@@ -41,6 +42,29 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+)
+
+const apiV2QueryServiceName = "jaeger.api_v2.QueryService"
+
+// disableAPIV2QueryServiceGate retires the gRPC service jaeger.api_v2.QueryService, which
+// duplicates jaeger.api_v3.QueryService in the original Jaeger data model. It is on by default,
+// so that a client that still calls the service fails before the code of the service is deleted,
+// while the operator can still serve the service again by disabling the gate.
+var disableAPIV2QueryServiceGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.query.disableApiV2QueryService",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default), the jaeger_query extension does not serve the deprecated "+
+			"gRPC service "+apiV2QueryServiceName+", and a call to it fails with the gRPC "+
+			"status Unimplemented; use jaeger.api_v3.QueryService instead, and the HTTP "+
+			"endpoint POST /api/archive/{trace-id} in place of ArchiveTrace, which has no "+
+			"api_v3 gRPC call. Disable the gate to "+
+			"serve the service again, with a deprecation warning in the log at startup. The "+
+			"service and the option to disable this gate are planned for removal no earlier "+
+			"than March 2027.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10575"),
 )
 
 // Server runs HTTP, Mux and a grpc server
@@ -102,14 +126,17 @@ func registerGRPCHandlers(
 	telset telemetry.Settings,
 ) {
 	reflection.Register(server)
-	handler := NewGRPCHandler(querySvc, GRPCHandlerOptions{Logger: telset.Logger})
 	healthServer := health.NewServer()
 
-	api_v2.RegisterQueryServiceServer(server, handler)
+	if !disableAPIV2QueryServiceGate.IsEnabled() {
+		telset.Logger.Warn("The gRPC service jaeger.api_v2.QueryService is deprecated and will be removed. Please move its clients to jaeger.api_v3.QueryService and then stop disabling the feature gate jaeger.query.disableApiV2QueryService.")
+		handler := NewGRPCHandler(querySvc, GRPCHandlerOptions{Logger: telset.Logger})
+		api_v2.RegisterQueryServiceServer(server, handler)
+		healthServer.SetServingStatus(apiV2QueryServiceName, grpc_health_v1.HealthCheckResponse_SERVING)
+	}
 	api_v3.RegisterQueryServiceServer(server, &apiv3.Handler{QueryService: querySvc})
 	api_v3.RegisterCapabilitiesServer(server, &apiv3.CapabilitiesHandler{QueryService: querySvc})
 
-	healthServer.SetServingStatus("jaeger.api_v2.QueryService", grpc_health_v1.HealthCheckResponse_SERVING)
 	healthServer.SetServingStatus("jaeger.api_v2.metrics.MetricsQueryService", grpc_health_v1.HealthCheckResponse_SERVING)
 	healthServer.SetServingStatus("jaeger.api_v3.QueryService", grpc_health_v1.HealthCheckResponse_SERVING)
 	healthServer.SetServingStatus("jaeger.api_v3.Capabilities", grpc_health_v1.HealthCheckResponse_SERVING)

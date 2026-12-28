@@ -111,7 +111,12 @@ func syntheticNodeCallers(
 // over an earlier one on a span below it. An attribute with an empty value
 // names nothing.
 func calleeService(spans []span, callerSpan int, clientSpansBelow []int) string {
-	for _, i := range append([]int{callerSpan}, clientSpansBelow...) {
+	for _, key := range calleeServiceAttributes {
+		if value, ok := spans[callerSpan].attributes.Get(key); ok && value.AsString() != "" {
+			return value.AsString()
+		}
+	}
+	for _, i := range clientSpansBelow {
 		for _, key := range calleeServiceAttributes {
 			if value, ok := spans[i].attributes.Get(key); ok && value.AsString() != "" {
 				return value.AsString()

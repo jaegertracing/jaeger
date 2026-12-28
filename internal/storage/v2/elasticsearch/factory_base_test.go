@@ -722,6 +722,36 @@ func TestBuildRotations(t *testing.T) {
 	}
 }
 
+// TestSamplingRotationStaysLocal verifies that remote_read_clusters never widens
+// the sampling rotation. The rotation also serves GetThroughput, whose search
+// shares one MaxDocCount budget across every read target, so federating it would
+// spread that budget over clusters and fold foreign rates into the snapshot the
+// leader saves locally. Remote sampling reads need Elasticsearch to be a
+// sampling store first, which it is not today.
+func TestSamplingRotationStaysLocal(t *testing.T) {
+	date := time.Date(2019, 10, 10, 5, 0, 0, 0, time.UTC)
+	localIndex := "jaeger-sampling-" + date.Format("2006-01-02")
+
+	for _, test := range []struct {
+		name           string
+		remoteClusters []string
+	}{
+		{name: "no remote clusters"},
+		{name: "remote clusters configured", remoteClusters: []string{"cluster_one", "cluster_two"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := &FactoryBase{
+				config: &escfg.Configuration{RemoteReadClusters: test.remoteClusters},
+				logger: zap.NewNop(),
+			}
+
+			rotation := f.buildSamplingRotation()
+			assert.Equal(t, []string{localIndex}, rotation.ReadTargets(date, date))
+			assert.Equal(t, localIndex, rotation.WriteTarget(date))
+		})
+	}
+}
+
 // TestIndicesClientFromConfig verifies the factory derives the template-rendering
 // ILM inputs from the span rotation config: auto_rollover with a policy name
 // enables ILM, while periodic rotation (or an empty policy name) leaves it off.

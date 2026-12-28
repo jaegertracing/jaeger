@@ -13,12 +13,13 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
 // TestAttributeLayout_SelectSpans_Map snapshots the statement that reads spans from a table in
 // the map layout. The statement of the nested layout is in the snapshots of the reader tests.
 func TestAttributeLayout_SelectSpans_Map(t *testing.T) {
-	reader := NewReader(&clickhousetest.Driver{}, MapLayout{}, ReaderConfig{})
+	reader := NewReader(&clickhousetest.Driver{}, MapLayout{}, ReaderConfig{}, telemetry.NoopSettings())
 
 	query, _ := reader.buildGetTracesQuery(tracestore.GetTraceParams{})
 

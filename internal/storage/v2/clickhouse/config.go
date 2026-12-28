@@ -52,8 +52,9 @@ type Configuration struct {
 	// This is the maximum number of trace IDs that will be returned when searching for traces
 	// if a limit is not specified in the query.
 	DefaultSearchDepth uint32 `mapstructure:"default_search_depth"`
-	// MaxSearchDepth is the maximum allowed search depth for queries.
-	// This limits the number of trace IDs that can be returned when searching for traces.
+	// MaxSearchDepth is the largest number of traces that one search returns. A search depth
+	// above it is an error. A page of a paginated summary search holds at most this many
+	// traces: a larger page size is reduced to it.
 	MaxSearchDepth uint32 `mapstructure:"max_search_depth"`
 	// AttributeMetadataCacheTTL is the time-to-live for cached attribute metadata entries.
 	// Attribute metadata maps attribute keys to their stored types and levels,
@@ -105,7 +106,18 @@ type HoistedAttribute struct {
 	// Codec is the compression codec of the column, in the form ZSTD(level) with a level from
 	// 1 through 22. The default is ZSTD(1).
 	Codec string `mapstructure:"codec"`
+	// TextIndex adds a text index over the lowercased column, which narrows the values that
+	// the fulltext and phrase operators of a structured filter read. It is valid for Type
+	// "string" only.
+	// The backend declares the index in a table that it creates; on an existing table the
+	// operator adds it, as for the column.
+	TextIndex configoptional.Optional[TextIndex] `mapstructure:"text_index"`
 }
+
+// TextIndex has no parameters, because the tokenizer is fixed: it has to be the one that the
+// fulltext condition splits a stored value with, or the index returns other rows than a scan
+// of the column does.
+type TextIndex struct{}
 
 type Authentication struct {
 	Basic configoptional.Optional[basicauthextension.ClientAuthSettings] `mapstructure:"basic"`

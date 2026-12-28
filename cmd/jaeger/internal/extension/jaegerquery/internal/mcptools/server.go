@@ -82,6 +82,21 @@ func newServer(telset telemetry.Settings, queryAPI *querysvc.QueryService, param
 	return server
 }
 
+// registeredToolNames lists every tool registerTools adds. The metrics middleware
+// uses it so that a tool name invented by a client does not become a label value.
+var registeredToolNames = []string{
+	"get_services",
+	"get_span_names",
+	"find_traces",
+	"get_span_details",
+	findSpansToolName,
+	"get_trace_errors",
+	"get_trace_topology",
+	"get_critical_path",
+	"get_service_dependencies",
+	"read_skill",
+}
+
 // RegisterTools registers all Jaeger telemetry MCP tools on the given server,
 // wiring each handler to the supplied QueryService. params supplies the per-tool
 // limits (search results, span details, read-file size).
@@ -140,7 +155,9 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_trace_errors",
 		Description: "Get full details for all error-status spans in a trace. " +
 			"Results may be truncated to the server limit; " +
-			"compare total_error_count with the number of returned spans to detect truncation.",
+			"compare total_error_count with the number of returned spans to detect truncation. " +
+			"Spans are ordered leaf-first: errors with no errored descendants come first, deepest first, " +
+			"so a truncated subset keeps likely root causes and drops the errors they propagated into.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceErrorsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 

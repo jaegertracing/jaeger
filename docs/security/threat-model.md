@@ -52,8 +52,9 @@ The query extension serves, on one HTTP port and one gRPC port:
 - The UI (embedded `jaeger-ui` assets).
 - Legacy HTTP `/api/` (archive, dependencies, metrics, and quality metrics).
 - HTTP `/api/v3/` (services, operations, traces, trace summaries, spans,
-  capabilities) and gRPC `jaeger.api_v2.QueryService` and
-  `jaeger.api_v3.QueryService`.
+  capabilities) and gRPC `jaeger.api_v3.QueryService`. The deprecated gRPC
+  `jaeger.api_v2.QueryService` is off by default; it is served only when an
+  operator disables the feature gate `jaeger.query.disableApiV2QueryService`.
 - `GET` and `POST` MCP at `/api/ai/mcp/` when `ai.mcp` is set. The embedded
   config sets `mcp: {}`, so this is on by default.
 - `/api/ai/chat` and a turn-scoped `/api/ai/mcp/<id>/` when `ai.agent_url` is
@@ -77,7 +78,7 @@ Storage backends configured under `jaeger_storage`:
 
 | Trace backend | Notes |
 | --- | --- |
-| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config) per tenant. With multi-tenancy, the store only accepts tenants in `multi_tenancy.tenants`, plus one untenanted ring, so the bound is `max_traces` × (tenants + 1). If the tenant list reaches a memory store that already exists, for example because another extension created it first, the traces stored for tenants outside the list are dropped. |
+| `memory` | Default. Bounded by `max_traces` (100000 in the embedded config) per tenant. With multi-tenancy enabled, the store accepts only the tenants in `multi_tenancy.tenants`, so the bound is `max_traces` × the number of configured tenants. Without it the store accepts only calls without a tenant, and the bound is `max_traces`. |
 | `badger` | Local disk. |
 | `elasticsearch`, `opensearch` | HTTP client. TLS and basic, bearer, or API-key auth are config. |
 | `cassandra` | CQL. TLS and basic auth are config. |
