@@ -78,8 +78,13 @@ func (f *fakeReader) GetTraces(_ context.Context, _ ...tracestore.GetTraceParams
 	}
 }
 
+// FindTraceIDs finds one trace, which GetTraces answers with the configured batch.
 func (*fakeReader) FindTraceIDs(context.Context, tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
-	return func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {}
+	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+			Results: []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{1}}},
+		}, nil)
+	}
 }
 
 func (f *fakeReader) FindSpans(ctx context.Context, q tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {

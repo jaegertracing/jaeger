@@ -261,7 +261,7 @@ func TestReadMetricsDecorator_FindTraceSummaries_Unsupported(t *testing.T) {
 		wantErrors int64
 	}{
 		{
-			// The query service falls back to FindTraces, so this is not a failed request.
+			// A search on a reader without native summaries does not count as a failed request.
 			name:      "reader without native summaries",
 			summaries: tracestore.UnsupportedTraceSummaries{}.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}),
 			wantErr:   errors.ErrUnsupported,

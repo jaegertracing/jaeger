@@ -90,9 +90,8 @@ type Reader interface {
 	//
 	// Backends that can compute summaries natively (e.g. via a storage-side aggregation)
 	// should do so. Backends that cannot must yield errors.ErrUnsupported (wrapped with
-	// %w) as the first error, before any batch; the caller then falls back to FindTraces
-	// plus client-side aggregation. Such backends can embed UnsupportedTraceSummaries to
-	// get this behavior for free.
+	// %w) as the first error, before any batch. Such backends can embed
+	// UnsupportedTraceSummaries to get this behavior for free.
 	//
 	// The iterator streams result batches; each yielded batch may contain one or more
 	// summaries, and implementations may yield incrementally rather than buffering all
