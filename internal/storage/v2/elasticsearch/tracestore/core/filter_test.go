@@ -433,6 +433,80 @@ func TestBuildFilterQuery(t *testing.T) {
 			filter: p.Resource().Attr("error").Eq("false"),
 		},
 		{
+			name:   "error ne true excludes error=true without requiring an error tag",
+			filter: p.Span().Attr("error").Ne("true"),
+		},
+		{
+			name:   "error ne false matches error=true directly",
+			filter: p.Span().Attr("error").Ne("false"),
+		},
+		{
+			name:   "an unqualified error ne true is read the same way as error=false",
+			filter: p.Attr("error").Ne("true"),
+		},
+		{
+			name:   "an unqualified error ne 0 matches span and resource error=true",
+			filter: p.Attr("error").Ne("0"),
+		},
+		{
+			name:   "error not_in true excludes error=true without requiring an error tag",
+			filter: p.Span().Attr("error").NotIn("true"),
+		},
+		{
+			name:   "error not_in false and 0 matches error=true directly",
+			filter: p.Span().Attr("error").NotIn("false", "0"),
+		},
+		{
+			name:   "error not_in true and false matches nothing",
+			filter: p.Span().Attr("error").NotIn("true", "false"),
+		},
+		{
+			name:   "error not_in true and oops excludes error=true and literal oops",
+			filter: p.Span().Attr("error").NotIn("true", "oops"),
+		},
+		{
+			name:   "error not_in false and oops requires error=true and excludes literal oops",
+			filter: p.Span().Attr("error").NotIn("false", "oops"),
+		},
+		{
+			name:   "an error tag ne at the resource level is an ordinary attribute",
+			filter: p.Resource().Attr("error").Ne("true"),
+		},
+		{
+			name: "not error ne true matches error=true",
+			filter: &expression.Call{
+				Op:   expression.OpNot,
+				Args: []expression.Expression{p.Span().Attr("error").Ne("true")},
+			},
+		},
+		{
+			name:   "exists on span error matches all spans",
+			filter: p.Span().Attr("error").Exists(),
+		},
+		{
+			name:   "exists on unqualified error matches all spans",
+			filter: p.Attr("error").Exists(),
+		},
+		{
+			name:   "exists on resource error checks the physical tag",
+			filter: p.Resource().Attr("error").Exists(),
+		},
+		{
+			name: "not exists on span error matches nothing",
+			filter: &expression.Call{
+				Op:   expression.OpNot,
+				Args: []expression.Expression{p.Span().Attr("error").Exists()},
+			},
+		},
+		{
+			name:   "error ne oops keeps physical tag existence",
+			filter: p.Span().Attr("error").Ne("oops"),
+		},
+		{
+			name:   "error not_in oops keeps physical tag existence",
+			filter: p.Span().Attr("error").NotIn("oops"),
+		},
+		{
 			name:              "ordering an attribute ranges over its numeric sub-field",
 			filter:            p.Span().Attr("http.response.size").Gt("500"),
 			numericAttributes: true,
