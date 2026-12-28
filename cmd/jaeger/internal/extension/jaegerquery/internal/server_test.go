@@ -1837,6 +1837,24 @@ func TestInitRouterOTLPProxy(t *testing.T) {
 
 		require.Equal(t, http.StatusBadGateway, rr.Code)
 	})
+
+	t.Run("returns 405 for CONNECT requests", func(t *testing.T) {
+		upstream := httptest.NewServer(http.NotFoundHandler())
+		t.Cleanup(upstream.Close)
+
+		opts := DefaultQueryOptions()
+		opts.OTLPProxy = configoptional.Some(OTLPProxyConfig{Target: upstream.URL})
+
+		handler, cs, err := initRouter(context.Background(), querySvc.qs, nil, &opts, noBackendCaps, tenancyMgr, telset)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, cs.Close()) })
+
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodConnect, "/api/otlp/v1/traces", nil)
+		handler.ServeHTTP(rr, req)
+
+		require.Equal(t, http.StatusMethodNotAllowed, rr.Code)
+	})
 }
 
 func TestInitRouterOTLPProxyEmitsMetrics(t *testing.T) {

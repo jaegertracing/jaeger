@@ -342,8 +342,15 @@ func registerOTLPProxy(r *http.ServeMux, queryOpts *QueryOptions, telset telemet
 		w.WriteHeader(http.StatusBadGateway)
 	}
 	prefix := otlpProxyPathPrefix(queryOpts.BasePath)
+	otlpHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodConnect {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		http.StripPrefix(prefix, proxy).ServeHTTP(w, req)
+	})
 	instrumented := otelhttp.NewHandler(
-		http.StripPrefix(prefix, proxy),
+		otlpHandler,
 		"otlp.proxy",
 		otelhttp.WithTracerProvider(nooptrace.NewTracerProvider()),
 		otelhttp.WithMeterProvider(telset.MeterProvider),
