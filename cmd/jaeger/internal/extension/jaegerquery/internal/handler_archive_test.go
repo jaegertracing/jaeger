@@ -81,7 +81,7 @@ func TestArchiveTrace_SuccessWithTimeWindow(t *testing.T) {
 				p.Start.Equal(time.UnixMicro(1)) &&
 				p.End.Equal(time.UnixMicro(2))
 		})).Return(tracesIter(makeMockPTrace())).Once()
-		var response structuredTraceResponse
+		var response structuredResponse
 		err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String()+"?start=1&end=2", []string{}, &response)
 		require.NoError(t, err)
 	}, querysvc.QueryServiceOptions{ArchiveTraceWriter: mockWriter})
@@ -118,7 +118,7 @@ func TestArchiveTrace_BadTimeWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mockWriter := &tracestoremocks.Writer{}
 			withTestServer(t, func(ts *testServer) {
-				var response structuredTraceResponse
+				var response structuredResponse
 				err := postJSON(ts.server.URL+"/api/archive/"+mockTraceID.String()+"?"+tc.query, []string{}, &response)
 				require.Error(t, err)
 				require.ErrorContains(t, err, "400 error from server")

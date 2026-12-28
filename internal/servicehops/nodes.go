@@ -143,15 +143,34 @@ func Split(traces ptrace.Traces) []Node {
 		)
 	}
 	// spansOf[n] holds the indexes of the spans of node n.
-	spansOf := make([][]int, len(nodes))
+	// Count spans per node so we allocate a single backing slice instead of len(nodes) slices.
+	spanCounts := make([]int, len(nodes))
 	for i := range spans {
-		spansOf[nodeOf[i]] = append(spansOf[nodeOf[i]], i)
+		spanCounts[nodeOf[i]]++
 	}
-	for nodeIndex, spanIndexes := range spansOf {
+	offsets := make([]int, len(nodes)+1)
+	for n, c := range spanCounts {
+		offsets[n+1] = offsets[n] + c
+	}
+	flatSpans := make([]int, len(spans))
+	cursor := make([]int, len(nodes))
+	copy(cursor, offsets[:len(nodes)])
+	for i := range spans {
+		n := nodeOf[i]
+		flatSpans[cursor[n]] = i
+		cursor[n]++
+	}
+	// All nodes share the allNodeSpans backing array; callers must not mutate Node.Spans in place.
+	allNodeSpans := make([]pcommon.SpanID, len(spans))
+	for nodeIndex := range nodes {
+		start, end := offsets[nodeIndex], offsets[nodeIndex+1]
+		spanIndexes := flatSpans[start:end]
 		slices.SortFunc(spanIndexes, compareSpans)
-		for _, i := range spanIndexes {
-			nodes[nodeIndex].Spans = append(nodes[nodeIndex].Spans, spans[i].id)
+		nodeSpans := allNodeSpans[start:end:end]
+		for j, i := range spanIndexes {
+			nodeSpans[j] = spans[i].id
 		}
+		nodes[nodeIndex].Spans = nodeSpans
 	}
 
 	for _, caller := range syntheticNodeCallers(forest, isEntry, compareSpans) {
@@ -289,19 +308,33 @@ func (s span) makesCall() bool {
 // of one node in the order of compareNodes, which compares two nodes by their
 // indexes. It rewrites the Parent indexes to the new order.
 func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
-	var roots []int
-	childrenOf := make([][]int, len(nodes))
+	childCounts := make([]int, len(nodes))
+	rootCount := 0
 	for i := range nodes {
-		parent := nodes[i].Parent
-		if parent == NoParent {
+		if parent := nodes[i].Parent; parent == NoParent {
+			rootCount++
+		} else {
+			childCounts[parent]++
+		}
+	}
+	offsets := make([]int, len(nodes)+1)
+	for i, c := range childCounts {
+		offsets[i+1] = offsets[i] + c
+	}
+	// Parent child-lists share the flatChildren backing array; each slice is sorted/reversed in place and consumed once.
+	flatChildren := make([]int, len(nodes)-rootCount)
+	cursor := make([]int, len(nodes))
+	copy(cursor, offsets[:len(nodes)])
+	roots := make([]int, 0, rootCount)
+	for i := range nodes {
+		if parent := nodes[i].Parent; parent == NoParent {
 			roots = append(roots, i)
 		} else {
-			childrenOf[parent] = append(childrenOf[parent], i)
+			flatChildren[cursor[parent]] = i
+			cursor[parent]++
 		}
 	}
 
-	// nodesToVisit is a stack with the next node to visit on top, so each
-	// group of siblings is pushed in reverse order.
 	slices.SortFunc(roots, compareNodes)
 	slices.Reverse(roots)
 	nodesToVisit := roots
@@ -313,11 +346,10 @@ func depthFirstOrder(nodes []Node, compareNodes func(a, b int) int) []Node {
 		newIndexOf[current] = len(orderedNodes)
 		node := nodes[current]
 		if node.Parent != NoParent {
-			// The parent was visited first, so its new index is known.
 			node.Parent = newIndexOf[node.Parent]
 		}
 		orderedNodes = append(orderedNodes, node)
-		children := childrenOf[current]
+		children := flatChildren[offsets[current]:offsets[current+1]]
 		slices.SortFunc(children, compareNodes)
 		slices.Reverse(children)
 		nodesToVisit = append(nodesToVisit, children...)

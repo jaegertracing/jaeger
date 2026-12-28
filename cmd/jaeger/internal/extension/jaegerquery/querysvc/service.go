@@ -40,9 +40,9 @@ type QueryServiceOptions struct {
 	ArchiveTraceWriter tracestore.Writer
 	// MaxClockSkewAdjust is the maximum duration by which to adjust a span.
 	MaxClockSkewAdjust time.Duration
-	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
+	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
-	MaxTraceSize int
+	MaxSpansPerTrace int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
@@ -168,7 +168,10 @@ func (qs QueryService) GetTraces(
 ) iter.Seq2[[]ptrace.Traces, error] {
 	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
 	return func(yield func([]ptrace.Traces, error) bool) {
-		foundTraceIDs, proceed := qs.receiveTraces(getTracesIter, yield, params.RawTraces)
+		foundTraceIDs, proceed := qs.receiveTraces(
+			getTracesIter, yield, params.RawTraces,
+			canStopReaderAtMaxSpansPerTrace(params.TraceIDs),
+		)
 		if proceed && qs.options.ArchiveTraceReader != nil {
 			var missingTraceIDs []tracestore.GetTraceParams
 			for _, id := range params.TraceIDs {
@@ -180,10 +183,20 @@ func (qs QueryService) GetTraces(
 				getArchiveTracesIter := qs.interceptTraceResults(
 					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
 				)
-				qs.receiveTraces(getArchiveTracesIter, yield, params.RawTraces)
+				qs.receiveTraces(
+					getArchiveTracesIter, yield, params.RawTraces,
+					canStopReaderAtMaxSpansPerTrace(missingTraceIDs),
+				)
 			}
 		}
 	}
+}
+
+// canStopReaderAtMaxSpansPerTrace reports whether a reader that was asked for traceIDs can be
+// stopped as soon as a trace exceeds MaxSpansPerTrace. A reader that was asked for several
+// trace IDs cannot, because stopping it drops the traces after the truncated one.
+func canStopReaderAtMaxSpansPerTrace(traceIDs []tracestore.GetTraceParams) bool {
+	return len(traceIDs) == 1
 }
 
 func (qs QueryService) GetServices(ctx context.Context) ([]string, error) {
@@ -256,7 +269,7 @@ func (qs QueryService) FindTraces(
 			return
 		}
 		tracesIter := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-		qs.receiveTraces(tracesIter, yield, query.RawTraces)
+		qs.receiveTraces(tracesIter, yield, query.RawTraces, false)
 	}
 }
 
@@ -595,6 +608,7 @@ func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
 	yield func([]ptrace.Traces, error) bool,
 	rawTraces bool,
+	stopWhenTruncated bool,
 ) (map[pcommon.TraceID]struct{}, bool) {
 	foundTraceIDs := make(map[pcommon.TraceID]struct{})
 	proceed := true
@@ -620,7 +634,11 @@ func (qs QueryService) receiveTraces(
 	if rawTraces {
 		seq(processTraces)
 	} else {
-		jptrace.AggregateTracesWithLimit(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
+		aggregate := jptrace.AggregateTracesWithLimit
+		if stopWhenTruncated {
+			aggregate = jptrace.AggregateSingleTraceWithLimit
+		}
+		aggregate(seq, qs.options.MaxSpansPerTrace)(func(trace ptrace.Traces, err error) bool {
 			return processTraces([]ptrace.Traces{trace}, err)
 		})
 	}

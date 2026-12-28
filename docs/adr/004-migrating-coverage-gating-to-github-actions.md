@@ -1,7 +1,7 @@
 # Migrate Coverage Gating from Codecov to GitHub Actions
 
 * **Status**: Accepted (implemented)
-* **Date**: 2026-03-01, extended 2026-07-29 (binary coverage, upload-invariant check, Codecov follow-up resolved), extended 2026-08-19 (the in-run summary check is the required context), extended 2026-09-05 (the unit-test leg collects counters instead of a text profile; all coverage artifacts moved under `.cover/`)
+* **Date**: 2026-03-01, extended 2026-07-29 (binary coverage, upload-invariant check, Codecov follow-up resolved), extended 2026-08-19 (the in-run summary check is the required context), extended 2026-09-05 (the unit-test leg collects counters instead of a text profile; all coverage artifacts moved under `.cover/`), extended 2026-12-22 (a label waives the regression gate)
 
 ## Context
 
@@ -60,7 +60,7 @@ The single `summary-report` job:
 1. **Resolves the source run** — determines the CI Orchestrator run ID (from `workflow_run` event or `workflow_dispatch` input), validates it succeeded, and extracts PR metadata (number + head SHA) via the GitHub API.
 2. **Downloads all artifacts** — uses `gh run download` to fetch all artifacts from the source run.
 3. **Checks the upload invariant** — `scripts/e2e/check_coverage_uploads.py` verifies that `after_n_builds` in `.codecov.yml` equals the number of uploads carrying countable coverage, and fails the run when at least that many jobs uploaded yet fewer carry coverage. Codecov withholds *every* notification — including the required `codecov/patch` and `codecov/project` statuses — until the threshold is met, so drift in that number blocks all merges with no failing check to point at. The check verifies uploads *carry coverage* rather than counting upload call sites: when this last drifted, the number of call sites stayed at 27 and only the content of 15 of them changed.
-4. **Merges and gates coverage** — merges all `coverage-*/*.out` profiles with `gocovmerge`, filters excluded paths, and applies the two coverage gates.
+4. **Merges and gates coverage** — merges all `coverage-*/*.out` profiles with `gocovmerge`, filters excluded paths, and applies the two coverage gates. Deleting well-covered code lowers total coverage even when the coverage of the remaining code is unchanged, and restoring it may take tests outside the scope of the pull request, so a maintainer waives the regression gate for that pull request with the `accept-coverage-decrease` label. The label does not waive the absolute floor.
 5. **Fails the run on a blocking verdict** — exits 1 when the coverage gate failed or the metrics comparison hit an infrastructure error, which is what gates the merge (see *Where the gating happens* below). It also writes the two verdicts to a `ci-summary` artifact, from which `ci-summary-report-publish.yml` posts the sticky PR comment and the two advisory per-gate check runs.
 6. **Saves baseline on `main`** — caches the coverage percentage for future PR comparisons.
 

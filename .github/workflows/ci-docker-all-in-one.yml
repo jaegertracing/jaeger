@@ -28,6 +28,8 @@ jobs:
       run: git fetch --prune --unshallow --tags
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test+binary
 
     - name: Log in to GHCR
       uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4
