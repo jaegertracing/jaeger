@@ -2,6 +2,7 @@
 
 * **Status**: Implemented
 * **Date**: 2026-06-17
+* **Last Updated**: 2026-12-28
 
 ## Context
 
@@ -109,6 +110,17 @@ incrementally, at which point the facade layers become unnecessary.
 - Facade maintenance is minimal: each file is a one-liner that can be code-generated.
 - Adding a new Jaeger component requires adding corresponding facade files in both
   `cmd/jaeger/components/` and `components/`.
+
+## Addition (2026-12-28): the OTLP receiver facade wraps its factory
+
+`components/ext/receiver/otlpreceiver` is an exception to key decision 3. Its
+`NewFactory` wraps the upstream factory to limit the structure of trace requests
+([#10451](https://github.com/jaegertracing/jaeger/pull/10451)). The facade therefore
+has code of its own, imports `internal/otlp/traceguard`, and cannot be code-generated.
+A custom distribution that uses it applies the same limits. The facade becomes an
+alias again when the decoder of the OpenTelemetry Collector has such a limit
+([opentelemetry-collector#15302](https://github.com/open-telemetry/opentelemetry-collector/issues/15302)).
+All other packages under `ext/` are still aliases.
 
 ## References
 

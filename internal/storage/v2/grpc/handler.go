@@ -17,6 +17,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/jptrace/sanitizer"
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
@@ -305,7 +306,11 @@ func (h *Handler) Register(ss *grpc.Server, hs *health.Server) {
 	storage.RegisterTraceReaderServer(ss, h)
 	storage.RegisterDependencyReaderServer(ss, h)
 	storage.RegisterCapabilitiesServer(ss, h)
-	ptraceotlp.RegisterGRPCServer(ss, h)
+	registerTraceService := ptraceotlp.RegisterGRPCService
+	if traceguard.FeatureGate.IsEnabled() {
+		registerTraceService = traceguard.RegisterGRPCService
+	}
+	registerTraceService(ss, h)
 
 	hs.SetServingStatus("jaeger.storage.v2.TraceReader", grpc_health_v1.HealthCheckResponse_SERVING)
 	hs.SetServingStatus("jaeger.storage.v2.DependencyReader", grpc_health_v1.HealthCheckResponse_SERVING)

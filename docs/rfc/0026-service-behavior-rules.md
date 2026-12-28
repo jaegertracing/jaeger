@@ -3,7 +3,7 @@
 - **Status:** Partially Implemented, M1 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-21
-- **Last Updated:** 2026-12-26
+- **Last Updated:** 2026-12-28
 - **Related:** [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0018 (Streaming Responses in the API v3 HTTP Gateway)](./0018-streaming-http-api.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md)
 
 ---
@@ -180,7 +180,7 @@ This section covers the remote storage API and the server of it, which the `remo
 - **7.3.1 `GetServices`, `GetOperations`, and `GetDependencies` (R1).** Each method returns its whole result in one message, with no pages, no stream, and no documented maximum (`internal/storage/v2/grpc/handler.go`). Observed at `5e7773b2a`.
 - **7.3.2 Sizes in a query (R2).** The server sets no maximum on the number of trace IDs of `GetTraces`, on the width of the time range, on the number of attributes, or on the length of a list inside a filter (`internal/storage/v2/grpc/handler.go`). Observed at `5e7773b2a`.
 - **7.3.3 Page size (R2).** The server passes `page_size` to the storage reader as the client sent it. The reduction to `MaxPageSize` happens in the query service and in only some readers, and the memory reader returns a page of any size that the client asks for (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/memory/`). Observed at `5e7773b2a`.
-- **7.3.4 Sizes inside a span (R3).** `Export` enforces no maximum on any size inside a span (`internal/storage/v2/grpc/handler.go`, `internal/jptrace/sanitizer/`). Observed at `5e7773b2a`.
+- **7.3.4 Sizes inside a span (R3).** `Export` enforces no maximum on any size inside a span (`internal/storage/v2/grpc/handler.go`, `internal/jptrace/sanitizer/`). Observed at `5e7773b2a`. The limits of 7.3.12 are on the whole request, except the one on the nesting of an attribute.
 - **7.3.5 Partial success (R3).** `Export` never reports a partial success. When the writer returns an error for some spans, the request fails, and the error does not list those spans. The Elasticsearch/OpenSearch writer also lets the request succeed when it drops a span that it cannot encode, and in asynchronous mode, where the bulk write happens after `Export` has returned (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/elasticsearch/tracestore/core/writer.go`, `internal/storage/elasticsearch/esclient/bulk.go`). Observed at `5e7773b2a`.
 - **7.3.6 Size of a chunk (R4).** The server sends each chunk of the storage reader as one message, and neither the server nor the reader interface sets a maximum on a chunk. The memory and Cassandra readers yield a whole trace as one chunk (`internal/storage/v2/grpc/handler.go`, `internal/storage/v2/api/tracestore/reader.go`). Observed at `5e7773b2a`.
 - **7.3.7 No time limit (R5).** The server sets no time limit on a request (`cmd/remote-storage/app/server.go`). Observed at `5e7773b2a`.
@@ -188,6 +188,7 @@ This section covers the remote storage API and the server of it, which the `remo
 - **7.3.9 Unavailable backend (R8).** The server does not map an outage of a storage backend to `UNAVAILABLE`. Such an error reaches the client as `UNKNOWN` unless it already carries a gRPC status or a context error (`internal/storage/v2/grpc/handler.go`). `GetCapabilities` returns `INTERNAL` for every error other than an unsupported call. Observed at `5e7773b2a`.
 - **7.3.10 Tenant of a trace (R12).** With tenancy enabled, the server checks the tenant of a request, but the backends of 7.1.14 do not use it, so a client of one tenant can receive a trace that another tenant wrote (`internal/storage/v2/`). Observed at `5e7773b2a`.
 - **7.3.11 Requests in progress (R13).** The server sets no limit on the number of requests in progress. `max_concurrent_streams` is unset by default and counts the streams of one connection only (`cmd/remote-storage/app/server.go`). Observed at `5e7773b2a`.
+- **7.3.12 Limits on the structure of `Export` (section 3, R3, R4).** Before it decodes a request, `Export` limits the number of resource spans, scope spans, spans, events and links in it, the number of all its elements together, and how deep an attribute nests. An operator cannot change the limits. Disabling the feature gate `jaeger.otlp.boundTraceRequests` turns them off, except the one on nesting, which pdata enforces too. A request above a limit is rejected whole, also when one span alone exceeds it (`internal/otlp/traceguard/guard.go`). Reason: the check stands in for a limit in the decoder of the OpenTelemetry Collector ([opentelemetry-collector#15302](https://github.com/open-telemetry/opentelemetry-collector/issues/15302)), which would make a setting obsolete, and it reads the encoded request, which it would have to rewrite to keep a part of it. Observed at the head of [#10451](https://github.com/jaegertracing/jaeger/pull/10451), which introduces it.
 
 ---
 

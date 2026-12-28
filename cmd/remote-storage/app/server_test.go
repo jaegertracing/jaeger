@@ -6,16 +6,22 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/component"
+	"go.opentelemetry.io/collector/config/configauth"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confignet"
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/config/configtls"
+	"go.opentelemetry.io/collector/extension/extensionauth"
+	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/grpc"
@@ -25,6 +31,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/grpctest"
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
@@ -33,6 +40,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var testCertKeyLocation = "../../../internal/config/tlscfg/testdata"
@@ -71,6 +79,116 @@ func TestNewServer_CreateStorageErrors(t *testing.T) {
 	require.NoError(t, s.Start(context.Background()))
 	validateGRPCServer(t, s.GRPCAddr())
 	require.NoError(t, s.grpcConn.Close())
+}
+
+func TestServerOTLPTraceGuardFollowsFeatureGate(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			testutils.SetFeatureGate(t, traceguard.FeatureGate, enabled)
+			writer := tracestoremocks.NewWriter(t)
+			writes := 1
+			if !enabled {
+				writes = 2
+			}
+			writer.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Times(writes)
+			server := startTraceServer(t, configgrpc.ServerConfig{}, writer, tenancy.Options{}, telemetry.NoopSettings())
+
+			require.NoError(t, exportResourceSpans(t, server, traceguard.DefaultMaxResourceSpans))
+			err := exportResourceSpans(t, server, traceguard.DefaultMaxResourceSpans+1)
+			if enabled {
+				require.Equal(t, codes.InvalidArgument, status.Code(err))
+				require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
+			} else {
+				require.NoError(t, err)
+			}
+			validateGRPCServer(t, server.GRPCAddr())
+		})
+	}
+}
+
+// The server must authenticate the client and check its tenant before the guard examines the
+// request.
+func TestServerChecksClientBeforeOTLPTraceGuard(t *testing.T) {
+	testutils.SetFeatureGate(t, traceguard.FeatureGate, true)
+	authenticatorID := component.MustNewID("rejecting")
+	telset := telemetry.NoopSettings()
+	telset.Host = traceGuardTestHost{authenticatorID: struct {
+		component.StartFunc
+		component.ShutdownFunc
+		extensionauth.ServerAuthenticateFunc
+	}{ServerAuthenticateFunc: func(ctx context.Context, _ map[string][]string) (context.Context, error) {
+		return ctx, errors.New("no credentials")
+	}}}
+	tests := []struct {
+		name    string
+		cfg     configgrpc.ServerConfig
+		tenancy tenancy.Options
+		message string
+	}{
+		{
+			name:    "authenticator",
+			cfg:     configgrpc.ServerConfig{Auth: configoptional.Some(configauth.Config{AuthenticatorID: authenticatorID})},
+			message: "no credentials",
+		},
+		{
+			name:    "tenancy",
+			tenancy: tenancy.Options{Enabled: true},
+			message: "missing tenant header",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := startTraceServer(t, test.cfg, tracestoremocks.NewWriter(t), test.tenancy, telset)
+			err := exportResourceSpans(t, server, traceguard.DefaultMaxResourceSpans+1)
+			require.Equal(t, codes.Unauthenticated, status.Code(err))
+			require.ErrorContains(t, err, test.message)
+		})
+	}
+}
+
+// traceGuardTestHost is a component.Host that offers the extensions it holds.
+type traceGuardTestHost map[component.ID]component.Component
+
+func (h traceGuardTestHost) GetExtensions() map[component.ID]component.Component {
+	return h
+}
+
+func startTraceServer(
+	t *testing.T,
+	cfg configgrpc.ServerConfig,
+	writer tracestore.Writer,
+	tenancyOptions tenancy.Options,
+	telset telemetry.Settings,
+) *Server {
+	cfg.NetAddr.Endpoint = "localhost:0"
+	server, err := NewServer(
+		t.Context(),
+		cfg,
+		&fakeFactory{writer: writer},
+		&fakeFactory{},
+		tenancy.NewManager(&tenancyOptions),
+		telset,
+	)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(t.Context()))
+	t.Cleanup(func() {
+		require.NoError(t, server.Close())
+	})
+	return server
+}
+
+func exportResourceSpans(t *testing.T, server *Server, count int) error {
+	conn, err := grpc.NewClient(server.GRPCAddr(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	require.NoError(t, err)
+	defer conn.Close()
+	traces := ptrace.NewTraces()
+	for range count {
+		traces.ResourceSpans().AppendEmpty()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = ptraceotlp.NewGRPCClient(conn).Export(ctx, ptraceotlp.NewExportRequestFromTraces(traces))
+	return err
 }
 
 func TestServerStart_BadPortErrors(t *testing.T) {

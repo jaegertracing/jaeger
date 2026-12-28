@@ -11,7 +11,8 @@ using [ocb](https://github.com/open-telemetry/opentelemetry-collector/tree/main/
   `cmd/jaeger/internal/` while keeping internal APIs private.
 
 - **`ext/`** — Third-party OTel Collector components (from otel-contrib and collector core).
-  These are simple one-line aliases that directly re-export the upstream `NewFactory`.
+  These are simple one-line aliases that directly re-export the upstream `NewFactory`, except
+  `receiver/otlpreceiver`, which wraps it to limit the structure of trace requests.
   They exist so that `builder.yaml` can reference all components via a single `gomod` entry
   (`github.com/jaegertracing/jaeger`) without pinning individual upstream versions. Their
   actual versions are resolved transitively through Jaeger's `go.mod`, ensuring version
