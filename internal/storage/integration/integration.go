@@ -454,68 +454,66 @@ func (s *StorageIntegration) testFindTraces(t *testing.T) {
 func (s *StorageIntegration) testFindTraceSummaries(t *testing.T) {
 	s.skipIfNeeded(t)
 
-	trace := s.Corpus.Example
-
-	// Derive the expected trace ID, time range, and service name from the written trace.
-	expectedTraceID := jptrace.GetTraceID(trace)
-	var minStart, maxEnd time.Time
-	var serviceName string
-	for pos, span := range jptrace.SpanIter(trace) {
-		start := span.StartTimestamp().AsTime()
-		end := span.EndTimestamp().AsTime()
-		if minStart.IsZero() || start.Before(minStart) {
-			minStart = start
-		}
-		if maxEnd.IsZero() || end.After(maxEnd) {
-			maxEnd = end
-		}
-		if serviceName == "" {
-			if v, ok := pos.Resource.Resource().Attributes().Get("service.name"); ok {
-				serviceName = v.Str()
-			}
-		}
+	base := s.Corpus.SummaryBase.UTC()
+	expected := tracestore.TraceSummary{
+		TraceID:           summaryTraceID,
+		RootServiceName:   "summary-service-b",
+		RootOperationName: "summary-root",
+		MinStartTime:      base.Add(time.Second),
+		MaxEndTime:        base.Add(23 * time.Second),
+		SpanCount:         5,
+		ErrorSpanCount:    2,
+		OrphanSpanCount:   1,
+		Services: []tracestore.ServiceSummary{
+			{
+				Name:           "summary-service-a",
+				SpanCount:      2,
+				ErrorSpanCount: 1,
+			},
+			{
+				Name:      "summary-service-b",
+				SpanCount: 1,
+			},
+			{
+				Name:           "summary-service-c",
+				SpanCount:      2,
+				ErrorSpanCount: 1,
+			},
+		},
 	}
-
-	require.NotEmpty(t, serviceName, "service name must be present in trace fixture")
-	require.False(t, minStart.IsZero(), "min start time must be present in trace fixture")
-	require.False(t, maxEnd.IsZero(), "max end time must be present in trace fixture")
-
+	if s.Capabilities.SummaryOrphanCountAlwaysZero() {
+		expected.OrphanSpanCount = 0
+	}
 	query := tracestore.TraceQueryParams{
-		ServiceName:  serviceName,
+		ServiceName:  "summary-service-a",
 		Attributes:   pcommon.NewMap(),
-		StartTimeMin: minStart.Add(-time.Minute),
-		StartTimeMax: maxEnd.Add(time.Minute),
+		StartTimeMin: base.Add(-time.Minute),
+		StartTimeMax: base.Add(time.Minute),
 		SearchDepth:  10,
 	}
 
-	expectedSpanCount := trace.SpanCount()
-	var summary *tracestore.TraceSummary
-	found := s.waitForCondition(t, func(t *testing.T) bool {
+	var summaries []tracestore.TraceSummary
+	s.waitForCondition(t, func(t *testing.T) bool {
 		batches, err := jiter.CollectWithErrors(s.TraceReader.FindTraceSummaries(context.Background(), query))
 		if err != nil {
 			t.Log(err)
 			return false
 		}
-		summary = nil
+		summaries = nil
 		for _, b := range batches {
-			for i := range b.Results {
-				if b.Results[i].TraceID == expectedTraceID {
-					sm := b.Results[i]
-					summary = &sm
-				}
-			}
+			summaries = append(summaries, b.Results...)
+		}
+		// A reader may return the two instants in any time zone.
+		for i := range summaries {
+			summaries[i].MinStartTime = summaries[i].MinStartTime.UTC()
+			summaries[i].MaxEndTime = summaries[i].MaxEndTime.UTC()
 		}
 		// ES refreshes asynchronously, so an early query can observe a partially
 		// indexed trace. Wait until the summary reports the full span count.
-		return summary != nil && summary.SpanCount == expectedSpanCount
+		return len(summaries) == 1 && summaries[0].SpanCount == expected.SpanCount
 	})
-	require.True(t, found, "timed out waiting for the complete FindTraceSummaries result for trace %s", expectedTraceID)
-	require.NotNil(t, summary)
-
-	assert.Equal(t, expectedSpanCount, summary.SpanCount)
-	assert.False(t, summary.MinStartTime.IsZero(), "MinStartTime should not be zero")
-	assert.False(t, summary.MaxEndTime.IsZero(), "MaxEndTime should not be zero")
-	assert.NotEmpty(t, summary.Services, "services should not be empty")
+	// When the wait times out, the comparison reports the last result field by field.
+	assert.Equal(t, []tracestore.TraceSummary{expected}, summaries)
 }
 
 // testFindTracesWithoutServiceName is the cross-service search RFC 0013 exists for: two
@@ -557,6 +555,52 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 	slices.Sort(services)
 	assert.Equal(t, []string{"cross-service-a", "cross-service-b"}, services,
 		"a search with no service name must return the traces of both services")
+}
+
+// testFindTracesWithSubSecondWindow searches two windows, each of which holds one of the two
+// traces built by buildSubSecondWindowTraces. The search of the first window fails for a backend
+// that drops or rounds its upper bound, and the search of the second window fails for a backend
+// that drops or rounds its lower bound.
+func (s *StorageIntegration) testFindTracesWithSubSecondWindow(t *testing.T) {
+	s.skipIfNeeded(t)
+	windowQuery := func(from, to time.Duration) *tracestore.TraceQueryParams {
+		return &tracestore.TraceQueryParams{
+			ServiceName:  subSecondWindowService,
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: s.Corpus.SubSecondWindowBase.Add(from),
+			StartTimeMax: s.Corpus.SubSecondWindowBase.Add(to),
+			SearchDepth:  10,
+		}
+	}
+	// This search waits until both traces are searchable. A backend that indexes asynchronously
+	// can expose one trace before the other, and the subtest for that trace then passes for a
+	// backend that drops or rounds the bound that excludes the other.
+	s.findTracesByQuery(t, windowQuery(0, time.Second), s.Corpus.SubSecondWindow)
+	tests := []struct {
+		name     string
+		from     time.Duration
+		to       time.Duration
+		expected []ptrace.Traces
+	}{
+		{
+			name:     "EarlierTrace",
+			from:     0,
+			to:       300 * time.Millisecond,
+			expected: s.Corpus.SubSecondWindow[:1],
+		},
+		{
+			name:     "LaterTrace",
+			from:     400 * time.Millisecond,
+			to:       800 * time.Millisecond,
+			expected: s.Corpus.SubSecondWindow[1:],
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			actual := s.findTracesByQuery(t, windowQuery(test.from, test.to), test.expected)
+			CompareTraceSlices(t, test.expected, actual)
+		})
+	}
 }
 
 func (s *StorageIntegration) findTracesByQuery(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
@@ -703,34 +747,84 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 			Source:    "mesh",
 		},
 	}
-	startTime := time.Now()
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), startTime, links))
+	// No other link has the parent of the fourth link, because the sort compares parents only.
+	// That parent sorts before the others, so the fourth link comes first.
+	linkOnUpperBound := model.DependencyLink{
+		Parent:    "caller-on-upper-bound",
+		Child:     "callee-on-upper-bound",
+		CallCount: uint64(4),
+		Source:    model.JaegerDependencyLinkSource,
+	}
+	expectedWithLinkOnUpperBound := append([]model.DependencyLink{linkOnUpperBound}, expected...)
+	// Both bounds are whole seconds, so each is a whole unit of every backend, the coarsest of
+	// which is the millisecond, and no backend rounds it.
+	upperBound := time.Now().Truncate(time.Second)
+	lowerBound := upperBound.Add(-time.Minute)
+	getDependencies := func(endTime time.Time) ([]model.DependencyLink, error) {
+		actual, err := s.DependencyReader.GetDependencies(
+			context.Background(),
+			depstore.QueryParameters{
+				StartTime: lowerBound,
+				EndTime:   endTime,
+			},
+		)
+		slices.SortFunc(actual, func(a, b model.DependencyLink) int {
+			return cmp.Compare(a.Parent, b.Parent)
+		})
+		return actual, err
+	}
 
+	// A backend makes a record readable some time after it accepts it. The record on the upper
+	// bound is therefore written first, and the record inside the range only after a request
+	// has returned the first. In the opposite order, a reader that includes the upper bound
+	// answers the request that ends on the bound with the expected links for as long as only
+	// the record inside the range is readable.
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
 	var actual []model.DependencyLink
 	found := s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
-
-		actual, err = s.DependencyReader.GetDependencies(
-			context.Background(),
-			depstore.QueryParameters{
-				StartTime: startTime,
-				EndTime:   startTime.Add(time.Minute * 5),
-			},
-		)
+		actual, err = getDependencies(upperBound.Add(time.Minute))
 		if err != nil {
 			t.Log(err)
 			return false
 		}
-		slices.SortFunc(actual, func(a, b model.DependencyLink) int {
-			return cmp.Compare(a.Parent, b.Parent)
-		})
+		return assert.ObjectsAreEqualValues([]model.DependencyLink{linkOnUpperBound}, actual)
+	})
+	if !assert.True(t, found) {
+		t.Log("\t Expected:", linkOnUpperBound)
+		t.Log("\t Actual  :", actual)
+		return
+	}
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
+
+	// The time range is half-open, so a record exactly on the upper bound is outside it
+	// (RFC 0027 §3.5). The record on the bound was readable before the other record was
+	// written, so on a deployment with repeatable reads a result that holds the links inside
+	// the range would also hold the link on the bound if the reader included the bound.
+	readsAreRepeatable := s.Capabilities.ReadsAreRepeatable()
+	includesUpperBound := s.Capabilities.DependenciesIncludeUpperBound()
+	if includesUpperBound {
+		expected = expectedWithLinkOnUpperBound
+	}
+	_ = s.waitForCondition(t, func(t *testing.T) bool {
+		var err error
+		actual, err = getDependencies(upperBound)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		if !includesUpperBound {
+			if readsAreRepeatable {
+				require.NotContains(t, actual, linkOnUpperBound)
+			} else {
+				actual = slices.DeleteFunc(actual, func(link model.DependencyLink) bool {
+					return link.Parent == linkOnUpperBound.Parent
+				})
+			}
+		}
 		return assert.ObjectsAreEqualValues(expected, actual)
 	})
-
-	if !assert.True(t, found) {
-		t.Log("\t Expected:", expected)
-		t.Log("\t Actual  :", actual)
-	}
+	assert.Equal(t, expected, actual)
 }
 
 // === Sampling Store Integration Tests ===
@@ -854,10 +948,12 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
 	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)
 	t.Run("FindTraces", s.testFindTraces)
+	t.Run("FindTracesWithSubSecondWindow", s.testFindTracesWithSubSecondWindow)
 	t.Run("FindCompleteTraces", s.testFindCompleteTraces)
 	t.Run("FindTracesWithFilter", s.testFindTracesWithFilter)
 	t.Run("FindTraceSummaries", s.testFindTraceSummaries)
 	t.Run("Pagination", s.testPagination)
+	t.Run("SearchTimeRange", s.testSearchTimeRange)
 	t.Run("SpanOrdering", s.testSpanOrdering)
 	t.Run("FindTracesWithoutServiceName", s.testFindTracesWithoutServiceName)
 }
