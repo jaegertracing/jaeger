@@ -190,6 +190,54 @@ func TestBuildGetTracesQuery(t *testing.T) {
 	}
 }
 
+func TestAppendTimeRange(t *testing.T) {
+	from := now.Add(-1 * time.Hour)
+	tests := []struct {
+		name         string
+		from         time.Time
+		to           time.Time
+		expectedSQL  string
+		expectedArgs []any
+	}{
+		{
+			name:         "representable bounds",
+			from:         from,
+			to:           now,
+			expectedSQL:  "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)\n\tAND s.start_time < fromUnixTimestamp64Nano(?)",
+			expectedArgs: []any{from.UnixNano(), now.UnixNano()},
+		},
+		{
+			name:         "upper bound at MaxUnixNanoTime",
+			from:         from,
+			to:           sql.MaxUnixNanoTime,
+			expectedSQL:  "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)\n\tAND s.start_time < fromUnixTimestamp64Nano(?)",
+			expectedArgs: []any{from.UnixNano(), int64(math.MaxInt64)},
+		},
+		{
+			name:         "upper bound past MaxUnixNanoTime is skipped",
+			from:         from,
+			to:           sql.MaxUnixNanoTime.Add(time.Nanosecond),
+			expectedSQL:  "\n\tAND s.start_time >= fromUnixTimestamp64Nano(?)",
+			expectedArgs: []any{from.UnixNano()},
+		},
+		{
+			name:         "only upper bound past MaxUnixNanoTime emits no predicates",
+			to:           time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+			expectedSQL:  "",
+			expectedArgs: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := newNestedSQLBuilder()
+			args := q.appendTimeRange(nil, tt.from, tt.to)
+			require.Equal(t, tt.expectedSQL, q.String())
+			require.Equal(t, tt.expectedArgs, args)
+		})
+	}
+}
+
 func TestBuildStringAttributeCondition_MultipleTypes(t *testing.T) {
 	attr := pcommon.NewValueStr("123") // parses as both int and str
 	q := newNestedSQLBuilder()

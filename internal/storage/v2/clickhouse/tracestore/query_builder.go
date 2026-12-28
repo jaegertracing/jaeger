@@ -126,8 +126,13 @@ func (q *sqlBuilder) appendAnd(cond string) {
 }
 
 // appendTimeRange writes the start-time bounds of a search as a half-open range [from, to),
-// skipping a zero bound.
+// skipping a zero bound. An upper bound past sql.MaxUnixNanoTime is also skipped, because
+// every stored timestamp is strictly less than it whereas clamping to sql.MaxUnixNanoTime
+// with '<' would exclude spans at sql.MaxUnixNanoTime.
 func (q *sqlBuilder) appendTimeRange(args []any, from, to time.Time) []any {
+	if to.After(sql.MaxUnixNanoTime) {
+		to = time.Time{}
+	}
 	return q.appendTimeBounds(args, from, to, "<")
 }
 
