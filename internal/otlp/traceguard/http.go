@@ -9,7 +9,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"sync"
 
 	"go.opentelemetry.io/collector/extension/extensionmiddleware"
 	spb "google.golang.org/genproto/googleapis/rpc/status"
@@ -38,7 +37,7 @@ func (g *Guard) GetHTTPHandler(context.Context) (extensionmiddleware.WrapHTTPHan
 				return
 			}
 
-			body, err := readAndRestoreBody(response, request, g.maxRequestBodySize)
+			body, err := readAndRestoreBody(request)
 			if err != nil {
 				statusCode := http.StatusBadRequest
 				message := "failed to read request body"
@@ -76,19 +75,12 @@ func (g *Guard) matchesTracesRoute(request *http.Request) bool {
 	return pattern == g.tracesURLPath
 }
 
-// readAndRestoreBody reads at most maxBytes from the request body. The upstream
-// confighttp server already wraps the decompressed body in an
-// http.MaxBytesReader before any middleware runs; the guard applies its own
-// bound as well so that it never buffers more than maxBytes regardless of how
-// it is installed.
-func readAndRestoreBody(response http.ResponseWriter, request *http.Request, maxBytes int64) ([]byte, error) {
-	body := request.Body
-	if body == nil {
-		body = http.NoBody
-	}
-	limited := http.MaxBytesReader(response, body, maxBytes)
-	data, readErr := io.ReadAll(limited)
-	closeErr := limited.Close()
+// readAndRestoreBody reads the request body and puts a copy in its place. The
+// body is decompressed, and reading it fails at max_request_body_size, because
+// confighttp does both before it runs any middleware.
+func readAndRestoreBody(request *http.Request) ([]byte, error) {
+	data, readErr := io.ReadAll(request.Body)
+	closeErr := request.Body.Close()
 	if readErr != nil {
 		return nil, readErr
 	}
@@ -101,16 +93,12 @@ func readAndRestoreBody(response http.ResponseWriter, request *http.Request, max
 
 // releasingBody drops its reference to the guard's body copy as soon as the
 // downstream OTLP handler has read it. pdata can then decode from its own copy
-// without retaining both buffers for the duration of the request. Read and
-// Close may be called from different goroutines.
+// without retaining both buffers for the duration of the request.
 type releasingBody struct {
-	mu   sync.Mutex
 	data []byte
 }
 
 func (b *releasingBody) Read(destination []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	if len(b.data) == 0 {
 		b.data = nil
 		return 0, io.EOF
@@ -125,14 +113,12 @@ func (b *releasingBody) Read(destination []byte) (int, error) {
 }
 
 func (b *releasingBody) Close() error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.data = nil
 	return nil
 }
 
-// writeHTTPError writes an OTLP status response. message must be a fixed,
-// bounded description that does not include request content.
+// writeHTTPError writes an OTLP status response. message must be short and must
+// not repeat text of the request.
 func writeHTTPError(response http.ResponseWriter, contentType string, statusCode int, message string) {
 	grpcCode := codes.InvalidArgument
 	if statusCode == http.StatusRequestEntityTooLarge {

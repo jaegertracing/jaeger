@@ -142,7 +142,9 @@ When using the memory backend, enabling `multi_tenancy` requires a non-empty `te
 
 Server TLS is the `grpc.tls` block. Setting `client_ca_file` makes the server require and verify a client certificate. Network policy must admit only the Jaeger processes that use the backend.
 
-grpc-go's receive limit applies to every request before decode. It is 4 MiB by default, and it is configurable on this server with `grpc.max_recv_msg_size_mib` (unset means the grpc-go default). It is the only bound applied before decode: the server's codecs (pdata for OTLP, gogo for Jaeger types) do not limit nesting depth while they decode, and the query expression depth limit is checked only after decode. The receive limit bounds payload size. It is not a substitute for mTLS or network policy.
+grpc-go's receive limit applies to every request before decode. It is 4 MiB by default, and it is configurable on this server with `grpc.max_recv_msg_size_mib` (unset means the grpc-go default). It bounds payload size. It is not a substitute for mTLS or network policy.
+
+The structure of an OTLP trace `Export` request is also checked before decode, against fixed limits: 100,000 resource spans, 100,000 scope spans, 300,000 spans, 400,000 span events, 400,000 span links, and 2,000,000 elements in total, including attributes and the values of arrays. The encoding of an attribute can nest 100 messages, which is 32 maps or 49 arrays. A request over a limit, or one that cannot be decoded, fails with `InvalidArgument`. When you raise the receive limit, also set `queue.batch.max_size` of the `jaeger_storage_exporter` that writes to this server: it can merge requests, by default without a maximum. `--feature-gates=-jaeger.otlp.boundTraceRequests` turns the check off; an attribute that nests deeper then still fails, with `Internal`, because pdata has the same limit. Every other request has only the receive limit before decode: the gogo codec, which decodes the Jaeger types, does not limit nesting depth, and the query expression depth limit is checked only after decode.
 
 ## Integration with Jaeger
 

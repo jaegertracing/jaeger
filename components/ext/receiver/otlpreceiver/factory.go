@@ -6,6 +6,7 @@ package otlpreceiver
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 
 	"go.opentelemetry.io/collector/component"
@@ -36,25 +37,26 @@ const (
 // NewFactory wraps the upstream OTLP receiver with a transport middleware that
 // rejects structurally excessive trace requests before pdata unmarshalling.
 func NewFactory() receiver.Factory {
-	base, ok := impl.NewFactory().(xreceiver.Factory)
-	if !ok {
-		panic("otlpreceiver: upstream factory no longer implements xreceiver.Factory")
-	}
-	return wrapFactory(base, traceguard.ID, func(cfg traceguard.HTTPConfig) (component.Component, error) {
+	return wrapFactory(impl.NewFactory(), traceguard.ID, func(cfg traceguard.HTTPConfig) (component.Component, error) {
 		return traceguard.New(cfg)
 	})
 }
 
 func wrapFactory(
-	base xreceiver.Factory,
+	upstream receiver.Factory,
 	middlewareID component.ID,
 	newMiddleware func(traceguard.HTTPConfig) (component.Component, error),
 ) receiver.Factory {
+	base, ok := upstream.(xreceiver.Factory)
+	if !ok {
+		panic("otlpreceiver: upstream factory no longer implements xreceiver.Factory")
+	}
+
 	// The upstream receiver is shared by every signal created from the same
 	// config and builds one HTTP mux for all of them at Start, so the guard
 	// needs the full set of enabled signals to replicate its route selection.
 	var mu sync.Mutex
-	enabled := make(map[*impl.Config]signal)
+	enabled := make(map[*impl.Config]*signal)
 
 	prepare := func(cfg component.Config) (*impl.Config, error) {
 		otlpCfg, ok := cfg.(*impl.Config)
@@ -64,34 +66,38 @@ func wrapFactory(
 		return otlpCfg, nil
 	}
 	// wrap runs only after the upstream receiver was created, so a failed
-	// creation leaves the config untouched. The upstream receiver keeps the
-	// config pointer and reads the middleware list at Start.
+	// creation enables no signal.
 	wrap := func(c component.Component, otlpCfg *impl.Config, s signal) component.Component {
 		mu.Lock()
-		enabled[otlpCfg] |= s
-		if s == signalTraces {
-			injectMiddleware(otlpCfg, middlewareID)
+		defer mu.Unlock()
+		signals := enabled[otlpCfg]
+		if signals == nil {
+			signals = new(signal)
+			enabled[otlpCfg] = signals
 		}
-		mu.Unlock()
+		*signals |= s
 		return &guardedComponent{
 			Component:    c,
+			config:       otlpCfg,
 			middlewareID: middlewareID,
 			middleware: func() (component.Component, error) {
 				mu.Lock()
-				signals := enabled[otlpCfg]
+				enabledSignals := *signals
 				mu.Unlock()
-				if signals&signalTraces == 0 {
+				if enabledSignals&signalTraces == 0 {
 					return nil, nil
 				}
-				return newMiddleware(httpConfig(otlpCfg, signals))
+				return newMiddleware(httpConfig(otlpCfg, enabledSignals))
 			},
-			// The upstream shared receiver shuts down and forgets its
-			// config on the first Shutdown of any signal, so the signal
-			// set is dropped at the same point.
+			// The upstream shared receiver shuts down and forgets its config on
+			// the first Shutdown of any signal. The config can then belong to a new
+			// receiver before the other signals of this one shut down.
 			release: func() {
 				mu.Lock()
-				delete(enabled, otlpCfg)
-				mu.Unlock()
+				defer mu.Unlock()
+				if enabled[otlpCfg] == signals {
+					delete(enabled, otlpCfg)
+				}
 			},
 		}
 	}
@@ -186,46 +192,14 @@ func httpConfig(cfg *impl.Config, signals signal) traceguard.HTTPConfig {
 		otherURLPaths = append(otherURLPaths, profilesURLPath)
 	}
 	return traceguard.HTTPConfig{
-		TracesURLPath:      string(httpCfg.TracesURLPath),
-		OtherURLPaths:      otherURLPaths,
-		MaxRequestBodySize: httpCfg.ServerConfig.MaxRequestBodySize,
+		TracesURLPath: string(httpCfg.TracesURLPath),
+		OtherURLPaths: otherURLPaths,
 	}
-}
-
-func injectMiddleware(otlpCfg *impl.Config, middlewareID component.ID) {
-	if otlpCfg.Protocols.GRPC.HasValue() {
-		grpcCfg := otlpCfg.Protocols.GRPC.Get()
-		grpcCfg.Middlewares = ensureMiddlewareLast(grpcCfg.Middlewares, middlewareID)
-	}
-	if otlpCfg.Protocols.HTTP.HasValue() {
-		httpCfg := otlpCfg.Protocols.HTTP.Get()
-		httpCfg.ServerConfig.Middlewares = ensureMiddlewareFirst(httpCfg.ServerConfig.Middlewares, middlewareID)
-	}
-}
-
-func ensureMiddlewareFirst(middlewares []configmiddleware.Config, middlewareID component.ID) []configmiddleware.Config {
-	ordered := make([]configmiddleware.Config, 1, len(middlewares)+1)
-	ordered[0] = configmiddleware.Config{ID: middlewareID}
-	for _, middleware := range middlewares {
-		if middleware.ID != middlewareID {
-			ordered = append(ordered, middleware)
-		}
-	}
-	return ordered
-}
-
-func ensureMiddlewareLast(middlewares []configmiddleware.Config, middlewareID component.ID) []configmiddleware.Config {
-	ordered := make([]configmiddleware.Config, 0, len(middlewares)+1)
-	for _, middleware := range middlewares {
-		if middleware.ID != middlewareID {
-			ordered = append(ordered, middleware)
-		}
-	}
-	return append(ordered, configmiddleware.Config{ID: middlewareID})
 }
 
 type guardedComponent struct {
 	component.Component
+	config       *impl.Config
 	middlewareID component.ID
 	// middleware returns nil when traces are not enabled on the receiver.
 	middleware func() (component.Component, error)
@@ -237,10 +211,30 @@ func (c *guardedComponent) Start(ctx context.Context, host component.Host) error
 	if err != nil {
 		return fmt.Errorf("failed to create OTLP trace request guard: %w", err)
 	}
-	if middleware != nil {
-		host = decorateHost(host, c.middlewareID, middleware)
+	if middleware == nil {
+		return c.Component.Start(ctx, host)
 	}
-	return c.Component.Start(ctx, host)
+	// The upstream receiver reads the middlewares in its config only in Start. The
+	// guard must not stay in the config, because a later receiver with the same
+	// config but without traces could not resolve it. The other signals of this
+	// receiver share the config, and the Collector starts them one after another.
+	//
+	// The guard comes after the middlewares that the user has configured. On HTTP
+	// it then runs directly before the receiver's mux, so that it sees a request as
+	// the mux does if another middleware rewrites the path, and reads no request
+	// that another middleware refuses.
+	guard := configmiddleware.Config{ID: c.middlewareID}
+	if grpcCfg := c.config.Protocols.GRPC.Get(); grpcCfg != nil {
+		configured := grpcCfg.Middlewares
+		defer func() { grpcCfg.Middlewares = configured }()
+		grpcCfg.Middlewares = append(slices.Clip(configured), guard)
+	}
+	if httpCfg := c.config.Protocols.HTTP.Get(); httpCfg != nil {
+		configured := httpCfg.ServerConfig.Middlewares
+		defer func() { httpCfg.ServerConfig.Middlewares = configured }()
+		httpCfg.ServerConfig.Middlewares = append(slices.Clip(configured), guard)
+	}
+	return c.Component.Start(ctx, decorateHost(host, c.middlewareID, middleware))
 }
 
 func (c *guardedComponent) Shutdown(ctx context.Context) error {

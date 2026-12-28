@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	"google.golang.org/grpc"
@@ -23,11 +24,11 @@ import (
 )
 
 func TestGuardCodec(t *testing.T) {
-	delegate := &recordingCodec{name: "proto"}
+	delegate := &recordingCodec{name: "proto", marshaled: []byte("marshaled")}
 	limits := defaultLimits
 	limits.maxSpans = 1
 	codec := &guardCodec{
-		delegate:    func() encoding.CodecV2 { return delegate },
+		CodecV2:     delegate,
 		limits:      limits,
 		shouldGuard: func(any) bool { return true },
 	}
@@ -72,37 +73,117 @@ func TestGuardCodec(t *testing.T) {
 	})
 }
 
-func TestGRPCServerOptionAPIs(t *testing.T) {
-	option, err := NewGRPCServerOption()
-	require.NoError(t, err)
-	require.NotNil(t, option)
-
-	options, err := mustNewGuard(t, HTTPConfig{}, defaultLimits).GetGRPCServerOptions(context.Background())
-	require.NoError(t, err)
-	require.Len(t, options, 1)
-
-	invalid := defaultLimits
-	invalid.maxNodes = 0
-	_, err = buildGRPCServerOption(invalid)
-	require.Error(t, err)
-	_, err = newGRPCServerOptionWithCodec(defaultLimits, func() encoding.CodecV2 { return nil })
-	require.ErrorContains(t, err, "not registered")
-
-	guard := &Guard{limits: invalid}
-	_, err = guard.GetGRPCServerOptions(context.Background())
-	require.Error(t, err)
-}
-
 func TestGRPCServerOptionGuardsPdataRequest(t *testing.T) {
 	limits := defaultLimits
 	limits.maxSpans = 1
-	option, err := buildGRPCServerOption(limits)
+	options, err := mustNewGuard(t, HTTPConfig{}, limits).GetGRPCServerOptions(context.Background())
 	require.NoError(t, err)
 
-	listener := bufconn.Listen(1024 * 1024)
-	server := grpc.NewServer(option)
 	service := &recordingTraceServer{}
-	ptraceotlp.RegisterGRPCServer(server, service)
+	client := ptraceotlp.NewGRPCClient(startTraceServer(t, func(server *grpc.Server) {
+		ptraceotlp.RegisterGRPCServer(server, service)
+	}, options...))
+
+	_, err = client.Export(context.Background(), exportRequestWithSpans(1))
+	require.NoError(t, err)
+	require.True(t, service.called.Swap(false))
+
+	_, err = client.Export(context.Background(), exportRequestWithSpans(2))
+	require.Equal(t, codes.Internal, status.Code(err))
+	require.ErrorContains(t, err, "span budget")
+	require.False(t, service.called.Load())
+}
+
+func TestRegisterGRPCServiceKeepsServiceDescription(t *testing.T) {
+	unguarded, guarded := grpc.NewServer(), grpc.NewServer()
+	ptraceotlp.RegisterGRPCService(unguarded, &recordingTraceServer{})
+	RegisterGRPCService(guarded, &recordingTraceServer{})
+	require.Equal(t, unguarded.GetServiceInfo(), guarded.GetServiceInfo())
+}
+
+func TestRegisterGRPCService(t *testing.T) {
+	service := &recordingTraceServer{}
+	connection := startTraceServer(t, func(server *grpc.Server) {
+		RegisterGRPCService(server, service)
+	})
+	client := ptraceotlp.NewGRPCClient(connection)
+
+	_, err := client.Export(context.Background(), exportRequestWithSpans(DefaultMaxSpans))
+	require.NoError(t, err)
+	require.True(t, service.called.Swap(false))
+
+	_, err = client.Export(context.Background(), exportRequestWithSpans(DefaultMaxSpans+1))
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "span budget")
+	require.False(t, service.called.Load())
+
+	send := func(payload []byte) error {
+		codec := &recordingCodec{name: grpcproto.Name, marshaled: payload}
+		return connection.Invoke(context.Background(), traceExportMethod, new(any), new(any), grpc.ForceCodecV2(codec))
+	}
+	err = send([]byte{0x80})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "malformed OTLP protobuf payload")
+	require.False(t, service.called.Load())
+
+	// The guard does not check the wire type of a scalar. pdata does.
+	err = send(requestWithSpan(appendVarintField(nil, 5, 1)))
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, "wrong wireType")
+	require.False(t, service.called.Load())
+}
+
+func TestRegisterGRPCServiceRunsInterceptorsFirst(t *testing.T) {
+	type contextKey struct{}
+	var deny atomic.Bool
+	interceptor := func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		assert.Nil(t, request)
+		assert.NotNil(t, info.Server)
+		assert.Equal(t, traceExportMethod, info.FullMethod)
+		if deny.Load() {
+			return nil, status.Error(codes.Unauthenticated, "denied")
+		}
+		return handler(context.WithValue(ctx, contextKey{}, "from interceptor"), request)
+	}
+	service := &recordingTraceServer{}
+	client := ptraceotlp.NewGRPCClient(startTraceServer(t, func(server *grpc.Server) {
+		RegisterGRPCService(server, service)
+	}, grpc.UnaryInterceptor(interceptor)))
+
+	_, err := client.Export(context.Background(), exportRequestWithSpans(1))
+	require.NoError(t, err)
+	require.Equal(t, "from interceptor", service.lastContext().Value(contextKey{}))
+
+	tooManySpans := exportRequestWithSpans(DefaultMaxSpans + 1)
+	_, err = client.Export(context.Background(), tooManySpans)
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	deny.Store(true)
+	_, err = client.Export(context.Background(), tooManySpans)
+	require.Equal(t, codes.Unauthenticated, status.Code(err))
+}
+
+func TestReceiveGuardedReturnsErrorsOfReceive(t *testing.T) {
+	failure := errors.New("receive failure")
+	var received any
+	receive := func(message any) error {
+		received = message
+		return failure
+	}
+
+	require.ErrorIs(t, receiveGuarded(receive, struct{ pdataMessage }{}), failure)
+	require.IsType(t, &guardedMessage{}, received)
+
+	otherMessage := new(any)
+	require.ErrorIs(t, receiveGuarded(receive, otherMessage), failure)
+	require.Same(t, otherMessage, received)
+}
+
+const traceExportMethod = "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
+
+func startTraceServer(t *testing.T, register func(*grpc.Server), options ...grpc.ServerOption) *grpc.ClientConn {
+	listener := bufconn.Listen(1024 * 1024)
+	server := grpc.NewServer(options...)
+	register(server)
 	serveErr := make(chan error, 1)
 	go func() {
 		serveErr <- server.Serve(listener)
@@ -122,22 +203,16 @@ func TestGRPCServerOptionGuardsPdataRequest(t *testing.T) {
 	)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, connection.Close()) })
-	client := ptraceotlp.NewGRPCClient(connection)
+	return connection
+}
 
-	validRequest := ptraceotlp.NewExportRequest()
-	validRequest.Traces().ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	_, err = client.Export(context.Background(), validRequest)
-	require.NoError(t, err)
-	require.True(t, service.called.Swap(false))
-
-	rejectedRequest := ptraceotlp.NewExportRequest()
-	spans := rejectedRequest.Traces().ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
-	spans.AppendEmpty()
-	spans.AppendEmpty()
-	_, err = client.Export(context.Background(), rejectedRequest)
-	require.Equal(t, codes.Internal, status.Code(err))
-	require.ErrorContains(t, err, "span budget")
-	require.False(t, service.called.Load())
+func exportRequestWithSpans(count int) ptraceotlp.ExportRequest {
+	request := ptraceotlp.NewExportRequest()
+	spans := request.Traces().ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for range count {
+		spans.AppendEmpty()
+	}
+	return request
 }
 
 func TestIsTraceExportRequestRejectsOtherTypes(t *testing.T) {
@@ -148,6 +223,7 @@ func TestIsTraceExportRequestRejectsOtherTypes(t *testing.T) {
 
 type recordingCodec struct {
 	name            string
+	marshaled       []byte
 	unmarshalCalled atomic.Bool
 	unmarshalErr    error
 }
@@ -158,8 +234,8 @@ func (c *recordingCodec) Name() string {
 	return c.name
 }
 
-func (*recordingCodec) Marshal(any) (mem.BufferSlice, error) {
-	return mem.BufferSlice{mem.SliceBuffer([]byte("marshaled"))}, nil
+func (c *recordingCodec) Marshal(any) (mem.BufferSlice, error) {
+	return mem.BufferSlice{mem.SliceBuffer(c.marshaled)}, nil
 }
 
 func (c *recordingCodec) Unmarshal(mem.BufferSlice, any) error {
@@ -169,37 +245,27 @@ func (c *recordingCodec) Unmarshal(mem.BufferSlice, any) error {
 
 type recordingTraceServer struct {
 	ptraceotlp.UnimplementedGRPCServer
-	called atomic.Bool
+	called  atomic.Bool
+	context atomic.Value
 }
 
-func (s *recordingTraceServer) Export(context.Context, ptraceotlp.ExportRequest) (ptraceotlp.ExportResponse, error) {
+func (s *recordingTraceServer) Export(ctx context.Context, _ ptraceotlp.ExportRequest) (ptraceotlp.ExportResponse, error) {
 	s.called.Store(true)
+	s.context.Store(ctx)
 	return ptraceotlp.NewExportResponse(), nil
+}
+
+func (s *recordingTraceServer) lastContext() context.Context {
+	return s.context.Load().(context.Context)
 }
 
 func TestGuardCodecDelegateErrors(t *testing.T) {
 	delegateErr := errors.New("delegate failure")
 	delegate := &recordingCodec{name: "proto", unmarshalErr: delegateErr}
 	codec := &guardCodec{
-		delegate:    func() encoding.CodecV2 { return delegate },
+		CodecV2:     delegate,
 		limits:      defaultLimits,
 		shouldGuard: func(any) bool { return false },
 	}
 	require.ErrorIs(t, codec.Unmarshal(nil, nil), delegateErr)
-}
-
-// The guard resolves the registered proto codec on each call, as the server's
-// default codec selection does, instead of keeping the one present when the
-// option was built.
-func TestGuardCodecUsesCurrentlyRegisteredProtoCodec(t *testing.T) {
-	original := encoding.GetCodecV2(grpcproto.Name)
-	t.Cleanup(func() { encoding.RegisterCodecV2(original) })
-
-	codec := &guardCodec{delegate: registeredProtoCodec, limits: defaultLimits, shouldGuard: isTraceExportRequest}
-	replacement := &recordingCodec{name: grpcproto.Name}
-	encoding.RegisterCodecV2(replacement)
-
-	require.Equal(t, grpcproto.Name, codec.Name())
-	require.NoError(t, codec.Unmarshal(mem.BufferSlice{}, new(any)))
-	require.True(t, replacement.unmarshalCalled.Load())
 }

@@ -7,7 +7,6 @@ package traceguard
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 
@@ -22,27 +21,39 @@ var FeatureGate = featuregate.GlobalRegistry().MustRegister(
 	"jaeger.otlp.boundTraceRequests",
 	featuregate.StageBeta,
 	featuregate.WithRegisterFromVersion("v2.24.0"),
-	featuregate.WithRegisterDescription("Rejects OTLP trace requests whose structure (span, event, link and attribute counts, nesting depth) exceeds fixed limits before they are unmarshaled."),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default), an OTLP trace request is rejected before it is decoded "+
+			"if it has more than 100,000 resource spans, 100,000 scope spans, 300,000 spans, "+
+			"400,000 span events, 400,000 span links, or 2,000,000 elements in total, "+
+			"including attributes and the values of arrays, or if the encoding of an attribute "+
+			"nests more than 100 messages (32 maps or 49 arrays). Disabling the gate removes these "+
+			"limits, except the one on nesting in protobuf, which the decoder enforces too.",
+	),
 	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10451"),
 )
 
 const (
-	// DefaultMaxNodes is the maximum number of allocation-bearing structural
-	// nodes represented by one OTLP ExportTraceServiceRequest.
-	DefaultMaxNodes = 2_000_000
+	// DefaultMaxElements is the maximum number of elements in one request. Every
+	// element of a repeated field is one, such as a span, an attribute or a value
+	// in an array. A field that pdata can allocate for although it adds no element
+	// also counts as one: a further occurrence of a field that is not repeated
+	// and, in JSON, an unknown field or a further occurrence of a repeated one.
+	DefaultMaxElements = 2_000_000
 
 	DefaultMaxResourceSpans = 100_000
 	DefaultMaxScopeSpans    = 100_000
 	DefaultMaxSpans         = 300_000
 	DefaultMaxEvents        = 400_000
 	DefaultMaxLinks         = 400_000
-	DefaultMaxDepth         = 64
+
+	// DefaultMaxDepth is the limit that pdata has for the nesting of messages in
+	// an attribute in protobuf. A lower one would refuse a whole batch for one
+	// attribute that pdata decodes. pdata has no such limit for JSON, so a higher
+	// one would accept a JSON request that the next service cannot decode when it
+	// is forwarded in protobuf.
+	DefaultMaxDepth = 100
 
 	defaultTracesURL = "/v1/traces"
-
-	// defaultMaxRequestBodySize mirrors the confighttp server default that
-	// applies when max_request_body_size is not set.
-	defaultMaxRequestBodySize int64 = 20 * 1024 * 1024
 )
 
 // ID is the component ID under which the guard is exposed to Collector server
@@ -50,7 +61,7 @@ const (
 var ID = component.MustNewID("jaeger_otlp_trace_guard")
 
 type limits struct {
-	maxNodes         int
+	maxElements      int
 	maxResourceSpans int
 	maxScopeSpans    int
 	maxSpans         int
@@ -60,7 +71,7 @@ type limits struct {
 }
 
 var defaultLimits = limits{
-	maxNodes:         DefaultMaxNodes,
+	maxElements:      DefaultMaxElements,
 	maxResourceSpans: DefaultMaxResourceSpans,
 	maxScopeSpans:    DefaultMaxScopeSpans,
 	maxSpans:         DefaultMaxSpans,
@@ -71,10 +82,9 @@ var defaultLimits = limits{
 
 // Guard supplies pre-unmarshal HTTP and gRPC checks for OTLP trace requests.
 type Guard struct {
-	limits             limits
-	tracesURLPath      string
-	tracesMux          *http.ServeMux
-	maxRequestBodySize int64
+	limits        limits
+	tracesURLPath string
+	tracesMux     *http.ServeMux
 }
 
 var (
@@ -92,9 +102,6 @@ type HTTPConfig struct {
 	// guarded only when the traces route is the one the receiver's mux would
 	// select for it.
 	OtherURLPaths []string
-	// MaxRequestBodySize bounds how many (decompressed) body bytes the guard
-	// reads. Zero or negative selects the confighttp default of 20 MiB.
-	MaxRequestBodySize int64
 }
 
 // New creates a guard for the given OTLP/HTTP server configuration. It returns
@@ -105,45 +112,28 @@ func New(cfg HTTPConfig) (*Guard, error) {
 }
 
 func newGuard(cfg HTTPConfig, limits limits) (*Guard, error) {
-	if err := validateLimits(limits); err != nil {
-		return nil, err
-	}
 	tracesURLPath := cfg.TracesURLPath
 	if tracesURLPath == "" {
 		tracesURLPath = defaultTracesURL
 	}
-	maxRequestBodySize := cfg.MaxRequestBodySize
-	if maxRequestBodySize <= 0 {
-		maxRequestBodySize = defaultMaxRequestBodySize
-	}
 
 	tracesMux := http.NewServeMux()
-	registered := map[string]bool{}
 	for _, path := range append([]string{tracesURLPath}, cfg.OtherURLPaths...) {
-		if registered[path] {
-			// The upstream receiver registers every enabled signal route, so a
-			// path shared by two signals makes it panic during Start.
-			return nil, fmt.Errorf("invalid OTLP HTTP route %q: registered more than once", path)
-		}
-		registered[path] = true
 		if err := registerRoute(tracesMux, path); err != nil {
 			return nil, err
 		}
 	}
 	return &Guard{
-		limits:             limits,
-		tracesURLPath:      tracesURLPath,
-		tracesMux:          tracesMux,
-		maxRequestBodySize: maxRequestBodySize,
+		limits:        limits,
+		tracesURLPath: tracesURLPath,
+		tracesMux:     tracesMux,
 	}, nil
 }
 
 // registerRoute adds pattern to mux, converting the panic that http.ServeMux
-// raises for an invalid or conflicting pattern into an error.
+// raises for an invalid, conflicting or duplicate pattern into an error. The
+// upstream receiver registers the same patterns and would panic during Start.
 func registerRoute(mux *http.ServeMux, pattern string) (err error) {
-	if pattern == "" {
-		return errors.New("invalid OTLP HTTP route: empty path")
-	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("invalid OTLP HTTP route %q: %v", pattern, recovered)

@@ -223,11 +223,14 @@ tenant name the server accepts is served.
 
 grpc-go's receive limit (4 MiB by default) applies before decode. It is
 `grpc.max_recv_msg_size_mib` on the standalone binary and
-`max_recv_msg_size_mib` on the extension. It is the only bound applied
-before decode. The server's codecs (pdata for OTLP, gogo for Jaeger types)
-do not limit nesting depth while they decode; the query expression depth
-limit is checked only after the request is decoded. The receive limit bounds
-payload size. It is not access control.
+`max_recv_msg_size_mib` on the extension. It bounds payload size. It is not
+access control. An OTLP trace `Export` request is also checked before decode
+against fixed limits on its structure, such as the number of spans and the
+nesting depth, unless the feature gate `jaeger.otlp.boundTraceRequests` is
+disabled. Every other request has only the receive limit before decode: the
+gogo codec, which decodes the Jaeger types, does not limit nesting depth,
+and the query expression depth limit is checked only after the request is
+decoded.
 
 Badger data is whatever the process user can read on disk. The container
 image runs as uid/gid 10001.

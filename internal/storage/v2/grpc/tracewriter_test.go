@@ -20,8 +20,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/status"
 
+	"github.com/jaegertracing/jaeger/internal/otlp/traceguard"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
@@ -248,6 +250,29 @@ func TestTraceWriter_BackendErrorThroughHandler(t *testing.T) {
 			assert.Equal(t, test.expectedPermanent, consumererror.IsPermanent(err))
 		})
 	}
+}
+
+// A retry sends the same request again, so TraceWriter must not have its caller retry a request
+// that the server rejects for its structure.
+func TestTraceWriter_RequestOverStructuralLimitIsPermanent(t *testing.T) {
+	testutils.SetFeatureGate(t, permanentWriteErrorsGate, true)
+	testutils.SetFeatureGate(t, traceguard.FeatureGate, true)
+	backend := tracestoremocks.NewWriter(t)
+	backend.On("WriteTraces", mock.Anything, mock.Anything).Return(nil).Maybe()
+	listener, err := net.Listen("tcp", "localhost:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	NewHandler(new(tracestoremocks.Reader), backend, nil).Register(server, health.NewServer())
+	writer := NewTraceWriter(startServer(t, server, listener))
+
+	traces := ptrace.NewTraces()
+	for range traceguard.DefaultMaxResourceSpans + 1 {
+		traces.ResourceSpans().AppendEmpty()
+	}
+	err = writer.WriteTraces(t.Context(), traces)
+	require.ErrorContains(t, err, "OTLP trace request exceeds the resource spans budget")
+	assert.True(t, consumererror.IsPermanent(err))
+	backend.AssertNotCalled(t, "WriteTraces", mock.Anything, mock.Anything)
 }
 
 // rawCodec passes []byte messages through unchanged, so a test can send or reply with a body

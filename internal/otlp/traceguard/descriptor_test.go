@@ -4,150 +4,130 @@
 package traceguard
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/collector/pdata/pcommon"
+	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
 	collectortracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
-	commonv1 "go.opentelemetry.io/proto/otlp/common/v1"
-	resourcev1 "go.opentelemetry.io/proto/otlp/resource/v1"
-	tracev1 "go.opentelemetry.io/proto/otlp/trace/v1"
-	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-func TestScannerMatchesOTLPTraceDescriptors(t *testing.T) {
-	kinds := map[protoreflect.MessageDescriptor]messageKind{
-		(&collectortracev1.ExportTraceServiceRequest{}).ProtoReflect().Descriptor(): messageExportRequest,
-		(&tracev1.ResourceSpans{}).ProtoReflect().Descriptor():                      messageResourceSpans,
-		(&resourcev1.Resource{}).ProtoReflect().Descriptor():                        messageResource,
-		(&tracev1.ScopeSpans{}).ProtoReflect().Descriptor():                         messageScopeSpans,
-		(&commonv1.InstrumentationScope{}).ProtoReflect().Descriptor():              messageInstrumentationScope,
-		(&tracev1.Span{}).ProtoReflect().Descriptor():                               messageSpan,
-		(&tracev1.Span_Event{}).ProtoReflect().Descriptor():                         messageSpanEvent,
-		(&tracev1.Span_Link{}).ProtoReflect().Descriptor():                          messageSpanLink,
-		(&tracev1.Status{}).ProtoReflect().Descriptor():                             messageStatus,
-		(&commonv1.KeyValue{}).ProtoReflect().Descriptor():                          messageKeyValue,
-		(&commonv1.AnyValue{}).ProtoReflect().Descriptor():                          messageAnyValue,
-		(&commonv1.ArrayValue{}).ProtoReflect().Descriptor():                        messageArrayValue,
-		(&commonv1.KeyValueList{}).ProtoReflect().Descriptor():                      messageKeyValueList,
-		(&commonv1.EntityRef{}).ProtoReflect().Descriptor():                         messageEntityRef,
+func TestFieldsMatchOTLPDescriptors(t *testing.T) {
+	kinds := map[protoreflect.Name]messageKind{
+		"ExportTraceServiceRequest": messageExportRequest,
+		"ResourceSpans":             messageResourceSpans,
+		"Resource":                  messageResource,
+		"ScopeSpans":                messageScopeSpans,
+		"InstrumentationScope":      messageInstrumentationScope,
+		"Span":                      messageSpan,
+		"Event":                     messageSpanEvent,
+		"Link":                      messageSpanLink,
+		"Status":                    messageStatus,
+		"KeyValue":                  messageKeyValue,
+		"AnyValue":                  messageAnyValue,
+		"ArrayValue":                messageArrayValue,
+		"KeyValueList":              messageKeyValueList,
+		"EntityRef":                 messageEntityRef,
 	}
-
-	visited := make(map[protoreflect.FullName]bool)
-	singularNames := 0
+	visited := map[messageKind]bool{}
 	var walk func(protoreflect.MessageDescriptor)
 	walk = func(message protoreflect.MessageDescriptor) {
-		if visited[message.FullName()] {
+		kind, ok := kinds[message.Name()]
+		require.Truef(t, ok, "no message kind for %s", message.FullName())
+		if visited[kind] {
 			return
 		}
-		visited[message.FullName()] = true
-		parentKind, ok := kinds[message]
-		require.Truef(t, ok, "missing scanner kind for %s", message.FullName())
-
-		fields := message.Fields()
-		for index := 0; index < fields.Len(); index++ {
-			field := fields.Get(index)
-			number := protowire.Number(field.Number())
-			singular := field.Cardinality() != protoreflect.Repeated && field.ContainingOneof() == nil
-			require.Equalf(t, singular, protobufSingular[parentKind]&(fieldSet(1)<<number) != 0,
-				"singular tracking of %s", field.FullName())
-			for _, name := range []string{field.JSONName(), field.TextName()} {
-				jsonNumber, tracked := jsonSingular[parentKind][name]
-				require.Equalf(t, singular, tracked, "JSON singular tracking of %s as %q", field.FullName(), name)
-				if tracked {
-					require.Equal(t, number, jsonNumber, field.FullName())
-					singularNames++
-				}
-			}
-			_, repeatedName := jsonRepeated[parentKind][field.JSONName()]
-			require.Equalf(t, field.Cardinality() == protoreflect.Repeated, repeatedName,
-				"JSON repeated-field tracking of %s", field.FullName())
-			if field.TextName() != field.JSONName() {
-				_, aliasRepeatedName := jsonRepeated[parentKind][field.TextName()]
-				require.Equalf(t, repeatedName, aliasRepeatedName, "JSON repeated-field tracking of alias %s", field.FullName())
-			}
-
-			childKind, recognized := protobufChild(parentKind, protowire.Number(field.Number()))
-			if field.Message() == nil {
-				require.Falsef(t, recognized, "scalar field %s is incorrectly mapped as a message", field.FullName())
-				if field.Cardinality() == protoreflect.Repeated {
-					require.Truef(
-						t,
-						protobufAllocation(parentKind, protowire.Number(field.Number()), protowire.BytesType),
-						"repeated scalar field %s is not guarded",
-						field.FullName(),
-					)
-					require.Truef(
-						t,
-						jsonAllocationArray(parentKind, field.JSONName()),
-						"JSON repeated scalar field %s is not guarded",
-						field.FullName(),
-					)
-				}
+		visited[kind] = true
+		described := message.Fields()
+		expected := described.Len()
+		if kind == messageResourceSpans {
+			expected++ // deprecated_scope_spans, which only pdata has
+		}
+		require.Len(t, otlpFields[kind], expected, message.FullName())
+		for index := range described.Len() {
+			descriptor := described.Get(index)
+			field := fieldsByNumber[kind][descriptor.Number()]
+			require.NotNil(t, field, descriptor.FullName())
+			require.Same(t, field, fieldsByName[kind][descriptor.JSONName()], descriptor.FullName())
+			require.Same(t, field, fieldsByName[kind][descriptor.TextName()], descriptor.FullName())
+			require.Equal(t, descriptor.IsList(), field.repeated, descriptor.FullName())
+			require.Equal(t, kind == messageAnyValue, descriptor.ContainingOneof() != nil, descriptor.FullName())
+			if descriptor.Message() == nil {
+				require.Equal(t, notMessage, field.child, descriptor.FullName())
+				require.NotNil(t, field.json, descriptor.FullName())
 				continue
 			}
-
-			expectedKind, exists := kinds[field.Message()]
-			require.Truef(t, exists, "missing scanner kind for child %s", field.Message().FullName())
-			require.Truef(t, recognized, "message field %s is not guarded", field.FullName())
-			require.Equal(t, expectedKind, childKind, field.FullName())
-
-			jsonKind, repeated, jsonRecognized := jsonChild(parentKind, field.JSONName())
-			require.Truef(t, jsonRecognized, "JSON message field %s is not guarded", field.FullName())
-			require.Equal(t, expectedKind, jsonKind, field.FullName())
-			require.Equal(t, field.Cardinality() == protoreflect.Repeated, repeated, field.FullName())
-			if field.TextName() != field.JSONName() {
-				aliasKind, aliasRepeated, aliasRecognized := jsonChild(parentKind, field.TextName())
-				require.Truef(t, aliasRecognized, "JSON alias %s is not guarded", field.TextName())
-				require.Equal(t, expectedKind, aliasKind, field.FullName())
-				require.Equal(t, repeated, aliasRepeated, field.FullName())
-			}
-			walk(field.Message())
+			walk(descriptor.Message())
+			require.Equal(t, kinds[descriptor.Message().Name()], field.child, descriptor.FullName())
 		}
 	}
-
 	walk((&collectortracev1.ExportTraceServiceRequest{}).ProtoReflect().Descriptor())
 	require.Len(t, visited, len(kinds))
-	// Every tracked singular field and JSON alias exists in the descriptors.
-	// A field whose JSON and proto names match is counted twice above.
-	tableNames := 0
-	for _, field := range singularFields {
-		tableNames += len(field.names)
-		if len(field.names) == 1 {
-			tableNames++
-		}
-	}
-	require.Equal(t, tableNames, singularNames)
+}
 
-	// Every JSON name tracked as a repeated field belongs to a repeated field
-	// of that message, and repeated ids are distinct bits within a message.
-	ids := map[messageKind]map[uint8]bool{}
-	for _, field := range repeatedJSONFields {
-		require.Less(t, field.id, uint8(64))
-		if ids[field.kind] == nil {
-			ids[field.kind] = map[uint8]bool{}
+// pdata and the descriptors come from different modules, so an upgrade of pdata
+// can add a field that the descriptors do not have yet. The guard would not see
+// the elements of such a field.
+func TestFieldsMatchPdataTypes(t *testing.T) {
+	kinds := map[string]messageKind{
+		"ExportTraceServiceRequest": messageExportRequest,
+		"ResourceSpans":             messageResourceSpans,
+		"Resource":                  messageResource,
+		"ScopeSpans":                messageScopeSpans,
+		"InstrumentationScope":      messageInstrumentationScope,
+		"Span":                      messageSpan,
+		"SpanEvent":                 messageSpanEvent,
+		"SpanLink":                  messageSpanLink,
+		"Status":                    messageStatus,
+		"KeyValue":                  messageKeyValue,
+		"AnyValue":                  messageAnyValue,
+		"ArrayValue":                messageArrayValue,
+		"KeyValueList":              messageKeyValueList,
+		"EntityRef":                 messageEntityRef,
+	}
+	visited := map[messageKind]bool{}
+	var walk func(reflect.Type)
+	walk = func(message reflect.Type) {
+		for message.Kind() == reflect.Pointer || message.Kind() == reflect.Slice {
+			message = message.Elem()
 		}
-		require.Falsef(t, ids[field.kind][field.id], "duplicate repeated id %d", field.id)
-		ids[field.kind][field.id] = true
-		for _, name := range field.names {
-			if field.kind == messageResourceSpans && (name == "deprecatedScopeSpans" || name == "deprecated_scope_spans") {
+		if message.Kind() != reflect.Struct {
+			return
+		}
+		kind, ok := kinds[message.Name()]
+		require.Truef(t, ok, "no message kind for %s", message)
+		if visited[kind] {
+			return
+		}
+		visited[kind] = true
+		var expected, names []string
+		for index := range message.NumField() {
+			field := message.Field(index)
+			if field.Type.Kind() != reflect.Interface {
+				expected = append(expected, strings.ToLower(field.Name))
+				walk(field.Type)
 				continue
 			}
-			_, singularName := jsonSingular[field.kind][name]
-			require.Falsef(t, singularName, "%q is tracked as both singular and repeated", name)
-			_, _, known := jsonChild(field.kind, name)
-			require.Truef(t, known || jsonAllocationArray(field.kind, name), "%q is not a known repeated field", name)
+			// A oneof is an interface, and each of its members has a getter.
+			getters := reflect.PointerTo(message)
+			for index := range getters.NumMethod() {
+				if name, ok := strings.CutPrefix(getters.Method(index).Name, "Get"); ok && name != field.Name {
+					expected = append(expected, strings.ToLower(name))
+				}
+			}
 		}
+		for _, field := range otlpFields[kind] {
+			names = append(names, strings.ToLower(field.names[0]))
+		}
+		require.ElementsMatch(t, expected, names, message)
 	}
-	require.Contains(t, jsonRepeated[messageResourceSpans], "deprecated_scope_spans")
-
-	// pdata temporarily accepts this migration-only field even though it is not
-	// present in the canonical OTLP descriptor.
-	kind, ok := protobufChild(messageResourceSpans, 1000)
-	require.True(t, ok)
-	require.Equal(t, messageScopeSpans, kind)
-	jsonKind, repeated, ok := jsonChild(messageResourceSpans, "deprecated_scope_spans")
-	require.True(t, ok)
-	require.True(t, repeated)
-	require.Equal(t, messageScopeSpans, jsonKind)
+	walk(reflect.ValueOf(ptraceotlp.NewExportRequest()).FieldByName("orig").Type())
+	for _, value := range []pcommon.Value{pcommon.NewValueSlice(), pcommon.NewValueMap()} {
+		member := reflect.ValueOf(value).FieldByName("orig").Elem().FieldByName("Value").Elem()
+		walk(member.Elem().Field(0).Type())
+	}
+	require.Len(t, visited, len(kinds))
 }
