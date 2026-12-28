@@ -466,24 +466,118 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 
 func TestGetTraceErrorsHandler_Handle_Truncated(t *testing.T) {
 	traceID := testTraceID
-	testTrace := createTestTraceWithSpans(traceID, []spanConfig{
+	errTrace1 := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
+	})
+	errTrace2 := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span002", operation: "/api/error2", hasError: true, errorMessage: "err2"},
+	})
+
+	tests := []struct {
+		name            string
+		batch           []jptrace.AggregatedTrace
+		wantTruncated   bool
+		wantTotalErrors int
+	}{
+		{
+			name: "empty chunk followed by truncated trace",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: ptrace.NewTraces(), Truncated: true},
+				{Traces: errTrace1, Truncated: true},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 1,
+		},
+		{
+			name: "truncated trace followed by untruncated trace preserves truncated flag",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: true},
+				{Traces: errTrace2, Truncated: false},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 2,
+		},
+		{
+			name: "untruncated trace followed by truncated trace sets truncated flag",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: false},
+				{Traces: errTrace2, Truncated: true},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 2,
+		},
+		{
+			name: "empty truncated chunk is ignored when non-empty trace is untruncated",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: ptrace.NewTraces(), Truncated: true},
+				{Traces: errTrace1, Truncated: false},
+			},
+			wantTruncated:   false,
+			wantTotalErrors: 1,
+		},
+		{
+			name: "all untruncated traces",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: false},
+				{Traces: errTrace2, Truncated: false},
+			},
+			wantTruncated:   false,
+			wantTotalErrors: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockQueryService{
+				getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+					return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+						yield(tt.batch, nil)
+					}
+				},
+			}
+			handler := &getTraceErrorsHandler{
+				queryService:             mock,
+				maxSpanDetailsPerRequest: 10,
+			}
+
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+				TraceID: traceID,
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTruncated, output.Truncated)
+			assert.Equal(t, tt.wantTotalErrors, output.TotalErrorCount)
+			assert.Len(t, output.Spans, tt.wantTotalErrors)
+		})
+	}
+}
+
+func TestGetTraceErrorsHandler_Handle_ContextCancelledBeforeParentMap(t *testing.T) {
+	traceID := testTraceID
+	errTrace := createTestTraceWithSpans(traceID, []spanConfig{
 		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
 	})
 
-	mock := newMockYieldingTruncatedTraces(ptrace.NewTraces(), testTrace)
+	ctx, cancel := context.WithCancel(context.Background())
+	mock := &mockQueryService{
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+				if yield([]jptrace.AggregatedTrace{{Traces: errTrace}}, nil) {
+					cancel()
+				}
+			}
+		},
+	}
 	handler := &getTraceErrorsHandler{
 		queryService:             mock,
 		maxSpanDetailsPerRequest: 10,
 	}
 
-	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
 		TraceID: traceID,
 	})
 
-	require.NoError(t, err)
-	assert.True(t, output.Truncated)
-	assert.Equal(t, 1, output.TotalErrorCount)
-	assert.Len(t, output.Spans, 1)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestGetTraceErrorsHandler_Handle_RootCausePrioritized verifies that independent error

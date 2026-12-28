@@ -114,6 +114,9 @@ func (h *getTraceErrorsHandler) handle(
 	if totalErrors > 0 {
 		parentOf = make(map[string]string)
 		for _, trace := range loadedTraces {
+			if err := ctx.Err(); err != nil {
+				return nil, types.GetTraceErrorsOutput{}, err
+			}
 			for _, span := range jptrace.SpanIter(trace) {
 				parentID := ""
 				if !span.ParentSpanID().IsEmpty() {
