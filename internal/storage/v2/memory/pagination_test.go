@@ -419,6 +419,51 @@ func TestFindTraceIDs_PagesInStartTimeOrder(t *testing.T) {
 	assert.Equal(t, [][]byte{{5, 4}, {3, 2}, {1}}, got, "latest first, and the other service's trace is not among them")
 }
 
+func TestCappedTraceSearchUsesLatestMatchingSpan(t *testing.T) {
+	store, err := NewStore(Configuration{MaxTraces: 5}, tenancy.Options{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	write := func(id byte, at time.Duration, operation string) {
+		t.Helper()
+		traces := ptrace.NewTraces()
+		rs := traces.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr("service.name", "svc")
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{id})
+		span.SetSpanID(pcommon.SpanID{byte(at / time.Minute)})
+		span.SetName(operation)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(at)))
+		require.NoError(t, store.WriteTraces(ctx, traces))
+	}
+	write(3, 3*time.Minute, "match")
+	write(2, 3*time.Minute, "match")
+	write(1, time.Minute, "match")
+	write(1, 4*time.Minute, "different")
+
+	query := tracestore.TraceQueryParams{
+		ServiceName: "svc", OperationName: "match", SearchDepth: 2, Attributes: pcommon.NewMap(),
+	}
+	capped, err := findTraceIDsPage(t, store, query)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{2, 3}, traceIDBytes(capped.Results))
+
+	var traceIDs []byte
+	for chunk, err := range store.FindTraces(ctx, query) {
+		require.NoError(t, err)
+		require.Len(t, chunk, 1)
+		span := chunk[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+		traceIDs = append(traceIDs, span.TraceID()[0])
+	}
+	assert.Equal(t, []byte{2, 3}, traceIDs)
+
+	query.SearchDepth = 0
+	query.Pagination = &tracestore.Pagination{PageSize: 2}
+	paged, err := findTraceIDsPage(t, store, query)
+	require.NoError(t, err)
+	assert.Equal(t, []byte{2, 3}, traceIDBytes(paged.Results))
+}
+
 // TestFindTraceIDs_PositionIsTheLatestMatchingSpan pins that a trace is sorted by the latest
 // start time among its matching spans, not among all its spans (RFC 0014 §3.3).
 func TestFindTraceIDs_PositionIsTheLatestMatchingSpan(t *testing.T) {

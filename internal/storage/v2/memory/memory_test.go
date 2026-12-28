@@ -757,7 +757,7 @@ func storeWithTraces(t *testing.T, maxTraces uint32, count int) (*Store, []pcomm
 		td := ptrace.NewTraces()
 		span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 		span.SetTraceID(traceIDs[i])
-		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Unix(int64(i), 0)))
 		require.NoError(t, store.WriteTraces(context.Background(), td))
 	}
 	return store, traceIDs
@@ -1498,7 +1498,9 @@ func writeTenTraces(t *testing.T, store *Store) {
 	for i := 1; i < 10; i++ {
 		traceID := fromString(t, fmt.Sprintf("000000000000000%d0000000000000000", i))
 		traces := ptrace.NewTraces()
-		traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetTraceID(traceID)
+		span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(traceID)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Unix(int64(i), 0)))
 		err := store.WriteTraces(context.Background(), traces)
 		require.NoError(t, err)
 	}
@@ -1567,6 +1569,7 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	traceID3 := fromString(t, "00000000000000030000000000000000")
 	traceID4 := fromString(t, "00000000000000040000000000000000")
 	traceID5 := fromString(t, "00000000000000050000000000000000")
+	base := time.Unix(1_700_000_000, 0)
 
 	// Trace 1: ERROR status, SERVER kind, scope "my-scope" v1.0.0, resource.deployment.environment=production
 	td1 := ptrace.NewTraces()
@@ -1582,8 +1585,8 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	span1.SetName("operation1")
 	span1.SetKind(ptrace.SpanKindServer)
 	span1.Status().SetCode(ptrace.StatusCodeError)
-	span1.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
-	span1.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(time.Second)))
+	span1.SetStartTimestamp(pcommon.NewTimestampFromTime(base))
+	span1.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(time.Second)))
 
 	// Trace 2: OK status, CLIENT kind, scope "other-scope" v2.0.0, resource.deployment.environment=staging
 	td2 := ptrace.NewTraces()
@@ -1599,8 +1602,8 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	span2.SetName("operation2")
 	span2.SetKind(ptrace.SpanKindClient)
 	span2.Status().SetCode(ptrace.StatusCodeOk)
-	span2.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
-	span2.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(time.Second)))
+	span2.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(time.Second)))
+	span2.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(2 * time.Second)))
 
 	// Trace 3: PRODUCER kind with UNSET status
 	td3 := ptrace.NewTraces()
@@ -1613,8 +1616,8 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	span3.SetName("operation3")
 	span3.SetKind(ptrace.SpanKindProducer)
 	span3.Status().SetCode(ptrace.StatusCodeUnset)
-	span3.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
-	span3.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(time.Second)))
+	span3.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(2 * time.Second)))
+	span3.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(3 * time.Second)))
 
 	// Trace 4: CONSUMER kind with UNSET status
 	td4 := ptrace.NewTraces()
@@ -1627,8 +1630,8 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	span4.SetName("operation4")
 	span4.SetKind(ptrace.SpanKindConsumer)
 	span4.Status().SetCode(ptrace.StatusCodeUnset)
-	span4.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
-	span4.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(time.Second)))
+	span4.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(3 * time.Second)))
+	span4.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(4 * time.Second)))
 
 	// Trace 5: INTERNAL kind with UNSET status
 	td5 := ptrace.NewTraces()
@@ -1641,8 +1644,8 @@ func TestFindTraces_OTLPFields(t *testing.T) {
 	span5.SetName("operation5")
 	span5.SetKind(ptrace.SpanKindInternal)
 	span5.Status().SetCode(ptrace.StatusCodeUnset)
-	span5.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now()))
-	span5.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(time.Second)))
+	span5.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(4 * time.Second)))
+	span5.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(5 * time.Second)))
 
 	// Write traces
 	err = store.WriteTraces(context.Background(), td1)
