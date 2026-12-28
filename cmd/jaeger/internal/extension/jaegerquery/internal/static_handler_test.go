@@ -237,6 +237,15 @@ func TestPathDepth(t *testing.T) {
 		{basePath: "/jaeger", requestPath: "/jaeger/trace/abc", want: 1},
 		// An escaped slash is not a path separator for the browser either.
 		{basePath: "", requestPath: "/trace/ab%2Fcd", want: 1},
+		{basePath: "/jaeger", requestPath: "/jaeger/trace/ab%2Fcd", want: 1},
+		// The browser sends a non-ASCII prefix escaped; it is the configured prefix all the same.
+		{basePath: "/café", requestPath: "/caf%C3%A9/", want: 0},
+		{basePath: "/café", requestPath: "/caf%C3%A9/trace/abc", want: 1},
+		{basePath: "/a b/jaeger", requestPath: "/a%20b/jaeger/trace/abc", want: 1},
+		// An escaped slash in the prefix is part of one segment, so it does not match two.
+		{basePath: "/a/b", requestPath: "/a%2Fb/trace/abc", want: 2},
+		// A malformed escape does not match the prefix.
+		{basePath: "/jaeger", requestPath: "/%zz/trace/abc", want: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.basePath+tt.requestPath, func(t *testing.T) {
@@ -263,6 +272,7 @@ func TestStaticHandlerPutsBaseFirstInHead(t *testing.T) {
 		{basePath: "", path: "/", want: `<head><base href="./" />`},
 		{basePath: "", path: "/trace/abc", want: `<head><base href="../" />`},
 		{basePath: "/jaeger", path: "/jaeger/trace/abc", want: `<head><base href="../" />`},
+		{basePath: "/café", path: "/caf%C3%A9/trace/abc", want: `<head><base href="../" />`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
@@ -279,6 +289,43 @@ func TestStaticHandlerPutsBaseFirstInHead(t *testing.T) {
 			assert.Contains(t, body, tt.want)
 			assert.Less(t, strings.Index(body, tt.want), strings.Index(body, `data-inject-target="BASE_URL"`),
 				"the server's <base> must come before the one the UI adds")
+		})
+	}
+}
+
+// TestStaticHandlerAnswersMisresolvedAssetsWith404 checks that an asset URL resolved
+// against a deep link, such as /trace/static/index.js, gets a 404 rather than
+// index.html, while the pages around it are still served.
+func TestStaticHandlerAnswersMisresolvedAssetsWith404(t *testing.T) {
+	tests := []struct {
+		basePath string
+		path     string
+		want     int
+	}{
+		{basePath: "", path: "/trace/static/index.js", want: http.StatusNotFound},
+		{basePath: "", path: "/trace/abc/static/index.css", want: http.StatusNotFound},
+		{basePath: "", path: "/trace/%73tatic/index.js", want: http.StatusNotFound},
+		{basePath: "/jaeger", path: "/jaeger/trace/static/index.js", want: http.StatusNotFound},
+		{basePath: "/café", path: "/caf%C3%A9/trace/static/index.js", want: http.StatusNotFound},
+		{basePath: "", path: "/trace/abc", want: http.StatusOK},
+		// A trace ID is the last segment, so one spelled static is still a page.
+		{basePath: "", path: "/trace/static", want: http.StatusOK},
+		{basePath: "", path: "/search", want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.basePath+tt.path, func(t *testing.T) {
+			r := http.NewServeMux()
+			closer := RegisterStaticHandler(r, zap.NewNop(),
+				&QueryOptions{UIConfig: UIConfig{AssetsPath: "fixture"}, BasePath: tt.basePath},
+				withCaps(BackendCapabilities{}))
+			defer closer.Close()
+
+			rr := httptest.NewRecorder()
+			r.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, tt.path, http.NoBody))
+			assert.Equal(t, tt.want, rr.Code)
+			if tt.want == http.StatusNotFound {
+				assert.NotContains(t, rr.Body.String(), "<html")
+			}
 		})
 	}
 }

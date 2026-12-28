@@ -181,13 +181,20 @@ handler.
 When serving `index.html`, the catch-all inserts `<base href>` right after `<head>`,
 ahead of the inline script and every asset tag. The `href` is relative to the
 requested document: `./` at the mount point and one `../` for each path segment
-below it, e.g. `../` for `/trace/{id}`. A relative `href` never names the prefix,
+below it, e.g. `../` for `/trace/{id}`. The segments are counted on the escaped path
+the browser sent, after removing the configured `base_path` segment by segment, so
+a prefix such as `/café` (sent as `/caf%C3%A9`) is recognized and an encoded slash
+does not split a segment. A relative `href` never names the prefix,
 so it resolves to the external mount point under UC-1, UC-2 and UC-3 alike, which
 keeps the decision above intact: the backend still does not inject the base path.
 
 The inline script still adds its own `<base>`, but the browser and `site-prefix.ts`
 (`document.querySelector('base').href`) both use the first one in the document,
 which is the backend's.
+
+The UI's pages never sit under a `static` directory below the mount point, so the
+catch-all answers such a request, e.g. `/trace/static/index.js`, with 404 rather
+than `index.html`: it can only be an asset URL resolved against the wrong base.
 
 ### Development Mode
 

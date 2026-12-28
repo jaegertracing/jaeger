@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -289,20 +290,58 @@ func (h *staticAssetsHandler) registerRoutes(router *http.ServeMux) {
 }
 
 func (h *staticAssetsHandler) serveSPA(w http.ResponseWriter, r *http.Request) {
+	segments := segmentsBelowMount(h.basePath, r.URL.EscapedPath())
+	// The UI's pages never sit under a static directory below the mount point, so a
+	// request there is an asset URL resolved against the wrong base, such as
+	// /trace/static/index.js. Answering it with index.html would only hide the mistake.
+	if isUnderStaticDir(segments) {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The page carries capabilities decided for this caller, so a shared cache must
 	// not hand one caller's page to another. The assets under /static stay cacheable.
 	w.Header().Set("Cache-Control", "no-store")
-	depth := pathDepth(h.basePath, r.URL.EscapedPath())
-	//nolint:gosec // G705: only a count of slashes is taken from the request; the href is made of "./" and "../"
+	depth := max(len(segments)-1, 0)
+	//nolint:gosec // G705: only a count of path segments is taken from the request; the href is made of "./" and "../"
 	_, _ = w.Write(insertBaseHref(h.deriveIndexHTML(r), relativeBaseHref(depth)))
 }
 
-// pathDepth returns how many directories below the UI's mount point the
-// document at requestPath is, e.g. 1 for /trace/{id}.
-func pathDepth(basePath, requestPath string) int {
-	rest := strings.TrimPrefix(strings.TrimPrefix(requestPath, basePath), "/")
-	return strings.Count(rest, "/")
+// segmentsBelowMount splits escapedPath into the path segments below the UI's mount
+// point. The mount point is removed one segment at a time, comparing each request
+// segment unescaped with the configured basePath, so that a prefix such as /café
+// matches the /caf%C3%A9 a browser sends. The segments that remain stay escaped, so
+// an encoded slash (%2F) inside one does not split it.
+func segmentsBelowMount(basePath, escapedPath string) []string {
+	segments := strings.Split(strings.TrimPrefix(escapedPath, "/"), "/")
+	for _, want := range strings.Split(strings.Trim(basePath, "/"), "/") {
+		if want == "" || len(segments) == 0 {
+			break
+		}
+		got, err := url.PathUnescape(segments[0])
+		if err != nil || got != want {
+			break
+		}
+		segments = segments[1:]
+	}
+	return segments
+}
+
+// pathDepth returns how many directories below the UI's mount point the document at
+// escapedPath is, e.g. 1 for /trace/{id}.
+func pathDepth(basePath, escapedPath string) int {
+	return max(len(segmentsBelowMount(basePath, escapedPath))-1, 0)
+}
+
+// isUnderStaticDir reports whether a directory among segments, below the mount
+// point and above the last segment, is named static.
+func isUnderStaticDir(segments []string) bool {
+	for _, segment := range segments[:max(len(segments)-1, 0)] {
+		if name, err := url.PathUnescape(segment); err == nil && name == "static" {
+			return true
+		}
+	}
+	return false
 }
 
 // relativeBaseHref returns the UI's mount point as a URL relative to a document
