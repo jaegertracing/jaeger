@@ -65,12 +65,12 @@ func (c FilterCapabilities) EnsureSupported(filter *expression.Call) error {
 			continue
 		case *expression.AttributeRef:
 			level = term.Level
-		case *expression.FieldRef:
-			level = term.Level
 		case *expression.NestedRef:
 			level = term.Level
 		default:
-			// A constant carries nothing a Reader has to support.
+			// Built-in fields are accepted or refused per field by the Reader (a backend may
+			// index a level's identity fields without indexing its attributes), and a constant
+			// carries nothing a Reader has to support.
 			continue
 		}
 		if !c.SupportsLevel(level) {

@@ -32,6 +32,7 @@ const (
 	// needs no entry here: the battery reads the declaration and expects a refusal instead.
 	filterSpanKindTest            = "the_span_kind"
 	filterSpanStatusTest          = "the_span_status"
+	filterScopeNameTest           = "the_name_of_the_instrumentation_scope"
 	filterEventTimeSinceStartTest = "the_time_of_an_event_since_the_start_of_its_span"
 )
 
@@ -384,10 +385,12 @@ func Elasticsearch() Capabilities {
 			// as a reference without its attributes, so neither comes back as written.
 			scopeAttributesTest,
 			linkAttributesTest,
-			// The span document stores the kind and the status as tags, which the lowering does
-			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
+			// The span document stores the kind, status and scope name as tags, which the lowering
+			// does not map yet; the levels and operators of its FilterCapabilities are too coarse
+			// to say so.
 			filterSpanKindTest,
 			filterSpanStatusTest,
+			filterScopeNameTest,
 			// The dependency reader returns the links that a batch job wrote.
 			dependenciesFromTracesTest,
 			// Elasticsearch lowers no built-in field of an event except its name.

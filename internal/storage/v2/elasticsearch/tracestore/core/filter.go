@@ -307,6 +307,10 @@ func (s *SpanReader) buildComparison(
 		return buildTextComparison(traceIDField, op, ref, lowercaseHex(op, text))
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return buildTextComparison(spanIDField, op, ref, lowercaseHex(op, text))
+	case ref.isField(expression.LevelLink, expression.LinkFieldTraceID):
+		return buildNestedTextComparison(nestedReferencesField, traceIDField, op, ref, lowercaseHex(op, text))
+	case ref.isField(expression.LevelLink, expression.LinkFieldSpanID):
+		return buildNestedTextComparison(nestedReferencesField, spanIDField, op, ref, lowercaseHex(op, text))
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildEventNameComparison(op, ref, text)
 	default:
@@ -416,6 +420,10 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return esquery.NewExistsQuery(traceIDField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldSpanID):
 		return esquery.NewExistsQuery(spanIDField), nil
+	case ref.isField(expression.LevelLink, expression.LinkFieldTraceID):
+		return buildNestedExists(nestedReferencesField, traceIDField), nil
+	case ref.isField(expression.LevelLink, expression.LinkFieldSpanID):
+		return buildNestedExists(nestedReferencesField, spanIDField), nil
 	case ref.isField(expression.LevelEvent, expression.EventFieldName):
 		return s.buildAttributeExists(eventNameAsAttribute)
 	default:
@@ -590,6 +598,28 @@ func buildTextComparison(
 	default:
 		return nil, errUnorderedValue(op, ref)
 	}
+}
+
+// buildNestedTextComparison and buildNestedExists search the nested references array directly.
+// Since v2.20 (jaeger.es.omitParentSpanIDReference), the write path stores only span links in
+// references; on older indices that also wrote a synthetic parent CHILD_OF reference, a nested
+// query cannot compare a reference against the root span's traceID or parentSpanID without a
+// script, and excluding all CHILD_OF references would drop genuine CHILD_OF links.
+func buildNestedTextComparison(
+	path, field string,
+	op expression.Operator,
+	ref reference,
+	value string,
+) (esquery.Query, error) {
+	query, err := buildTextComparison(nestedField(path, field), op, ref, value)
+	if err != nil {
+		return nil, err
+	}
+	return esquery.NewNestedQuery(path, query), nil
+}
+
+func buildNestedExists(path, field string) esquery.Query {
+	return esquery.NewNestedQuery(path, esquery.NewExistsQuery(nestedField(path, field)))
 }
 
 // buildOrderedTextComparison compares a built-in text field held as a keyword. Keyword range
@@ -773,7 +803,7 @@ func errRefAgainstConstant(predicate *expression.Call) error {
 }
 
 func errUnsupportedLevel(level expression.Level) error {
-	return fmt.Errorf("%w: it does not index the %q level", tracestore.ErrFilterUnsupported, level)
+	return fmt.Errorf("%w: it does not index attributes of the %q level", tracestore.ErrFilterUnsupported, level)
 }
 
 func errUnsupportedField(ref reference) error {

@@ -185,6 +185,11 @@ func filterTestCases(p builder.Predicate) []filterCase {
 			expected: []string{"worker"},
 		},
 		{
+			caption:  "the span ID of one of the span's links",
+			filter:   p.Link().SpanID.Eq("0000000000000f01"),
+			expected: []string{"worker"},
+		},
+		{
 			// cart_post records its event one second into the span and search records its
 			// event three milliseconds in, so the bound tells the two apart.
 			caption:  "the time of an event since the start of its span",
