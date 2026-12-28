@@ -5,6 +5,7 @@ package tracestore
 
 import (
 	"fmt"
+	"strings"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
@@ -23,12 +24,68 @@ var legacyFilterLevels = FilterCapabilities{
 	},
 }
 
+// tagLevels are the levels a legacy tag matches at when it is shaped into a filter. They are the
+// levels the trace-ID search checks (findKeyValInTrace), so a span search over the shaped filter
+// finds the spans a trace search finds: a tag on an event or a link counts, as it always has.
+var tagLevels = []expression.Level{
+	expression.LevelSpan,
+	expression.LevelScope,
+	expression.LevelResource,
+	expression.LevelEvent,
+	expression.LevelLink,
+}
+
+// legacyVirtualTagKeys are the legacy tag keys that name a span's status, kind or scope, not an
+// attribute. The span search reads them off the span alone, so the shaped predicate for one of
+// them names the span level only.
+var legacyVirtualTagKeys = map[string]bool{
+	"error":         true,
+	"span.status":   true,
+	"span.kind":     true,
+	"scope.name":    true,
+	"scope.version": true,
+}
+
+// legacyResourcePrefix marks a legacy tag key that names a resource attribute, such as
+// "resource.region". The prefix is removed and the tag is matched on the resource level only.
+const legacyResourcePrefix = "resource."
+
+// tagPredicate expresses one legacy tag as an OR over tagLevels: the tag matches when any of
+// those levels holds an attribute with that key and value. An unqualified reference would only
+// search the span and the resource, so a tag that sits on an event or a link would not match.
+func tagPredicate(key string, value string) *expression.Call {
+	if legacyVirtualTagKeys[key] {
+		return &expression.Call{
+			Op: expression.OpEq,
+			Args: []expression.Expression{
+				&expression.AttributeRef{Key: key, Level: expression.LevelSpan},
+				&expression.AnyValue{Value: value},
+			},
+		}
+	}
+	args := make([]expression.Expression, 0, len(tagLevels))
+	for _, level := range tagLevels {
+		args = append(args, &expression.Call{
+			Op: expression.OpEq,
+			Args: []expression.Expression{
+				&expression.AttributeRef{Key: key, Level: level},
+				&expression.AnyValue{Value: value},
+			},
+		})
+	}
+	return &expression.Call{Op: expression.OpOr, Args: args}
+}
+
 // ToFilterShape expresses q's scalar predicate fields as filter predicates, so that a caller
 // which understands only filters — a query interceptor — sees every predicate in one place
 // instead of a filter beside four fields that can say the same thing twice.
 //
-// It cannot fail: each field has an exact filter equivalent, which is why ToLegacyShape is
-// able to invert it. A query that already carries a Filter is returned as it is.
+// A legacy tag becomes an OR over the span, scope, resource, event and link levels, the levels
+// the trace-ID search matches (see tagLevels). The OR has no legacy form, so ToLegacyShape refuses
+// it; the two conversions are no longer inverses for tags.
+//
+// It cannot fail: each field has a filter equivalent. A query that already carries a Filter is
+// returned as it is.
 //
 // The conjunction appears only where there is something to conjoin: no predicates leave a nil
 // Filter and a single predicate stands on its own, because `and` is defined to take two
@@ -61,11 +118,15 @@ func (q TraceQueryParams) ToFilterShape() TraceQueryParams {
 	// Protect against uninitialized pcommon.Map which panics in all accessors.
 	if q.Attributes != (pcommon.Map{}) {
 		q.Attributes.Range(func(key string, value pcommon.Value) bool {
-			// A tag carries no type, so the equality it becomes declares none either and matches
-			// the attribute in whatever form it was stored (RFC 0005 §5.4).
-			compare(expression.OpEq,
-				&expression.AttributeRef{Key: key},
-				&expression.AnyValue{Value: value.AsString()})
+			// The tag has no type, so this equality leaves its type unset too. It then matches
+			// the attribute whatever type the attribute was stored with (RFC 0005 §5.4).
+			if resourceKey, prefixed := strings.CutPrefix(key, legacyResourcePrefix); prefixed {
+				compare(expression.OpEq,
+					&expression.AttributeRef{Level: expression.LevelResource, Key: resourceKey},
+					&expression.AnyValue{Value: value.AsString()})
+				return true
+			}
+			predicates = append(predicates, tagPredicate(key, value.AsString()))
 			return true
 		})
 	}
@@ -109,7 +170,8 @@ func (q TraceQueryParams) ToFilterShape() TraceQueryParams {
 // superset — plus the service, the operation name and the inclusive duration bounds.
 // Everything else is refused with ErrFilterUnsupported, because widening a level a backend
 // never indexed, or reading `gt` as the inclusive bound the field carries, would answer a
-// different question than the one asked. ToFilterShape is the inverse and cannot fail.
+// different question than the one asked. ToFilterShape converts the other way and cannot fail;
+// a tag it shaped into the OR of tagPredicate is refused here, as any `or` is.
 func (q TraceQueryParams) ToLegacyShape() (TraceQueryParams, error) {
 	query := q
 	if query.Filter == nil {

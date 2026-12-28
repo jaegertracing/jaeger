@@ -257,6 +257,94 @@ func TestFindSpans_InvalidFilterShapeReturnsError(t *testing.T) {
 	assert.True(t, sawError, "FindSpans must yield the shape error rather than an empty, error-free result")
 }
 
+// TestFindSpans_ShapedTagFindsTagOnAnyLevel pins that a legacy tag shaped into a filter finds the
+// span that carries it on an event, a link or the instrumentation scope, as the trace-ID search
+// does, and not only on the span or the resource. The tag sits on a different span in each case.
+func TestFindSpans_ShapedTagFindsTagOnAnyLevel(t *testing.T) {
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
+	require.NoError(t, err)
+
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "frontend")
+	newSpan := func(ss ptrace.ScopeSpans, name string, id byte) ptrace.Span {
+		span := ss.Spans().AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{id})
+		span.SetSpanID(pcommon.SpanID{id})
+		span.SetName(name)
+		return span
+	}
+
+	// Each scope holds one span, so a tag set on one scope cannot reach the spans of another.
+	eventScope := rs.ScopeSpans().AppendEmpty()
+	newSpan(eventScope, "on-event", 1).Events().AppendEmpty().Attributes().PutStr("error.kind", "timeout")
+
+	linkScope := rs.ScopeSpans().AppendEmpty()
+	newSpan(linkScope, "on-link", 2).Links().AppendEmpty().Attributes().PutStr("error.kind", "timeout")
+
+	instrumentedScope := rs.ScopeSpans().AppendEmpty()
+	instrumentedScope.Scope().Attributes().PutStr("error.kind", "timeout")
+	newSpan(instrumentedScope, "on-scope", 3)
+
+	untaggedScope := rs.ScopeSpans().AppendEmpty()
+	newSpan(untaggedScope, "untagged", 4)
+
+	require.NoError(t, store.WriteTraces(context.Background(), traces))
+
+	attributes := pcommon.NewMap()
+	attributes.PutStr("error.kind", "timeout")
+	query := tracestore.TraceQueryParams{Attributes: attributes}.ToFilterShape()
+
+	var results []ptrace.Traces
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: query.Filter}) {
+		require.NoError(t, err)
+		results = append(results, chunk.Results)
+	}
+	require.Len(t, results, 1)
+	assert.ElementsMatch(t, []string{"on-event", "on-link", "on-scope"}, spanNames(results[0]),
+		"a tag on any level of a span matches it, as the trace search matches it")
+}
+
+// TestFindSpans_ShapedVirtualTagMatchesStatusOnly pins that error=true matches the span whose status
+// is Error, and not an OK span that has an event attribute named error, which is what the trace
+// search does.
+func TestFindSpans_ShapedVirtualTagMatchesStatusOnly(t *testing.T) {
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
+	require.NoError(t, err)
+
+	traces := ptrace.NewTraces()
+	rs := traces.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr("service.name", "frontend")
+	ss := rs.ScopeSpans().AppendEmpty()
+
+	failed := ss.Spans().AppendEmpty()
+	failed.SetTraceID(pcommon.TraceID{1})
+	failed.SetSpanID(pcommon.SpanID{1})
+	failed.SetName("failed")
+	failed.Status().SetCode(ptrace.StatusCodeError)
+
+	okWithEvent := ss.Spans().AppendEmpty()
+	okWithEvent.SetTraceID(pcommon.TraceID{2})
+	okWithEvent.SetSpanID(pcommon.SpanID{2})
+	okWithEvent.SetName("ok-with-event")
+	okWithEvent.Status().SetCode(ptrace.StatusCodeOk)
+	okWithEvent.Events().AppendEmpty().Attributes().PutStr("error", "true")
+
+	require.NoError(t, store.WriteTraces(context.Background(), traces))
+
+	attributes := pcommon.NewMap()
+	attributes.PutStr("error", "true")
+	query := tracestore.TraceQueryParams{Attributes: attributes}.ToFilterShape()
+
+	var results []ptrace.Traces
+	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: query.Filter}) {
+		require.NoError(t, err)
+		results = append(results, chunk.Results)
+	}
+	require.Len(t, results, 1)
+	assert.ElementsMatch(t, []string{"failed"}, spanNames(results[0]))
+}
+
 func TestSearchCapabilities_DeclareSpanSearchAndFilter(t *testing.T) {
 	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)

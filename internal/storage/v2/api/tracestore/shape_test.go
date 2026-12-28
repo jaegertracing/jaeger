@@ -20,6 +20,28 @@ func tag(op expression.Operator, key string, value string) *expression.Call {
 	return p.Compare(op, p.Attr(key), value)
 }
 
+// tagOnAnyLevel spells out the predicate a legacy tag becomes: the key equals the value at each
+// of the span, scope, resource, event and link levels.
+func tagOnAnyLevel(key string, value string) *expression.Call {
+	args := make([]expression.Expression, 0, 5)
+	for _, level := range []expression.Level{
+		expression.LevelSpan,
+		expression.LevelScope,
+		expression.LevelResource,
+		expression.LevelEvent,
+		expression.LevelLink,
+	} {
+		args = append(args, &expression.Call{
+			Op: expression.OpEq,
+			Args: []expression.Expression{
+				&expression.AttributeRef{Key: key, Level: level},
+				&expression.AnyValue{Value: value},
+			},
+		})
+	}
+	return &expression.Call{Op: expression.OpOr, Args: args}
+}
+
 // text builds a predicate on a built-in field against a text constant.
 func text(op expression.Operator, level expression.Level, name string, value string) *expression.Call {
 	return p.Compare(op, p.RefOf(&expression.FieldRef{Level: level, Name: name}), p.String(value))
@@ -336,7 +358,7 @@ func TestToFilterShape(t *testing.T) {
 	assert.Equal(t, []expression.Expression{
 		text(expression.OpEq, expression.LevelResource, expression.ResourceFieldService, "cart"),
 		text(expression.OpEq, expression.LevelSpan, expression.SpanFieldName, "GET /cart"),
-		tag(expression.OpEq, "http.status_code", "500"),
+		tagOnAnyLevel("http.status_code", "500"),
 		bound(expression.OpGte, 2*time.Second),
 		bound(expression.OpLte, 90*time.Second),
 	}, got.Filter.Args)
@@ -359,14 +381,14 @@ func TestToFilterShape_NeedsNoResolution(t *testing.T) {
 	assert.Equal(t, converted.Filter, resolved)
 }
 
-// TestToFilterShape_RoundTripsThroughLegacy pins that the two conversions invert each other,
-// which is what lets an interceptor be shown filter shape and storage still receive the fields
-// it was going to get.
+// TestToFilterShape_RoundTripsThroughLegacy pins that the two conversions invert each other for
+// the built-in fields, which is what lets an interceptor be shown filter shape and storage still
+// receive the fields it was going to get.
 func TestToFilterShape_RoundTripsThroughLegacy(t *testing.T) {
 	query := TraceQueryParams{
 		ServiceName:   "cart",
 		OperationName: "GET /cart",
-		Attributes:    attributes(map[string]string{"http.method": "GET"}),
+		Attributes:    pcommon.NewMap(),
 		DurationMin:   2 * time.Second,
 		DurationMax:   90 * time.Second,
 		SearchDepth:   20,
@@ -374,10 +396,17 @@ func TestToFilterShape_RoundTripsThroughLegacy(t *testing.T) {
 
 	back, err := query.ToFilterShape().ToLegacyShape()
 	require.NoError(t, err)
-	assert.Equal(t, query.Attributes.AsRaw(), back.Attributes.AsRaw())
-	expected, actual := query, back
-	expected.Attributes, actual.Attributes = pcommon.NewMap(), pcommon.NewMap()
-	assert.Equal(t, expected, actual)
+	assert.Equal(t, query, back)
+}
+
+// TestToFilterShape_TagDoesNotRoundTripThroughLegacy pins that a tag shaped into the OR over
+// the five levels is refused by ToLegacyShape, because a legacy field cannot carry an `or`, and
+// that a legacy reader is never handed a widened search it did not ask for.
+func TestToFilterShape_TagDoesNotRoundTripThroughLegacy(t *testing.T) {
+	query := TraceQueryParams{Attributes: attributes(map[string]string{"http.method": "GET"})}
+
+	_, err := query.ToFilterShape().ToLegacyShape()
+	require.ErrorIs(t, err, ErrFilterUnsupported)
 }
 
 func TestToFilterShape_LeavesAFilterAlone(t *testing.T) {
@@ -409,4 +438,29 @@ func TestToLegacyShape_WithoutAFilterIsUnchanged(t *testing.T) {
 	got, err := query.ToLegacyShape()
 	require.NoError(t, err)
 	assert.Equal(t, query, got)
+}
+
+// TestToFilterShape_VirtualTagMatchesSpanLevelOnly pins that a virtual tag such as error names the
+// span level alone, because the span search reads it off the span's status.
+func TestToFilterShape_VirtualTagMatchesSpanLevelOnly(t *testing.T) {
+	got := TraceQueryParams{Attributes: attributes(map[string]string{"error": "true"})}.ToFilterShape()
+	assert.Equal(t,
+		&expression.Call{Op: expression.OpEq, Args: []expression.Expression{
+			&expression.AttributeRef{Level: expression.LevelSpan, Key: "error"},
+			&expression.AnyValue{Value: "true"},
+		}},
+		got.Filter)
+}
+
+// TestToFilterShape_ResourcePrefixMatchesResourceLevel pins that a legacy key with the "resource."
+// prefix loses the prefix and matches only the resource level, rather than the five-level OR
+// that a plain tag becomes.
+func TestToFilterShape_ResourcePrefixMatchesResourceLevel(t *testing.T) {
+	got := TraceQueryParams{Attributes: attributes(map[string]string{"resource.region": "eu"})}.ToFilterShape()
+	assert.Equal(t,
+		&expression.Call{Op: expression.OpEq, Args: []expression.Expression{
+			&expression.AttributeRef{Level: expression.LevelResource, Key: "region"},
+			&expression.AnyValue{Value: "eu"},
+		}},
+		got.Filter)
 }
