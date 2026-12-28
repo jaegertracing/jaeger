@@ -117,11 +117,11 @@ service:
 			binary.Start(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			reader, err := createTraceReader(zap.NewNop(), ports.QueryGRPC)
+			reader, err := createTraceReader(zap.NewNop(), ports.QueryGRPC, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, reader.Close()) })
 			if phase.write {
-				writer, err := createTraceWriter(zap.NewNop(), otlpPort)
+				writer, err := createTraceWriter(zap.NewNop(), otlpPort, nil)
 				require.NoError(t, err)
 				require.NoError(t, writer.WriteTraces(ctx, makeTrace(phase.firstKind, phase.withKinds)))
 				require.NoError(t, writer.Close())
