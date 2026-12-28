@@ -385,8 +385,7 @@ func TestArchiveTraceFailureGRPC(t *testing.T) {
 
 func TestFindTracesSuccessGRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(mockTraceGRPC, nil)).Once()
+		mockTraceSearch(server.traceReader, traceIterator(mockTraceGRPC, nil))
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -412,8 +411,7 @@ func TestFindTracesSuccessGRPC(t *testing.T) {
 
 func TestFindTracesSuccess_SpanStreamingGRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(mockLargeTraceGRPC, nil)).Once()
+		mockTraceSearch(server.traceReader, traceIterator(mockLargeTraceGRPC, nil))
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -454,8 +452,7 @@ func TestFindTracesFailure_GRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
 		mockErrorGRPC := errors.New("whatsamattayou")
 
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(nil, mockErrorGRPC)).Once()
+		mockTraceIDSearch(server.traceReader, nil, mockErrorGRPC)
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -953,6 +950,24 @@ func TestNewGRPCHandlerWithEmptyOptions(t *testing.T) {
 	assert.NotNil(t, handler.nowFn)
 }
 
+// mockTraceIDSearch expects one search for trace IDs. The reader answers it with one chunk
+// that holds ids, or with err when err is not nil.
+func mockTraceIDSearch(reader *tracestoremocks.Reader, ids []tracestore.FoundTraceID, err error) {
+	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: ids}, err)
+		})).Once()
+}
+
+// mockTraceSearch expects one search for trace IDs, which finds one trace, and one request
+// for that trace, which the reader answers with traces.
+func mockTraceSearch(reader *tracestoremocks.Reader, traces iter.Seq2[[]ptrace.Traces, error]) {
+	foundTraceID := tracestore.FoundTraceID{TraceID: v1adapter.FromV1TraceID(mockTraceID)}
+	mockTraceIDSearch(reader, []tracestore.FoundTraceID{foundTraceID}, nil)
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{tracestore.GetTraceParams(foundTraceID)}).
+		Return(traces).Once()
+}
+
 func traceIterator(trace *model.Trace, err error) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
 		if err != nil {
@@ -993,7 +1008,7 @@ func TestFindTracesServiceNameRequired_GRPC(t *testing.T) {
 // TestFindTracesRefusedByQueryService_GRPC pins that api_v2 answers InvalidArgument for a search
 // the query service refuses on its envelope: one with no time range, which this handler used to
 // forward to storage, and one whose search depth is out of range, which it used to pass through.
-// No FindTraces expectation is set, so a request reaching storage aborts the test.
+// No expectation is set on the reader, so a request reaching storage aborts the test.
 func TestFindTracesRefusedByQueryService_GRPC(t *testing.T) {
 	tests := map[string]struct {
 		query   *api_v2.TraceQueryParameters

@@ -42,7 +42,7 @@ func TestFindTraces_RejectsPagination(t *testing.T) {
 		Pagination:  &Pagination{PageSize: 10},
 	})
 
-	_, err := collectTraces(qs.FindTraces(context.Background(), query))
+	_, err := collectTraces(FindTraces(context.Background(), qs, query))
 	require.ErrorIs(t, err, tracestore.ErrPaginationUnsupportedByFindTraces)
 	require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
 	assert.False(t, next.findCalled, "storage must not be queried")
@@ -269,7 +269,7 @@ func TestPrepareSearchQuery_PaginationZeroValueSkipsGate(t *testing.T) {
 	qs := interceptedService(next, fakeInterceptor{})
 	query := searchQuery(TraceQueryParams{ServiceName: "svc"})
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	assert.True(t, next.findCalled)
 }
