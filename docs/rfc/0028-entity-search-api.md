@@ -693,7 +693,10 @@ No milestone builds this. A later RFC can add it for each backend that needs it,
 - The UI and the MCP tools call `FindTraceSummaries` today, and M6 will move them to `Query`.
 - In RFC 0025 §3.7, the handlers of `FindTraces` call `FindTraceIDs`. With this RFC they will call `Query`.
 - In the second request for a summary, the number of trace IDs is at most the page size of the first request, and section 5.4 sets a maximum on the length of a list in a filter. For a reader that declares "trace IDs", the query service serves both requests itself (section 5.5).
-- A summary that the query service fills from a row with the incomplete-aggregates mark must set the `truncated` field that RFC 0025 §3.5 adds to a trace summary.
+- RFC 0025 §3.5 adds a `truncated` field to a trace summary. The query service must set it in each of these cases:
+  - The query service filled the summary from a row with the incomplete-aggregates mark.
+  - The response to the second request has `truncated` set. The query service cannot tell which traces lack a service, so it must set the field on every summary of the page.
+  - The trace has a span outside the time range of the second request, because the maximum on the width cut that range. A service whose spans all start outside the range is then missing from `services`.
 
 ### SQL (section 5.7)
 
