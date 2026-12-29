@@ -47,8 +47,8 @@ func (s *SpanReader) FindTraceSummaries(
 	defer span.End()
 
 	// Phase 1: discover the trace IDs matching the full query filter. FindTraceIDs
-	// validates the query and applies the default search depth, exactly as the
-	// FindTraces path does, so neither is duplicated here.
+	// validates the query and applies the default search depth, so neither is
+	// duplicated here.
 	traceIDs, err := s.FindTraceIDs(ctx, traceQuery)
 	if err != nil {
 		return nil, err

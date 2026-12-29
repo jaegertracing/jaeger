@@ -152,14 +152,6 @@ func (r *Reader) buildGetTracesQuery(params tracestore.GetTraceParams) (string, 
 	return q.String(), args
 }
 
-func (r *Reader) buildFindTracesQuery(traceIDs []tracestore.FoundTraceID) (string, []any) {
-	q := r.newSQLBuilder()
-	q.appendSelectSpans()
-	args := q.appendWhereTraces(traceIDs)
-	q.appendClause("ORDER BY s.trace_id")
-	return q.String(), args
-}
-
 // appendWhereTraces writes the WHERE clause that selects every span of the given traces, each
 // trace within its own bounds.
 func (q *sqlBuilder) appendWhereTraces(traceIDs []tracestore.FoundTraceID) []any {
