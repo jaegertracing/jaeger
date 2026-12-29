@@ -106,7 +106,7 @@ func FindTraces(
 			yield(nil, ErrFindTracesDisabled)
 			return
 		}
-		// The FindTraces response has no field for a continuation token (RFC 0014 §4).
+		// The FindTraces response has no field for a continuation token.
 		if query.Pagination != nil {
 			yield(nil, tracestore.ErrPaginationUnsupportedByFindTraces)
 			return
