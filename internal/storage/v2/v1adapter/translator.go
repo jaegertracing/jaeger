@@ -4,8 +4,6 @@
 package v1adapter
 
 import (
-	"iter"
-
 	jaegertranslator "github.com/open-telemetry/opentelemetry-collector-contrib/pkg/translator/jaeger"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -34,26 +32,6 @@ func V1BatchesToTraces(batches []*model.Batch) ptrace.Traces {
 	return traces
 }
 
-// V1TracesFromSeq2 converts an interator of ptrace.Traces chunks into v1 traces.
-func V1TracesFromSeq2(otelSeq iter.Seq2[[]ptrace.Traces, error]) ([]*model.Trace, error) {
-	var (
-		jaegerTraces []*model.Trace
-		iterErr      error
-	)
-	jptrace.AggregateTraces(otelSeq)(func(otelTrace ptrace.Traces, err error) bool {
-		if err != nil {
-			iterErr = err
-			return false
-		}
-		jaegerTraces = append(jaegerTraces, modelTraceFromOtelTrace(otelTrace))
-		return true
-	})
-	if iterErr != nil {
-		return nil, iterErr
-	}
-	return jaegerTraces, nil
-}
-
 // V1TraceToOtelTrace converts v1 traces (*model.Trace) to Otel traces (ptrace.Traces)
 func V1TraceToOtelTrace(jTrace *model.Trace) ptrace.Traces {
 	batches := createBatchesFromModelTrace(jTrace)
@@ -70,33 +48,6 @@ func createBatchesFromModelTrace(jTrace *model.Trace) []*model.Batch {
 		Spans: jTrace.Spans,
 	}
 	return []*model.Batch{batch}
-}
-
-// modelTraceFromOtelTrace extracts spans from otel traces
-func modelTraceFromOtelTrace(otelTrace ptrace.Traces) *model.Trace {
-	var spans []*model.Span
-	batches := V1BatchesFromTraces(otelTrace)
-	for _, batch := range batches {
-		for _, span := range batch.Spans {
-			if span.Process == nil {
-				proc := *batch.Process // shallow clone
-				span.Process = &proc
-			}
-			spans = append(spans, span)
-
-			if span.Process.Tags == nil {
-				span.Process.Tags = []model.KeyValue{}
-			}
-
-			if span.References == nil {
-				span.References = []model.SpanRef{}
-			}
-			if span.Tags == nil {
-				span.Tags = []model.KeyValue{}
-			}
-		}
-	}
-	return &model.Trace{Spans: spans}
 }
 
 func createSpanMapFromBatches(batches []*model.Batch) map[model.SpanID]*model.Span {

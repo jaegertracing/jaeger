@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 )
@@ -73,7 +72,7 @@ func newTimeoutStreamInterceptor(timeout time.Duration) grpc.StreamServerInterce
 // limit, because a client may keep their streams open for as long as it wants.
 func isQueryAPIServer(srv any) bool {
 	switch srv.(type) {
-	case api_v3.QueryServiceServer, api_v3.CapabilitiesServer, api_v2.QueryServiceServer:
+	case api_v3.QueryServiceServer, api_v3.CapabilitiesServer:
 		return true
 	default:
 		return false
