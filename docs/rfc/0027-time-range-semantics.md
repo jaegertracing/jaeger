@@ -308,8 +308,8 @@ A request for a trace by its ID carries two optional instants: `Start` and `End`
 
 The pair tells a backend which data it can skip when it loads the trace. The contract of a load by trace ID is:
 
-- Both timestamps are optional. When a request has neither, the server SHOULD return every span of the trace. As in section 3.4, a limit that RFC 0026 requires may cut the trace.
-- When a request has a timestamp, a backend MAY skip the data that is older than the first timestamp or newer than the second, by a margin that the backend chooses. A backend may also ignore the pair.
+- Both timestamps are optional hints. Without hints, the server SHOULD return every span of the trace. As in section 3.4, a limit that RFC 0026 requires may cut the trace.
+- With hints, a backend MAY skip the data that is older than the first timestamp or newer than the second, by a margin that the backend chooses. A backend may also ignore the pair.
 - A caller SHOULD pass the pair that a search returned for that trace. With other values, the server MAY return an incomplete trace.
 - A response that is incomplete because of the pair does not say so. R6 of RFC 0026 requires a statement only for a trace that is cut at a limit, and a backend that skips data does not know whether the data held spans of the trace.
 

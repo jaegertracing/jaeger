@@ -100,17 +100,17 @@ type Reader interface {
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know which data they can skip.
 //
-// Start and End are optional. Without them, a Reader SHOULD return every span of the
-// trace, up to the limit on spans per trace where one applies. With them, a Reader MAY
+// Start and End are optional hints. Without hints, a Reader SHOULD return every span of the
+// trace, up to the limit on spans per trace where one applies. With hints, a Reader MAY
 // skip the data that is older than Start or newer than End, by a margin that the Reader
 // chooses. A caller should pass the Start and End that a search returned for the trace in
 // FoundTraceID. With other values, a Reader MAY return an incomplete trace (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
-	// Start is optional. See the comment on GetTraceParams.
+	// Start is an optional hint. See the comment on GetTraceParams.
 	Start time.Time
-	// End is optional. See the comment on GetTraceParams.
+	// End is an optional hint. See the comment on GetTraceParams.
 	End time.Time
 }
 
