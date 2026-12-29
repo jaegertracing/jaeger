@@ -1374,3 +1374,137 @@ func TestHandler_FindSpansPreservesQuery(t *testing.T) {
 	reader.AssertExpectations(t)
 	reader.AssertNotCalled(t, "SearchCapabilities", mock.Anything)
 }
+
+func TestHandler_FindSpansPaginationBounds(t *testing.T) {
+	tests := []struct {
+		name       string
+		pagination *storage.Pagination
+		want       tracestore.Pagination
+	}{
+		{
+			name: "missing pagination defaults",
+			want: tracestore.Pagination{PageSize: tracestore.DefaultPageSize},
+		},
+		{
+			name:       "zero page size defaults",
+			pagination: &storage.Pagination{PageToken: "cursor"},
+			want:       tracestore.Pagination{PageSize: tracestore.DefaultPageSize, PageToken: "cursor"},
+		},
+		{
+			name:       "oversized page size is clamped",
+			pagination: &storage.Pagination{PageSize: tracestore.MaxPageSize + 1, PageToken: "cursor"},
+			want:       tracestore.Pagination{PageSize: tracestore.MaxPageSize, PageToken: "cursor"},
+		},
+		{
+			name:       "valid page size is preserved",
+			pagination: &storage.Pagination{PageSize: 25, PageToken: "cursor"},
+			want:       tracestore.Pagination{PageSize: 25, PageToken: "cursor"},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reader := new(tracestoremocks.Reader)
+			wantQuery := tracestore.SpanQueryParams{Pagination: test.want}
+			reader.On("FindSpans", mock.Anything, wantQuery).Return(spanSequence(nil, nil)).Once()
+			handler := NewHandler(reader, nil, nil)
+
+			err := handler.FindSpans(&storage.FindSpansRequest{
+				Query: &storage.SpanQueryParameters{Pagination: test.pagination},
+			}, &spanStream{})
+
+			require.NoError(t, err)
+			reader.AssertExpectations(t)
+		})
+	}
+}
+
+func TestHandler_TracePaginationBounds(t *testing.T) {
+	tests := []struct {
+		name        string
+		searchDepth int32
+		pagination  *storage.Pagination
+		want        *tracestore.Pagination
+		wantErr     string
+	}{
+		{
+			name:       "oversized page size is clamped",
+			pagination: &storage.Pagination{PageSize: tracestore.MaxPageSize + 1, PageToken: "cursor"},
+			want:       &tracestore.Pagination{PageSize: tracestore.MaxPageSize, PageToken: "cursor"},
+		},
+		{
+			name:       "valid page size is preserved",
+			pagination: &storage.Pagination{PageSize: 25, PageToken: "cursor"},
+			want:       &tracestore.Pagination{PageSize: 25, PageToken: "cursor"},
+		},
+		{
+			name:       "empty pagination is refused",
+			pagination: &storage.Pagination{},
+			wantErr:    "page size is required whenever pagination is present",
+		},
+		{
+			name:        "pagination with search depth is refused",
+			searchDepth: 10,
+			pagination:  &storage.Pagination{PageSize: 25},
+			wantErr:     "it cannot be combined with search depth",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Run("FindTraceIDs", func(t *testing.T) {
+				reader := new(tracestoremocks.Reader)
+				if test.wantErr == "" {
+					reader.On("FindTraceIDs", mock.Anything, mock.MatchedBy(func(q tracestore.TraceQueryParams) bool {
+						return q.Pagination != nil && *q.Pagination == *test.want && q.SearchDepth == 0
+					})).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {})).Once()
+				}
+				handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+
+				_, err := handler.FindTraceIDs(context.Background(), &storage.FindTraceIDsRequest{
+					Query: &storage.TraceQueryParameters{
+						SearchDepth: test.searchDepth,
+						Pagination:  test.pagination,
+					},
+				})
+
+				if test.wantErr != "" {
+					require.Error(t, err)
+					assert.Equal(t, codes.InvalidArgument, status.Code(err))
+					require.ErrorContains(t, err, test.wantErr)
+					require.ErrorIs(t, readerError(err), tracestore.ErrPaginationInvalid)
+					reader.AssertNotCalled(t, "FindTraceIDs", mock.Anything, mock.Anything)
+					return
+				}
+				require.NoError(t, err)
+				reader.AssertExpectations(t)
+			})
+
+			t.Run("FindTraceSummaries", func(t *testing.T) {
+				reader := new(tracestoremocks.Reader)
+				if test.wantErr == "" {
+					reader.On("FindTraceSummaries", mock.Anything, mock.MatchedBy(func(q tracestore.TraceQueryParams) bool {
+						return q.Pagination != nil && *q.Pagination == *test.want && q.SearchDepth == 0
+					})).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {})).Once()
+				}
+				handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+
+				err := handler.FindTraceSummaries(&storage.FindTraceSummariesRequest{
+					Query: &storage.TraceQueryParameters{
+						SearchDepth: test.searchDepth,
+						Pagination:  test.pagination,
+					},
+				}, &summaryStream{})
+
+				if test.wantErr != "" {
+					require.Error(t, err)
+					assert.Equal(t, codes.InvalidArgument, status.Code(err))
+					require.ErrorContains(t, err, test.wantErr)
+					require.ErrorIs(t, readerError(err), tracestore.ErrPaginationInvalid)
+					reader.AssertNotCalled(t, "FindTraceSummaries", mock.Anything, mock.Anything)
+					return
+				}
+				require.NoError(t, err)
+				reader.AssertExpectations(t)
+			})
+		})
+	}
+}

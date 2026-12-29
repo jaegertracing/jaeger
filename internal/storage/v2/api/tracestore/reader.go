@@ -195,9 +195,14 @@ type TraceQueryParams struct {
 	Pagination *Pagination
 }
 
-// MaxPageSize is the largest Pagination.PageSize the query service accepts. A larger request
-// is clamped down to this value rather than refused, the treatment AIP-158 prescribes for a
-// page-size field (RFC 0014 §4).
+// DefaultPageSize bounds a span search whose caller left the page size unset. A span query has
+// no SearchDepth, so the page size is its only bound (RFC 0016 §6), and the query service and
+// the remote storage server fill it in before dispatching to a Reader.
+const DefaultPageSize uint32 = 100
+
+// MaxPageSize is the largest Pagination.PageSize the query service and the remote storage
+// server accept. A larger request is clamped down to this value rather than refused, the
+// treatment AIP-158 prescribes for a page-size field (RFC 0014 §4).
 const MaxPageSize uint32 = 10000
 
 // Pagination asks for one page of a search result and, on continuation, says where the

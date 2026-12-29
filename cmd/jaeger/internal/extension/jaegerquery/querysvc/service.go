@@ -30,7 +30,7 @@ const DefaultSearchDepth uint32 = 100
 // DefaultPageSize bounds a span search whose caller left the page size unset. A span query has
 // no SearchDepth, so the page size is its only bound (RFC 0016 §6), and a Reader never receives
 // a query without one. It is applied here for the same reason as DefaultSearchDepth.
-const DefaultPageSize uint32 = DefaultSearchDepth
+const DefaultPageSize uint32 = tracestore.DefaultPageSize
 
 // QueryServiceOptions holds the configuration options for the query service.
 type QueryServiceOptions struct {
