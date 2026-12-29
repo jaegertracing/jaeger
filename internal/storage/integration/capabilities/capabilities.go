@@ -111,9 +111,6 @@ type Capabilities struct {
 	// when StartTimeMax is less than one unit of its storage after the start of the span, which
 	// RFC 0027 §3.6 puts in the range.
 	searchExcludesSpanBelowUpperBound bool
-	// dependenciesIncludeUpperBound declares a dependency reader that returns a stored record
-	// whose timestamp is exactly EndTime (RFC 0027 §3.5).
-	dependenciesIncludeUpperBound bool
 	// nonRepeatableReads declares a deployment whose reads are not repeatable across separate
 	// requests: reads are repeatable when a record that one request returned is returned by every
 	// later request. A deployment whose requests may be answered by different replicas does not
@@ -163,12 +160,6 @@ func (c Capabilities) SearchExcludesLowerBound() bool {
 // upper bound of its time range is less than one unit of the storage after the start of the span.
 func (c Capabilities) SearchExcludesSpanBelowUpperBound() bool {
 	return c.searchExcludesSpanBelowUpperBound
-}
-
-// DependenciesIncludeUpperBound returns true if a dependency request returns a stored record
-// whose timestamp is exactly the upper bound of its time range.
-func (c Capabilities) DependenciesIncludeUpperBound() bool {
-	return c.dependenciesIncludeUpperBound
 }
 
 // ReadsAreRepeatable returns true if the reads of the deployment are repeatable.
@@ -371,9 +362,8 @@ func Elasticsearch() Capabilities {
 		// The span document has no field for the trace state, so a filter naming it is refused.
 		traceStateRefused: true,
 		// The summary aggregation cannot tell whether the parent of a span is in the trace.
-		summaryOrphanCountAlwaysZero:  true,
-		searchIncludesUpperBound:      true,
-		dependenciesIncludeUpperBound: true,
+		summaryOrphanCountAlwaysZero: true,
+		searchIncludesUpperBound:     true,
 		skipList: []string{
 			// FindSpans orders by the built-in fields (RFC 0016 M4, M11), not yet by an attribute.
 			spanAttributeOrderingTest,

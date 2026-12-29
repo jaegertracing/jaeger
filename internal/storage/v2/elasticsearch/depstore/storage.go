@@ -93,5 +93,5 @@ func (s *DependencyStore) GetDependencies(ctx context.Context, endTs time.Time, 
 }
 
 func buildTSQuery(endTs time.Time, lookback time.Duration) query.Query {
-	return query.NewRangeQuery("timestamp").Gte(endTs.Add(-lookback)).Lte(endTs)
+	return query.NewRangeQuery("timestamp").Gte(endTs.Add(-lookback)).Lt(endTs)
 }
