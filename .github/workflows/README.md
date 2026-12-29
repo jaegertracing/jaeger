@@ -163,17 +163,14 @@ The following workflows operate independently and are **not** part of the orches
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)
 - **pr-changelog-label.yml** - Requires a `changelog:` label on every PR
-- **pr-author-quota.yml** - Labels the PRs that exceed their author's limit of open PRs
-- **pr-duplicates.yml** - Labels the PRs that duplicate an older PR linked to the same issue. Pull request and issue events dispatch the workflow on the default branch, and the dispatched run labels the duplicates
-- **pr-linked-issue.yml** - Adds either `missing-issue` or `unapproved-issue` to a PR from an outside contributor that has no linked open `help wanted` issue, and comments with the policy. Pull request and issue events dispatch the workflow on the default branch, once for each pull request to check. A daily run closes the PRs that still carry one of the two labels a week after that comment
-- **pr-waiting-for-author.yml** - Adds the `waiting-for-author` label when a maintainer comments in the PR conversation, and removes it when the author replies there or pushes anything other than a merge from the base branch
+- **pr-lifecycle.yml** - Reconciles the policy labels of every open PR, and its comments, in one dry run. It reports each planned change in its job summary and changes nothing
 - **dco_merge_group.yml** - DCO verification for merge groups
 
 ### Opt-in Checks
 - **ci-backward-compatibility.yml** - Writes the integration corpus with a Jaeger built from both the latest release and `main` and reads it back with the one built from the pull request. A backend joins by adding a matrix entry carrying the command that stands its storage up. Each job builds a second Jaeger and stands up a storage backend, so the workflow runs only on a pull request labelled `ci:backward-compat`, and it gates nothing.
 
 ### Scheduled Maintenance
-- **stale.yml** - Marks and closes stale issues/PRs
+- **stale.yml** - Marks and closes stale issues
 - **scorecard.yml** - Security scorecard scanning
 
 ### Special Cases
