@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-09-22
-- **Last Updated:** 2026-09-22
+- **Last Updated:** 2026-12-29
 - **Issue:** [jaegertracing/jaeger#6467](https://github.com/jaegertracing/jaeger/issues/6467)
 - **Related:** [RFC 0011 (trace summary API)](0011-trace-summary-api.md), [RFC 0014 (search result pagination)](0014-search-result-pagination.md), [RFC 0016 (span search)](0016-span-search.md)
 
@@ -161,7 +161,7 @@ One line corresponds to one gRPC stream message, whatever that message is for th
 
 | RPC | One line is | Notes |
 | --- | --- | --- |
-| `GetTrace` | one `TracesData` | With `rawTraces=false` (the HTTP query parameter for the proto field `raw_traces`; default) the query service aggregates storage chunks, so each line is one adjusted trace, complete up to the query service's `MaxTraceSize` limit, beyond which the aggregator truncates the trace and marks it as truncated. With `rawTraces=true` storage chunks pass through and a large trace may span consecutive lines, as it does over gRPC. Archive-storage results follow primary-storage results. |
+| `GetTrace` | one `TracesData` | With `rawTraces=false` (the HTTP query parameter for the proto field `raw_traces`; default) the query service aggregates storage chunks, so each line is one adjusted trace, complete up to the query service's `MaxSpansPerTrace` limit, beyond which the aggregator truncates the trace and marks it as truncated. With `rawTraces=true` storage chunks pass through and a large trace may span consecutive lines, as it does over gRPC. Archive-storage results follow primary-storage results. |
 | `FindTraces` | one `TracesData` | Same rules as `GetTrace`. |
 | `FindTraceSummaries` | one `FindTraceSummariesResponse` | `next_page_token` is set only on the last line, as in the gRPC stream. |
 | `FindSpans` (RFC 0016) | one `FindSpansResponse` | Each line carries a `spans` `TracesData` holding one storage chunk; a trace's matching spans may span consecutive lines. `next_page_token` is set only on the last line. |

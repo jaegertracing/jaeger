@@ -3,7 +3,7 @@
 - **Status:** Partially Implemented, M1 and M2 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-23
-- **Last Updated:** 2026-12-28
+- **Last Updated:** 2026-12-29
 - **Issue:** [#9002](https://github.com/jaegertracing/jaeger/issues/9002)
 - **Related:** [RFC 0005](./0005-structured-query-filters.md), [RFC 0011](./0011-trace-summary-api.md), [RFC 0014](./0014-search-result-pagination.md), [RFC 0016](./0016-span-search.md), [RFC 0019](./0019-sql-query-surface.md), [RFC 0023](./0023-service-hops.md), [RFC 0026](./0026-service-behavior-rules.md)
 
@@ -215,7 +215,7 @@ The time range selects traces. It does not select which spans of a selected trac
 
 As a result, the list of results can show a trace whose own `start_time` is before the lower bound of the range: the trace matched through a later span, and the list shows the `start_time` of the trace. This is intended. A long trace appears in every range in which one of its spans matches. A trace summary is computed over every span of the matched trace in the same way. A search for spans returns spans and not traces, so it returns only the spans that start in the range.
 
-In this RFC "every span" and "whole" mean that the time range adds no filter: a backend leaves out no span of a matched trace because of when the span starts. The words do not override a limit that [RFC 0026](./0026-service-behavior-rules.md) requires. A response that is cut at such a limit, for example at `max_trace_size`, follows this RFC, and R6 of RFC 0026 requires the response to say that it was cut.
+In this RFC "every span" and "whole" mean that the time range adds no filter: a backend leaves out no span of a matched trace because of when the span starts. The words do not override a limit that [RFC 0026](./0026-service-behavior-rules.md) requires. A response that is cut at such a limit, for example at `max_spans_per_trace`, follows this RFC, and R6 of RFC 0026 requires the response to say that it was cut.
 
 ### 3.5 An aggregate query assigns each item to one range
 
