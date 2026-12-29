@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -139,6 +140,11 @@ func validateFilterShape(filter *expression.Call) error {
 	if filter == nil {
 		return nil
 	}
+	for _, arg := range filter.Args {
+		if isNilExpression(arg) {
+			return fmt.Errorf("%w: %q has a nil term", tracestore.ErrFilterInvalid, filter.Op)
+		}
+	}
 	switch filter.Op {
 	case expression.OpAnd, expression.OpOr:
 		if len(filter.Args) == 0 {
@@ -196,6 +202,22 @@ func errArity(filter *expression.Call) error {
 		tracestore.ErrFilterInvalid, filter.Op, len(filter.Args))
 }
 
+// isNilExpression reports whether expr is nil, or a typed nil such as a (*expression.Call)(nil)
+// boxed in the interface. A remote-storage client can send one, the type assertions in the
+// helpers below accept it, and the first field read would then panic on it.
+func isNilExpression(expr expression.Expression) bool {
+	if expr == nil {
+		return true
+	}
+	value := reflect.ValueOf(expr)
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return value.IsNil()
+	default:
+		return false
+	}
+}
+
 // preparedFilter is a filter whose shape has been validated and whose regular
 // expressions have been compiled, once per search rather than once per span.
 type preparedFilter struct {
@@ -230,9 +252,12 @@ func prepareFilter(filter *expression.Call) (preparedFilter, error) {
 // span. A regex pattern folds case instead, because lowering its text would turn an escape such
 // as `\D` into another one. The input is not modified.
 func lowerIDConstants(filter *expression.Call) *expression.Call {
+	if filter == nil {
+		return nil
+	}
 	args := make([]expression.Expression, len(filter.Args))
 	for i, arg := range filter.Args {
-		if nested, ok := arg.(*expression.Call); ok {
+		if nested, ok := arg.(*expression.Call); ok && nested != nil {
 			args[i] = lowerIDConstants(nested)
 		} else {
 			args[i] = arg
@@ -246,7 +271,7 @@ func lowerIDConstants(filter *expression.Call) *expression.Call {
 
 func isIDField(expr expression.Expression) bool {
 	ref, ok := expr.(*expression.FieldRef)
-	if !ok {
+	if !ok || ref == nil {
 		return false
 	}
 	switch ref.Level {
@@ -263,10 +288,19 @@ func isIDField(expr expression.Expression) bool {
 func lowerConstant(op expression.Operator, value expression.Expression) expression.Expression {
 	switch v := value.(type) {
 	case *expression.StringValue:
+		if v == nil {
+			return value
+		}
 		return &expression.StringValue{Value: lowerHex(op, v.Value)}
 	case *expression.AnyValue:
+		if v == nil {
+			return value
+		}
 		return &expression.AnyValue{Value: lowerHex(op, v.Value)}
 	case *expression.List:
+		if v == nil {
+			return value
+		}
 		values := make([]string, len(v.Values))
 		for i, text := range v.Values {
 			values[i] = strings.ToLower(text)

@@ -881,6 +881,38 @@ func TestValidateFilterShape_Invalid(t *testing.T) {
 			wantErrIs:  tracestore.ErrFilterInvalid,
 			wantErrMsg: `"not" cannot take 0 arguments`,
 		},
+		{
+			name:       "and with a nil predicate",
+			filter:     call(expression.OpAnd, (*expression.Call)(nil), call(expression.OpExists, nameRef)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name:       "or with a nil predicate",
+			filter:     call(expression.OpOr, call(expression.OpExists, nameRef), (*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name:       "not with a nil predicate",
+			filter:     call(expression.OpNot, (*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name: "some with a nil predicate",
+			filter: call(expression.OpSome, &expression.NestedRef{Level: expression.LevelLink},
+				(*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name: "eq with a nil constant",
+			filter: call(expression.OpEq,
+				fieldRef(expression.LevelSpan, expression.SpanFieldTraceID), (*expression.StringValue)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -891,6 +923,47 @@ func TestValidateFilterShape_Invalid(t *testing.T) {
 				assert.ErrorContains(t, err, tt.wantErrMsg)
 			}
 		})
+	}
+}
+
+// TestPrepareFilter_RefusesNilTerms pins that a typed nil a remote-storage client can send is
+// refused as an invalid filter instead of panicking while the ID constants are lowered: the type
+// assertion in lowerIDConstants, isIDField and lowerConstant succeeds on a nil pointer, and the
+// field read after it would take the whole search down.
+func TestPrepareFilter_RefusesNilTerms(t *testing.T) {
+	traceIDRef := fieldRef(expression.LevelSpan, expression.SpanFieldTraceID)
+	nilCall := (*expression.Call)(nil)
+	tests := []struct {
+		name   string
+		filter *expression.Call
+	}{
+		{"and with a nil predicate", call(expression.OpAnd, nilCall, call(expression.OpExists, traceIDRef))},
+		{"or with a nil predicate", call(expression.OpOr, call(expression.OpExists, traceIDRef), nilCall)},
+		{"not with a nil predicate", call(expression.OpNot, nilCall)},
+		{"some with a nil predicate", call(expression.OpSome, &expression.NestedRef{Level: expression.LevelLink}, nilCall)},
+		{"eq with a nil string constant", call(expression.OpEq, traceIDRef, (*expression.StringValue)(nil))},
+		{"eq with a nil any constant", call(expression.OpEq, traceIDRef, (*expression.AnyValue)(nil))},
+		{"in with a nil list", call(expression.OpIn, traceIDRef, (*expression.List)(nil))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := prepareFilter(tt.filter)
+			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
+		})
+	}
+}
+
+// TestLowerIDConstants_GuardsNilTerms pins the nil guards in the helpers themselves, for a tree
+// that reaches them without validateFilterShape, which is the path evalPredicate takes.
+func TestLowerIDConstants_GuardsNilTerms(t *testing.T) {
+	assert.Nil(t, lowerIDConstants(nil))
+	assert.False(t, isIDField(nil))
+	assert.False(t, isIDField((*expression.FieldRef)(nil)))
+	assert.False(t, isIDField((*expression.Call)(nil)))
+	for _, value := range []expression.Expression{
+		(*expression.StringValue)(nil), (*expression.AnyValue)(nil), (*expression.List)(nil),
+	} {
+		assert.NotPanics(t, func() { assert.Equal(t, value, lowerConstant(expression.OpEq, value)) })
 	}
 }
 
