@@ -12,7 +12,7 @@ import (
 
 // calleeServiceAttributes lists the span attributes that name the callee of a
 // call, in the order of RFC 0023, section 3.3. The first one that a span
-// carries gives the service name of a synthetic node. Where the semantic
+// carries gives the service name of a synthetic service node. Where the semantic
 // conventions renamed an attribute, the newest name comes first.
 var calleeServiceAttributes = []string{
 	// These four name the peer service.
@@ -32,25 +32,25 @@ var calleeServiceAttributes = []string{
 	"server.address",
 }
 
-// syntheticNodeCaller is a span whose callee reported no spans, so that it
-// becomes the caller span of a synthetic node.
-type syntheticNodeCaller struct {
+// syntheticServiceNodeCaller is a span whose callee reported no spans, so that
+// it becomes the caller span of a synthetic service node.
+type syntheticServiceNodeCaller struct {
 	// index is the index of the span in spanForest.spans.
 	index int
-	// calleeService is the service name of the synthetic node.
+	// calleeService is the service name of the synthetic service node.
 	calleeService string
 }
 
-// syntheticNodeCallers returns the spans that add a synthetic node by RFC
-// 0023, section 3.3: each CLIENT or PRODUCER span that has no entry span below
-// it at any depth and no CLIENT or PRODUCER span above it in its node. isEntry
-// reports for each span whether it is the entry span of a node, and
-// compareSpans orders two spans by start time and then by ID.
-func syntheticNodeCallers(
+// syntheticServiceNodeCallers returns the spans that add a synthetic service
+// node by RFC 0023, section 3.3: each CLIENT or PRODUCER span that has no entry
+// span below it at any depth and no CLIENT or PRODUCER span above it in its
+// service node. isEntry reports for each span whether it is the entry span of a
+// service node, and compareSpans orders two spans by start time and then by ID.
+func syntheticServiceNodeCallers(
 	forest spanForest,
 	isEntry []bool,
 	compareSpans func(a, b int) int,
-) []syntheticNodeCaller {
+) []syntheticServiceNodeCaller {
 	spans, parentOf := forest.spans, forest.parentOf
 
 	// hasEntryBelow[i] reports whether an entry span is below span i. Children
@@ -63,11 +63,12 @@ func syntheticNodeCallers(
 	}
 
 	// outermostClientSpanOf[i] is the index of the outermost CLIENT or PRODUCER
-	// span that is span i or is above it in the node of span i, or noSpan.
+	// span that is span i or is above it in the service node of span i, or
+	// noSpan.
 	outermostClientSpanOf := make([]int, len(spans))
 	depthOf := make([]int, len(spans))
 	// clientSpansBelowOf holds, for an outermost span, the CLIENT and PRODUCER
-	// spans below it in its node.
+	// spans below it in its service node.
 	clientSpansBelowOf := make(map[int][]int)
 	for _, i := range forest.parentsFirst {
 		outermostClientSpanOf[i] = noSpan
@@ -87,7 +88,7 @@ func syntheticNodeCallers(
 		}
 	}
 
-	var callers []syntheticNodeCaller
+	var callers []syntheticServiceNodeCaller
 	for i := range spans {
 		if outermostClientSpanOf[i] != i || hasEntryBelow[i] {
 			continue
@@ -97,7 +98,7 @@ func syntheticNodeCallers(
 		slices.SortFunc(clientSpansBelow, func(a, b int) int {
 			return cmp.Or(cmp.Compare(depthOf[a], depthOf[b]), compareSpans(a, b))
 		})
-		callers = append(callers, syntheticNodeCaller{
+		callers = append(callers, syntheticServiceNodeCaller{
 			index:         i,
 			calleeService: calleeService(spans, i, clientSpansBelow),
 		})
@@ -105,10 +106,10 @@ func syntheticNodeCallers(
 	return callers
 }
 
-// calleeService returns the service name of the synthetic node of a caller
-// span. The attributes are tried on the caller span first and then on each of
-// clientSpansBelow, so an attribute late in the list on the caller span wins
-// over an earlier one on a span below it. An attribute with an empty value
+// calleeService returns the service name of the synthetic service node of a
+// caller span. The attributes are tried on the caller span first and then on
+// each of clientSpansBelow, so an attribute late in the list on the caller span
+// wins over an earlier one on a span below it. An attribute with an empty value
 // names nothing.
 func calleeService(spans []span, callerSpan int, clientSpansBelow []int) string {
 	for _, key := range calleeServiceAttributes {

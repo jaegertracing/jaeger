@@ -224,7 +224,7 @@ An aggregate query counts items, and one timestamp of each item places it in exa
 - A storage backend that answers an aggregate query must assign each item to a time range by one timestamp of that item, and must compare that timestamp as section 3.2 defines.
 - A storage backend must not test whether a whole trace lies inside the range, or whether a trace overlaps the range, to decide whether the items of that trace are counted.
 
-For the dependency graph the item is a call between two services, which [RFC 0023](./0023-service-hops.md) names a "hop" between two nodes.
+For the dependency graph the item is a call between two services, which [RFC 0023](./0023-service-hops.md) names a "hop" between two service nodes.
 
 - A storage backend that computes the dependency graph from spans must count a hop in the range that contains the `start_time` of the entry span of the callee node.
 - When the callee reported no spans, the backend must use the `start_time` of the span of the caller that made the call.
@@ -533,7 +533,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Size: part of the change to the reference implementation below. The result changes.
 - **6.3.6 Reference implementation of RFC 0023**: `AddTrace` of `DependencyGraph` in `internal/servicehops/dependencies.go:50`, and the older code path that Badger and Memory use while the feature gate of RFC 0023 is off.
   - Before: takes a whole trace and counts every hop of it.
-  - Change: takes the time range as well, and counts the hops that section 3.5 assigns to it. A hop holds no `start_time` (`Node` in `internal/servicehops/nodes.go:32-67`), so the change adds one before it can compare a hop with the range. The shared corpus of `internal/storage/integration` gains a trace that crosses a bound of a dependency request.
+  - Change: takes the time range as well, and counts the hops that section 3.5 assigns to it. A hop holds no `start_time` (`ServiceNode` in `internal/servicehops/service_nodes.go:33-68`), so the change adds one before it can compare a hop with the range. The shared corpus of `internal/storage/integration` gains a trace that crosses a bound of a dependency request.
   - Size L, with the Badger and Memory entries above, because those two backends count the hops through the reference implementation while the feature gate of RFC 0023 is on, and through the older code path otherwise. The change covers both. The result changes.
 - **6.3.7 Query service**: `cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go:600-605`.
   - Before: builds the range `end - lookback` to `end`.
