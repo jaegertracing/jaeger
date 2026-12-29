@@ -11,7 +11,7 @@
 
 ## Abstract
 
-Every search in Jaeger takes a time range, and so does every request for the dependency graph. A trace is a set of spans, and each span has a `start_time` and an end time, so a range of two instants does not say which timestamp is compared with it, or whether a timestamp equal to a bound is in the range. In the code that exists before this RFC, every storage backend compares the range of a trace search with the `start_time` of a span. Trace search applies two different pairs of operators to the two bounds, depending on the backend, and neither is the pair that the API definition documents.
+Every search in Jaeger and every request for the dependency graph takes a time range. The one exception is a span search by trace ID, which needs none (section 3.7). A trace is a set of spans, and each span has a `start_time` and an end time, so a range of two instants does not say which timestamp is compared with it, or whether a timestamp equal to a bound is in the range. In the code that exists before this RFC, every storage backend compares the range of a trace search with the `start_time` of a span. Trace search applies two different pairs of operators to the two bounds, depending on the backend, and neither is the pair that the API definition documents.
 
 This RFC defines the meaning once, as rules that every query must follow.
 
@@ -81,7 +81,7 @@ The RFC has three goals:
 - The same result for the same query on every storage backend, for a span exactly on a bound as well as for any other span, when the bounds are whole units of the backend (section 3.6).
 - Adjacent ranges that count every span once, so that a client can page through time and can sum counts of the spans that start in each range.
 
-The RFC does not change which queries Jaeger can answer. It adds no parameter to an API, and it leaves the choice of a time range in Jaeger UI as it is.
+Apart from the span search by trace ID without a time range (section 3.7), the RFC does not change which queries Jaeger can answer. It adds no parameter to an API, and it leaves the choice of a time range in Jaeger UI as it is.
 
 ## 2. Industry analysis
 
@@ -286,11 +286,11 @@ The time range does not control three things:
 2. **Whether a span was running at an instant.** A caller selects such spans with a condition on both fields, for example `span.startTime < b AND span.endTime >= a` for the spans that were running at some instant of `[a, b)`.
 3. **Whether a trace was in progress during a period.** No filter selects such traces. The condition is about the trace as a whole, RFC 0005 defines no field at the level of the trace, and this RFC does not add one.
 
-The time range stays mandatory for a search with such a condition, and it still bounds the `start_time`. A caller that looks for spans running at an instant therefore sets the lower bound of the range earlier than that instant by the longest duration that it expects.
+Except as the next subsection says, the time range stays mandatory for a search with such a condition, and it still bounds the `start_time`. A caller that looks for spans running at an instant therefore sets the lower bound of the range earlier than that instant by the longest duration that it expects.
 
 #### A span search by trace ID needs no time range
 
-A search that returns spans, or values of each matching span, and whose filter can match only spans of the trace IDs that it names is the one search without a mandatory time range, because a lookup by trace ID is a legitimate request without a timestamp. This reverses section 4.3 of [RFC 0016](./0016-span-search.md), which keeps the range required. The cost falls on the backends that prune by time: without a range, each derives one for the trace as its `GetTraces` does, or reads every index or partition (entry 6.5.12).
+A search that returns spans, or values of each matching span, and whose filter can match only spans of the trace IDs that it names is the one search without a mandatory time range, because a lookup by trace ID is a legitimate request without a timestamp. The cost falls on the backends that prune by time: without a range, each searches the trace as widely as it does for a `GetTraces` request that names no time (entry 6.5.12).
 
 | Filter | Time range |
 | --- | --- |
@@ -604,9 +604,9 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: the axis runs from the lower bound of the request to its upper bound.
   - Change: the axis runs to the upper bound of the request, or to the timestamp of the last data point when that timestamp is later. The timestamp is up to one step after the upper bound (section 3.5).
   - Size S. The result is the same.
-- **6.5.12 A span search by trace ID without a time range**: `querysvc/conversion.go:95-100`, `internal/storage/v2/elasticsearch/tracestore/core/spansearch.go` and `internal/storage/v2/memory/tenant.go`, with section 4.3 of RFC 0016 and the sentence of RFC 0019 that requires a window on every search.
-  - Before: each of the three refuses a span search without both bounds, and the two documents state the range as required.
-  - Change: none of them refuses a span search whose filter can match only spans of the trace IDs that it names (section 3.7). A backend that prunes by time derives the range for the trace as its `GetTraces` does. The two documents state the exemption.
+- **6.5.12 A span search by trace ID without a time range**: `querysvc/conversion.go:95-100`, `internal/storage/v2/elasticsearch/tracestore/core/spansearch.go` and `internal/storage/v2/memory/tenant.go` and `internal/sqlquery/compile.go`, with the descriptions of the MCP tool `find_spans` and its `jaeger-sql` skill.
+  - Before: each of the four refuses a span search without both bounds, and the descriptions tell the caller that both are required.
+  - Change: none of them refuses a span search that has neither bound and whose filter can match only spans of the trace IDs that it names (section 3.7). A search with one bound is still refused. A backend that prunes by time searches the trace as widely as it does for a `GetTraces` request that names no time. The descriptions state the exemption.
   - Size M. A request that is refused today succeeds. No milestone of section 8 delivers the entry.
 
 ### 6.6 Definitions and documents
