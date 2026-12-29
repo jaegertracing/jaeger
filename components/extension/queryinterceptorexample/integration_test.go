@@ -124,7 +124,7 @@ func TestExampleConfigEndToEnd(t *testing.T) {
 	// is admitted for the privileged caller but rejected for everyone else.
 	now := time.Now()
 	attrFilter := url.QueryEscape(`{"prompt":"my password is hunter2"}`)
-	searchURL := fmt.Sprintf("%s/api/v3/traces?query.serviceName=checkout&query.startTimeMin=%s&query.startTimeMax=%s&query.attributes=%s",
+	searchURL := fmt.Sprintf("%s/api/v3/trace-summaries?query.serviceName=checkout&query.startTimeMin=%s&query.startTimeMax=%s&query.attributes=%s",
 		queryBase,
 		url.QueryEscape(now.Add(-time.Hour).Format(time.RFC3339Nano)),
 		url.QueryEscape(now.Format(time.RFC3339Nano)),
