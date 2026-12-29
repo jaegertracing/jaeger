@@ -122,7 +122,7 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 | Bytes in one message (`max_message_size`) | Operator; 4 MiB less 1 KiB by default, which is below the 4 MiB default receive limit of a gRPC client and leaves 1 KiB for the envelope of the message | The new calls of `api_v3` and of the remote storage API | Does not exist |
 | Duration of one request (`request_timeout`) | Operator; 60 seconds by default; a client's own deadline applies when it ends sooner | Every request to the query API, and every call of the remote storage API that the remote storage server of Jaeger receives, `Export` included; not the health and reflection services | Exists; the query API only |
 | Width of the time range of a search (`max_time_range`) | Operator; 31 days by default | Every trace search and span search of the query API and of the remote storage server of Jaeger; a span search that needs no time range (RFC 0027, section 3.7) and sends none passes the check | Does not exist |
-| Requests in progress in one server (`max_concurrent_requests`) | Operator; 16 by default (3.5) | The requests to the query API that `request_timeout` covers, and every call of the remote storage API that the remote storage server of Jaeger receives, except `Export` | Does not exist |
+| Requests in progress in one server (`max_concurrent_requests`) | Operator; 32 by default (3.5) | The requests to the query API that `request_timeout` covers, and every call of the remote storage API that the remote storage server of Jaeger receives, except `Export` | Does not exist |
 
 The table leaves three decisions to state:
 
@@ -263,17 +263,17 @@ The default of `request_timeout` will be 60 seconds. No measurement of the durat
 
 **The number of requests in progress** will be limited where the deadline is set, in the HTTP server and the gRPC server of the query extension. The two servers will share one count, because they share the memory of one process. A request will count from its arrival until its handler returns. A request above the limit will fail at once, with `UNAVAILABLE` over gRPC and with the status 503 over HTTP.
 
-The default of `max_concurrent_requests` will be 16. It is the number of requests that fit in the memory of a server when each of them loads one trace at the default `max_spans_per_trace`:
+The default of `max_concurrent_requests` will be 32. It is the number of requests that fit in the memory of a server when each of them loads one trace at the default `max_spans_per_trace`:
 
 - A trace of 100,000 spans, with 2 events and 20 string attributes of 30 bytes on each span, was measured at 317 MiB in memory and 124 MiB in its protobuf encoding. A request that holds both needs about 440 MiB.
-- 16 such requests need about 7 GiB. The garbage collector of Go lets the heap grow to about twice the live data by default, so the server needs about 14 GiB.
-- That fits in a server with 16 GiB of memory, which is an assumption about a typical server and not a measurement.
+- 32 such requests need about 14 GiB. The garbage collector of Go lets the heap grow to about twice the live data by default, so the server needs about 28 GiB.
+- That fits in a server with 32 GiB of memory, which is an assumption about a typical server and not a measurement.
 
-`GetTrace` over HTTP needs about twice as much for each request, because the HTTP gateway copies the trace before it encodes it as JSON. The estimate does not cover 16 such requests at the limit.
+`GetTrace` over HTTP needs about twice as much for each request, because the HTTP gateway copies the trace before it encodes it as JSON. The estimate does not cover 32 such requests at the limit.
 
 The memory for a trace grows with the size of its spans: with twice the attributes and events, the same trace took 636 MiB in memory. The limit counts requests and not bytes, so an operator whose spans are larger, or whose server is smaller, will lower `max_concurrent_requests` or `max_spans_per_trace`.
 
-This default has two costs. Every request takes one of the 16 places, a cheap one included, so 16 slow searches will make the server refuse a request that needs little memory. A client that stops reading its response will also hold its place after the deadline, because `request_timeout` does not end a handler that is sending (RFC 0026, entry 7.1.9).
+This default has two costs. Every request takes one of the 32 places, a cheap one included, so 32 slow searches will make the server refuse a request that needs little memory. A client that stops reading its response will also hold its place after the deadline, because `request_timeout` does not end a handler that is sending (RFC 0026, entry 7.1.9).
 
 ### 3.6 Query API
 
@@ -344,7 +344,7 @@ Each milestone will be one or more PRs and will leave `main` working. M1 to M3 w
 | M10 | M10 will make `max_page_size` replace the constant `tracestore.MaxPageSize` in the Elasticsearch/OpenSearch and ClickHouse readers, which closes that half of entry 7.1.2 of RFC 0026 | — |
 | M11 | M11 will add the HTTP form of `GetTraces`, which will always stream | M3 and RFC 0018 |
 | M12 | M12 will add `request_timeout` and `max_trace_ids` to the remote storage server of Jaeger (3.7). That server and the query server will share the code of the timeout. The milestone will be breaking on upgrade: a storage request that runs longer than 60 seconds, or a `GetTraces` request with more than 10,000 trace IDs, will fail until the operator raises the limit. M12 will close entry 7.3.7 of RFC 0026, and the part of entry 7.3.2 that concerns the number of trace IDs. | — |
-| M13 | M13 will add `max_concurrent_requests` to the query extension and to the remote storage server of Jaeger, which will share its code (3.5, 3.7). The milestone will be breaking on upgrade for a deployment that serves more than 16 requests at the same time in one server; its operator will raise the limit. M13 will close entry 7.1.15 of RFC 0026 for the query API, and entry 7.3.11 except for `Export`. | M2, M5 and M6, because the default assumes that a load stops at `max_spans_per_trace` |
+| M13 | M13 will add `max_concurrent_requests` to the query extension and to the remote storage server of Jaeger, which will share its code (3.5, 3.7). The milestone will be breaking on upgrade for a deployment that serves more than 32 requests at the same time in one server; its operator will raise the limit. M13 will close entry 7.1.15 of RFC 0026 for the query API, and entry 7.3.11 except for `Export`. | M2, M5 and M6, because the default assumes that a load stops at `max_spans_per_trace` |
 | M14 | M14 will add `max_time_range` to the query extension and to the remote storage server of Jaeger (3.5, 3.7). The milestone will be breaking on upgrade: a search over more than 31 days will fail until the operator raises the limit. M14 will close the parts of entries 7.1.5 and 7.3.2 of RFC 0026 that concern the time range. | — |
 
 ## 5. Open questions
