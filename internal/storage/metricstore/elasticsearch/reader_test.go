@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -342,7 +343,9 @@ func TestGetCallRates(t *testing.T) {
 			{1749895320, math.NaN()},
 			{1749895380, math.NaN()},
 			{1749895440, 0.92},
-			{1749895500, math.NaN()},
+			// Trailing bucket is empty; cumulative calls carry forward
+			// (550), so window rate is (550-10)/600 = 0.9, not NaN (#10657).
+			{1749895500, 0.9},
 		},
 	}
 	tests := []metricsTestCase{
@@ -762,7 +765,9 @@ func TestGetErrorRates(t *testing.T) {
 			{1749895320, math.NaN()},
 			{1749895380, math.NaN()},
 			{1749895440, 0.75},
-			{1749895500, math.NaN()},
+			// Trailing bucket is empty; carried cumulatives give
+			// ((415-5)/600) / ((550-10)/600) = 0.76, not NaN (#10657).
+			{1749895500, 0.76},
 		},
 	}
 
@@ -958,6 +963,36 @@ func TestGetCallRateBucketsToPoints_ErrorCases(t *testing.T) {
 			assert.True(t, math.IsNaN(result[0].Value))
 		})
 	}
+}
+
+// TestBucketsToCallRateCarriesCumulativeAcrossEmptyBuckets covers #10657:
+// the cumulative_requests aggregation keeps its value on empty buckets
+// (no new documents in that minute), so an empty bucket after data has
+// started must carry the last cumulative value forward instead of NaN.
+// A leading empty bucket (no cumulative value yet) stays NaN.
+func TestBucketsToCallRateCarriesCumulativeAcrossEmptyBuckets(t *testing.T) {
+	bucket := func(key int64, docCount int, cumulative int) esclient.HistogramBucket {
+		return esclient.HistogramBucket{
+			Key:      key,
+			DocCount: docCount,
+			Aggregations: esclient.Aggregations{
+				culmuAggName: json.RawMessage(fmt.Sprintf(`{"value": %d}`, cumulative)),
+			},
+		}
+	}
+	result := bucketsToCallRate([]esclient.HistogramBucket{
+		bucket(1000, 0, 0),
+		bucket(2000, 1, 10),
+		bucket(3000, 0, 10),
+		bucket(4000, 0, 10),
+		bucket(5000, 1, 25),
+	})
+	require.Len(t, result, 5)
+	assert.True(t, math.IsNaN(result[0].Value), "leading empty bucket has no cumulative value yet")
+	assert.Equal(t, 10.0, result[1].Value)
+	assert.Equal(t, 10.0, result[2].Value, "empty bucket carries the cumulative value forward")
+	assert.Equal(t, 10.0, result[3].Value, "empty bucket carries the cumulative value forward")
+	assert.Equal(t, 25.0, result[4].Value)
 }
 
 func isErrorQuery(query map[string]any) bool {

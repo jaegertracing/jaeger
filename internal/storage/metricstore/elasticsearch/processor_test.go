@@ -10,6 +10,7 @@ import (
 
 	"github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
@@ -264,6 +265,66 @@ func TestCalculateErrorRateValue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCalculateErrorRatesPreservesBurstAcrossEmptyMinutes reproduces #10657:
+// a burst of failures followed by minutes with no new failures must keep
+// reporting that burst inside the rate window instead of dropping to 0%
+// as soon as one error-free minute passes.
+func TestCalculateErrorRatesPreservesBurstAcrossEmptyMinutes(t *testing.T) {
+	now := time.Now()
+	params := metricstore.BaseQueryParameters{
+		Step:    new(time.Minute),
+		RatePer: new(10 * time.Minute),
+	}
+	timeRange := TimeRange{startTimeMillis: now.Add(-time.Hour).UnixMilli()}
+
+	// CalculateErrorRates consumes the call family after GetCallRates has
+	// already turned cumulative calls into rates, so steady 60 calls/min
+	// arrives here as a constant 1.0/s.
+	buildCallPoints := func() []*metrics.MetricPoint {
+		pts := make([]*metrics.MetricPoint, 12)
+		for i := range pts {
+			pts[i] = createMetricPoint(now.Add(time.Duration(i)*time.Minute), 1.0)
+		}
+		return pts
+	}
+
+	t.Run("error burst stays in window across empty minutes", func(t *testing.T) {
+		errorPoints := make([]*metrics.MetricPoint, 12)
+		for i := range errorPoints {
+			v := math.NaN()
+			if i == 5 {
+				v = 60 // cumulative errors after the burst minute; empty minutes stay NaN
+			}
+			errorPoints[i] = createMetricPoint(now.Add(time.Duration(i)*time.Minute), v)
+		}
+		result := CalculateErrorRates(
+			createMetricFamily("service_error_rate", []*metrics.Metric{createMetric(errorPoints)}),
+			createMetricFamily("service_call_rate", []*metrics.Metric{createMetric(buildCallPoints())}),
+			params, timeRange,
+		)
+		pts := result.Metrics[0].MetricPoints
+		require.Len(t, pts, 12)
+		// Minute 10 and 11 are 5-6 minutes after the burst: 60 errors / 600 calls in the 10m window.
+		assert.InDelta(t, 0.1, pts[10].GetGaugeValue().GetDoubleValue(), 0.001)
+		assert.InDelta(t, 0.1, pts[11].GetGaugeValue().GetDoubleValue(), 0.001)
+	})
+
+	t.Run("no errors ever still reports zero", func(t *testing.T) {
+		errorPoints := make([]*metrics.MetricPoint, 12)
+		for i := range errorPoints {
+			errorPoints[i] = createMetricPoint(now.Add(time.Duration(i)*time.Minute), math.NaN())
+		}
+		result := CalculateErrorRates(
+			createMetricFamily("service_error_rate", []*metrics.Metric{createMetric(errorPoints)}),
+			createMetricFamily("service_call_rate", []*metrics.Metric{createMetric(buildCallPoints())}),
+			params, timeRange,
+		)
+		pts := result.Metrics[0].MetricPoints
+		require.Len(t, pts, 12)
+		assert.InDelta(t, 0.0, pts[11].GetGaugeValue().GetDoubleValue(), 0.001)
+	})
 }
 
 // TestTrimMetricPointsBefore tests the trimMetricPointsBefore function for trimming points.
