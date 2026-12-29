@@ -960,6 +960,12 @@ func TestLowerIDConstants_GuardsNilTerms(t *testing.T) {
 	assert.False(t, isIDField(nil))
 	assert.False(t, isIDField((*expression.FieldRef)(nil)))
 	assert.False(t, isIDField((*expression.Call)(nil)))
+	assert.True(t, isNilExpression(nil))
+	assert.True(t, isNilExpression((*expression.Call)(nil)))
+	assert.False(t, isNilExpression(fieldRef(expression.LevelSpan, expression.SpanFieldTraceID)))
+	// A constant of a type the lowering does not know is left as it is.
+	ref := fieldRef(expression.LevelSpan, expression.SpanFieldSpanID)
+	assert.Equal(t, ref, lowerConstant(expression.OpEq, ref))
 	for _, value := range []expression.Expression{
 		(*expression.StringValue)(nil), (*expression.AnyValue)(nil), (*expression.List)(nil),
 	} {

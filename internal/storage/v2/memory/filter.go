@@ -204,18 +204,14 @@ func errArity(filter *expression.Call) error {
 
 // isNilExpression reports whether expr is nil, or a typed nil such as a (*expression.Call)(nil)
 // boxed in the interface. A remote-storage client can send one, the type assertions in the
-// helpers below accept it, and the first field read would then panic on it.
+// helpers below accept it, and the first field read would then panic on it. Every term type in
+// the expression package is a pointer, so a pointer of nil value is the only typed nil there is.
 func isNilExpression(expr expression.Expression) bool {
 	if expr == nil {
 		return true
 	}
 	value := reflect.ValueOf(expr)
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
-		return value.IsNil()
-	default:
-		return false
-	}
+	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // preparedFilter is a filter whose shape has been validated and whose regular
