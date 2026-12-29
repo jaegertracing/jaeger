@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"go.opentelemetry.io/collector/featuregate"
@@ -359,7 +360,9 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 	results := dbmodel.UniqueTraceIDs{}
 
 	minDurationMicros := traceQuery.DurationMin.Nanoseconds() / int64(time.Microsecond/time.Nanosecond)
-	maxDurationMicros := (time.Hour * 24).Nanoseconds() / int64(time.Microsecond/time.Nanosecond)
+	// An unset maximum is unbounded. Capping it at 24h would make a
+	// minimum-only search above 24h unsatisfiable (min > max binds nothing).
+	maxDurationMicros := int64(math.MaxInt64)
 	if traceQuery.DurationMax != 0 {
 		maxDurationMicros = traceQuery.DurationMax.Nanoseconds() / int64(time.Microsecond/time.Nanosecond)
 	}

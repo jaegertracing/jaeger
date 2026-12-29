@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -545,4 +546,50 @@ func TestTraceQueryParameterValidation(t *testing.T) {
 	tsp.StartTimeMax = time.Time{}
 	err = validateQuery(tsp)
 	require.EqualError(t, err, ErrStartAndEndTimeNotSet.Error())
+}
+
+func TestSpanReaderFindTraceIDsDurationBounds(t *testing.T) {
+	tests := []struct {
+		name        string
+		durationMin time.Duration
+		durationMax time.Duration
+		wantMin     int64
+		wantMax     int64
+	}{
+		{name: "both bounds set", durationMin: time.Second, durationMax: 2 * time.Second, wantMin: 1_000_000, wantMax: 2_000_000},
+		{name: "maximum unset is unbounded", durationMin: time.Second, wantMin: 1_000_000, wantMax: math.MaxInt64},
+		{name: "minimum-only search above 24h is unbounded above", durationMin: 25 * time.Hour, wantMin: 90_000_000_000, wantMax: math.MaxInt64},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				iter := &mocks.Iterator{}
+				iter.On("Scan", mock.Anything).Return(false)
+				iter.On("Close").Return(nil)
+				query := &mocks.Query{}
+				query.On("Iter").Return(iter)
+
+				var bound []any
+				r.session.On("Query", queryByDuration, mock.MatchedBy(func(args []any) bool {
+					bound = args
+					return true
+				})).Return(query)
+
+				from := time.Date(2026, 10, 23, 10, 15, 0, 0, time.UTC)
+				_, err := r.reader.FindTraceIDs(context.Background(), &tracestore.TraceQueryParams{
+					ServiceName:  "service-a",
+					StartTimeMin: from,
+					StartTimeMax: from.Add(5 * time.Minute),
+					DurationMin:  tc.durationMin,
+					DurationMax:  tc.durationMax,
+					SearchDepth:  20,
+					Attributes:   pcommon.NewMap(),
+				})
+				require.NoError(t, err)
+				require.GreaterOrEqual(t, len(bound), 8)
+				assert.Equal(t, tc.wantMin, bound[3])
+				assert.Equal(t, tc.wantMax, bound[4])
+			})
+		})
+	}
 }
