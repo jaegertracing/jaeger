@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-08-18
-- **Last Updated:** 2026-12-28
+- **Last Updated:** 2026-12-29
 - **Related:** [RFC 0005 (structured query filters)](0005-structured-query-filters.md) · [RFC 0011 (trace summary API)](0011-trace-summary-api.md) · [RFC 0014 (search result pagination)](0014-search-result-pagination.md) · [RFC 0001 (GenAI data layer)](0001-genai-data-layer.md) · [ADR-010](../adr/010-trace-summary-api.md) · [ADR-013 (storage capability declaration)](../adr/013-storage-capability-declaration.md)
 
 ---
@@ -38,8 +38,8 @@ Jaeger already works around this internally, and it works around the *retrieval*
 
 The predicates are span predicates. Only the *result* is aggregated up to trace identity, and each backend does that aggregation differently:
 
-- **Elasticsearch/OpenSearch** runs the span query with `Size: 0` — asking for no documents at all — and reads the trace IDs out of a `terms` aggregation on the `traceID` field, ordered by the maximum `startTime` per bucket ([`core/reader.go:402`](../../internal/storage/v2/elasticsearch/tracestore/core/reader.go)). `FindTraces` then calls `FindTraceIDs` and re-reads the full traces by ID through `multiRead` ([`core/reader.go:257`](../../internal/storage/v2/elasticsearch/tracestore/core/reader.go)). The matching spans are found by the search and deliberately discarded before they cross the wire.
-- **ClickHouse** builds `SELECT DISTINCT s.trace_id FROM spans s WHERE …` and, for `FindTraces`, wraps it as `WHERE s.trace_id IN (…)` around the span projection it already has ([`query_builder.go:116`](../../internal/storage/v2/clickhouse/tracestore/query_builder.go), [`sql/queries.go:214`](../../internal/storage/v2/clickhouse/sql/queries.go)). The `DISTINCT` is the aggregation.
+- **Elasticsearch/OpenSearch** runs the span query with `Size: 0` — asking for no documents at all — and reads the trace IDs out of a `terms` aggregation on the `traceID` field, ordered by the maximum `startTime` per bucket ([`core/reader.go:412`](../../internal/storage/v2/elasticsearch/tracestore/core/reader.go)). The matching spans are found by the search and deliberately discarded before they cross the wire.
+- **ClickHouse** builds `SELECT DISTINCT s.trace_id FROM spans s WHERE …` ([`query_builder.go:189`](../../internal/storage/v2/clickhouse/tracestore/query_builder.go), [`sql/queries.go:387`](../../internal/storage/v2/clickhouse/sql/queries.go)). The `DISTINCT` is the aggregation.
 - **Cassandra** intersects per-index sets of trace IDs, and its v1 reader returns `[]dbmodel.TraceID`. That is a property of the reader rather than of the schema: `tag_index` is keyed `((service_name, tag_key, tag_value), start_time, trace_id, span_id)` and so already records which span carried the tag, while `duration_index` and the two service indices stop at the trace ([`v004-go-tmpl.cql.tmpl`](../../internal/storage/v1/cassandra/schema/v004-go-tmpl.cql.tmpl)). So the span identity survives for a tag predicate and is discarded by the code, and does not exist for the others.
 - **Badger** intersects index seeks whose keys end at the trace ID for every one of its four secondary indices ([ADR-005](../adr/005-badger-storage-record-layouts.md)). Here the span identity genuinely is not recorded.
 
@@ -92,7 +92,7 @@ This RFC does not build them. It settles where they would attach, so that adding
 
 ## 3. What a span result is
 
-**The container is OTLP, and OTLP is already a span container rather than a trace container.** `opentelemetry.proto.trace.v1.TracesData` is a list of `ResourceSpans`, each holding `ScopeSpans`, each holding spans. Nothing in it requires the spans to belong to one trace; Jaeger's own `tracestore.Reader` contract is what imposes that, and it imposes it per method — "A single `ptrace.Traces` chunk MUST NOT contain spans from multiple traces" is a rule stated for `GetTraces` and `FindTraces` ([`reader.go:26`](../../internal/storage/v2/api/tracestore/reader.go)). A span search does not inherit that rule: one response chunk holds spans from as many traces as matched.
+**The container is OTLP, and OTLP is already a span container rather than a trace container.** `opentelemetry.proto.trace.v1.TracesData` is a list of `ResourceSpans`, each holding `ScopeSpans`, each holding spans. Nothing in it requires the spans to belong to one trace; Jaeger's own `tracestore.Reader` contract is what imposes that, and it imposes it per method — "A single `ptrace.Traces` chunk MUST NOT contain spans from multiple traces" is a rule stated for `GetTraces` ([`reader.go:33`](../../internal/storage/v2/api/tracestore/reader.go)). A span search does not inherit that rule: one response chunk holds spans from as many traces as matched.
 
 **The resource and scope must travel with the span.** A bare span is not usable on its own: the service name lives in the resource attributes, and the instrumentation scope carries the library that produced it. So the response groups spans under the resource and scope they were recorded with, which is what the OTLP envelope is for, and what every backend already reconstructs per span document when it assembles a trace. Grouping several spans that share a resource under one `ResourceSpans` is an encoding optimization, not a requirement.
 
@@ -138,7 +138,7 @@ Legend: 🟢 good · 🟡 partial · 🔴 poor
 
 ### 4.2 The name
 
-Jaeger's reader vocabulary splits on how the caller names what it wants: `GetTrace` and `GetTraces` take IDs, while `FindTraces`, `FindTraceIDs` and `FindTraceSummaries` take a query. This method takes both, so neither prefix obviously applies, and two other names suggest themselves from the analytics direction of §5.
+Jaeger's reader vocabulary splits on how the caller names what it wants: `GetTrace` and `GetTraces` take IDs, while `FindTraceIDs` and `FindTraceSummaries` take a query. This method takes both, so neither prefix obviously applies, and two other names suggest themselves from the analytics direction of §5.
 
 | Criterion | `FindSpans` | `GetSpans` | `SelectSpans` | `QuerySpans` | `SearchSpans` |
 |---|:-:|:-:|:-:|:-:|:-:|
@@ -226,7 +226,7 @@ The cost falls on the backends that prune by time. ES/OS selects which indices t
 
 **No RPC that returns spans has a response envelope, in either protocol.** `GetTrace` and `FindTraces` in api_v3 and `GetTraces` and `FindTraces` in `jaeger.storage.v2` all stream bare `opentelemetry.proto.trace.v1.TracesData`, while every RPC returning a Jaeger-defined type has an envelope — `GetServicesResponse`, `FindTraceIDsResponse`, `FindTraceSummariesResponse`. The dividing line is not what the response needs to say; it is whether the payload is an OTLP type. Reusing OTLP's own top-level message meant taking its shape, and that message belongs to OpenTelemetry, so Jaeger cannot add a field to it.
 
-That is a limitation rather than a decision, and it already costs something. A trace truncated at `MaxTraceSize` is a fact about the *response*, and `markTraceTruncated` reports it by writing a warning attribute onto the trace's first span and returning after one span ([`aggregator.go:159`](../../internal/jptrace/aggregator.go)) — response metadata smuggled into the payload because there is nowhere else to put it. `AddWarnings`' own comment notes the attribute may round-trip through a storage backend and come back as a plain string, so the signal is not reliably distinguishable from stored span data. It is also why [RFC 0014 §4](0014-search-result-pagination.md) attaches pagination to `FindTraceIDs` and `FindTraceSummaries` and gives `FindTraces` no token: not because a trace search wants none, but because that response has no field to carry one.
+That is a limitation rather than a decision, and it already costs something. A trace truncated at `MaxSpansPerTrace` is a fact about the *response*, and `markTraceTruncated` reports it by writing a warning attribute onto the trace's first span and returning after one span ([`aggregator.go:179`](../../internal/jptrace/aggregator.go)) — response metadata smuggled into the payload because there is nowhere else to put it. `AddWarnings`' own comment notes the attribute may round-trip through a storage backend and come back as a plain string, so the signal is not reliably distinguishable from stored span data.
 
 Correcting it on the existing RPCs is a breaking change, since the streamed message type is part of the method signature, so this RFC does not propose it (§13 records it). What this RFC can do cheaply is not repeat it. A span search is paginated by construction, so it needs a response message of its own on day one, and that message is also where response-level warnings belong.
 
@@ -280,7 +280,7 @@ rpc FindSpans(FindSpansRequest) returns (stream FindSpansResponse) {
 ```go
 // FindSpans returns an iterator over pages of spans matching the query.
 //
-// Unlike FindTraces, a yielded ptrace.Traces may hold spans from many traces:
+// Unlike GetTraces, a yielded ptrace.Traces may hold spans from many traces:
 // the result is a set of spans, not a set of traces. Spans are returned as
 // stored, with no query-time adjustment (RFC 0016 §7).
 //
@@ -317,7 +317,7 @@ The remote-storage protocol gets the matching `FindSpans` RPC on `jaeger.storage
 
 ### 4.6 The query service and the HTTP surface
 
-`querysvc.QueryService` gains `FindSpans`, and it is a thinner path than `FindTraces`: validate the query, check the capability, dispatch, and pass the pages through. There is no aggregation step and no adjuster step (§7). This is also the first search the query service exposes whose storage counterpart is paginated, so it is where RFC 0014's token handling lands for real; `FindTraceIDs` has no query-service method today, which RFC 0014 has to add for its own milestones.
+`querysvc.QueryService` gains `FindSpans`, and it is a thin path: validate the query, check the capability, dispatch, and pass the pages through. There is no aggregation step and no adjuster step (§7). This is also the first search the query service exposes whose storage counterpart is paginated, so it is where RFC 0014's token handling lands for real.
 
 The HTTP route is `GET /api/v3/spans`, alongside `/api/v3/traces` and `/api/v3/trace-summaries`, with `query.filter` as RFC 0005 defines it and RFC 0014's page-size and page-token parameters. The IDL also declares a `POST` body binding, but the custom `HTTPGateway.RegisterRoutes` implementation registers only GET for span and trace searches. POST route registration and body decoding are outside the ordering milestones; a protobuf annotation alone does not provide that runtime support. As with the other endpoints, the HTTP handler buffers a page through `jiter.FlattenWithErrors` while gRPC streams it; a page is a bounded unit, which is what makes buffering acceptable here.
 
@@ -401,7 +401,7 @@ The analytics tier will also be a per-backend capability, like everything else h
 
 **For immutable stored spans, the forward-traversal guarantee is stronger here than for traces.** RFC 0014 accepts that a forward traversal may skip a trace, because a trace's max-keyed sort position rises as new spans arrive. A span's key never changes after it is written, so a span search skips nothing; a span written into an already-passed position is missed, which is the ordinary property of paging a time-ordered index backwards from now.
 
-**The page size is capped by the server, and defaulted.** `search_depth` does not carry over (§4.3), so the page size is the only bound, and it needs a maximum for the same reason ClickHouse already rejects a `SearchDepth` above `MaxSearchDepth` and the query service already truncates oversized traces at `MaxTraceSize`. Because it is the only bound, an unset page size is not refused the way RFC 0014 §4 refuses a zero `page_size` beside a `search_depth`: the query service fills in `DefaultPageSize` (100, the same as the default search depth), as the query service does for a trace search that leaves `search_depth` unset, so a backend never receives an unbounded span query. Only a `page_token` makes the request a paginated one, and only that is subject to the pagination feature gate.
+**The page size is capped by the server, and defaulted.** `search_depth` does not carry over (§4.3), so the page size is the only bound, and it needs a maximum for the same reason ClickHouse already rejects a `SearchDepth` above `MaxSearchDepth` and the query service already truncates oversized traces at `MaxSpansPerTrace`. Because it is the only bound, an unset page size is not refused the way RFC 0014 §4 refuses a zero `page_size` beside a `search_depth`: the query service fills in `DefaultPageSize` (100, the same as the default search depth), as the query service does for a trace search that leaves `search_depth` unset, so a backend never receives an unbounded span query. Only a `page_token` makes the request a paginated one, and only that is subject to the pagination feature gate.
 
 **A backend that declares `Paginated=false`** serves one capped page with an empty token, and refuses a token with `Unimplemented` — RFC 0014 §6.2's three-way degradation, unchanged.
 
@@ -584,7 +584,7 @@ The API asks one kind of question, but two filter shapes land on entirely differ
 | Backend | How | Verdict |
 |---|---|:-:|
 | **Elasticsearch / OpenSearch** | the existing bool query from `buildFindTraceIDsQuery`, with `Size: page_size` instead of `Size: 0` and no `terms` aggregation. Strictly less work than today's trace-ID search, and it drops the aggregation's cross-shard approximation | 🟢 |
-| **ClickHouse** | `SelectSpansQuery` with the predicates `buildFindTraceIDsQuery` already assembles, and without the `trace_id IN (…)` subquery — one round trip instead of a nested one. Its sort key is built for exactly this scan, and this is where `GROUP BY` (§5) would be native | 🟢 |
+| **ClickHouse** | `SelectSpansQuery` with the predicates `buildFindTraceIDsQuery` already assembles, in one statement. Its sort key is built for exactly this scan, and this is where `GROUP BY` (§5) would be native | 🟢 |
 | **memory** | the linear scan already visits every span. Valuable out of proportion to its production use, because it unblocks the cross-backend conformance tests and the default distribution | 🟢 |
 | **Cassandra** | partial, and more capable than the current reader suggests. `tag_index` is keyed `((service_name, tag_key, tag_value), start_time, trace_id, span_id)`, so a tag predicate resolves to `(trace_id, span_id)` pairs and the spans are then point-read from `traces`; intersecting two tag reads on those pairs is a same-span conjunction, which is stronger than the trace-granularity intersection it does today. But `duration_index` and the two service indices stop at the trace, so any query touching them degrades to trace granularity and the span identity is lost | 🟡 |
 | **Badger** | not serviceable. All four secondary index keys end at the trace ID, so no span identity is recorded anywhere an index can return it | 🔴 |
