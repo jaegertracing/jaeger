@@ -269,7 +269,7 @@ The default of `request_timeout` will be 60 seconds. No measurement of the durat
 rpc GetTraces(GetTracesRequest) returns (stream GetTracesResponse);
 
 message GetTracesRequest {
-  repeated GetTraceParams trace_ids = 1; // trace ID and the optional start_time and end_time, one entry per trace
+  repeated GetTraceParams trace_ids = 1; // trace ID and the optional start_time_hint and end_time_hint, one entry per trace
   bool raw_traces = 2;
   uint32 max_spans_per_trace = 3; // 0 means the operator's limit
 }
