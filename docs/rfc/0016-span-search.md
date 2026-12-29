@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-08-18
-- **Last Updated:** 2026-11-06
+- **Last Updated:** 2026-12-28
 - **Related:** [RFC 0005 (structured query filters)](0005-structured-query-filters.md) · [RFC 0011 (trace summary API)](0011-trace-summary-api.md) · [RFC 0014 (search result pagination)](0014-search-result-pagination.md) · [RFC 0001 (GenAI data layer)](0001-genai-data-layer.md) · [ADR-010](../adr/010-trace-summary-api.md) · [ADR-013 (storage capability declaration)](../adr/013-storage-capability-declaration.md)
 
 ---
@@ -172,7 +172,8 @@ The span query is a new message rather than a reuse of `TraceQueryParameters`. T
 // the trace search performs — what differs is that the matching spans are the
 // result rather than an intermediate step toward trace identity.
 message SpanQueryParameters {
-  // The time range, as on TraceQueryParameters. Required — see below.
+  // The time range, as on TraceQueryParameters. Required, except when the filter
+  // can match only spans of the trace IDs that it names; see below.
   google.protobuf.Timestamp start_time_min = 1;
   google.protobuf.Timestamp start_time_max = 2;
 
@@ -217,7 +218,9 @@ Three consequences follow, and they are the price of one query model rather than
 
 *A backend has to recognize the shape to serve it well.* Given trace and span IDs, every backend can read its primary span storage — a partition, a key prefix, a bloom-filtered granule — which is a different and far cheaper plan than an index search (§9). Nothing in a boolean tree announces that, so the query builder has to match the pattern, and RFC 0005's capability declaration has to be able to say "this shape, though not `or` in general" — which today it cannot, since it declares whole operators. §9 records this as the second of two places where that granularity is too coarse, and §13 lists it as not planned.
 
-**The time range stays required**, because ES/OS selects which indices to read from it and ClickHouse prunes partitions with it — its `spans` table is `PARTITION BY toDate(start_time)` with a bloom-filter skip index on `trace_id`, so without a range a trace-ID predicate scans every partition. A caller that knows only trace IDs supplies a range wide enough to contain them. Dropping the selector also drops the per-trace time hints that `GetTraceParams` carries for backends that read a trace faster knowing roughly when it happened; the overall range is what remains, and Q3 in §14 asks whether a backend that needs no range should be able to say so.
+**The time range is mandatory, except when the filter names the traces.** A `FindSpans` request whose filter can match only spans of the trace IDs that it names must be accepted without a range, because a caller that holds a trace ID often has no timestamp for it. `traceID = A` and `traceID = A and service = "frontend"` are such filters. `traceID = A or service = "frontend"` is not, because it can match spans of any trace. A range that the caller does send still applies, and it has both bounds: a request with only one of them is refused.
+
+The cost falls on the backends that prune by time. ES/OS selects which indices to read from the range, and ClickHouse prunes partitions with it: its `spans` table is `PARTITION BY toDate(start_time)` with a bloom-filter skip index on `trace_id`. Without a range, such a backend must search the trace as widely as it does for a `GetTraces` request that names no time: ES/OS reads the span retention period, and ClickHouse reads every partition. Dropping the selector also drops the per-trace time hints that `GetTraceParams` carries for backends that read a trace faster knowing roughly when it happened.
 
 ### 4.4 The response, and why it is an envelope
 
@@ -570,7 +573,7 @@ The API asks one kind of question, but two filter shapes land on entirely differ
 | **Cassandra** | `traces` is `PRIMARY KEY (trace_id, span_id, span_hash)` — partition by trace, clustered by span. A native point read, and the best any backend does on this operation | 🟢 |
 | **Elasticsearch / OpenSearch** | `traceID` and `spanID` are indexed `keyword` fields, so an exact match on the pair is a cheap bool query. The `_id` is *prefixed* by `traceID_spanID_` but ends in a content hash of the document, so it cannot be reconstructed for an `mget` — as the writer's own comment notes, the composite key drives Cassandra's read path and an ES `_id` is not a read path | 🟢 |
 | **memory** | a map lookup within the trace | 🟢 |
-| **ClickHouse** | `spans` is `PARTITION BY toDate(start_time)`, `ORDER BY (service_name, name, start_time)`, with a `bloom_filter` skip index on `trace_id` and no index on the span-id column (`id`). So this is partition pruning plus granule skipping plus a filter, not a point read; the per-trace time hints and the `trace_id_timestamps` table are what make it cheap | 🟡 |
+| **ClickHouse** | `spans` is `PARTITION BY toDate(start_time)`, `ORDER BY (service_name, name, start_time)`, with a `bloom_filter` skip index on `trace_id` and no index on the span-id column (`id`). So this is partition pruning (when the request has a range) plus granule skipping plus a filter, not a point read; the per-trace time hints and the `trace_id_timestamps` table are what make it cheap | 🟡 |
 | **Badger** | the primary span key is `[0x80][traceID][startTime][spanID]`, so `startTime` precedes the span ID and a pair lookup is a prefix scan of the trace's keys with a filter, not a point get. Cheaper than today's path, which transfers the whole trace to the client, but it still reads the trace's keys | 🟡 |
 | **gRPC remote** | forwards the call and the declaration | per backend |
 
@@ -701,8 +704,7 @@ PR-sized milestones with exit bars. Everything here sits behind RFC 0005 M1 and 
 
 1. **How large may a filter be?** An identity filter over fifty rows is a fifty-arm `or`, and nothing today bounds the size of a filter a caller may send. The bound is on the query rather than on the result, so the page size does not supply it, and it is a limit RFC 0005's validation stage is the natural place for.
 2. **Should any adjustment be available on span results?** §7 argues for none, and accepts that `FindTraces` and `FindSpans` can therefore show different span IDs for the same span — which also means a span ID copied out of a `FindTraces` result may not name that span in a `FindSpans` request. An opt-in for the four span-scoped adjusters would close that gap and reintroduce the disagreement between a returned span and the query that matched it.
-3. **Must the time range be required when the filter names its traces?** ES/OS needs it to select indices and ClickHouse to prune partitions, so today it is required (§4.3). Cassandra needs neither, since the trace ID is its partition key, so the requirement costs its best-case query nothing while asking the caller for a range it may not know. Whether a backend should be able to declare that it needs no range is the same capability-granularity question §9 raises.
-4. **Should the identity shape be recognized in the query service or in each backend?** The query service could classify a filter once and hand a backend a normalized "these spans" plan, or each query builder could pattern-match for itself. The first centralizes the classification that §9's capability extension needs; the second keeps the query service ignorant of storage plans, which is where ADR-013 draws the line.
+3. **Should the identity shape be recognized in the query service or in each backend?** The query service could classify a filter once and hand a backend a normalized "these spans" plan, or each query builder could pattern-match for itself. The first centralizes the classification that §9's capability extension needs; the second keeps the query service ignorant of storage plans, which is where ADR-013 draws the line.
 
 ---
 
