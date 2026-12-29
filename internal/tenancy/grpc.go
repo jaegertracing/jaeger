@@ -12,6 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 )
 
 // ErrMissingTenantHeader is the cause of the error that GetValidTenant returns
@@ -36,16 +38,6 @@ func (e missingTenantHeaderError) Error() string {
 
 func (missingTenantHeaderError) Unwrap() error {
 	return ErrMissingTenantHeader
-}
-
-// tenantedServerStream is a wrapper for ServerStream providing settable context
-type tenantedServerStream struct {
-	grpc.ServerStream
-	context context.Context
-}
-
-func (tss *tenantedServerStream) Context() context.Context {
-	return tss.context
 }
 
 func GetValidTenant(ctx context.Context, tm *Manager) (string, error) {
@@ -117,10 +109,7 @@ func NewGuardingStreamInterceptor(tc *Manager) grpc.StreamServerInterceptor {
 		}
 
 		// "upgrade" the tenant to be part of the context, rather than just incoming metadata
-		return handler(srv, &tenantedServerStream{
-			ServerStream: ss,
-			context:      WithTenant(ss.Context(), tenant),
-		})
+		return handler(srv, grpcserverstream.WithContext(WithTenant(ss.Context(), tenant), ss))
 	}
 }
 

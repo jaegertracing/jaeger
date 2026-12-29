@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 )
 
@@ -63,17 +64,8 @@ func newTimeoutStreamInterceptor(timeout time.Duration) grpc.StreamServerInterce
 		}
 		ctx, cancel := context.WithTimeout(ss.Context(), timeout)
 		defer cancel()
-		return deadlineStatus(ctx, handler(srv, &timeoutServerStream{ServerStream: ss, ctx: ctx}))
+		return deadlineStatus(ctx, handler(srv, grpcserverstream.WithContext(ctx, ss)))
 	}
-}
-
-type timeoutServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *timeoutServerStream) Context() context.Context {
-	return s.ctx
 }
 
 // isQueryAPIServer reports whether srv implements a service of the query API. The health and
