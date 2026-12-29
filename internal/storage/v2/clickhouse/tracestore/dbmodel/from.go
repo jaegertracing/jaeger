@@ -170,16 +170,16 @@ func putAttributes(
 	}
 	for i := 0; i < len(storedAttrs.ComplexKeys); i++ {
 		switch {
-		case strings.HasPrefix(storedAttrs.ComplexKeys[i], "@bytes@"):
+		case strings.HasPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeBytes)):
 			decoded, err := base64.StdEncoding.DecodeString(storedAttrs.ComplexValues[i])
 			if err != nil {
 				jptrace.AddWarnings(spanForWarnings, fmt.Sprintf("failed to decode bytes attribute %q: %s", storedAttrs.ComplexKeys[i], err.Error()))
 				continue
 			}
-			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], "@bytes@")
+			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeBytes))
 			attrs.PutEmptyBytes(k).FromRaw(decoded)
-		case strings.HasPrefix(storedAttrs.ComplexKeys[i], "@slice@"):
-			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], "@slice@")
+		case strings.HasPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeSlice)):
+			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeSlice))
 			m := &xpdata.JSONUnmarshaler{}
 			val, err := m.UnmarshalValue([]byte(storedAttrs.ComplexValues[i]))
 			if err != nil {
@@ -205,8 +205,8 @@ func putAttributes(
 				continue
 			}
 			attrs.PutEmptySlice(k).FromRaw(val.Slice().AsRaw())
-		case strings.HasPrefix(storedAttrs.ComplexKeys[i], "@map@"):
-			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], "@map@")
+		case strings.HasPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeMap)):
+			k := strings.TrimPrefix(storedAttrs.ComplexKeys[i], ComplexKeyPrefix(pcommon.ValueTypeMap))
 			m := &xpdata.JSONUnmarshaler{}
 			val, err := m.UnmarshalValue([]byte(storedAttrs.ComplexValues[i]))
 			if err != nil {

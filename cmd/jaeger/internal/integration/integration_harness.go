@@ -49,6 +49,11 @@ type E2EStorageIntegration struct {
 	BinaryName         string
 	BinaryPath         string // overrides default "./cmd/jaeger/jaeger-e2e"; resolved relative to the repo root
 
+	// ConfigOverlays lists configuration files that the jaeger binary merges
+	// over ConfigFile, in this order. A test passes them to run a shared
+	// configuration with a few settings of its own.
+	ConfigOverlays []string
+
 	MetricsPort     int // overridable, default to 8888
 	HealthCheckPort int // overridable for tests (e.g. Kafka, query) which run two binaries and need different ports
 
@@ -60,24 +65,31 @@ type E2EStorageIntegration struct {
 	// PropagateEnvVars contains a list of environment variables to propagate
 	// from the test process to the jaeger binary.
 	PropagateEnvVars []string
-	// FeatureGates contains a list of feature gate IDs to enable for the Jaeger binary.
+	// FeatureGates contains a list of feature gate IDs to enable for the Jaeger binary, or to
+	// disable when the ID has the prefix "-".
 	FeatureGates []string
 
 	binary *Binary // set by e2eInitialize; allows mid-test shutdown via binary.Stop(t)
 }
 
-func (s *E2EStorageIntegration) args(configFile string) []string {
-	args := []string{"jaeger", "--config", configFile}
+func (s *E2EStorageIntegration) args(configFiles []string) []string {
+	args := []string{"jaeger"}
+	for _, configFile := range configFiles {
+		args = append(args, "--config", configFile)
+	}
 	if len(s.FeatureGates) > 0 {
 		args = append(args, "--feature-gates="+strings.Join(s.FeatureGates, ","))
 	}
 	return args
 }
 
-// paginationGates enables the RFC 0014 pagination gate explicitly, so that the suites do not
-// depend on its default. The pagination and span ordering tests send page tokens through the
-// query service.
-var paginationGates = []string{querysvc.PaginationGate.ID()}
+// queryGates is for the binary that serves the queries of the shared suites, which send page
+// tokens and search for whole traces through FindTraces. An earlier release refuses to start
+// with it, because it does not know every gate in the list.
+var queryGates = []string{
+	querysvc.PaginationGate.ID(),
+	"-" + querysvc.DisableFindTracesGate.ID(),
+}
 
 // numericAttributesEnvVar is the environment variable the Elasticsearch and OpenSearch e2e
 // configuration files read indices.spans.numeric_attributes from. It defaults to on there, so
@@ -125,7 +137,7 @@ func (s *E2EStorageIntegration) binaryEnv(lookupEnv func(string) (string, bool))
 // This function should be called before any of the tests start.
 func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	// API v3 has no FindTraceIDs endpoint.
-	s.Capabilities = s.Capabilities.WithoutTraceIDPagination()
+	s.Capabilities = s.Capabilities.WithoutTraceIDSearch()
 	logger := zaptest.NewLogger(t, zaptest.WrapOptions(zap.AddCaller()))
 	if s.BinaryName == "" {
 		s.BinaryName = "jaeger-v2"
@@ -143,6 +155,15 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	require.NoError(t, err)
 	t.Logf("Config file content:\n%s", string(cfgBytes))
 
+	configFiles := []string{configFile}
+	for _, overlay := range s.ConfigOverlays {
+		// The binary runs in another working directory, so it needs the absolute path.
+		overlay, err := filepath.Abs(overlay)
+		require.NoError(t, err, "Failed to get absolute path of the config overlay")
+		require.FileExists(t, overlay, "Config overlay does not exist at the resolved path")
+		configFiles = append(configFiles, overlay)
+	}
+
 	envVars := s.binaryEnv(os.LookupEnv)
 
 	binaryPath := s.BinaryPath
@@ -154,7 +175,7 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 		HealthCheckPort: s.HealthCheckPort,
 		Cmd: exec.Cmd{
 			Path: binaryPath,
-			Args: s.args(configFile),
+			Args: s.args(configFiles),
 			// Change the working directory to the root of this project
 			// since the binary config file jaeger_query's ui.config_file points to
 			// "./cmd/jaeger/config-ui.json"
@@ -165,12 +186,14 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	cmd.Start(t)
 	s.binary = &cmd
 
-	s.TraceWriter, err = createTraceWriter(logger, otlpPort)
+	s.TraceWriter, err = createTraceWriter(logger, otlpPort, nil)
 	require.NoError(t, err)
 
-	traceReader, err := createTraceReader(logger, ports.QueryGRPC)
+	traceReader, err := createTraceReader(logger, ports.QueryGRPC, nil)
 	require.NoError(t, err)
 	s.TraceReader = traceReader
+	// The public FindTraces of Query API v3 is the whole-trace search of e2e runs.
+	s.TraceFinder = traceReader
 	s.DependencyReader = &dependencyReader{client: traceReader.client}
 
 	t.Cleanup(func() {

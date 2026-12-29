@@ -99,13 +99,14 @@ exporters:
     queue:
       enabled: true
       sizer: requests
-      num_consumers: 1
+      # The Cassandra writer stores the spans of a request one at a time. Each
+      # consumer writes one queued request, so a queue that holds several
+      # requests at shutdown drains faster with several consumers.
+      num_consumers: 10
       queue_size: 8192
       block_on_overflow: true
       wait_for_result: false
+      # Batching would merge the queued requests into a few large ones, which
+      # leaves the consumers with little to write in parallel.
       batch:
-        enabled: true
-        sizer: items
-        min_size: 8192
-        max_size: 0
-        flush_timeout: 200ms
+        enabled: false

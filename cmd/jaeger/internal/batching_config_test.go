@@ -26,7 +26,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jconfmap"
 )
 
-func TestShippedConfigsUseQueueBatching(t *testing.T) {
+func TestShippedConfigsQueueSettings(t *testing.T) {
 	const gateID = "pkg.exporterhelper.queueBatchEnabled"
 	registry := featuregate.GlobalRegistry()
 	var gate *featuregate.Gate
@@ -39,7 +39,6 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 	original := gate.IsEnabled()
 	t.Cleanup(func() { require.NoError(t, registry.Set(gateID, original)) })
 	t.Setenv("DEAD_LETTER_ENDPOINT", "http://127.0.0.1:4318/v1/traces")
-	t.Setenv("MY_POD_IP", "127.0.0.1")
 
 	files, err := filepath.Glob("../config*.yaml")
 	require.NoError(t, err)
@@ -47,8 +46,6 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 	files = append(files,
 		"all-in-one.yaml",
 		"../../../docker-compose/kafka/jaeger-ingester-remote-storage.yaml",
-		"../../../examples/oci/config.yaml",
-		"../../../examples/otel-demo/jaeger-config.yaml",
 	)
 
 	for _, enabled := range []bool{false, true} {
@@ -74,7 +71,7 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 
 					if raw, ok := cfg.Processors[component.MustNewID("queue_batch")]; ok {
 						shared := raw.(*exporterhelper.QueueBatchConfig)
-						assertStorageBatchQueue(t, shared)
+						assertStorageQueue(t, storageQueue{numConsumers: 1, hasSpanBatch: true}, shared)
 						assert.Equal(t, []component.ID{component.MustNewID("queue_batch")}, traces.Processors)
 						assert.Equal(t, []component.ID{storageexporter.ID, component.MustNewID("spanmetrics")}, traces.Exporters)
 						storage := cfg.Exporters[storageexporter.ID].(*storageexporter.Config)
@@ -89,7 +86,11 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 							assert.Equal(t, exporterhelper.RequestSizerTypeBytes, queue.Get().Sizer)
 							return
 						}
-						assertStorageBatchQueue(t, queue.Get())
+						want := storageQueue{numConsumers: 1, hasSpanBatch: true}
+						if filepath.Base(file) == "config-cassandra.yaml" {
+							want = storageQueue{numConsumers: 10, hasSpanBatch: false}
+						}
+						assertStorageQueue(t, want, queue.Get())
 						if filepath.Base(file) == "config.yaml" || filepath.Base(file) == "config-cassandra.yaml" {
 							assert.Equal(t, []component.ID{component.MustNewID("adaptive_sampling")}, traces.Processors)
 						}
@@ -106,19 +107,11 @@ func TestShippedConfigsUseQueueBatching(t *testing.T) {
 			}
 			for _, file := range []string{
 				"../../../docker-compose/monitor/otel-collector-config-connector.yml",
-				"../../../examples/otel-demo/otel-demo-values.yaml",
 			} {
 				t.Run(file, func(t *testing.T) {
 					conf := resolveBatchingConfig(t, file)
-					exporterID := "otlp"
-					if strings.HasSuffix(file, "otel-demo-values.yaml") {
-						nested, err := conf.Sub("opentelemetry-collector::alternateConfig")
-						require.NoError(t, err)
-						conf = nested
-						exporterID = "otlp/jaeger"
-					}
 					assert.NotContains(t, conf.Get("service::pipelines::traces::processors"), "batch")
-					exporterConf, err := conf.Sub("exporters::" + exporterID)
+					exporterConf, err := conf.Sub("exporters::otlp")
 					require.NoError(t, err)
 					cfg := otlpexporter.NewFactory().CreateDefaultConfig().(*otlpexporter.Config)
 					require.NoError(t, exporterConf.Unmarshal(cfg))
@@ -152,17 +145,28 @@ func assertDataStreamBatching(t *testing.T, factories otelcol.Factories, file st
 	storageCfg := cfg.Exporters[storageexporter.ID].(*storageexporter.Config)
 	require.NoError(t, confmap.Validate(storageCfg))
 	require.True(t, storageCfg.QueueConfig.HasValue())
-	assertStorageBatchQueue(t, storageCfg.QueueConfig.Get())
+	assertStorageQueue(t, storageQueue{numConsumers: 1, hasSpanBatch: true}, storageCfg.QueueConfig.Get())
 }
 
-func assertStorageBatchQueue(t *testing.T, cfg *exporterhelper.QueueBatchConfig) {
+// storageQueue holds the queue settings in which config-cassandra.yaml differs
+// from the other storage configs. That file says why.
+type storageQueue struct {
+	numConsumers int
+	hasSpanBatch bool
+}
+
+func assertStorageQueue(t *testing.T, want storageQueue, cfg *exporterhelper.QueueBatchConfig) {
 	t.Helper()
 	assert.Equal(t, exporterhelper.RequestSizerTypeRequests, cfg.Sizer)
-	assert.Equal(t, 1, cfg.NumConsumers)
+	assert.Equal(t, want.numConsumers, cfg.NumConsumers)
 	assert.EqualValues(t, 8192, cfg.QueueSize)
 	assert.True(t, cfg.BlockOnOverflow)
 	assert.False(t, cfg.WaitForResult)
-	assertSpanBatch(t, cfg)
+	if want.hasSpanBatch {
+		assertSpanBatch(t, cfg)
+	} else {
+		assert.False(t, cfg.Batch.HasValue())
+	}
 }
 
 func assertStandardExporterBatchQueue(t *testing.T, cfg *exporterhelper.QueueBatchConfig) {

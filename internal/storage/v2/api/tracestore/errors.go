@@ -86,6 +86,6 @@ var ErrPaginationUnsupported = Unsupported("this storage backend cannot resume a
 // ErrPaginationUnsupportedByFindTraces is returned for a FindTraces query that carries
 // Pagination. FindTraces streams whole traces with no field to carry a continuation token,
 // so honoring the request would accept a paging request and never hand back a cursor,
-// leaving the caller unable to tell a bounded page from the last one (RFC 0014 §4). No
+// leaving the caller unable to tell a bounded page from the last one. No
 // deployment can serve it, so it is a malformed query rather than a missing capability.
 var ErrPaginationUnsupportedByFindTraces = InvalidQuery("FindTraces cannot be paginated: its response has no field to carry a continuation token")
