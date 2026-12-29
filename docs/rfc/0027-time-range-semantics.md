@@ -11,12 +11,13 @@
 
 ## Abstract
 
-Every search in Jaeger and every request for the dependency graph takes a time range. The one exception is a span search by trace ID, which needs none (section 3.7). A trace is a set of spans, and each span has a `start_time` and an end time, so a range of two instants does not say which timestamp is compared with it, or whether a timestamp equal to a bound is in the range. In the code that exists before this RFC, every storage backend compares the range of a trace search with the `start_time` of a span. Trace search applies two different pairs of operators to the two bounds, depending on the backend, and neither is the pair that the API definition documents.
+Every search in Jaeger takes a time range, and so does every request for the dependency graph. A trace is a set of spans, and each span has a `start_time` and an end time, so a range of two instants does not say which timestamp is compared with it, or whether a timestamp equal to a bound is in the range. In the code that exists before this RFC, every storage backend compares the range of a trace search with the `start_time` of a span. Trace search applies two different pairs of operators to the two bounds, depending on the backend, and neither is the pair that the API definition documents.
 
 This RFC defines the meaning once, as rules that every query must follow.
 
 - A time range must be half-open, `[from, to)`: it contains its lower bound and does not contain its upper bound.
 - A search must compare the range with the `start_time` of a span, as one more condition on the span that satisfies the rest of the query.
+- A span search whose filter can match only spans of the trace IDs that it names must be accepted without a time range.
 - An aggregate query, such as the dependency graph, must assign each item that it counts to a range by one timestamp of that item, so that each item belongs to one of two adjacent ranges.
 - When a caller asks for aggregates over all spans of a trace or another entity, the time range must not limit those spans.
 - An aggregate query that returns a time series must round the `start_time` of each span down to a multiple of the step, so that its buckets are `[T, T + step)`. A row must identify its bucket by the lower bound, and a data point of the service metrics must carry the upper bound of the last bucket that it covers.
