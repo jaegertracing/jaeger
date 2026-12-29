@@ -188,6 +188,8 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	traceReader, err := createTraceReader(logger, ports.QueryGRPC, nil)
 	require.NoError(t, err)
 	s.TraceReader = traceReader
+	// The public FindTraces of Query API v3 is the whole-trace search of e2e runs.
+	s.TraceFinder = traceReader
 	s.DependencyReader = &dependencyReader{client: traceReader.client}
 
 	t.Cleanup(func() {
