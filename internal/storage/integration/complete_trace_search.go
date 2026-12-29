@@ -41,6 +41,7 @@ func buildCompleteSearchTrace() ptrace.Traces {
 }
 
 func (s *StorageIntegration) testFindCompleteTraces(t *testing.T) {
+	s.requireTraceFinder(t)
 	s.skipIfNeeded(t)
 	expected := s.Corpus.QueryTraces["complete_search"]
 	matched := expected.ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)

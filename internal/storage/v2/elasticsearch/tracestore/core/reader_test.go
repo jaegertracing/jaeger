@@ -429,23 +429,9 @@ func (f *searchAfterFake) addSpans(traceID dbmodel.TraceID, spanCount int) {
 	}
 }
 
-// Search answers the search for trace IDs with every trace of the corpus.
-func (f *searchAfterFake) Search(context.Context, []string, esclient.SearchRequest) (*esclient.SearchResponse, error) {
-	traceIDs := make([]string, len(f.corpus))
-	for i := range f.corpus {
-		traceIDs[i] = string(f.corpus[i].TraceID)
-	}
-	slices.Sort(traceIDs)
-	traceIDs = slices.Compact(traceIDs)
-	buckets := make([]esclient.AggregationBucket, len(traceIDs))
-	for i, traceID := range traceIDs {
-		buckets[i] = esclient.AggregationBucket{Key: traceID}
-	}
-	return &esclient.SearchResponse{
-		Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: buckets},
-		}),
-	}, nil
+// Search fails, because the tests of searchAfterFake load traces by ID and send no search.
+func (*searchAfterFake) Search(context.Context, []string, esclient.SearchRequest) (*esclient.SearchResponse, error) {
+	return nil, errors.New("searchAfterFake answers MultiSearch only")
 }
 
 func (f *searchAfterFake) MultiSearch(_ context.Context, reqs []esclient.MultiSearchRequest) ([]esclient.SearchResponse, error) {
@@ -1159,28 +1145,6 @@ func TestSpanReader_GetTraces_SearchesAndBatches(t *testing.T) {
 	}
 }
 
-// FindTraces loads the traces that it found in the same way as GetTraces loads the
-// traces of its lookups. TestReaderRequestSnapshots holds the time filter of its
-// searches.
-func TestSpanReader_FindTraces_SearchesAndBatches(t *testing.T) {
-	start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, test := range multiReadCases {
-		t.Run(test.name, func(t *testing.T) {
-			reader, searcher, _ := newSeveralTracesReader(test.maxDocCount, test.spanCountByTraceID)
-			searcher.spansAddedBeforeRequest = test.spansAddedBeforeRequest
-
-			batches, err := yieldedBatches(reader.FindTraces(context.Background(), dbmodel.TraceQueryParameters{
-				StartTimeMin: start,
-				StartTimeMax: start.Add(time.Hour),
-			}), searcher, len(test.expectedBatches)+1)
-
-			require.NoError(t, err)
-			assert.Equal(t, test.expectedBatches, batches)
-			assert.Equal(t, test.expectedSearches, searcher.allSearches())
-		})
-	}
-}
-
 // The consumer stops after a number of batches of the case "unfinished traces share
 // requests, the smallest first". The reader has then sent only the requests that the
 // batches up to that one needed.
@@ -1614,51 +1578,11 @@ func TestSpanReader_findTraceIDsMultipleBuckets(t *testing.T) {
 	})
 }
 
-func TestSpanReader_FindTraces(t *testing.T) {
-	hits := []esclient.SearchHit{{Source: exampleESSpan}}
-
-	withSpanReader(t, func(r *spanReaderTest) {
-		// find trace IDs
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}, {Key: "3"}}},
-		})}, nil)
-		// bulk read traces
-		mockMultiSearchService(r).Return([]esclient.SearchResponse{
-			{Hits: esclient.HitsResult{Hits: hits}},
-			{Hits: esclient.HitsResult{Hits: hits}},
-			// The third trace has no spans.
-			{Hits: esclient.HitsResult{}},
-		}, nil)
-
-		traceQuery := dbmodel.TraceQueryParameters{
-			ServiceName: serviceName,
-			Tags: map[string]string{
-				"hello": "world",
-			},
-			StartTimeMin: time.Now().Add(-1 * time.Hour),
-			StartTimeMax: time.Now(),
-			SearchDepth:  1,
-		}
-
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
-		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.NoError(t, err)
-		assert.Len(t, traces, 1)
-
-		trace := traces[0]
-		expectedSpans, err := r.reader.collectSpans(hits)
-		require.NoError(t, err)
-
-		require.Len(t, trace.Spans, 2)
-		assert.Equal(t, trace.Spans[0], expectedSpans[0])
-	})
-}
-
-// TestSpanReader_FindTracesRejectsQueryBeforeSearching covers the FindTraces side of
+// TestSpanReader_FindTraceIDsRejectsQueryBeforeSearching covers the FindTraceIDs side of
 // validation: a query that validateQuery rejects — here an unset time range — returns
 // the validation error without a round trip to the cluster. TestTraceQueryParameterValidation
 // covers which queries are rejected; this covers that rejection short-circuits the search.
-func TestSpanReader_FindTracesRejectsQueryBeforeSearching(t *testing.T) {
+func TestSpanReader_FindTraceIDsRejectsQueryBeforeSearching(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		traceQuery := dbmodel.TraceQueryParameters{
 			ServiceName: serviceName,
@@ -1667,108 +1591,11 @@ func TestSpanReader_FindTracesRejectsQueryBeforeSearching(t *testing.T) {
 			},
 		}
 
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
+		traceIDs, err := r.reader.FindTraceIDs(context.Background(), traceQuery)
 		require.ErrorIs(t, err, ErrStartAndEndTimeNotSet)
-		assert.Nil(t, traces)
+		assert.Nil(t, traceIDs)
 		r.searcher.AssertNotCalled(t, "Search")
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "the attempt is still traced")
-	})
-}
-
-func TestSpanReader_FindTracesAggregationFailure(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		// Aggregations present but without the traceIDs bucket → aggregation error.
-		mockSearchService(r).Return(&esclient.SearchResponse{
-			Aggregations: termsAggregations(map[string]esclient.AggregationResult{}),
-		}, nil)
-
-		traceQuery := dbmodel.TraceQueryParameters{
-			ServiceName: serviceName,
-			Tags: map[string]string{
-				"hello": "world",
-			},
-			StartTimeMin: time.Now().Add(-1 * time.Hour),
-			StartTimeMax: time.Now(),
-		}
-
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
-		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.Error(t, err)
-		assert.Nil(t, traces)
-	})
-}
-
-func TestSpanReader_FindTracesNoTraceIDs(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{}},
-		})}, nil)
-
-		traceQuery := dbmodel.TraceQueryParameters{
-			ServiceName: serviceName,
-			Tags: map[string]string{
-				"hello": "world",
-			},
-			StartTimeMin: time.Now().Add(-1 * time.Hour),
-			StartTimeMax: time.Now(),
-		}
-
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
-		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.NoError(t, err)
-		assert.Empty(t, traces)
-	})
-}
-
-func TestSpanReader_FindTracesReadTraceFailure(t *testing.T) {
-	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}}},
-		})}, nil)
-		mockMultiSearchService(r).Return(nil, errors.New("read error"))
-
-		traceQuery := dbmodel.TraceQueryParameters{
-			ServiceName: serviceName,
-			Tags: map[string]string{
-				"hello": "world",
-			},
-			StartTimeMin: time.Now().Add(-1 * time.Hour),
-			StartTimeMax: time.Now(),
-		}
-
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
-		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.EqualError(t, err, "read error")
-		assert.Empty(t, traces)
-	})
-}
-
-func TestSpanReader_FindTracesSpanCollectionFailure(t *testing.T) {
-	badSpan := []byte(`{"TraceID": "123"asjlgajdfhilqghi[adfvca} bad json`)
-	badHits := []esclient.SearchHit{{Source: badSpan}}
-
-	withSpanReader(t, func(r *spanReaderTest) {
-		mockSearchService(r).Return(&esclient.SearchResponse{Aggregations: termsAggregations(map[string]esclient.AggregationResult{
-			traceIDAggregation: {Buckets: []esclient.AggregationBucket{{Key: "1"}, {Key: "2"}}},
-		})}, nil)
-		mockMultiSearchService(r).Return([]esclient.SearchResponse{
-			{Hits: esclient.HitsResult{Hits: badHits}},
-			{Hits: esclient.HitsResult{Hits: badHits}},
-		}, nil)
-
-		traceQuery := dbmodel.TraceQueryParameters{
-			ServiceName: serviceName,
-			Tags: map[string]string{
-				"hello": "world",
-			},
-			StartTimeMin: time.Now().Add(-1 * time.Hour),
-			StartTimeMax: time.Now(),
-		}
-
-		traces, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
-		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
-		require.Error(t, err)
-		assert.Empty(t, traces)
 	})
 }
 
@@ -2148,10 +1975,10 @@ func TestSpanReader_GetEmptyIndex(t *testing.T) {
 			SearchDepth:  2,
 		}
 
-		services, err := collectTraces(r.reader.FindTraces(context.Background(), traceQuery))
+		traceIDs, err := r.reader.FindTraceIDs(context.Background(), traceQuery)
 		require.NotEmpty(t, r.traceBuffer.GetSpans(), "Spans recorded")
 		require.NoError(t, err)
-		assert.Empty(t, services)
+		assert.Empty(t, traceIDs)
 	})
 }
 
@@ -2414,8 +2241,6 @@ func TestReaderRequestSnapshots(t *testing.T) {
 	getTraces := map[es.BackendVersion]string{}
 
 	for _, version := range es.AllVersions {
-		// The recorder answers the search for trace IDs with one trace ID, so that
-		// FindTraces has a trace to load.
 		rec := summaryRecorder()
 		server := httptest.NewServer(rec)
 		t.Cleanup(server.Close)
@@ -2431,18 +2256,18 @@ func TestReaderRequestSnapshots(t *testing.T) {
 		findTraceIDs[version] = rec.Marshal(t)
 
 		var getTracesCases []labeledRequests
-		// recordCase runs the iterator and adds the requests that it sent, except
-		// the first skippedRequestCount of them, as a case of get_traces.
-		recordCase := func(label string, skippedRequestCount int, batches iter.Seq2[[]dbmodel.Span, error]) {
+		// recordCase runs the iterator and adds the requests that it sent as a case of
+		// get_traces.
+		recordCase := func(label string, batches iter.Seq2[[]dbmodel.Span, error]) {
 			rec.Reset()
 			_, err := collectTraces(batches)
 			require.NoError(t, err)
 			getTracesCases = append(getTracesCases, labeledRequests{
 				Case:     label,
-				Requests: json.RawMessage(snapshottest.Marshal(t, rec.Requests()[skippedRequestCount:])),
+				Requests: json.RawMessage(snapshottest.Marshal(t, rec.Requests())),
 			})
 		}
-		recordCase("multiRead: a trace with one time range", 0, reader.multiRead(ctx, []traceTimeRanges{
+		recordCase("multiRead: a trace with one time range", reader.multiRead(ctx, []traceTimeRanges{
 			{
 				traceID:    "1234567890abcdef",
 				timeRanges: []TimeRange{{Start: start, End: end}},
@@ -2453,15 +2278,7 @@ func TestReaderRequestSnapshots(t *testing.T) {
 		})
 		recordCase(
 			"GetTraces: trace2 is named three times and matches a span that starts in any of its three time ranges",
-			0,
 			readerOfOldTraces.GetTraces(ctx, lookupsWithRepeatedTraceID()),
-		)
-		// The first request of FindTraces is the search for trace IDs, which
-		// find_trace_ids holds.
-		recordCase(
-			"FindTraces: the trace that it found is searched in the time range of the query",
-			1,
-			reader.FindTraces(ctx, traceQuery),
 		)
 		getTracesJSON, err := json.MarshalIndent(getTracesCases, "", "  ")
 		require.NoError(t, err)

@@ -15,6 +15,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
+
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 )
 
 func TestTenancyInterceptors(t *testing.T) {
@@ -117,15 +119,13 @@ func TestTenancyInterceptors(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			interceptor := NewGuardingStreamInterceptor(test.tenancyMgr)
-			ss := tenantedServerStream{
-				context: test.ctx,
-			}
+			ss := grpcserverstream.WithContext(test.ctx, nil)
 			ssi := grpc.StreamServerInfo{}
 			handler := func(any, grpc.ServerStream) error {
 				// do nothing
 				return nil
 			}
-			err := interceptor(0, &ss, &ssi, handler)
+			err := interceptor(0, ss, &ssi, handler)
 			if test.errMsg == "" {
 				require.NoError(t, err)
 			} else {

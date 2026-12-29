@@ -44,6 +44,8 @@ jobs:
     - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: test
 
     - uses: ./.github/actions/restore-e2e-go-cache
       if: vars.JAEGER_E2E_GO_CACHE == 'true' && matrix.storage_test == 'e2e' && matrix.version.major == '5.x' && matrix.create-schema == 'auto'

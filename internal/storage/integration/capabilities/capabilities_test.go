@@ -15,10 +15,12 @@ import (
 // a new one is not added here.
 var optOuts = map[string]func(Capabilities) Capabilities{
 	"WithoutPagination":            Capabilities.WithoutPagination,
-	"WithoutTraceIDPagination":     Capabilities.WithoutTraceIDPagination,
+	"WithoutTraceIDSearch":         Capabilities.WithoutTraceIDSearch,
 	"WithoutSpanSearch":            Capabilities.WithoutSpanSearch,
+	"WithoutTraceSummaries":        Capabilities.WithoutTraceSummaries,
 	"WithoutSpanSorting":           Capabilities.WithoutSpanSorting,
 	"WithoutSpanAttributeOrdering": Capabilities.WithoutSpanAttributeOrdering,
+	"WithoutNativeFilters":         Capabilities.WithoutNativeFilters,
 	"WithoutNonFiniteDoubles":      Capabilities.WithoutNonFiniteDoubles,
 }
 
@@ -28,21 +30,20 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 	"WithoutNumericAttributes":              Capabilities.WithoutNumericAttributes,
 	"WithNumericAttributesEnabledAtUpgrade": Capabilities.WithNumericAttributesEnabledAtUpgrade,
+	"WithoutRepeatableReads":                Capabilities.WithoutRepeatableReads,
 }
 
 // backends is the backend declarations, so that each is checked once and called once.
 var backends = map[string]func() Capabilities{
-	"Memory":                  Memory,
-	"GRPC":                    GRPC,
-	"Cassandra":               Cassandra,
-	"ClickHouse":              ClickHouse,
-	"ClickHouseE2E":           ClickHouseE2E,
-	"Badger":                  Badger,
-	"Elasticsearch":           Elasticsearch,
-	"ElasticsearchSmokeTest":  ElasticsearchSmokeTest,
-	"OpenSearch":              OpenSearch,
-	"Kafka":                   Kafka,
-	"E2EWithoutNativeFilters": E2EWithoutNativeFilters,
+	"Memory":                 Memory,
+	"GRPC":                   GRPC,
+	"Cassandra":              Cassandra,
+	"ClickHouse":             ClickHouse,
+	"Badger":                 Badger,
+	"Elasticsearch":          Elasticsearch,
+	"ElasticsearchSmokeTest": ElasticsearchSmokeTest,
+	"OpenSearch":             OpenSearch,
+	"Kafka":                  Kafka,
 }
 
 func TestOptOutsCopyTheSkipList(t *testing.T) {
@@ -75,6 +76,16 @@ func TestOptOutsAreAllListed(t *testing.T) {
 			_, modifies := outcomeModifiers[method.Name]
 			assert.True(t, listed || modifies, "%s is in neither optOuts nor outcomeModifiers", method.Name)
 		}
+	}
+}
+
+func TestEveryBackendConstructorDeclaresRepeatableReads(t *testing.T) {
+	// The suite that runs against a single node uses the same constructor, and without
+	// repeatable reads it would stop asserting that a request excludes a record outside its time range.
+	for name, backend := range backends {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, backend().ReadsAreRepeatable())
+		})
 	}
 }
 

@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-06-19
-- **Last Updated:** 2026-12-13
+- **Last Updated:** 2026-12-29
 
 ---
 
@@ -617,7 +617,7 @@ Read as end-to-end paths:
 
 The third row is worth reading twice: refusing a request is not the same as bypassing an interceptor. A caller's filter with the gate off is refused outright, so there is no query for an interceptor to gate — while that same deployment's ordinary searches, which carry no filter, go through the interceptor exactly as they always did.
 
-**Four stages, and which boundary runs each.** A filter arrives over one of two wires — an api_v3 request, or a remote-storage `FindTraces` call — and what happens to it is deliberately four separate steps rather than one:
+**Four stages, and which boundary runs each.** A filter arrives over one of two wires — an api_v3 request, or a remote-storage call such as `FindTraceIDs` or `FindTraceSummaries` — and what happens to it is deliberately four separate steps rather than one:
 
 1. **Decode.** The conversion from the wire message to the AST refuses only what the AST cannot hold at all: an argument with no term set, a call argument carrying no call, a constant that is not the type it declares — `{value: "banana", type: "int"}` names no integer, so there is no node to build for it. Those decode to nothing rather than to a tree. That last refusal is the same kind as the others, not an early semantic check: whether a *representable* tree means anything is settled by the stages below, and decoding says nothing about it. So a caller can decode a payload in order to inspect it, and a test can build a tree the validator rejects.
 2. **Validate the structure.** Every operator is one this build defines, with the number and kind of arguments it takes; every level, value type and built-in field name is a defined one; the quantifier's binding rules hold (§5.5). Each ingress runs this before dispatching: the query service on behalf of every API layer above it, and the remote-storage server on what a third party sent it.

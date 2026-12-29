@@ -163,6 +163,9 @@ func runClickHouseStorageSuite(t *testing.T, database string, attributeLayout st
 			Capabilities: capabilities.ClickHouse(),
 		},
 	}
+	if ClickHouseClusterName() != "" {
+		s.Capabilities = s.Capabilities.WithoutRepeatableReads()
+	}
 	s.CleanUp = s.cleanUp
 	s.initialize(t, database, attributeLayout, hoistedAttributes)
 	s.RunAll(t)
@@ -353,7 +356,7 @@ func TestClickHouseStorage_TextIndex(t *testing.T) {
 				predicate.Resource().Service.Eq(textIndexServiceName),
 				test.condition,
 			), start.Add(-time.Minute), start.Add(time.Minute))
-			foundTraceIDs, _, err := storage.findPaginatedTraceIDs(ctx, *query)
+			foundTraceIDs, _, err := storage.findTraceIDs(ctx, *query)
 			require.NoError(t, err)
 			require.Equal(t, []pcommon.TraceID{textIndexTraceID(needleIndex)}, foundTraceIDs)
 

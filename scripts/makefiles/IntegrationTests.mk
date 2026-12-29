@@ -8,6 +8,10 @@ INTEGRATION_TEST_FLAGS = --format standard-verbose --format-icons hivis
 # runner, so go test's default 10-minute limit fails them on a slow one. The limit is raised so a
 # slow runner finishes late rather than failing; a genuinely hung test still stops.
 INTEGRATION_TEST_TIMEOUT ?= 20m
+# These flags decide what go test compiles. A build-* target passes the same flags as the test
+# target it prepares, because go test recompiles the packages that a differing flag affects.
+STORAGE_TEST_BUILD_FLAGS = $(RACE) -coverpkg=./...
+JAEGER_V2_STORAGE_TEST_BUILD_FLAGS = $(RACE) -covermode=atomic
 
 .PHONY: all-in-one-integration-test
 all-in-one-integration-test: $(GOTESTSUM)
@@ -34,14 +38,23 @@ all-in-one-integration-test: $(GOTESTSUM)
 BINARY_COVERDIR = $(CURDIR)/$(COVERDIR)/binary
 BINARY_COVEROUT = $(COVERDIR)/binary.out
 
-.PHONY: jaeger-v2-storage-integration-test
-jaeger-v2-storage-integration-test: $(GOTESTSUM) $(GOCOVMERGE)
-	rm -rf $(BINARY_COVERDIR) && mkdir -p $(BINARY_COVERDIR)
+.PHONY: build-jaeger-e2e
+build-jaeger-e2e:
 	go build -cover -covermode=atomic -o ./cmd/jaeger/jaeger-e2e ./cmd/jaeger/internal/integration/jaeger-e2e
+
+# Compiles the jaeger-e2e binary and the test packages of jaeger-v2-storage-integration-test and
+# runs no test, so that a script can compile while its storage backend starts.
+.PHONY: build-jaeger-v2-storage-integration-test
+build-jaeger-v2-storage-integration-test: build-jaeger-e2e
+	go test $(JAEGER_V2_STORAGE_TEST_BUILD_FLAGS) -run '^$$' $(JAEGER_V2_STORAGE_PKGS)
+
+.PHONY: jaeger-v2-storage-integration-test
+jaeger-v2-storage-integration-test: $(GOTESTSUM) $(GOCOVMERGE) build-jaeger-e2e
+	rm -rf $(BINARY_COVERDIR) && mkdir -p $(BINARY_COVERDIR)
 	# Expire tests results for jaeger storage integration tests since the environment
 	# might have changed even though the code remains the same.
 	go clean -testcache
-	JAEGER_BINARY_COVERDIR=$(BINARY_COVERDIR) $(GOTESTSUM) $(INTEGRATION_TEST_FLAGS) -- $(RACE) -timeout $(INTEGRATION_TEST_TIMEOUT) $(EXTRA_TEST_ARGS) -covermode=atomic -coverprofile $(COVEROUT) $(JAEGER_V2_STORAGE_PKGS)
+	JAEGER_BINARY_COVERDIR=$(BINARY_COVERDIR) $(GOTESTSUM) $(INTEGRATION_TEST_FLAGS) -- $(JAEGER_V2_STORAGE_TEST_BUILD_FLAGS) -timeout $(INTEGRATION_TEST_TIMEOUT) $(EXTRA_TEST_ARGS) -coverprofile $(COVEROUT) $(JAEGER_V2_STORAGE_PKGS)
 	# Require both files. The meta file is written when the instrumented binary
 	# starts, the counters only when it exits normally, so an abnormal exit leaves
 	# meta alone. covdata is happy to convert that: it exits 0 and emits a profile
@@ -75,6 +88,11 @@ ifndef JAEGER_OLD_CONFIG_DIR
 endif
 	$(MAKE) jaeger-v2-storage-integration-test EXTRA_TEST_ARGS='-run BackwardCompatibility'
 
+# Compiles the test packages of storage-integration-test and runs no test.
+.PHONY: build-storage-integration-test
+build-storage-integration-test:
+	go test $(STORAGE_TEST_BUILD_FLAGS) -run '^$$' $(STORAGE_PKGS)
+
 .PHONY: storage-integration-test
 storage-integration-test: $(GOTESTSUM)
 ifndef STORAGE
@@ -84,7 +102,7 @@ endif
 	# even though the code remains the same.
 	go clean -testcache
 	mkdir -p $(COVERDIR)
-	$(GOTESTSUM) $(INTEGRATION_TEST_FLAGS) -- $(RACE) -timeout $(INTEGRATION_TEST_TIMEOUT) -coverpkg=./... -coverprofile $(COVEROUT) $(STORAGE_PKGS)
+	$(GOTESTSUM) $(INTEGRATION_TEST_FLAGS) -- $(STORAGE_TEST_BUILD_FLAGS) -timeout $(INTEGRATION_TEST_TIMEOUT) -coverprofile $(COVEROUT) $(STORAGE_PKGS)
 
 .PHONY: badger-storage-integration-test
 badger-storage-integration-test:

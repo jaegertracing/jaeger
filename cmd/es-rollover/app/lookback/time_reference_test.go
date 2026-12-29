@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestGetTimeReference(t *testing.T) {
@@ -42,31 +44,62 @@ func TestGetTimeReference(t *testing.T) {
 			name:         "days unit",
 			unit:         "days",
 			unitCount:    2,
-			expectedTime: time.Date(2021, 10, 9, 0, 0, 0, 0, time.UTC),
+			expectedTime: time.Date(2021, time.October, 8, 10, 10, 10, 10, time.UTC),
 		},
 		{
 			name:         "weeks unit",
 			unit:         "weeks",
 			unitCount:    2,
-			expectedTime: time.Date(2021, time.September, 27, 0, 0, 0, 0, time.UTC),
+			expectedTime: time.Date(2021, time.September, 26, 10, 10, 10, 10, time.UTC),
 		},
 		{
 			name:         "months unit",
 			unit:         "months",
 			unitCount:    2,
-			expectedTime: time.Date(2021, time.August, 10, 0, 0, 0, 0, time.UTC),
+			expectedTime: time.Date(2021, time.August, 10, 10, 10, 10, 10, time.UTC),
 		},
 		{
 			name:         "years unit",
 			unit:         "years",
 			unitCount:    2,
-			expectedTime: time.Date(2019, time.October, 10, 0, 0, 0, 0, time.UTC),
+			expectedTime: time.Date(2019, time.October, 10, 10, 10, 10, 10, time.UTC),
 		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			ref, err := getTimeReference(now, test.unit, test.unitCount)
+			require.NoError(t, err)
+			assert.Equal(t, test.expectedTime, ref)
+		})
+	}
+}
+
+func TestGetTimeReference_JustAfterMidnight(t *testing.T) {
+	// Counting back from tomorrow's midnight would put the cutoff at the start of
+	// today, so a run at 00:05 would drop indices that are only minutes old.
+	now := time.Date(2026, time.December, 11, 0, 5, 0, 0, time.UTC)
+	ref, err := getTimeReference(now, "days", 1)
+	require.NoError(t, err)
+	assert.Equal(t, time.Date(2026, time.December, 10, 0, 5, 0, 0, time.UTC), ref)
+}
+
+func TestGetTimeReference_RelativeTimeLookbackGateDisabled(t *testing.T) {
+	testutils.SetFeatureGate(t, relativeTimeLookbackGate, false)
+	now := time.Date(2021, time.October, 10, 10, 10, 10, 10, time.UTC)
+
+	tests := []struct {
+		unit         string
+		expectedTime time.Time
+	}{
+		{unit: "days", expectedTime: time.Date(2021, time.October, 9, 0, 0, 0, 0, time.UTC)},
+		{unit: "weeks", expectedTime: time.Date(2021, time.September, 27, 0, 0, 0, 0, time.UTC)},
+		{unit: "months", expectedTime: time.Date(2021, time.August, 10, 0, 0, 0, 0, time.UTC)},
+		{unit: "years", expectedTime: time.Date(2019, time.October, 10, 0, 0, 0, 0, time.UTC)},
+	}
+	for _, test := range tests {
+		t.Run(test.unit, func(t *testing.T) {
+			ref, err := getTimeReference(now, test.unit, 2)
 			require.NoError(t, err)
 			assert.Equal(t, test.expectedTime, ref)
 		})
