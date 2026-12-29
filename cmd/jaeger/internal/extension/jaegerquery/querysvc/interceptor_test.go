@@ -52,12 +52,6 @@ func (f *fakeReader) SearchCapabilities(context.Context) (tracestore.SearchCapab
 	return *f.capabilities, nil
 }
 
-// FindTraces fails the test, because the query service searches for trace IDs and loads the
-// traces by ID.
-func (*fakeReader) FindTraces(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	panic("the query service must not call FindTraces of the reader")
-}
-
 func (f *fakeReader) GetTraces(ctx context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	f.gotGetTracesCtx = ctx
 	return func(yield func([]ptrace.Traces, error) bool) {
@@ -342,6 +336,7 @@ func attributesWith(key, val string) pcommon.Map {
 }
 
 func TestFindTraces_AppliesQueryAndResultHooks(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("secret", "value")}
 	qs := interceptedService(next, fakeInterceptor{
 		onQuery:  narrowTo(serviceFilter("gated")),
@@ -362,6 +357,7 @@ func TestFindTraces_AppliesQueryAndResultHooks(t *testing.T) {
 // the filter; what reaches storage is the shape the backend declared it evaluates, chosen once
 // after the interceptor has had its say.
 func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("a scalar query is shown as a filter", func(t *testing.T) {
 		var seen queryinterceptor.TraceQuery
 		next := &fakeReader{batch: tracesWith("k", "v")}
@@ -441,6 +437,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 // after OnTraceQuery, so a predicate an interceptor added is refused on the same terms as the caller's
 // own.
 func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("the backend evaluates no filter and the fields cannot carry it", func(t *testing.T) {
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		qs := interceptedService(next, fakeInterceptor{
@@ -483,6 +480,7 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 // the missing one by matching everything, silently undoing the narrowing an access-control
 // interceptor exists to apply.
 func TestFindTraces_RefusesAnInvalidInterceptorFilter(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name        string
 		filter      *expression.Call
@@ -553,6 +551,7 @@ func filterCapableBackend() *tracestore.SearchCapabilities {
 // attribute more widely than an unqualified filter reference: Elasticsearch reads the legacy tag
 // search over the event location too, while the filter's unqualified default is span-or-resource.
 func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("an interceptor that changes nothing", func(t *testing.T) {
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = filterCapableBackend()
@@ -624,6 +623,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 // gains a restriction from the first interceptor; the second returns no filter. Comparing only the
 // ends would see nil on both and send the query to storage in its original, unrestricted shape.
 func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
 	qs := interceptedService(next,
@@ -643,6 +643,7 @@ func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
 // compared to, and its comparisons turned so the reference comes first. Only checking the structure
 // would hand a backend an unread string where it expects a length of time.
 func TestFindTraces_FinalizesAnInterceptorFilter(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name     string
 		returned *expression.Call
@@ -693,6 +694,7 @@ func TestFindTraces_FinalizesAnInterceptorFilter(t *testing.T) {
 // interceptor's filter can refuse it for the same reason a caller's is refused, and the caller is
 // told the interceptor was at fault rather than blamed for its own request.
 func TestFindTraces_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
 	returned := p.Span().Duration.Gt("banana")
@@ -711,6 +713,7 @@ func TestFindTraces_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
 // of the time range alone has no filter to begin with, so an interceptor that leaves it that way
 // has widened nothing and the search proceeds.
 func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	var seen queryinterceptor.TraceQuery
 	qs := interceptedService(next, fakeInterceptor{
@@ -728,6 +731,7 @@ func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
 }
 
 func TestFindTraces_QueryRejectionSkipsStorage(t *testing.T) {
+	serveFindTraces(t)
 	sentinel := errors.New("denied")
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{
@@ -740,6 +744,7 @@ func TestFindTraces_QueryRejectionSkipsStorage(t *testing.T) {
 }
 
 func TestFindTraces_ResultErrorAborts(t *testing.T) {
+	serveFindTraces(t)
 	sentinel := errors.New("sanitize failed")
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{
@@ -831,6 +836,7 @@ func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]p
 }
 
 func TestFindTraces_ResultErrorStopsIteration(t *testing.T) {
+	serveFindTraces(t)
 	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
 		return FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{}))
 	})
@@ -849,6 +855,7 @@ func TestGetTraces_ResultErrorStopsIteration(t *testing.T) {
 // range loop breaks, yield returns false and the interception must return rather than pull the
 // next batch.
 func TestInterceptedSearch_EarlyStop(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("FindTraces: on a batch", func(t *testing.T) {
 		next := &multiBatchReader{
 			fakeReader: &fakeReader{},
@@ -912,6 +919,7 @@ func TestInterceptedSearch_EarlyStop(t *testing.T) {
 }
 
 func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("v", "0")}
 	var order []string
 	first := fakeInterceptor{onQuery: func(q queryinterceptor.TraceQuery) (queryinterceptor.TraceQuery, error) {
@@ -934,6 +942,7 @@ func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
 type ctxKey struct{}
 
 func TestFindTraces_ThreadsQueryContextToStorageAndResult(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	var resultSaw any
 	qs := interceptedService(next, fakeInterceptor{
@@ -964,6 +973,7 @@ func countingResultCtx(seen *[]int) func(context.Context) context.Context {
 }
 
 func TestFindTraces_ThreadsResultContextAcrossBatches(t *testing.T) {
+	serveFindTraces(t)
 	next := &multiBatchReader{
 		fakeReader: &fakeReader{},
 		batches:    [][]ptrace.Traces{tracesWith("k", "1"), tracesWith("k", "2")},

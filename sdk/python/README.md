@@ -75,7 +75,7 @@ with QueryClient("localhost:16685") as client:
         print(summary.trace_id, summary.root_operation_name, summary.error_span_count)
 ```
 
-`find_trace_summaries` returns one lightweight summary per matching trace, which is what a search-results listing needs; `find_traces` returns whole spans. Both stream. The client also exposes `get_trace`, `get_services`, `get_operations` and `get_dependencies`.
+`find_trace_summaries` returns one lightweight summary per matching trace, which is what a search-results listing needs; `find_traces` returns whole spans, and requests each trace that the search finds separately. `find_trace_summaries` yields each summary as it arrives; `find_traces` reads all the summaries first, and then yields each trace as it arrives. The client also exposes `get_trace`, `get_services`, `get_operations` and `get_dependencies`.
 
 `examples/search.py` is a runnable version of the above.
 
@@ -94,7 +94,7 @@ The same query renders as the `query.*` parameters of the HTTP GET binding, with
 
 `make test` runs that example as a doctest, so it cannot drift away from what the builder emits.
 
-`Query.to_query_string()` percent-encodes the whole set for `GET /api/v3/traces`.
+`Query.to_query_string()` percent-encodes the whole set for `GET /api/v3/trace-summaries`.
 
 ## Where the protos come from
 

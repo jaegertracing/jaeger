@@ -233,11 +233,6 @@ func (t TagInsertion) String() string {
 	return buffer.String()
 }
 
-// Trace is a collection of spans with the same trace ID.
-type Trace struct {
-	Spans []Span
-}
-
 func GetSpanKind(ds *Span) string {
 	for _, tag := range ds.Tags {
 		if tag.Key == model.SpanKindKey {

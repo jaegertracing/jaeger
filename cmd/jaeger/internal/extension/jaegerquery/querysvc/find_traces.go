@@ -7,9 +7,28 @@ import (
 	"context"
 	"iter"
 
+	"go.opentelemetry.io/collector/featuregate"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+)
+
+// DisableFindTracesGate retires FindTraces, which returns whole traces for a search and cannot
+// page them. It is on by default, so that a client that still calls FindTraces fails before its
+// code is deleted, while the operator can still restore the call by disabling the gate.
+var DisableFindTracesGate = featuregate.GlobalRegistry().MustRegister(
+	"jaeger.query.disableFindTraces",
+	featuregate.StageBeta,
+	featuregate.WithRegisterFromVersion("v2.24.0"),
+	featuregate.WithRegisterDescription(
+		"When enabled (the default), the jaeger_query extension refuses the FindTraces call of "+
+			"its gRPC query services with the status Unimplemented, and the HTTP endpoint "+
+			"GET /api/v3/traces with the status 501; search for trace summaries or spans "+
+			"instead, and then request the traces by ID. Disable the gate with "+
+			"--feature-gates=-jaeger.query.disableFindTraces to serve FindTraces again. The "+
+			"option to disable this gate is planned for removal in v2.26.0.",
+	),
+	featuregate.WithRegisterReferenceURL("https://github.com/jaegertracing/jaeger/pull/10618"),
 )
 
 // traceQuerier is the part of the query service that FindTraces calls.
@@ -83,6 +102,10 @@ func FindTraces(
 	query TraceQueryParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
+		if DisableFindTracesGate.IsEnabled() {
+			yield(nil, ErrFindTracesDisabled)
+			return
+		}
 		// The FindTraces response has no field for a continuation token (RFC 0014 §4).
 		if query.Pagination != nil {
 			yield(nil, tracestore.ErrPaginationUnsupportedByFindTraces)

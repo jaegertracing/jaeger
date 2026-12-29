@@ -22,7 +22,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 	s := &E2EStorageIntegration{
 		ConfigFile:      clickHouseConfigFile,
 		EnvVarOverrides: envVars,
-		FeatureGates:    paginationGates,
+		FeatureGates:    queryGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
 			Capabilities: capabilities.ClickHouse(),
@@ -87,7 +87,8 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	runBackwardCompatibilityTests(t, "clickhouse", E2EStorageIntegration{
 		ConfigFile: clickHouseConfigFile,
 	}, compatScenario{
-		Name: "feature gates disabled on both old writer and new reader",
+		Name:     "same storage settings on both old writer and new reader",
+		NewGates: queryGates,
 		Capabilities: capabilities.
 			ClickHouse().
 			WithoutNativeFilters().

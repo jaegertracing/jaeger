@@ -66,10 +66,10 @@ import (
 
 var testCertKeyLocation = "../../../../../../internal/config/tlscfg/testdata"
 
-// findTracesQueryString is a well-formed search request against the api_v3 HTTP
+// findTraceSummariesQueryString is a well-formed search request against the api_v3 HTTP
 // gateway, used by the tests below that exercise TLS and tenancy plumbing
 // through the real HTTP server rather than the search behavior itself.
-const findTracesQueryString = "/api/v3/traces?query.serviceName=service" +
+const findTraceSummariesQueryString = "/api/v3/trace-summaries?query.serviceName=service" +
 	"&query.startTimeMin=1970-01-01T00:00:00Z&query.startTimeMax=1970-01-02T00:00:00Z"
 
 func initTelSet(logger *zap.Logger, tracerProvider traceapi.TracerProvider) telemetry.Settings {
@@ -395,6 +395,16 @@ func makeQuerySvc() *fakeQueryService {
 	}
 }
 
+// mockTraceSummarySearch expects one search for trace summaries, which finds one trace.
+func mockTraceSummarySearch(reader *tracestoremocks.Reader) {
+	reader.On("FindTraceSummaries", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{
+				Results: []tracestore.TraceSummary{{TraceID: v1adapter.FromV1TraceID(mockTraceID)}},
+			}, nil)
+		})).Once()
+}
+
 func makeMockPTrace() ptrace.Traces {
 	trace := ptrace.NewTraces()
 	resources := trace.ResourceSpans().AppendEmpty()
@@ -489,10 +499,8 @@ func TestServerHTTPTLS(t *testing.T) {
 						TLSClientConfig: clientTLSCfg,
 					},
 				}
-				mockTraceSearch(querySvc.traceReader, iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{makeMockPTrace()}, nil)
-				}))
-				queryString := findTracesQueryString
+				mockTraceSummarySearch(querySvc.traceReader)
+				queryString := findTraceSummariesQueryString
 				req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("https://%s/%s", server.HTTPAddr(), queryString), http.NoBody)
 				require.NoError(t, err)
 				req.Header.Add("Accept", "application/json")
@@ -961,9 +969,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 	}
 	tenancyMgr := tenancy.NewManager(&serverOptions.TenancyLegacy)
 	querySvc := makeQuerySvc()
-	mockTraceSearch(querySvc.traceReader, iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-		yield([]ptrace.Traces{makeMockPTrace()}, nil)
-	}))
+	mockTraceSummarySearch(querySvc.traceReader)
 	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 	server, err := NewServer(context.Background(), querySvc.qs,
 		nil, serverOptions, noBackendCaps, tenancyMgr, telset)
@@ -978,7 +984,7 @@ func TestServerHTTPTenancy(t *testing.T) {
 			conn, clientError := net.DialTimeout("tcp", server.HTTPAddr(), 2*time.Second)
 			require.NoError(t, clientError)
 
-			queryString := findTracesQueryString
+			queryString := findTraceSummariesQueryString
 			req, err := http.NewRequest(http.MethodGet, "http://"+server.HTTPAddr()+queryString, http.NoBody)
 			if test.tenant != "" {
 				req.Header.Add(tenancyMgr.Header, test.tenant)

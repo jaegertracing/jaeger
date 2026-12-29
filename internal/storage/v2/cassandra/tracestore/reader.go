@@ -63,21 +63,6 @@ func (r *TraceReader) GetTraces(ctx context.Context, traceIDs ...tracestore.GetT
 	}
 }
 
-func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		for trace, err := range r.reader.FindTraces(ctx, &query) {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			td := FromDBModel(trace.Spans)
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
-		}
-	}
-}
-
 func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
 	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
 		dbIDs, err := r.reader.FindTraceIDs(ctx, &query)
