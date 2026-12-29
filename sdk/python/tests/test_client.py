@@ -4,6 +4,7 @@
 """The client is exercised against a real gRPC server that records what it received."""
 
 import datetime as dt
+import time
 from concurrent import futures
 
 import grpc
@@ -19,15 +20,17 @@ END = dt.datetime(2026, 8, 11, 13, 0, tzinfo=dt.UTC)
 
 
 class RecordingQueryService(pb_grpc.QueryServiceServicer):
-    """A stand-in for Jaeger's query service, answering with fixed data."""
+    """A stand-in for Jaeger's query service, answering with fixed data.
+
+    It does not implement FindTraces, which Jaeger refuses by default.
+    """
 
     def __init__(self):
         self.received = []
-
-    def FindTraces(self, request, context):
-        self.received.append(request)
-        for name in ("first", "second"):
-            yield _traces_data(name)
+        self.get_trace_errors = {}
+        self.get_trace_errors_without_bounds = {}
+        self.get_trace_errors_after_first_chunk = {}
+        self.get_trace_seconds = 0
 
     def FindTraceSummaries(self, request, context):
         self.received.append(request)
@@ -38,7 +41,15 @@ class RecordingQueryService(pb_grpc.QueryServiceServicer):
 
     def GetTrace(self, request, context):
         self.received.append(request)
-        yield _traces_data(request.trace_id)
+        if not request.HasField("start_time") and request.trace_id in self.get_trace_errors_without_bounds:
+            context.abort(self.get_trace_errors_without_bounds[request.trace_id], "no trace")
+        if request.trace_id in self.get_trace_errors:
+            context.abort(self.get_trace_errors[request.trace_id], "no trace")
+        time.sleep(self.get_trace_seconds)
+        yield _traces_data(f"{request.trace_id} first")
+        if request.trace_id in self.get_trace_errors_after_first_chunk:
+            context.abort(self.get_trace_errors_after_first_chunk[request.trace_id], "no more")
+        yield _traces_data(f"{request.trace_id} second")
 
     def GetServices(self, request, context):
         self.received.append(request)
@@ -79,11 +90,104 @@ def service():
     server.stop(grace=None)
 
 
-def test_find_traces_streams_every_chunk(service):
+def _span_names(chunks) -> list[str]:
+    return [c.resource_spans[0].scope_spans[0].spans[0].name for c in chunks]
+
+
+@pytest.mark.parametrize("raw_traces", [False, True])
+def test_find_traces_requests_every_found_trace_by_id(service, raw_traces):
     client, servicer = service
-    chunks = list(client.find_traces(Query().time_range(START, END).where(span.duration > "2s")))
-    assert [c.resource_spans[0].scope_spans[0].spans[0].name for c in chunks] == ["first", "second"]
-    assert servicer.received[0].query.filter.op == "gt"
+    query = Query().time_range(START, END).where(span.duration > "2s").raw(raw_traces)
+    assert _span_names(client.find_traces(query)) == [
+        "aaaa first",
+        "aaaa second",
+        "bbbb first",
+        "bbbb second",
+        "cccc first",
+        "cccc second",
+    ]
+    search, *requests = servicer.received
+    assert search.query.filter.op == "gt"
+    assert requests == [
+        pb.GetTraceRequest(trace_id=trace_id, raw_traces=raw_traces) for trace_id in ("aaaa", "bbbb", "cccc")
+    ]
+
+
+def test_find_traces_skips_a_trace_that_is_gone(service):
+    client, servicer = service
+    servicer.get_trace_errors["bbbb"] = grpc.StatusCode.NOT_FOUND
+    chunks = client.find_traces(Query().time_range(START, END))
+    assert _span_names(chunks) == ["aaaa first", "aaaa second", "cccc first", "cccc second"]
+    assert [r.trace_id for r in servicer.received[1:]] == ["aaaa", "bbbb", "bbbb", "cccc"]
+
+
+@pytest.mark.parametrize("raw_traces", [False, True])
+def test_find_traces_repeats_a_request_that_finds_nothing_with_the_bounds_of_the_query(service, raw_traces):
+    client, servicer = service
+    servicer.get_trace_errors_without_bounds["bbbb"] = grpc.StatusCode.NOT_FOUND
+    start, end = START.replace(microsecond=123456), END.replace(microsecond=654321)
+    chunks = client.find_traces(Query().time_range(start, end).raw(raw_traces))
+    assert _span_names(chunks) == [
+        "aaaa first",
+        "aaaa second",
+        "bbbb first",
+        "bbbb second",
+        "cccc first",
+        "cccc second",
+    ]
+    search, *requests = servicer.received
+    assert requests == [
+        pb.GetTraceRequest(trace_id="aaaa", raw_traces=raw_traces),
+        pb.GetTraceRequest(trace_id="bbbb", raw_traces=raw_traces),
+        pb.GetTraceRequest(
+            trace_id="bbbb",
+            start_time=search.query.start_time_min,
+            end_time=search.query.start_time_max,
+            raw_traces=raw_traces,
+        ),
+        pb.GetTraceRequest(trace_id="cccc", raw_traces=raw_traces),
+    ]
+    assert requests[2].start_time.ToDatetime(dt.UTC) == start
+    assert requests[2].end_time.ToDatetime(dt.UTC) == end
+
+
+def test_find_traces_raises_any_other_error_of_a_trace_request(service):
+    client, servicer = service
+    servicer.get_trace_errors["bbbb"] = grpc.StatusCode.INTERNAL
+    with pytest.raises(grpc.RpcError) as raised:
+        list(client.find_traces(Query().time_range(START, END)))
+    assert raised.value.code() == grpc.StatusCode.INTERNAL
+    assert [r.trace_id for r in servicer.received[1:]] == ["aaaa", "bbbb"]
+
+
+def test_find_traces_raises_any_other_error_of_the_repeated_request(service):
+    client, servicer = service
+    servicer.get_trace_errors_without_bounds["bbbb"] = grpc.StatusCode.NOT_FOUND
+    servicer.get_trace_errors["bbbb"] = grpc.StatusCode.INTERNAL
+    with pytest.raises(grpc.RpcError) as raised:
+        list(client.find_traces(Query().time_range(START, END)))
+    assert raised.value.code() == grpc.StatusCode.INTERNAL
+    assert [r.trace_id for r in servicer.received[1:]] == ["aaaa", "bbbb", "bbbb"]
+
+
+def test_find_traces_does_not_repeat_a_request_that_returned_a_part_of_the_trace(service):
+    client, servicer = service
+    servicer.get_trace_errors_after_first_chunk["aaaa"] = grpc.StatusCode.NOT_FOUND
+    chunks = client.find_traces(Query().time_range(START, END))
+    assert _span_names([next(chunks)]) == ["aaaa first"]
+    with pytest.raises(grpc.RpcError) as raised:
+        next(chunks)
+    assert raised.value.code() == grpc.StatusCode.NOT_FOUND
+    assert [r.trace_id for r in servicer.received[1:]] == ["aaaa"]
+
+
+def test_find_traces_applies_the_timeout_to_each_request(service):
+    client, servicer = service
+    # Each trace takes less than the timeout, and the three traces together take more.
+    servicer.get_trace_seconds = 0.4
+    impatient = QueryClient(channel=client._channel, timeout=0.8)
+    chunks = impatient.find_traces(Query().time_range(START, END))
+    assert len(list(chunks)) == 6
 
 
 def test_the_filter_reaches_the_server_intact(service):
@@ -119,7 +223,7 @@ def test_find_trace_summaries_flattens_the_chunks(service):
 def test_get_trace_passes_the_optional_time_bounds(service):
     client, servicer = service
     chunks = list(client.get_trace("abc123", start_time=START, end_time=END, raw_traces=True))
-    assert chunks[0].resource_spans[0].scope_spans[0].spans[0].name == "abc123"
+    assert _span_names(chunks) == ["abc123 first", "abc123 second"]
     sent = servicer.received[0]
     assert sent.raw_traces is True
     assert sent.start_time.ToDatetime(dt.UTC) == START

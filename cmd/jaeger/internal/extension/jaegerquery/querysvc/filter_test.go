@@ -168,6 +168,7 @@ func TestPrepareFilteredQuery_RefusesWhatAReaderDidNotDeclare(t *testing.T) {
 // request is malformed whatever the backend can do, so the reader is asked for nothing — it has
 // no expectations set, and any call to it would fail the test.
 func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T) {
+	serveFindTraces(t)
 	filter := tag(expression.OpEq, "http.method", "GET")
 	tests := []struct {
 		name     string
@@ -208,6 +209,7 @@ func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T
 // service is where a tree this build has no meaning for is refused — before the reader is asked
 // anything, since it has no expectations set here.
 func TestPrepareSearchQuery_RefusesAMalformedFilter(t *testing.T) {
+	serveFindTraces(t)
 	reader := new(tracestoremocks.Reader)
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
 	query := filterQuery(tag("matches", "a", "b"))
@@ -224,6 +226,7 @@ func TestPrepareSearchQuery_RefusesAMalformedFilter(t *testing.T) {
 // nobody can read is answered at the query boundary rather than handed to a backend to
 // interpret. The reader has no expectations set, so a call to it would fail the test.
 func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name        string
 		filter      *expression.Call
@@ -258,6 +261,7 @@ func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T)
 // rewrite that depends on it: a caller writes a duration as a spelling, and the bound reaches a
 // reader that serves only the legacy fields as the length of time it names.
 func TestPrepareSearchQuery_ResolvesADurationBeforeDispatch(t *testing.T) {
+	serveFindTraces(t)
 	filter := p.Span().Duration.Gte("1m30s")
 
 	var dispatched tracestore.TraceQueryParams

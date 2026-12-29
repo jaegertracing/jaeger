@@ -34,6 +34,7 @@ import (
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var (
@@ -182,6 +183,7 @@ func newGRPCClient(t *testing.T, addr string) *grpcClient {
 }
 
 func withServerAndClient(t *testing.T, actualTest func(server *grpcServer, client *grpcClient)) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	server := initializeTenantedTestServerGRPC(t, &tenancy.Manager{})
 	client := newGRPCClient(t, server.lisAddr.String())
 	defer server.server.Stop()
@@ -433,6 +435,29 @@ func TestFindTracesSuccess_SpanStreamingGRPC(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, spanResChunk.Spans, 1)
 	})
+}
+
+// TestFindTracesRefusedByDefault_GRPC does not use withServerAndClient, which disables the gate.
+func TestFindTracesRefusedByDefault_GRPC(t *testing.T) {
+	server := initializeTenantedTestServerGRPC(t, &tenancy.Manager{})
+	t.Cleanup(server.server.Stop)
+	client := newGRPCClient(t, server.lisAddr.String())
+	t.Cleanup(func() { require.NoError(t, client.conn.Close()) })
+
+	res, err := client.FindTraces(context.Background(), &api_v2.FindTracesRequest{
+		Query: &api_v2.TraceQueryParameters{
+			ServiceName:  "service",
+			StartTimeMin: time.Now().Add(-10 * time.Minute),
+			StartTimeMax: time.Now(),
+		},
+	})
+	require.NoError(t, err)
+
+	spanResChunk, err := res.Recv()
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, querysvc.ErrFindTracesDisabled.Error(), status.Convert(err).Message())
+	assert.Nil(t, spanResChunk)
+	assert.Empty(t, server.traceReader.Calls)
 }
 
 func TestFindTracesMissingQuery_GRPC(t *testing.T) {
