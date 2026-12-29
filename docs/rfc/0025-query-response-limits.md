@@ -1,4 +1,4 @@
-# RFC 0025: Limits on Query Responses
+# RFC 0025: Limits on Queries
 
 - **Status:** Draft
 - **Author:** Yuri Shkuro
@@ -11,7 +11,7 @@
 
 ## Abstract
 
-The query service can return a trace of any size, and a single trace of several hundred thousand spans is enough to exhaust the memory of the query service or the time budget of a request. [RFC 0026](./0026-service-behavior-rules.md) states how a service of Jaeger behaves at a limit. The design will apply those rules to the calls that load the spans of a trace: the storage API will receive the limit and will stop loading at it, a response that reaches the limit will say so in a field, and a new call of the query API will stream traces in messages of bounded size. Section 1 lists the problems. Section 2 names the rules of RFC 0026 that apply, section 3 is the design, and section 4 splits it into milestones.
+The query service can return a trace of any size, and a single trace of several hundred thousand spans is enough to exhaust the memory of the query service or the time budget of a request. [RFC 0026](./0026-service-behavior-rules.md) states how a service of Jaeger behaves at a limit. The design will apply those rules to the calls that load the spans of a trace: the storage API will receive the limit and will stop loading at it, a response that reaches the limit will say so in a field, and a new call of the query API will stream traces in messages of bounded size. The design will also limit the time range of a search and the number of requests that a server handles at the same time. Section 1 lists the problems. Section 2 names the rules of RFC 0026 that apply, section 3 is the design, and section 4 splits it into milestones.
 
 ## 1. Motivation
 
@@ -19,7 +19,7 @@ In this RFC "the query service" is the Go type `querysvc.QueryService`, and "an 
 
 A span is the unit that every query API of Jaeger returns, and two calls return spans in a number that the caller does not control: loading traces by ID (`GetTraces` of the storage API, `GetTrace` of the query APIs) and span search (`FindSpans`).
 
-The subsections below state the problems that the design answers. They are numbered P1 to P8 so that later sections can refer to them.
+The subsections below state the problems that the design answers. They are numbered P1 to P10 so that later sections can refer to them.
 
 ### P1. A client cannot tell that a trace was cut
 
@@ -82,6 +82,18 @@ Rule broken: R5 (time) of RFC 0026. M9 fixed it for the query API, except for th
 
 A search over a wide time range can take minutes and return ten traces. Some backends have a timeout of their own (`query_timeout` of Elasticsearch/OpenSearch, `timeout` of Cassandra), but it bounds one query to the database, and one request can run many of them. Before `request_timeout` (M9), a request whose client set no deadline ran until the backend answered or the client gave up.
 
+### P9. The time range of a search has no maximum width
+
+Rule broken: R2 (query) of RFC 0026.
+
+A client can search over a year of data. `request_timeout` ends the request, but it does not end the work of a backend that ignores the context of the request (3.5), so the timeout alone does not bound what a wide search costs the storage.
+
+### P10. The number of requests in progress has no limit
+
+Rule broken: R13 (overload) of RFC 0026.
+
+A limit on the spans of one trace bounds the memory of one request. The memory of the process is the sum over the requests in progress, so enough clients that load large traces at the same time still exhaust it. Issue [#1051](https://github.com/jaegertracing/jaeger/issues/1051) proposes a limit on concurrent requests for this reason.
+
 ## 2. The rules of RFC 0026 that apply
 
 RFC 0026 applies its rules to each new method of a service and to each change in the behavior of an existing method. `api_v3` will gain `GetTraces`, the remote storage API will gain `GetTracesChunked`, and the limits of the existing calls will change. The table names each rule that applies and the part of this RFC that satisfies it.
@@ -89,13 +101,14 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 | Rule | Problem | How this RFC satisfies it |
 | --- | --- | --- |
 | R1 (response size) | P6 | `GetTraces` will return a stream, over gRPC and over HTTP (3.6). |
-| R2 (query) | P4 | A request with more trace IDs than `max_trace_ids` will be rejected with `INVALID_ARGUMENT`, and a `page_size` above `max_page_size` will be reduced (3.1). The width of a time range is not covered (section 6). |
+| R2 (query) | P4, P9 | A request with more trace IDs than `max_trace_ids`, or a search over a time range wider than `max_time_range`, will be rejected with `INVALID_ARGUMENT`, and a `page_size` above `max_page_size` will be reduced (3.1). |
 | R4 (memory) | P2, P3 | `max_spans_per_trace` will bound the trace that the query service collects for the adjusters and for a summary (3.5), and `max_page_size` will bound a page of `FindSpans` (3.1). Both limits will count spans and not bytes, so large spans are a known gap (RFC 0026, entry 7.1.18). A reader that loads a whole trace before its first chunk does not satisfy the rule until its M5 change. |
 | R5 (time) | P8 | `request_timeout` will be set by the server that receives the request (3.5, 3.7). |
 | R6 (truncation) | P1 | A chunk and a trace summary will carry `truncated` (3.5, 3.6). The summaries of Elasticsearch/OpenSearch (3.5) and the response of `ArchiveTrace`, which has no field that reports a cut, are known gaps. |
 | R7 (partial results) | | A trace that fails to load will end the stream with an error (3.6). The incomplete results of Elasticsearch/OpenSearch are a known gap (RFC 0026, entry 7.1.17). |
-| R8 (error codes) | | The calls will return `INVALID_ARGUMENT` for a request above `max_trace_ids`, `NOT_FOUND` when no trace of a request was found, and `DEADLINE_EXCEEDED` at the deadline (3.5, 3.6, 3.7). |
+| R8 (error codes) | | The calls will return `INVALID_ARGUMENT` for a request above `max_trace_ids` or `max_time_range`, `NOT_FOUND` when no trace of a request was found, `DEADLINE_EXCEEDED` at the deadline, and `UNAVAILABLE` above `max_concurrent_requests` (3.5, 3.6, 3.7). |
 | R12 (tenants) | | A trace of another tenant will be answered as a trace that does not exist (3.6). |
+| R13 (overload) | P10 | A server will refuse a request above `max_concurrent_requests` and will not queue it (3.5, 3.7). The requests that 3.1 leaves out will stay without a limit, which is a known gap. |
 
 ## 3. Design
 
@@ -108,6 +121,8 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 | Trace IDs in one request (`max_trace_ids`) | Operator; 10,000 by default | `GetTraces` of `api_v3`, and `GetTraces` and `GetTracesChunked` of the remote storage server of Jaeger (3.7) | Does not exist |
 | Bytes in one message (`max_message_size`) | Operator; 4 MiB less 1 KiB by default, which is below the 4 MiB default receive limit of a gRPC client and leaves 1 KiB for the envelope of the message | The new calls of `api_v3` and of the remote storage API | Does not exist |
 | Duration of one request (`request_timeout`) | Operator; 60 seconds by default; a client's own deadline applies when it ends sooner | Every request to the query API, and every call of the remote storage API that the remote storage server of Jaeger receives, `Export` included; not the health and reflection services | Exists; the query API only |
+| Width of the time range of a search (`max_time_range`) | Operator; 31 days by default | Every trace search and span search of the query API and of the remote storage server of Jaeger; a span search that needs no time range (RFC 0027, section 3.7) and sends none passes the check | Does not exist |
+| Requests in progress in one server (`max_concurrent_requests`) | Operator; 16 by default (3.5) | The requests to the query API that `request_timeout` covers, and every call of the remote storage API that the remote storage server of Jaeger receives, except `Export` | Does not exist |
 
 The table leaves three decisions to state:
 
@@ -244,6 +259,22 @@ A request that is stopped at its deadline will fail with `DEADLINE_EXCEEDED` ove
 
 The default of `request_timeout` will be 60 seconds. No measurement of the duration of queries backs the value: a lower default would fail more of the searches that succeed today, and a higher one would free a stuck request later. The change will be breaking for a deployment whose slowest query runs longer than the default. The PR that adds the setting will be marked as breaking, and the operator will raise the setting.
 
+**The width of a time range** will be checked in the query service, before it calls the storage, so the check will also cover the MCP tools.
+
+**The number of requests in progress** will be limited where the deadline is set, in the HTTP server and the gRPC server of the query extension. The two servers will share one count, because they share the memory of one process. A request will count from its arrival until its handler returns. A request above the limit will fail at once, with `UNAVAILABLE` over gRPC and with the status 503 over HTTP.
+
+The default of `max_concurrent_requests` will be 16. It is the number of requests that fit in the memory of a server when each of them loads one trace at the default `max_spans_per_trace`:
+
+- A trace of 100,000 spans, with 2 events and 20 string attributes of 30 bytes on each span, was measured at 317 MiB in memory and 124 MiB in its protobuf encoding. A request that holds both needs about 440 MiB.
+- 16 such requests need about 7 GiB. The garbage collector of Go lets the heap grow to about twice the live data by default, so the server needs about 14 GiB.
+- That fits in a server with 16 GiB of memory, which is an assumption about a typical server and not a measurement.
+
+`GetTrace` over HTTP needs about twice as much for each request, because the HTTP gateway copies the trace before it encodes it as JSON. The estimate does not cover 16 such requests at the limit.
+
+The memory for a trace grows with the size of its spans: with twice the attributes and events, the same trace took 636 MiB in memory. The limit counts requests and not bytes, so an operator whose spans are larger, or whose server is smaller, will lower `max_concurrent_requests` or `max_spans_per_trace`.
+
+This default has two costs. Every request takes one of the 16 places, a cheap one included, so 16 slow searches will make the server refuse a request that needs little memory. A client that stops reading its response will also hold its place after the deadline, because `request_timeout` does not end a handler that is sending (RFC 0026, entry 7.1.9).
+
 ### 3.6 Query API
 
 `api_v3` will gain one call that will have the shape of the storage call:
@@ -282,7 +313,7 @@ The server of the remote storage API is an endpoint, so it will bound its messag
 
 Jaeger does not control a third-party storage server, so the limits of such a server are its own. Jaeger's client will always send the operator's limit in `max_spans_per_trace`.
 
-The remote storage server of Jaeger, which the `remote_storage` extension and the `remote-storage` binary run, will have its own settings `request_timeout` and `max_trace_ids`, with the defaults of 3.1. It will apply `request_timeout` to every call of the remote storage API, and will return `DEADLINE_EXCEEDED` for a call that it stops at the deadline. It will reject a `GetTraces` or `GetTracesChunked` request above `max_trace_ids` with `INVALID_ARGUMENT`.
+The remote storage server of Jaeger, which the `remote_storage` extension and the `remote-storage` binary run, will have its own settings `request_timeout`, `max_trace_ids`, `max_time_range` and `max_concurrent_requests`, with the defaults of 3.1. It will apply `request_timeout` to every call of the remote storage API, and will return `DEADLINE_EXCEEDED` for a call that it stops at the deadline. It will reject a `GetTraces` or `GetTracesChunked` request above `max_trace_ids`, and a search above `max_time_range`, with `INVALID_ARGUMENT`. It will refuse a call above `max_concurrent_requests` with `UNAVAILABLE`. `Export` will not count towards that limit, so that queries cannot take the places that the ingestion of spans needs. The estimate behind the default (3.5) is for the query service. An operator who runs several query services against one remote storage server will raise the limit of that server.
 
 ### 3.8 Binding decisions
 
@@ -313,6 +344,8 @@ Each milestone will be one or more PRs and will leave `main` working. M1 to M3 w
 | M10 | M10 will make `max_page_size` replace the constant `tracestore.MaxPageSize` in the Elasticsearch/OpenSearch and ClickHouse readers, which closes that half of entry 7.1.2 of RFC 0026 | — |
 | M11 | M11 will add the HTTP form of `GetTraces`, which will always stream | M3 and RFC 0018 |
 | M12 | M12 will add `request_timeout` and `max_trace_ids` to the remote storage server of Jaeger (3.7). That server and the query server will share the code of the timeout. The milestone will be breaking on upgrade: a storage request that runs longer than 60 seconds, or a `GetTraces` request with more than 10,000 trace IDs, will fail until the operator raises the limit. M12 will close entry 7.3.7 of RFC 0026, and the part of entry 7.3.2 that concerns the number of trace IDs. | — |
+| M13 | M13 will add `max_concurrent_requests` to the query extension and to the remote storage server of Jaeger, which will share its code (3.5, 3.7). The milestone will be breaking on upgrade for a deployment that serves more than 16 requests at the same time in one server; its operator will raise the limit. M13 will close entry 7.1.15 of RFC 0026 for the query API, and entry 7.3.11 except for `Export`. | M2, M5 and M6, because the default assumes that a load stops at `max_spans_per_trace` |
+| M14 | M14 will add `max_time_range` to the query extension and to the remote storage server of Jaeger (3.5, 3.7). The milestone will be breaking on upgrade: a search over more than 31 days will fail until the operator raises the limit. M14 will close the parts of entries 7.1.5 and 7.3.2 of RFC 0026 that concern the time range. | — |
 
 ## 5. Open questions
 
@@ -328,6 +361,5 @@ Each question states the choice that this RFC recommends. A question is removed 
 
 **Where the adjusters run.** Three adjusters need a whole trace: clock skew, duplicate spans, and span IDs shared by a client and a server span. They are the reason that an adjusted trace is collected in the query service. Moving them to the consumers of a trace would remove that step, at the price of a second implementation in the UI and of a behavior change for `api_v3` clients. The limits in section 3 will bound the collected trace, so the design does not depend on that move.
 
-**The memory used by concurrent requests.** The limits in section 3 will bound one response. They will not bound the sum over the requests that the query service serves at the same time, which is the second half of what issue [#1051](https://github.com/jaegertracing/jaeger/issues/1051) asks for. A limit on one response is a precondition for that work: once the largest response is known, a limit on the number of concurrent requests gives a predictable worst case.
-**A limit on the width of the time range of a search.** A maximum on the width of a time range (R2, query) is not part of this RFC. `request_timeout` (3.5) will stop the work of a search at the deadline only when the backend honors the context of the request. Whether `request_timeout` bounds the cost of a wide search therefore depends on each backend.
+**The size of a filter.** The number of attributes in a search and the length of a list inside a filter stay without a limit of their own (RFC 0026, entries 7.1.5 and 7.3.2).
 
