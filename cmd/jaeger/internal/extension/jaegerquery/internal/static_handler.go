@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -303,7 +304,6 @@ func (h *staticAssetsHandler) serveSPA(w http.ResponseWriter, r *http.Request) {
 	// not hand one caller's page to another. The assets under /static stay cacheable.
 	w.Header().Set("Cache-Control", "no-store")
 	depth := max(len(segments)-1, 0)
-	//nolint:gosec // G705: only a count of path segments is taken from the request; the href is made of "./" and "../"
 	_, _ = w.Write(insertBaseHref(h.deriveIndexHTML(r), relativeBaseHref(depth)))
 }
 
@@ -364,11 +364,8 @@ func insertBaseHref(html []byte, href string) []byte {
 	if loc == nil {
 		return html
 	}
-	tag := `<base href="` + href + `" />`
-	out := make([]byte, 0, len(html)+len(tag))
-	out = append(out, html[:loc[1]]...)
-	out = append(out, tag...)
-	return append(out, html[loc[1]:]...)
+	tag := []byte(`<base href="` + href + `" />`)
+	return slices.Concat(html[:loc[1]], tag, html[loc[1]:])
 }
 
 // Close is a no-op; the handler holds no resources that need explicit

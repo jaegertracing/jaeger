@@ -273,6 +273,10 @@ func TestStaticHandlerPutsBaseFirstInHead(t *testing.T) {
 		{basePath: "", path: "/trace/abc", want: `<head><base href="../" />`},
 		{basePath: "/jaeger", path: "/jaeger/trace/abc", want: `<head><base href="../" />`},
 		{basePath: "/café", path: "/caf%C3%A9/trace/abc", want: `<head><base href="../" />`},
+		// An encoded slash is one segment to the browser, so serveSPA must count the
+		// escaped path rather than r.URL.Path, where it is already a separator.
+		{basePath: "", path: "/trace/ab%2Fcd", want: `<head><base href="../" />`},
+		{basePath: "/jaeger", path: "/jaeger/trace/ab%2Fcd", want: `<head><base href="../" />`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
