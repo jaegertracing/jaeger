@@ -76,11 +76,11 @@ A storage reader returns a trace as a sequence of chunks and decides the number 
 
 The storage API and the query service load traces with one call that takes several trace IDs. The query APIs offer `GetTrace` for one trace ID, and its `api_v3` response is a stream of OTLP `TracesData`, a message that Jaeger does not define and cannot extend with a field such as "this trace was cut". A fix for P1 needs a new response type, so a new response type needs a new call.
 
-### P8. A request has no limit in time
+### P8. The limits on spans do not bound the time of a request
 
-Rule broken: R5 (time) of RFC 0026.
+Rule broken: R5 (time) of RFC 0026. M9 fixed it for the query API, except for the gaps that entry 7.1.9 of RFC 0026 lists.
 
-A request to the query extension has a deadline only when its client sets one, which a gRPC client can do and a browser does not. Without one, a request runs until the backend answers or the client gives up. The limits on spans do not bound the time: a search over a wide time range can run for minutes and return ten traces. The HTTP server of the query extension is created without a write timeout unless the operator configures one. Some backends have a timeout of their own (`query_timeout` of Elasticsearch/OpenSearch, `timeout` of Cassandra), but it bounds one query to the database, and one request can run many of them.
+A search over a wide time range can take minutes and return ten traces. Some backends have a timeout of their own (`query_timeout` of Elasticsearch/OpenSearch, `timeout` of Cassandra), but it bounds one query to the database, and one request can run many of them. Before `request_timeout` (M9), a request whose client set no deadline ran until the backend answered or the client gave up.
 
 ## 2. The rules of RFC 0026 that apply
 
@@ -103,26 +103,24 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 
 | Limit | Set by | Applies to | Today |
 | --- | --- | --- | --- |
-| Spans in one trace (`max_spans_per_trace`, `max_trace_size` today) | Operator; 100,000 by default | Every request that loads traces by ID, raw or adjusted, and the traces that the query service loads to compute trace summaries (3.5) | Exists; adjusted traces only; no limit by default |
+| Spans in one trace (`max_spans_per_trace`) | Operator; 100,000 by default | Every request that loads traces by ID, raw or adjusted, and the traces that the query service loads to compute trace summaries (3.5) | Exists; adjusted traces only |
 | Spans in one page of a span search (`max_page_size`) | Operator; 10,000 by default | `FindSpans` | The constant 10,000 |
 | Trace IDs in one request (`max_trace_ids`) | Operator; 10,000 by default | `GetTraces` of `api_v3` and `GetTracesChunked` of the `remote-storage` binary | Does not exist |
 | Bytes in one message (`max_message_size`) | Operator; 4 MiB less 1 KiB by default, which is below the 4 MiB default receive limit of a gRPC client and leaves 1 KiB for the envelope of the message | The new calls of `api_v3` and of the remote storage API | Does not exist |
-| Duration of one request (`request_timeout`) | Operator; 60 seconds by default; a client's own deadline applies when it ends sooner | Every request to the query API, and `GetTracesChunked` of the `remote-storage` binary | Does not exist |
+| Duration of one request (`request_timeout`) | Operator; 60 seconds by default; a client's own deadline applies when it ends sooner | Every request to the query API, and `GetTracesChunked` of the `remote-storage` binary | Exists; the query API only |
 
 The table leaves three decisions to state:
 
 - **The limit on spans must apply to each trace, not to a whole response (P4).** The response will be a stream that holds one trace at a time, so the number of trace IDs will not raise the memory that Jaeger uses. It will raise the number of lookups in the storage, which `max_trace_ids` will bound. The default of `max_trace_ids` will be the largest number of traces that one search returns (`tracestore.MaxSearchDepth`). As a result, the traces of any search can be loaded in one request.
 - **A client loads the rest of a truncated trace with span search (P5).** A client that receives a cut trace will load the rest of it by calling `FindSpans` with a filter on the trace ID, one page at a time. That request needs no time range (RFC 0027, section 3.7). On a backend whose paging can skip spans, a cut trace with duplicate stored spans can come back incomplete, because paging can skip spans that tie on trace ID, span ID and start time (RFC 0016 §6.4). On a backend without span search, the spans above the limit cannot be requested.
-- **The default of `max_spans_per_trace` and its wider reach will not sit behind a feature gate.** A cut trace is marked today by the warning attribute, and will be marked by the `truncated` field. As a result, a client will see the change. The rename of the key does sit behind a feature gate (3.3).
+- **The wider reach of `max_spans_per_trace` will not sit behind a feature gate.** A cut trace is marked today by the warning attribute, and will be marked by the `truncated` field. As a result, a client will see the change.
 
-The new default and the wider reach will be breaking for a deployment in three ways. The PR that makes the change will be marked as breaking and will give the migration for each:
+The wider reach will be breaking for a deployment in two ways. The PR that makes the change will be marked as breaking and will give the migration for each:
 
-- A trace above 100,000 spans will be cut in a deployment that has not set `max_spans_per_trace`. The operator will raise the setting.
-- `max_spans_per_trace: 0`, which means no limit today, will fail the validation at startup (RFC 0026, section 3).
 - A client that passes `raw_traces` in order to load a whole trace will receive a truncated trace. It will page through the trace with `FindSpans`, which needs the `jaeger.query.pagination` gate to be enabled.
 - A deployment that has disabled `jaeger.query.pagination` will have no way to page through a cut trace. Its operator will enable the gate, or will raise `max_spans_per_trace` above the largest trace, before the upgrade (3.5).
 
-The default is backed by existing industry practice. Span sizes vary widely between installations, so the value is a starting point that an operator can change.
+The default of `max_spans_per_trace` is backed by existing industry practice. Span sizes vary widely between installations, so the value is a starting point that an operator can change.
 
 ### 3.2 Loading traces by ID
 
@@ -188,7 +186,7 @@ type TraceChunk struct {
 GetTraces(ctx context.Context, params GetTracesParams) iter.Seq2[[]TraceChunk, error]
 ```
 
-The setting `max_spans_per_trace` will configure `MaxSpansPerTrace`, the limit that the storage API and the query service share. Today the key is `max_trace_size`. Milestone M2 will introduce `max_spans_per_trace` through the feature gate that Jaeger uses for renamed settings. The gate rejects `max_trace_size` when it is enabled, so the old key must keep working until the gate is enabled. As a result, an operator who set the old key will change it before the gate is enabled. The query service will always pass the operator's limit. With the value 0, a reader applies a default of its own, if it has one. The readers of Jaeger have none and return the whole trace. A remote storage server, which Jaeger does not control, may have one.
+The setting `max_spans_per_trace` will configure `MaxSpansPerTrace`, the limit that the storage API and the query service share. The query service will always pass the operator's limit. With the value 0, a reader applies a default of its own, if it has one. The readers of Jaeger have none and return the whole trace. A remote storage server, which Jaeger does not control, may have one.
 
 The iterator will yield a slice of chunks, as it yields a slice of `ptrace.Traces` today. The slice will let a reader pass on several small traces that it received from the backend in one round trip, and it will have the shape of the message that an endpoint sends (3.6).
 
@@ -303,14 +301,14 @@ Each milestone will be one or more PRs and will leave `main` working. M1 to M3 w
 | Milestone | Content | Depends on |
 | --- | --- | --- |
 | M1 | M1 will add `GetTracesParams` and `TraceChunk` to the storage API, and will adapt every reader to the new signature. Every caller will pass 0, so no response will change. The PR will add each reader that loads a whole trace before its first chunk to the inventory of RFC 0026. | — |
-| M2 | M2 will make the query service's `GetTraces` return chunks, will apply the limit to raw traces and to the traces that are loaded for trace summaries, and will add the `truncated` field to a trace summary. This milestone will set the default of `max_spans_per_trace` (today `max_trace_size`) to 100,000, and a value of 0 will fail the validation, which closes entry 7.1.3 of RFC 0026. The milestone will deliver entry 6.5.12 of RFC 0027, so that a client can page through a trace that it truncates while `jaeger.query.pagination` is enabled, and `ArchiveTrace` will load a trace that way and fail as 3.5 describes. The milestone will add a test in which a retried span straddles a page boundary, with `span_search_tie_break_by_id` off and on, and checks that the archive holds every span once. The PR will add the summaries of Elasticsearch/OpenSearch (3.5) to the inventory of RFC 0026. The existing API calls will keep their responses for an adjusted trace. The milestone will be breaking for a deployment, as 3.1 describes. | M1 |
+| M2 | M2 will make the query service's `GetTraces` return chunks, will apply the limit to raw traces and to the traces that are loaded for trace summaries, and will add the `truncated` field to a trace summary. The milestone will deliver entry 6.5.12 of RFC 0027, so that a client can page through a trace that it truncates while `jaeger.query.pagination` is enabled, and `ArchiveTrace` will load a trace that way and fail as 3.5 describes. The milestone will add a test in which a retried span straddles a page boundary, with `span_search_tie_break_by_id` off and on, and checks that the archive holds every span once. The PR will add the summaries of Elasticsearch/OpenSearch (3.5) to the inventory of RFC 0026. The existing API calls will keep their responses for an adjusted trace. The milestone will be breaking for a deployment, as 3.1 describes. | M1 |
 | M3 | M3 will add `GetTraces` in `api_v3` over gRPC, with `max_trace_ids` and the bound on the size of a message. The MCP tools will call `GetTraces` and will report `truncated`. | M2 |
 | M4 | M4 will make the UI load traces with `GetTraces` and show a truncated trace as such. The UI is a browser client, so it will reach `GetTraces` only through the HTTP form (M11), and M4 will therefore wait for RFC 0018 too. Until M4 it will keep `GetTrace`, so `main` will work at every step. | M3 and M11 |
 | M5 | M5 will add support inside a backend, one PR for each: each reader will stop loading at `MaxSpansPerTrace` for a request with several trace IDs | M1 |
 | M6 | M6 will add `GetTracesChunked` to the remote storage API, to Jaeger's client and to the reference `remote-storage` binary | M1 |
 | M7 | M7 will deprecate `GetTrace` of `api_v3` behind a feature gate | M4 |
 | M8 | M8 will make an endpoint cut the attributes of a span whose encoded size is above the bound on a message and record a warning on that span, so that the stream will not fail | M3 |
-| M9 | M9 will add `request_timeout`, set by the HTTP and gRPC servers of the query extension, with a default, and will set the status of a request that is stopped at its deadline (3.5). The milestone will be breaking for a deployment whose slowest query runs longer than the default. In progress in [#10705](https://github.com/jaegertracing/jaeger/pull/10705). | — |
+| ✅ M9 | Implemented in [#10705](https://github.com/jaegertracing/jaeger/pull/10705): M9 will add `request_timeout`, set by the HTTP and gRPC servers of the query extension, with a default, and will set the status of a request that is stopped at its deadline (3.5). The milestone will be breaking for a deployment whose slowest query runs longer than the default. | — |
 | M10 | M10 will make `max_page_size` replace the constant `tracestore.MaxPageSize` in the Elasticsearch/OpenSearch and ClickHouse readers, which closes that half of entry 7.1.2 of RFC 0026 | — |
 | M11 | M11 will add the HTTP form of `GetTraces`, which will always stream | M3 and RFC 0018 |
 
@@ -330,5 +328,5 @@ Each question states the choice that this RFC recommends. A question is removed 
 **Where the adjusters run.** Three adjusters need a whole trace: clock skew, duplicate spans, and span IDs shared by a client and a server span. They are the reason that an adjusted trace is collected in the query service. Moving them to the consumers of a trace would remove that step, at the price of a second implementation in the UI and of a behavior change for `api_v3` clients. The limits in section 3 will bound the collected trace, so the design does not depend on that move.
 
 **The memory used by concurrent requests.** The limits in section 3 will bound one response. They will not bound the sum over the requests that the query service serves at the same time, which is the second half of what issue [#1051](https://github.com/jaegertracing/jaeger/issues/1051) asks for. A limit on one response is a precondition for that work: once the largest response is known, a limit on the number of concurrent requests gives a predictable worst case.
-**A limit on the width of the time range of a search.** A maximum on the width of a time range (R2, query) is not part of this RFC. `request_timeout` (3.5) will end the request at its deadline, but the backend keeps working unless it honors the context of the request. Whether `request_timeout` bounds the cost of a wide search therefore depends on each backend.
+**A limit on the width of the time range of a search.** A maximum on the width of a time range (R2, query) is not part of this RFC. `request_timeout` (3.5) will stop the work of a search at the deadline only when the backend honors the context of the request. Whether `request_timeout` bounds the cost of a wide search therefore depends on each backend.
 
