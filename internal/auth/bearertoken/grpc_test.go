@@ -11,16 +11,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 )
-
-type mockServerStream struct {
-	ctx context.Context
-	grpc.ServerStream
-}
-
-func (s *mockServerStream) Context() context.Context {
-	return s.ctx
-}
 
 func TestClientInterceptors(t *testing.T) {
 	tests := []struct {
@@ -160,7 +153,7 @@ func TestServerInterceptors(t *testing.T) {
 
 			// Test stream server interceptor
 			streamInterceptor := NewStreamServerInterceptor()
-			mockStream := &mockServerStream{ctx: test.ctx}
+			mockStream := grpcserverstream.WithContext(test.ctx, nil)
 			streamHandler := func(_ any, stream grpc.ServerStream) error {
 				return verifyToken(stream.Context())
 			}
@@ -173,20 +166,4 @@ func TestServerInterceptors(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTokenatedServerStream(t *testing.T) {
-	originalCtx := context.Background()
-	testToken := "test-token"
-	newCtx := ContextWithBearerToken(originalCtx, testToken)
-
-	stream := &tokenatedServerStream{
-		ServerStream: &mockServerStream{ctx: originalCtx},
-		context:      newCtx,
-	}
-
-	// Verify that Context() returns the modified context
-	token, ok := GetBearerToken(stream.Context())
-	require.True(t, ok)
-	assert.Equal(t, testToken, token)
 }

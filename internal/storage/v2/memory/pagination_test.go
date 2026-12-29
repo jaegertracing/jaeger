@@ -111,9 +111,9 @@ func TestFindSpans_CursorSurvivesWritesBetweenPages(t *testing.T) {
 	assert.Empty(t, rest.NextPageToken)
 }
 
-// TestFindSpans_DuplicateSpansAreEachReturned pins RFC 0016 §6's promise that a span stored
-// twice is returned twice rather than skipped, with PageSize still bounding every page: the
-// copies share the whole sort key, and the cursor counts how many of them earlier pages returned.
+// TestFindSpans_DuplicateSpansAreEachReturned pins that the memory reader returns every stored
+// copy of a span, with PageSize still bounding every page: the copies share the whole sort key,
+// and the cursor counts how many of them earlier pages returned.
 func TestFindSpans_DuplicateSpansAreEachReturned(t *testing.T) {
 	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
@@ -364,10 +364,6 @@ func TestFindSpans_MalformedFilterIsRefusedOnEveryPath(t *testing.T) {
 	ids, err = findTraceIDsPage(t, store, tracestore.TraceQueryParams{Filter: malformed, Pagination: &tracestore.Pagination{PageSize: 10}})
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	assert.Zero(t, ids)
-
-	for _, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{Filter: malformed, SearchDepth: 10}) {
-		require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
-	}
 }
 
 // writeTracesStartingAt writes n single-span traces whose start times increase with their

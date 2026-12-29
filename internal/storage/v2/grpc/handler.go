@@ -69,6 +69,13 @@ func (h *Handler) GetTraces(
 			End:     query.EndTime,
 		}
 	}
+	return h.sendTraces(traceIDs, srv)
+}
+
+func (h *Handler) sendTraces(
+	traceIDs []tracestore.GetTraceParams,
+	srv grpc.ServerStreamingServer[jptrace.TracesData],
+) error {
 	for traces, err := range h.traceReader.GetTraces(srv.Context(), traceIDs...) {
 		if err != nil {
 			return err
@@ -120,6 +127,9 @@ func (h *Handler) GetOperations(
 	}, nil
 }
 
+// FindTraces answers the deprecated FindTraces rpc for a Jaeger client that still calls it.
+// It searches for trace IDs and loads those traces by ID, so that the storage reader needs no
+// search that returns whole traces.
 func (h *Handler) FindTraces(
 	req *storage.FindTracesRequest,
 	srv storage.TraceReader_FindTracesServer,
@@ -128,16 +138,22 @@ func (h *Handler) FindTraces(
 	if err != nil {
 		return err
 	}
-	for traces, err := range h.traceReader.FindTraces(srv.Context(), query) {
+	if query.Pagination != nil {
+		return readerStatus(tracestore.ErrPaginationUnsupportedByFindTraces)
+	}
+	for chunk, err := range h.traceReader.FindTraceIDs(srv.Context(), query) {
 		if err != nil {
 			return readerStatus(err)
 		}
-		for _, trace := range traces {
-			td := jptrace.TracesData(trace)
-			err = srv.Send(&td)
-			if err != nil {
-				return err
-			}
+		if len(chunk.Results) == 0 {
+			continue
+		}
+		traceIDs := make([]tracestore.GetTraceParams, len(chunk.Results))
+		for i, id := range chunk.Results {
+			traceIDs[i] = tracestore.GetTraceParams(id)
+		}
+		if err := h.sendTraces(traceIDs, srv); err != nil {
+			return err
 		}
 	}
 	return nil
