@@ -246,7 +246,7 @@ When the upper bound of the request is not a multiple of the step, the last buck
 
 The service metrics that Jaeger reads from Prometheus are computed by Prometheus from samples, and the rules of this RFC do not apply to them. Prometheus returns a data point with the end of its window, so the first rule gives the data points of the three metrics backends the same meaning. Section 4.4 compares the two instants that a data point can carry.
 
-The other aggregate queries count or sum over the spans that their conditions select, and for them the item is a span.
+The other aggregate queries select spans by conditions and compute values such as counts and sums. For them the item is a span.
 
 - A storage backend that answers such a query must assign each span to the time range of the query by the `start_time` of the span, and only a span in the range can match the query.
 
