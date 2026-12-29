@@ -28,9 +28,9 @@ import (
 type Kind string
 
 const (
-	KindFindTraceIDs Kind = "FindTraceIDs"
-	KindFindSpans    Kind = "FindSpans"
-	KindFindTraces   Kind = "FindTraces"
+	KindFindTraceIDs       Kind = "FindTraceIDs"
+	KindFindSpans          Kind = "FindSpans"
+	KindFindTraceSummaries Kind = "FindTraceSummaries"
 )
 
 // Query is a compiled statement: the parameters of a query service search, and the method
@@ -520,12 +520,12 @@ func (c *compiler) limit(clause *parser.LimitClause) (uint32, error) {
 }
 
 // traces compiles the one shape over traces: SELECT * FROM traces WHERE trace_id IN (SELECT
-// trace_id FROM spans WHERE ...), which is FindTraces (RFC 0019 §4.4). A column list over traces
+// trace_id FROM spans WHERE ...), which is FindTraceSummaries (RFC 0019 §4.4). A column list over traces
 // is refused: the expression tree has no trace level to carry a summary column as a reference,
 // so the compiler has nowhere to put the list and no method shapes a result by it.
 func (c *compiler) traces(sel *parser.SelectQuery, alias string) (*Query, error) {
 	const shape = "SELECT * FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE ...)"
-	query := &Query{Kind: KindFindTraces}
+	query := &Query{Kind: KindFindTraceSummaries}
 	if err := c.refuseModifiers(sel); err != nil {
 		return nil, err
 	}

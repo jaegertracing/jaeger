@@ -11,7 +11,7 @@
 
 ## Abstract
 
-The API v3 gRPC service streams its results: `GetTrace`, `FindTraces`, `FindTraceSummaries` and `FindSpans` (the last arriving in [#9613](https://github.com/jaegertracing/jaeger/pull/9613)) are all server-streaming RPCs, and the query service feeds them from a lazy `iter.Seq2` that the storage backends produce chunk by chunk. The HTTP gateway that mirrors that service throws the streaming away. It drains the whole iterator into memory, merges every chunk into one OTLP document, and writes it as a single JSON object, so a client sees nothing until the last span has been read from storage.
+The API v3 gRPC service streams its results: `GetTrace`, `FindTraceSummaries` and `FindSpans` (the last arriving in [#9613](https://github.com/jaegertracing/jaeger/pull/9613)) are all server-streaming RPCs, and the query service feeds them from a lazy `iter.Seq2` that the storage backends produce chunk by chunk. The HTTP gateway that mirrors that service throws the streaming away. It drains the whole iterator into memory, merges every chunk into one OTLP document, and writes it as a single JSON object, so a client sees nothing until the last span has been read from storage.
 
 This RFC proposes one streaming convention for every server-streaming method of the API v3 HTTP gateway. A client opts in per request with an `Accept` header; the default response stays the single JSON document that existing clients parse today. The body of a streaming response is a sequence of JSON objects, one per gRPC stream message, in the same `{"result": …}` envelope the gateway already uses, and every stream ends with exactly one terminal object: `{"end": true}` on success, or `{"error": …}` for a failure that occurs after the response has started. Three framings for that sequence are compared, newline-delimited JSON (NDJSON), Server-Sent Events (SSE) and gRPC-Web, and NDJSON is recommended. The RFC also settles the two questions the issue raised alongside streaming: how the response interacts with compression (whole-stream gzip that the server flushes after each message) and how it is carried over HTTP/1.1 and HTTP/2 (the standard library frames it, and the handler never touches `Transfer-Encoding`).
 
@@ -19,12 +19,12 @@ This RFC proposes one streaming convention for every server-streaming method of 
 
 ### 1.1 The gateway buffers what the rest of the system streams
 
-The storage API v2 reader returns traces as `iter.Seq2[[]ptrace.Traces, error]` (`internal/storage/v2/api/tracestore/reader.go`), with the rule that a chunk never mixes traces but a large trace may be split across consecutive chunks. The query service preserves that shape, and by default aggregates the chunks back into whole traces before adjusting them (`QueryService.receiveTraces` in `cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`). The gRPC handler then sends one message per `ptrace.Traces` element it receives (`receiveTraces` in `cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/grpc_handler.go`), so a gRPC client starts receiving the first trace while the backend is still fetching the last one.
+The storage API v2 reader returns traces as `iter.Seq2[[]ptrace.Traces, error]` (`internal/storage/v2/api/tracestore/reader.go`), with the rule that a chunk never mixes traces but a large trace may be split across consecutive chunks. The query service preserves that shape, and by default aggregates the chunks back into whole traces before adjusting them (`QueryService.receiveTraces` in `cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`). The gRPC handler then sends one message per `ptrace.Traces` element it receives (`receiveTraces` in `cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/grpc_handler.go`), so with `raw_traces=true` a gRPC client of `GetTrace` starts receiving spans while the backend is still fetching the rest of the trace.
 
 The HTTP gateway (`cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/http_gateway.go`, called `http_gateway.go` below) sits on the same query service but calls `jiter.FlattenWithErrors` on the iterator, which collects every chunk into a slice and returns the first error, if any, in place of all of it. `returnTraces` then copies every trace's `ResourceSpans` into one `ptrace.Traces` and marshals it once. The consequences are the ones the issue lists:
 
-- **Server memory.** The whole result, plus its merged copy, plus its JSON encoding, is held at once. A `FindTraces` for a busy service with a generous limit allocates all of it before the first byte leaves the process. For a `GetTrace` of one trace with tens of thousands of spans the picture depends on `rawTraces`: in the default mode the query service aggregates the storage chunks into one trace before adjusting it, so that buffer exists on both transports and streaming removes only the gateway's merged copy and second JSON buffer; with `rawTraces=true` the chunks pass straight through and the gateway holds one chunk at a time.
-- **Client latency.** Time to first byte equals time to last byte. Jaeger UI, which is in the middle of moving from the legacy `/api/` endpoints to `/api/v3`, cannot render anything until the entire document has arrived and been parsed. Streaming shortens time to first byte for `FindTraces` and the paginated RPCs, where the first trace or page chunk is ready long before the last, and for `GetTrace` with `rawTraces=true`; a default-mode `GetTrace` is one aggregated trace and therefore one line, emitted when aggregation ends.
+- **Server memory.** The whole result, plus its merged copy, plus its JSON encoding, is held at once. A `FindSpans` for a busy service with a large page size allocates all of it before the first byte leaves the process. For a `GetTrace` of one trace with tens of thousands of spans the picture depends on `rawTraces`: in the default mode the query service aggregates the storage chunks into one trace before adjusting it, so that buffer exists on both transports and streaming removes only the gateway's merged copy and second JSON buffer; with `rawTraces=true` the chunks pass straight through and the gateway holds one chunk at a time.
+- **Client latency.** Time to first byte equals time to last byte. Jaeger UI, which is in the middle of moving from the legacy `/api/` endpoints to `/api/v3`, cannot render anything until the entire document has arrived and been parsed. Streaming shortens time to first byte for the paginated RPCs, where the first page chunk is ready long before the last, and for `GetTrace` with `rawTraces=true`; a default-mode `GetTrace` is one aggregated trace and therefore one line, emitted when aggregation ends.
 - **A gRPC and HTTP asymmetry.** The proto comment on `GRPCGatewayWrapper` already promises that "in the future the server may return multiple responses using `Transfer-Encoding: chunked`". Clients on the two transports currently get different guarantees from the same RPC.
 
 ### 1.2 What the earlier attempt showed
@@ -44,11 +44,11 @@ An [ADR draft posted on the issue](https://github.com/jaegertracing/jaeger/issue
 **Goals**
 
 - **G1.** A client that asks for it receives the results of a server-streaming API v3 RPC incrementally over HTTP, with the same message boundaries the gRPC stream has, and can parse each message as soon as it arrives.
-- **G2.** Clients that do not ask for it observe no change: same status codes, same body, same `Content-Type`. The one deliberate exception is the `FindTraces` empty-result code (§6.6).
+- **G2.** Clients that do not ask for it observe no change: same status codes, same body, same `Content-Type`.
 - **G3.** A failure after the response has started is reported in the stream with the same error shape the gateway uses today, a successful stream ends with an explicit marker, and a client can tell a complete stream from a failed or truncated one.
 - **G4.** The format is consumable from a browser with `fetch` and from Go with `net/http`, with no client library and no new npm dependency.
 - **G5.** Streaming responses can be compressed without buffering the whole stream on either side.
-- **G6.** The convention applies to every current and future server-streaming RPC in API v3, not only to the two trace endpoints.
+- **G6.** The convention applies to `GetTrace`, `FindTraceSummaries`, `FindSpans`, and every server-streaming RPC that API v3 adds later.
 
 **Non-goals**
 
@@ -63,7 +63,7 @@ An [ADR draft posted on the issue](https://github.com/jaegertracing/jaeger/issue
 | --- | --- |
 | HTTP routes | `GET` only, on a stdlib `http.ServeMux`: `/api/v3/traces/{trace_id}`, `/api/v3/traces`, `/api/v3/trace-summaries`, `/api/v3/services`, `/api/v3/operations`; `/api/v3/spans` is added by [#9613](https://github.com/jaegertracing/jaeger/pull/9613). |
 | Success body | For the trace endpoints, one `GRPCGatewayWrapper` object, `{"result": {"resourceSpans": […]}}`, marshalled with gogo `jsonpb`; the inner OTLP JSON comes from `ptrace.JSONMarshaler`. For `/trace-summaries`, the `FindTraceSummariesResponse` as the top-level object with no `result` wrapper (§6.1). `Content-Type: application/json`. |
-| Error body | `{"error": {"httpCode": N, "message": "…"}}` written through `http.Error`, so with `Content-Type: text/plain`. 404 for a missing trace and, unlike the gRPC handler and the other search endpoints, for an empty `FindTraces` result; 400 for bad parameters, 403 when a query interceptor denies access (`queryinterceptor.ErrAccessDenied`), 500 otherwise. Tenancy failures are answered with `401` by the tenancy middleware before the gateway runs. |
+| Error body | `{"error": {"httpCode": N, "message": "…"}}` written through `http.Error`, so with `Content-Type: text/plain`. 404 for a missing trace; 400 for bad parameters, 403 when a query interceptor denies access (`queryinterceptor.ErrAccessDenied`), 500 otherwise. Tenancy failures are answered with `401` by the tenancy middleware before the gateway runs. |
 | Content negotiation | None. The `Accept` header is ignored. |
 | Response compression | None. `confighttp.ServerConfig` (collector v0.160.0) only decompresses request bodies; nothing in the `jaegerquery` handler chain compresses responses. The UI's static assets are embedded gzipped and `internal/gzipfs` decompresses them when opened, so `http.FileServer` serves them as plain bytes with no `Content-Encoding`. |
 | Transport | HTTP/1.1 in plaintext. With TLS, `confighttp` advertises `h2` and `http/1.1` via ALPN, so an HTTP/2-capable client gets HTTP/2. There is no h2c. |
@@ -76,7 +76,7 @@ An [ADR draft posted on the issue](https://github.com/jaegertracing/jaeger/issue
 A client requests a streaming response by naming the streaming media type in the `Accept` request header. The gateway serves a stream when, and only when, `application/x-ndjson` is listed explicitly with a non-zero quality value. Its position and quality relative to other listed types are not compared, so `Accept: application/json, application/x-ndjson;q=0.1` streams: a client that names the streaming type at all has code to consume it, and a client that does not want it leaves it out or sets `q=0`, which is a simpler rule than ranking and produces the same result for every client that is not deliberately testing the edge. A missing `Accept`, a wildcard such as `*/*` or `application/*`, `application/json`, or `application/x-ndjson;q=0` produces the buffered response exactly as today. Media-type parameters other than `q` (for example `charset`) are ignored when matching. Wildcards never select streaming, because a client that sends `*/*` is asking for whatever the server prefers, and the server prefers the format existing clients parse. The response carries the streaming media type in `Content-Type` so a client can confirm which form it received. Both representations of a streaming-capable endpoint carry `Vary: Accept` (alongside the `Accept-Encoding` value that compression adds in §8), so that a browser or intermediary cache never serves a stored NDJSON body to a client that asked for `application/json`, or the reverse.
 
 ```http
-GET /api/v3/traces?query.serviceName=frontend HTTP/1.1
+GET /api/v3/traces/4bf92f3577b34da6a3ce929d0e0e4736 HTTP/1.1
 Accept: application/x-ndjson
 
 HTTP/1.1 200 OK
@@ -123,11 +123,10 @@ Legend: 🟢 meets the criterion · 🟡 meets it with a caveat · 🔴 does not
 
 ### 6.1 Envelope
 
-The buffered responses the gateway writes today have two shapes. The trace endpoints wrap the OTLP document in a `GRPCGatewayWrapper`, a proto message with a single `result` field, which grpc-gateway introduced so that a stream of results and an in-stream error could share one response schema. The summaries endpoint writes its `FindTraceSummariesResponse` as the top-level object with no wrapper:
+The buffered responses the gateway writes today have two shapes. `GetTrace` wraps the OTLP document in a `GRPCGatewayWrapper`, a proto message with a single `result` field, which grpc-gateway introduced so that a stream of results and an in-stream error could share one response schema. The summaries endpoint writes its `FindTraceSummariesResponse` as the top-level object with no wrapper:
 
 ```
 GET /api/v3/traces/{id}      {"result":{"resourceSpans":[…]}}
-GET /api/v3/traces           {"result":{"resourceSpans":[…]}}
 GET /api/v3/trace-summaries  {"summaries":[…],"nextPageToken":"…"}
 ```
 
@@ -136,7 +135,7 @@ Errors on every endpoint use a third shape, `GRPCGatewayError`: `{"error":{"http
 **Streaming lines are normalized to the wrapped shape for every RPC.** Each line is an object with exactly one top-level key, which is one of three discriminators: `result`, holding one gRPC response message of the RPC in its usual JSON form; `error`, holding the `GRPCGatewayError` details; or `end`, marking the successful end of the stream (§6.5):
 
 ```
-GetTrace, FindTraces  {"result":{"resourceSpans":[…]}}
+GetTrace              {"result":{"resourceSpans":[…]}}
 FindTraceSummaries    {"result":{"summaries":[…],"nextPageToken":"…"}}
 FindSpans             {"result":{"spans":{"resourceSpans":[…]},"nextPageToken":"…"}}
 any RPC, on failure   {"error":{"httpCode":500,"message":"storage: connection reset"}}
@@ -145,11 +144,11 @@ any RPC, on success   {"end":true}
 
 The single key per line is what lets a client switch on one key and tell a message from an in-stream error or the end of the stream, which an unwrapped message cannot do reliably, and one rule for every RPC means one decoder serves all of them.
 
-The extra level under `result` for the paginated RPCs (`spans`, `summaries`) is the standard JSON mapping of their response messages, not something the gateway adds. `FindSpansResponse` has two fields, `spans` of type OTLP `TracesData` and `next_page_token`. `TracesData` is an OpenTelemetry message with a single `resource_spans` field, so a page cursor cannot be placed inside it, and any response that carries both spans and a cursor needs a message of its own around them. `GetTrace` and `FindTraces` have no cursor, so their message is `TracesData` itself and `resourceSpans` sits directly under `result`. Flattening the paginated shape on HTTP would make the HTTP JSON diverge from the gRPC message, require a hand-written marshaller for those endpoints, and leave the OpenAPI schema unable to be generated from the proto.
+The extra level under `result` for the paginated RPCs (`spans`, `summaries`) is the standard JSON mapping of their response messages, not something the gateway adds. `FindSpansResponse` has two fields, `spans` of type OTLP `TracesData` and `next_page_token`. `TracesData` is an OpenTelemetry message with a single `resource_spans` field, so a page cursor cannot be placed inside it, and any response that carries both spans and a cursor needs a message of its own around them. `GetTrace` has no cursor, so its message is `TracesData` itself and `resourceSpans` sits directly under `result`. Flattening the paginated shape on HTTP would make the HTTP JSON diverge from the gRPC message, require a hand-written marshaller for those endpoints, and leave the OpenAPI schema unable to be generated from the proto.
 
 The buffered shapes are treated differently by endpoint:
 
-- **`GetTrace`, `FindTraces`:** already wrapped. The per-line schema of the stream is the buffered schema, so a client's parser and Zod schema serve both modes.
+- **`GetTrace`:** already wrapped. The per-line schema of the stream is the buffered schema, so a client's parser and Zod schema serve both modes.
 - **`FindSpans`:** wrapped from the start. Its HTTP handler ([#9613](https://github.com/jaegertracing/jaeger/pull/9613)) writes the buffered response as `{"result":{"spans":…,"nextPageToken":"…"}}`, so the endpoint never shipped an unwrapped form and there is no reason for it to differ from the trace endpoints.
 - **`FindTraceSummaries`:** shipped unwrapped, and changing it would break its clients, so its buffered response stays as it is. Only its streaming form is wrapped. This is the one asymmetry between modes, and it is documented as such in the OpenAPI document (§10).
 
@@ -162,7 +161,6 @@ One line corresponds to one gRPC stream message, whatever that message is for th
 | RPC | One line is | Notes |
 | --- | --- | --- |
 | `GetTrace` | one `TracesData` | With `rawTraces=false` (the HTTP query parameter for the proto field `raw_traces`; default) the query service aggregates storage chunks, so each line is one adjusted trace, complete up to the query service's `MaxSpansPerTrace` limit, beyond which the aggregator truncates the trace and marks it as truncated. With `rawTraces=true` storage chunks pass through and a large trace may span consecutive lines, as it does over gRPC. Archive-storage results follow primary-storage results. |
-| `FindTraces` | one `TracesData` | Same rules as `GetTrace`. |
 | `FindTraceSummaries` | one `FindTraceSummariesResponse` | `next_page_token` is set only on the last line, as in the gRPC stream. |
 | `FindSpans` (RFC 0016) | one `FindSpansResponse` | Each line carries a `spans` `TracesData` holding one storage chunk; a trace's matching spans may span consecutive lines. `next_page_token` is set only on the last line. |
 | `GetServices`, `GetOperations` | not applicable | Unary RPCs; the gateway ignores a streaming `Accept` for them and returns the buffered document. |
@@ -206,14 +204,11 @@ A failed stream already ends with a terminal object, the `{"error": …}` line o
 
 ### 6.6 Empty results and the status code
 
-Both trace endpoints return `404 No traces found` today when the iterator yields nothing, because `returnTraces` serves them both. The two cases are not alike:
+`GetTrace` returns `404 No traces found` today when the iterator yields nothing. It asks for one identified resource, and a trace that does not exist is the textbook `404`. The gRPC handler agrees and returns `NotFound`. A search that matches nothing is a successful search with an empty result, and `FindTraceSummaries` and `FindSpans` already return `200` with an empty list.
 
-- **`GetTrace`** asks for one identified resource, and a trace that does not exist is the textbook `404`. The gRPC handler agrees and returns `NotFound`.
-- **`FindTraces`** is a search, and a search that matches nothing is a successful search with an empty result, the same as `FindTraceSummaries` and `FindSpans`, which already return `200` with an empty list. The gRPC `FindTraces` handler agrees too: it ends an empty stream with `OK`, so the HTTP `404` is a divergence between the two transports of one RPC.
+**Decision.** The buffered responses will keep these status codes, and a streaming response will use the same code as the buffered one.
 
-**Decision.** `FindTraces` returns `200` with an empty result in both modes: `{"result":{}}` buffered, and a `200` followed directly by `{"end": true}` when streaming. The buffered body is `{"result":{}}` rather than `{"result":{"resourceSpans":[]}}` because the OTLP JSON mapping omits empty repeated fields, which every OTLP JSON consumer already has to accept as "no elements". `GetTrace` keeps its `404`. Changing the buffered `FindTraces` response is a behaviour change for clients that treat `404` as "no matches", and it is accepted here because it aligns the HTTP response with the gRPC one and with the other two search endpoints, and because a client that follows the OTLP JSON mapping treats an absent `resourceSpans` as empty already.
-
-The `404` for `GetTrace` still has to be decided before the status line is written, and a streaming handler cannot drain the iterator first the way `returnTraces` does today. It takes the same decision one step earlier, after the first pull from the iterator rather than after the last. A "chunk" here is one element of the slice the iterator yields, which is exactly what the gRPC handler sends as one message, whether or not it holds spans; the gateway does not filter elements the gRPC handler would send, so the two transports agree on whether a trace was found. The storage contract forbids empty chunks, and with the default `rawTraces=false` the query service drops any that slip through while aggregating, so an empty `{"result":{}}` line can arise only from a backend that violates the contract in raw mode:
+The `404` for `GetTrace` has to be decided before the status line is written, and a streaming handler cannot drain the iterator first the way `returnTraces` does today. It takes the same decision one step earlier, after the first pull from the iterator rather than after the last. A "chunk" here is one element of the slice the iterator yields, which is exactly what the gRPC handler sends as one message, whether or not it holds spans; the gateway does not filter elements the gRPC handler would send, so the two transports agree on whether a trace was found. The storage contract forbids empty chunks, and with the default `rawTraces=false` the query service drops any that slip through while aggregating, so an empty `{"result":{}}` line can arise only from a backend that violates the contract in raw mode:
 
 - The first pull yields an empty slice, which the gRPC handler would send nothing for: keep pulling without committing the status.
 - The first pull yields a chunk: write `200` and the streaming `Content-Type`, then that chunk and the rest of the stream.
@@ -270,7 +265,7 @@ The API v3 OpenAPI document lives in `jaeger-idl` (`swagger/api_v3/query_service
 
 ## 11. Backward compatibility
 
-- A client that sends no `Accept`, `*/*`, or `application/json` receives the same status and body it receives today (the headers gain `Vary: Accept`, and on the compressed routes `Vary: Accept-Encoding` unconditionally and `Content-Encoding` when negotiated), with one exception: an empty `FindTraces` search returns `200` with `{"result":{}}` instead of `404` (§6.6).
+- A client that sends no `Accept`, `*/*`, or `application/json` receives the same status and body it receives today (the headers gain `Vary: Accept`, and on the compressed routes `Vary: Accept-Encoding` unconditionally and `Content-Encoding` when negotiated).
 - A client that sends `Accept: application/x-ndjson` to a unary endpoint receives the buffered `application/json` document; content negotiation for streaming applies only to server-streaming RPCs.
 - Adding `Accept-Encoding`-negotiated gzip to the server changes nothing for clients that do not send `Accept-Encoding`, and every HTTP client library decodes gzip transparently for those that do.
 - The gRPC service is untouched.
@@ -289,7 +284,7 @@ The API v3 OpenAPI document lives in `jaeger-idl` (`swagger/api_v3/query_service
 
 Each milestone is one PR and is independently shippable.
 
-- **M1 — Streaming `GetTrace` and `FindTraces` (jaeger).** `Accept: application/x-ndjson` negotiation in `http_gateway.go`; first-message pull before committing the status and `200` for an empty `FindTraces` (§6.6); one flushed line per gRPC message; terminal `end` or `error` line; buffered path otherwise unchanged. Tests include a Go NDJSON client (§9.1) that consumes the recorded stream, an in-stream error case, a truncation case (body closed before the terminal object), an empty-result case, and a `rawTraces=true` case where a trace spans lines.
+- **M1 — Streaming `GetTrace` (jaeger).** `Accept: application/x-ndjson` negotiation in `http_gateway.go`; first-message pull before committing the status (§6.6); one flushed line per gRPC message; terminal `end` or `error` line; buffered path otherwise unchanged. Tests include a Go NDJSON client (§9.1) that consumes the recorded stream, an in-stream error case, a truncation case (body closed before the terminal object), a missing-trace case that returns `404`, and a `rawTraces=true` case where a trace spans lines.
 - **M2 — Response compression on the query HTTP server (jaeger).** `handlers.CompressHandler` behind a gzip-only `Accept-Encoding` adapter (§8 ⁴) in the `cmd/jaeger/internal/extension/jaegerquery/internal/server.go` chain; a test that streams through gzip and shows the client decoding each line before the stream ends; tests that `Accept-Encoding: deflate, gzip` and `gzip;q=0.8` yield gzip while `deflate` and `gzip;q=0` yield identity; a test that a panicking handler behind the compressor still yields a `500`; a check that the SSE chat and MCP endpoints still stream through the compressor, and that the UI assets and the OTLP reverse proxy are untouched (an asset `404` and a `Range` request behave as today, and the proxy still forwards the client's `Accept-Encoding`).
 - **M3 — API specification (jaeger-idl).** The `application/x-ndjson` response for streaming methods in the OpenAPI document, and the rewritten `GRPCGatewayWrapper` comment.
 - **M4 — Streaming `FindTraceSummaries` and `FindSpans` (jaeger).** Apply the §6 convention to the remaining server-streaming RPCs; the `FindSpans` HTTP route lands in [#9613](https://github.com/jaegertracing/jaeger/pull/9613).
