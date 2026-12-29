@@ -231,7 +231,7 @@ func (s *SpanReader) readTraceInSpan(ctx context.Context, traceID dbmodel.TraceI
 		})
 	}
 
-	err := errors.Join(i.Close(), ctx.Err())
+	err := closeIter(ctx, i)
 	s.metrics.readTraces.Emit(err, time.Since(start))
 	if err != nil {
 		return nil, fmt.Errorf("error reading traces from storage: %w", err)
@@ -455,7 +455,7 @@ func (s *SpanReader) executeQuery(ctx context.Context, span trace.Span, query ca
 	for ctx.Err() == nil && i.Scan(&traceID) {
 		retMe.Add(traceID)
 	}
-	err := errors.Join(i.Close(), ctx.Err())
+	err := closeIter(ctx, i)
 	tableMetrics.Emit(err, time.Since(start))
 	if err != nil {
 		logErrorToSpan(span, err)
@@ -473,6 +473,20 @@ func (s *SpanReader) startSpanForQuery(ctx context.Context, name, query string) 
 		attribute.Key("component").String("gocql"),
 	)
 	return ctx, span
+}
+
+// closeIter closes the iterator and also reports a canceled context. If Close
+// already returned the context error, it is not added a second time.
+func closeIter(ctx context.Context, i cassandra.Iterator) error {
+	err := i.Close()
+	ctxErr := ctx.Err()
+	if ctxErr == nil || errors.Is(err, ctxErr) {
+		return err
+	}
+	if err == nil {
+		return ctxErr
+	}
+	return errors.Join(err, ctxErr)
 }
 
 func logErrorToSpan(span trace.Span, err error) {

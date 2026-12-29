@@ -6,6 +6,7 @@ package tracestore
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
+	"go.opentelemetry.io/otel/trace/noop"
+	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger/internal/metrics"
+	casmocks "github.com/jaegertracing/jaeger/internal/storage/cassandra/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore"
 	cassdbmodel "github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra/spanstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -116,6 +122,46 @@ func TestGetTraces_Error(t *testing.T) {
 	require.Len(t, errs, 1)
 	require.ErrorContains(t, errs[0], "storage error")
 	reader.AssertExpectations(t)
+}
+
+// TestGetTraces_CanceledDuringFirstTrace runs the real Cassandra span reader on a
+// mocked session. The context is canceled while the first trace is being read,
+// so GetTraces has to return the cancel error and never query the second trace.
+func TestGetTraces_CanceledDuringFirstTrace(t *testing.T) {
+	session := &casmocks.Session{}
+	tableCheck := &casmocks.Query{}
+	tableCheck.On("Exec").Return(nil)
+	session.On("Query", mock.MatchedBy(func(stmt string) bool {
+		return strings.HasPrefix(stmt, "SELECT * from")
+	}), mock.Anything).Return(tableCheck)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	iter := &casmocks.Iterator{}
+	iter.On("Scan", mock.Anything).Run(func(mock.Arguments) { cancel() }).Return(true).Once()
+	iter.On("Close").Return(nil).Once()
+	spanQuery := &casmocks.Query{}
+	spanQuery.On("IterContext", mock.Anything).Return(iter).Once()
+	isSpanQuery := mock.MatchedBy(func(stmt string) bool {
+		return strings.Contains(stmt, "FROM traces")
+	})
+	session.On("Query", isSpanQuery, mock.Anything).Return(spanQuery).Once()
+
+	spanReader, err := spanstore.NewSpanReader(session, metrics.NullFactory, zap.NewNop(), noop.NewTracerProvider().Tracer("test"))
+	require.NoError(t, err)
+	reader := NewTraceReader(spanReader)
+
+	first := tracestore.GetTraceParams{TraceID: pcommon.TraceID{1}}
+	second := tracestore.GetTraceParams{TraceID: pcommon.TraceID{2}}
+	var errs []error
+	for traces, err := range reader.GetTraces(ctx, first, second) {
+		assert.Nil(t, traces)
+		errs = append(errs, err)
+	}
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], context.Canceled)
+	session.AssertNumberOfCalls(t, "Query", 2) // the table check and the first trace only
+	iter.AssertExpectations(t)
 }
 
 func newTraceQueryParams(t *testing.T) tracestore.TraceQueryParams {

@@ -635,3 +635,32 @@ func TestTraceQueryParameterValidation(t *testing.T) {
 	require.EqualError(t, err, ErrStartAndEndTimeNotSet.Error())
 }
 
+func TestCloseIter(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	closeErr := errors.New("close error")
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		closeErr error
+		want     string
+	}{
+		{name: "no error", ctx: t.Context()},
+		{name: "close error only", ctx: t.Context(), closeErr: closeErr, want: "close error"},
+		{name: "canceled, close returns nil", ctx: canceled, want: "context canceled"},
+		{name: "canceled, close returns the cancel error", ctx: canceled, closeErr: context.Canceled, want: "context canceled"},
+		{name: "canceled, close returns another error", ctx: canceled, closeErr: closeErr, want: "close error\ncontext canceled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			iter := mocks.NewIterator(t)
+			iter.On("Close").Return(tt.closeErr).Once()
+			err := closeIter(tt.ctx, iter)
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.want)
+		})
+	}
+}
