@@ -65,7 +65,7 @@ Every limit that these rules require is a setting of the service. A value in the
 
 ### 3.2 Results
 
-- **R6 (truncation).** When the service cuts a result short at a limit that is not a field of the request, such as `max_spans_per_trace`, the response must say so. A limit that is a field of the request, such as `search_depth`, needs no such statement.
+- **R6 (truncation).** When the service cuts a result short at a limit that is not a field of the request, such as the `max_spans_per_trace` of the operator, the response must say so. A limit that is a field of the request, such as `search_depth`, needs no such statement.
   - *Source: [AIP-158](https://google.aip.dev/158) requires a next page token whenever the end of the collection is not reached. This rule applies the same idea to the limits that the service sets outside pagination.*
 - **R7 (partial results).** When a part of the data that a request asks for could not be loaded, the response must say which part is missing. When none could be loaded, the request must fail. A search that matches no data returns an empty result and not an error.
   - *Source: [AIP-217](https://google.aip.dev/217). The empty result is this RFC's own.*
