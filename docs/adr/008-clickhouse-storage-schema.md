@@ -310,7 +310,7 @@ Stores `min(start_time)` and `max(start_time)` per `trace_id`, keyed on `trace_i
 
 DDL: [`create_trace_id_timestamps_table.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_table.sql), populated by [`create_trace_id_timestamps_mv.sql`](../../internal/storage/v2/clickhouse/sql/create_trace_id_timestamps_mv.sql).
 
-This table exists to make the search → fetch handoff cheap. `FindTraceIDs` returns each matching trace ID together with an optional `(start, end)` time range — documented in the v2 reader API as "an optimization hint for some storage backends that can perform more efficient queries when they know the approximate time range." The hint is optional, but populating it lets `GetTraces` skip a large amount of work on the ClickHouse backend specifically:
+This table exists to make the search → fetch handoff cheap. `FindTraceIDs` returns each matching trace ID together with an optional `(start, end)` time range, which lets a backend skip data when it loads the trace ([RFC 0027](../rfc/0027-time-range-semantics.md), section 3.8). The hint is optional, but populating it lets `GetTraces` skip a large amount of work on the ClickHouse backend specifically:
 
 * **Partition pruning.** `spans` is partitioned by `toDate(start_time)`. Without a time bound, `GetTraces` has to consult every partition still on disk; with one, it touches only the days the trace actually spans (typically one, occasionally two).
 * **Primary-key range narrowing.** `spans` is sorted by `(service_name, name, toDateTime(start_time))`. A time range lets the engine restrict the granules it considers within each partition before the `bloom_filter` on `trace_id` is even consulted.

@@ -98,16 +98,19 @@ type Reader interface {
 
 // GetTraceParams contains single-trace parameters for a GetTraces request.
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
-// if they know the approximate time range of the trace.
+// if they know which data they can skip.
 //
-// Start and End are hints and not search conditions, and both are inclusive: End can be
-// the start timestamp of the last span of the trace (RFC 0027 §3.8).
+// Start and End are optional. Without them, a Reader SHOULD return every span of the
+// trace, up to the limit on spans per trace where one applies. With them, a Reader MAY
+// skip the data that is older than Start or newer than End, by a margin that the Reader
+// chooses. A caller should pass the Start and End that a search returned for the trace in
+// FoundTraceID. With other values, a Reader MAY return an incomplete trace (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
-	// Start of the time interval to search for trace ID. Optional.
+	// Start is optional. See the comment on GetTraceParams.
 	Start time.Time
-	// End of the time interval to search for trace ID. Optional.
+	// End is optional. See the comment on GetTraceParams.
 	End time.Time
 }
 
@@ -236,13 +239,10 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // FoundTraceID is a wrapper around trace ID returned from FindTraceIDs
 // with an optional time range that may be used in GetTraces calls.
 //
-// The time range is provided as an optimization hint for some storage backends
-// that can perform more efficient queries when they know the approximate time range.
+// The time range lets a Reader skip data when it loads the trace. It has a meaning only to
+// the Reader that returned it, and the trace can have spans that started outside it.
 // The value should not be used for precise time-based filtering or assumptions.
-// It is meant as a rough boundary and may not be populated in all cases.
-//
-// When a Reader sets them, the hint is the search window that the search used. A GetTraces
-// call with the same values loads the spans that FindTraces loads for that search (RFC 0027 §3.8).
+// It is meant as a rough boundary and may not be populated in all cases (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID pcommon.TraceID
 	Start   time.Time

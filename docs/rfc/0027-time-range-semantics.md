@@ -304,7 +304,7 @@ A time range that the caller sends with such a search still applies, with the me
 
 ### 3.8 The start and end timestamps of a `GetTraces` request
 
-A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it.
+A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it. The names of the fields are not tied to the `start_time` of a span, because the values are whatever the search of the same backend returned and do not have to be span start times: Elasticsearch, for example, returns the time range of the search.
 
 The pair tells a backend which data it can skip when it loads the trace. The contract of a load by trace ID is:
 
@@ -315,9 +315,7 @@ The pair tells a backend which data it can skip when it loads the trace. The con
 
 Elasticsearch and ClickHouse bound the load by the pair. The margin of Elasticsearch is the `max_trace_duration` setting, 24 hours by default, on both sides, and ClickHouse has no margin. Cassandra, Badger and Memory ignore the pair.
 
-The two backends differ in the pair that a search returns. ClickHouse returns the earliest and the latest span start of the trace among the spans that are stored when the search runs. Elasticsearch returns the time range of the search, because it does not store the time bounds of a trace. As a limitation of Elasticsearch, a trace with spans that start more than `max_trace_duration` before or after the time range of the search is therefore returned without those spans, even when the caller passes the pair that the search returned. An operator who has such traces raises `max_trace_duration`. A request without the pair does not always avoid the loss: with periodic indices, Elasticsearch replaces a missing start with the current time minus `max_span_age`, 72 hours by default, so the load leaves out spans that are older than that start by more than the margin.
-
-The two backends that use the pair compare both instants with the `start_time` of a span, and the names do not say so: `End` and `end_time` read as the end of the trace. This RFC renames the fields `Start` and `End` of the Go types `GetTraceParams` and `FoundTraceID` to `MinStartTime` and `MaxStartTime` (entry 6.6.8), after the `MinStartTime` field of `TraceSummary`. This RFC leaves the names in jaeger-idl as they are: `start_time` and `end_time` in `GetTraceRequest`, `ArchiveTraceRequest` and `GetTraceParams`, and `start` and `end` in `FoundTraceID`. A rename there would keep the gRPC wire format, which carries field numbers, but it would break every client and every remote storage server that is compiled from the generated code. It would also change the OpenAPI file of api_v3, which takes the query parameters `startTime` and `endTime` of `GET /api/v3/traces/{trace_id}` from the same names.
+The two backends differ in the pair that a search returns. ClickHouse returns the earliest and the latest span start of the trace among the spans that are stored when the search runs. Elasticsearch returns the time range of the search, because it does not store the time bounds of a trace. As a limitation of Elasticsearch, a trace with spans that start more than `max_trace_duration` before or after the time range of the search is therefore returned without those spans, even when the caller passes the pair that the search returned. An operator who has such traces raises `max_trace_duration`. A request without a start does not always avoid the loss: with periodic indices, Elasticsearch replaces a missing start with the current time minus `max_span_age`, 72 hours by default, so the load leaves out spans that are older than that start by more than the margin.
 
 ### 3.9 Clients
 
@@ -632,7 +630,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Size S. The result is the same.
 - **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`, with the requests that carry the same pair in jaeger-idl: `GetTraceRequest` in api_v2 and api_v3, and `ArchiveTraceRequest` in api_v2.
   - Before: "Start of the time interval to search for trace ID".
-  - Change: state the contract of section 3.8. The comment on `FoundTraceID` says that the pair is for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds. [jaeger-idl PR #239](https://github.com/jaegertracing/jaeger-idl/pull/239) replaces them in jaeger-idl, and a later pull request replaces them in `reader.go`.
+  - Change: state the contract of section 3.8. The comment on `FoundTraceID` says that the pair is for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds. [jaeger-idl PR #239](https://github.com/jaegertracing/jaeger-idl/pull/239) replaces them in jaeger-idl. ✅ [PR #10710](https://github.com/jaegertracing/jaeger/pull/10710) replaces them in `reader.go`.
   - Size S. The result is the same.
 - **6.6.5 Query parameters of the storage API**: `TraceQueryParams` and `SpanQueryParams` in `internal/storage/v2/api/tracestore/reader.go:170-181`, `:141-146`, and `QueryParameters` in `internal/storage/v2/api/depstore/reader.go:13-17`.
   - Before: no comment on the bounds.
@@ -646,10 +644,6 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: quotes `start_time > ? AND start_time < ?` from the Cassandra query.
   - Change: quotes the query with `>=`.
   - Size S. The result is the same.
-- **6.6.8 Names of the start and end timestamps of a `GetTraces` request, in the Go storage API**: the fields `Start` and `End` of `GetTraceParams` and of `FoundTraceID` in `internal/storage/v2/api/tracestore/reader.go`.
-  - Before: named `Start` and `End`.
-  - Change: named `MinStartTime` and `MaxStartTime`, in the two types and at every use. The same pull request replaces the two names in sections 3.8, 5, 6.2 and 6.7 of this RFC. The fields of jaeger-idl keep their names (section 3.8).
-  - Size M. The result is the same.
 
 ### 6.7 Tests
 
@@ -706,12 +700,11 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. It leaves out two entries: the change to ADR 001 (entry 6.6.7), which the Cassandra pull request of M3 makes, and the rename of entry 6.6.8, which M6 makes. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
+- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. It leaves out the change to ADR 001 (entry 6.6.7), which the Cassandra pull request of M3 makes. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
 - ✅ **M2 — Tests that pin the bounds.** ([PR #10641](https://github.com/jaegertracing/jaeger/pull/10641)) Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend in at least one of the two modes of the suite, direct and e2e. A backend that does not yet follow a rule declares the outcome that it gives in `internal/storage/integration/capabilities`, and the test asserts that outcome until the milestone of the backend removes the declaration. The fixtures sit next to the search over a range inside one second, which [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) added to the same corpus after it made ClickHouse bind each bound in nanoseconds.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the declaration of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
 - **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining declarations of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change of entry 6.3.6 adds a trace that crosses a bound of a dependency request to the shared corpus of `internal/storage/integration`. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
-- **M6 — The names of the start and end timestamps of a `GetTraces` request in the Go storage API.** Milestone 6 makes the rename of entry 6.6.8 in one pull request, which changes no behavior and depends on no other milestone.
 
 ## 9. Limitations
 
