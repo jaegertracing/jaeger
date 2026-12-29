@@ -71,5 +71,8 @@ func (cfg *Config) Validate() error {
 	if _, err := govalidator.ValidateStruct(cfg); err != nil {
 		return err
 	}
+	if err := queryapp.ValidateRequestTimeout(&cfg.QueryOptions); err != nil {
+		return err
+	}
 	return queryapp.ValidateMaxSpansPerTrace(&cfg.QueryOptions)
 }

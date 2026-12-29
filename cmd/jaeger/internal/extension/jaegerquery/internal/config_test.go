@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configoptional"
@@ -22,6 +23,7 @@ func TestDefaultQueryOptions(t *testing.T) {
 	require.Equal(t, ":16686", qo.HTTP.NetAddr.Endpoint)
 	require.Equal(t, ":16685", qo.GRPC.NetAddr.Endpoint)
 	require.EqualValues(t, "tcp", qo.GRPC.NetAddr.Transport)
+	require.Equal(t, 60*time.Second, qo.RequestTimeout)
 	require.False(t, qo.AI.HasValue())
 	aiCfg := qo.AI.GetOrInsertDefault()
 	require.NotNil(t, aiCfg)
@@ -59,6 +61,12 @@ func TestResolvedMaxSpansPerTrace(t *testing.T) {
 			require.Equal(t, tt.expected, tt.options.ResolvedMaxSpansPerTrace())
 		})
 	}
+}
+
+func TestValidateRequestTimeout(t *testing.T) {
+	require.NoError(t, ValidateRequestTimeout(&QueryOptions{RequestTimeout: time.Nanosecond}))
+	require.EqualError(t, ValidateRequestTimeout(&QueryOptions{}), "request_timeout must be above 0, got 0s")
+	require.EqualError(t, ValidateRequestTimeout(&QueryOptions{RequestTimeout: -time.Second}), "request_timeout must be above 0, got -1s")
 }
 
 func TestValidateMaxSpansPerTrace(t *testing.T) {

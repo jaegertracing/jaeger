@@ -261,16 +261,6 @@ func (qs QueryService) SearchCapabilities(ctx context.Context) (tracestore.Searc
 	return caps, err
 }
 
-// SearchWithoutServiceName reports whether the trace reader accepts a search that omits the
-// service name and reads it as "any service" (RFC 0013 §3.3).
-func (qs QueryService) SearchWithoutServiceName(ctx context.Context) (bool, error) {
-	caps, err := qs.SearchCapabilities(ctx)
-	if err != nil {
-		return false, err
-	}
-	return caps.WithoutServiceName, nil
-}
-
 // prepareSearchQuery settles a search before it is dispatched: it refuses a request this
 // deployment does not accept, gives the configured query interceptors their say, and returns the
 // query to dispatch in the shape the backend understands, along with the context to dispatch it
@@ -313,7 +303,10 @@ func (qs QueryService) prepareSearchQuery(
 	if query.Filter == nil && query.Pagination == nil {
 		return ctx, query, qs.checkServiceName(ctx, query)
 	}
-	caps := qs.readerSearchCapabilitiesOrDefault(ctx)
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return ctx, query, err
+	}
 	// The filter is settled before the service name is checked, because a filter can name the
 	// service itself and rewriting it is what moves that into ServiceName.
 	query, err = queryToReaderCapabilities(query, caps)
@@ -358,7 +351,10 @@ func (qs QueryService) prepareSpanSearchQuery(
 		}
 		query.Filter = finalized
 	}
-	caps := qs.readerSearchCapabilitiesOrDefault(ctx)
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return ctx, query, err
+	}
 	if !caps.SpanSearch {
 		return ctx, query, ErrSpanSearchUnsupported
 	}
@@ -394,13 +390,17 @@ func ensureSpanPaginationSupported(caps tracestore.SearchCapabilities, paginatio
 
 // readerSearchCapabilitiesOrDefault reads what the reader declares. A reader that cannot report
 // its capabilities reads as the least capable one, which serves only the legacy predicate fields
-// and no span search.
-func (qs QueryService) readerSearchCapabilitiesOrDefault(ctx context.Context) tracestore.SearchCapabilities {
+// and no span search. When the request ended before the reader answered, the error of ctx is
+// returned instead, because the default would refuse a query that the backend may support.
+func (qs QueryService) readerSearchCapabilitiesOrDefault(ctx context.Context) (tracestore.SearchCapabilities, error) {
 	caps, err := qs.SearchCapabilities(ctx)
 	if err != nil {
-		caps = tracestore.SearchCapabilities{}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return tracestore.SearchCapabilities{}, ctxErr
+		}
+		return tracestore.SearchCapabilities{}, nil
 	}
-	return caps
+	return caps, nil
 }
 
 // ensureSpanFilterSupported refuses a filter the reader did not declare it can evaluate. A span
@@ -420,7 +420,11 @@ func (qs QueryService) checkServiceName(ctx context.Context, query tracestore.Tr
 	if query.ServiceName != "" {
 		return nil
 	}
-	if withoutServiceName, err := qs.SearchWithoutServiceName(ctx); err != nil || !withoutServiceName {
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return err
+	}
+	if !caps.WithoutServiceName {
 		return ErrServiceNameRequired
 	}
 	return nil
