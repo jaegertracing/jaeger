@@ -521,7 +521,7 @@ func (qs QueryService) computeSummariesFromFullTraces(
 		// as one message, and the page token goes on the last chunk.
 		page := PageChunk[[]tracestore.TraceSummary]{NextPageToken: ids.NextPageToken}
 		traces := qs.loadTracesByIDs(ctx, ids.Results, intercept)
-		for batch, err := range computeSummaries(traces, qs.adjuster) {
+		for batch, err := range computeSummaries(traces, qs.adjuster, qs.options.MaxSpansPerTrace) {
 			if err != nil {
 				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 				return

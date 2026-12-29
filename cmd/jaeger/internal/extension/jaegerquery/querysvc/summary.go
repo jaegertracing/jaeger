@@ -18,9 +18,11 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
-func computeSummaries(seq iter.Seq2[[]ptrace.Traces, error], adj adjuster.Adjuster) iter.Seq2[[]tracestore.TraceSummary, error] {
+// computeSummaries builds one summary per trace. Like a lookup by ID, it reads at most
+// maxSpansPerTrace spans of a trace, so a summary counts the spans the trace page shows.
+func computeSummaries(seq iter.Seq2[[]ptrace.Traces, error], adj adjuster.Adjuster, maxSpansPerTrace int) iter.Seq2[[]tracestore.TraceSummary, error] {
 	return func(yield func([]tracestore.TraceSummary, error) bool) {
-		for traces, err := range jptrace.AggregateTraces(seq) {
+		for traces, err := range jptrace.AggregateTracesWithLimit(seq, maxSpansPerTrace) {
 			if err != nil {
 				yield(nil, err)
 				return

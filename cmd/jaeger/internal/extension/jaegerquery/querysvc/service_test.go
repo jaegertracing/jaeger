@@ -1295,6 +1295,32 @@ func TestFindTraceSummaries_ErrUnsupported(t *testing.T) {
 	unsupportedReader.AssertExpectations(t)
 }
 
+func TestFindTraceSummaries_ErrUnsupported_LimitsSpansPerTrace(t *testing.T) {
+	reader := &mockSummaryReader{err: fmt.Errorf("not supported: %w", errors.ErrUnsupported)}
+	declaresSearchWithoutServiceName(&reader.Reader, true)
+	trace := makeTestTrace()
+	require.Greater(t, trace.SpanCount(), 1)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+				Results: []tracestore.FoundTraceID{{TraceID: testTraceID}},
+			}, nil)
+		})).Once()
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			yield([]ptrace.Traces{trace}, nil)
+		})).Once()
+
+	qs := NewQueryService(reader, initializeTestService().depsReader, QueryServiceOptions{MaxSpansPerTrace: 1})
+
+	chunks, err := jiter.CollectWithErrors(qs.FindTraceSummaries(context.Background(), filterQuery(nil)))
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	require.Len(t, chunks[0].Results, 1)
+	assert.Equal(t, 1, chunks[0].Results[0].SpanCount)
+	reader.AssertExpectations(t)
+}
+
 // paginatedUnsupportedReader is a reader that paginates but cannot compute summaries, which is
 // the shape of the in-memory backend. FindTraceIDs serves one page ending in nextPageToken.
 func paginatedUnsupportedReader(t *testing.T, ids []tracestore.FoundTraceID, nextPageToken string) *mockSummaryReader {
