@@ -462,7 +462,8 @@ func TestServerStart(t *testing.T) {
 			name: "start with Tracing",
 			config: &Config{
 				QueryOptions: app.QueryOptions{
-					EnableTracing: true,
+					RequestTimeout: app.DefaultRequestTimeout,
+					EnableTracing:  true,
 				},
 			},
 		},
@@ -476,6 +477,7 @@ func TestServerStart(t *testing.T) {
 			config: &Config{
 				Storage: Storage{TracesPrimary: "jaeger_storage"},
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					AI: configoptional.Some(jaegerai.Config{
 						AgentURL:            "ws://127.0.0.1:1",
 						MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
@@ -671,6 +673,7 @@ func TestQueryService(t *testing.T) {
 	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 	config := &Config{
 		QueryOptions: app.QueryOptions{
+			RequestTimeout: app.DefaultRequestTimeout,
 			HTTP: confighttp.ServerConfig{
 				NetAddr: confignet.AddrConfig{
 					Endpoint:  "localhost:0",
@@ -803,6 +806,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},
@@ -872,6 +876,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},

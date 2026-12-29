@@ -5,6 +5,7 @@ package apiv3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -116,6 +117,53 @@ func TestHTTPGatewayTryHandleError(t *testing.T) {
 	assert.True(t, gw.tryHandleError(w, errors.New(e), http.StatusInternalServerError))
 	assert.Contains(t, log.String(), e, "logs error if status code is 500")
 	assert.Contains(t, string(w.Body.String()), e, "writes error message to body")
+}
+
+func TestHTTPGatewayStatusOfBackendFailure(t *testing.T) {
+	expiredCtx, cancelExpired := context.WithTimeout(context.Background(), 0)
+	defer cancelExpired()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name           string
+		ctx            context.Context
+		expectedStatus int
+		expectedLog    string
+	}{
+		{
+			name:           "request with time left",
+			ctx:            context.Background(),
+			expectedStatus: http.StatusInternalServerError,
+			expectedLog:    "HTTP handler, Internal Server Error",
+		},
+		{
+			name:           "request past its deadline",
+			ctx:            expiredCtx,
+			expectedStatus: http.StatusGatewayTimeout,
+			expectedLog:    "HTTP handler, Gateway Timeout",
+		},
+		{
+			name:           "request canceled by the client",
+			ctx:            canceledCtx,
+			expectedStatus: http.StatusInternalServerError,
+			expectedLog:    "HTTP handler, Internal Server Error",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logger, log := testutils.NewLogger()
+			qs := newQueryServiceMock(t)
+			qs.On("GetServices", matchContext).Return(nil, context.DeadlineExceeded).Once()
+			router := http.NewServeMux()
+			(&HTTPGateway{QueryService: qs, Logger: logger}).RegisterRoutes(router)
+
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v3/services", http.NoBody).WithContext(test.ctx))
+			assert.Equal(t, test.expectedStatus, w.Code)
+			assert.Contains(t, log.String(), test.expectedLog)
+		})
+	}
 }
 
 func TestHTTPGatewayGetTrace(t *testing.T) {
