@@ -20,8 +20,7 @@ var _ tracestore.Reader = (*TraceReader)(nil)
 
 // TraceReader adapts a v1 spanstore.Reader to the v2 tracestore.Reader interface.
 type TraceReader struct {
-	// v1 storage backends do not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// v1 storage backends do not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 	// v1 spanstore.Reader has no span-search method to adapt; unsupported
 	tracestore.UnsupportedSpanSearch
@@ -80,26 +79,6 @@ func (tr *TraceReader) GetOperations(
 	query tracestore.OperationQueryParams,
 ) ([]tracestore.Operation, error) {
 	return tr.spanReader.GetOperations(ctx, query)
-}
-
-func (tr *TraceReader) FindTraces(
-	ctx context.Context,
-	query tracestore.TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		traces, err := tr.spanReader.FindTraces(ctx, GetV1QueryParameters(query))
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		for _, trace := range traces {
-			batch := &model.Batch{Spans: trace.GetSpans()}
-			otelTrace := V1BatchesToTraces([]*model.Batch{batch})
-			if !yield([]ptrace.Traces{otelTrace}, nil) {
-				return
-			}
-		}
-	}
 }
 
 func (tr *TraceReader) FindTraceIDs(
