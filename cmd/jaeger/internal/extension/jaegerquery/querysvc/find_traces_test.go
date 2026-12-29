@@ -23,6 +23,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 // foundTraceIDs is the answer of a reader to a search for trace IDs: one chunk for each
@@ -88,10 +89,40 @@ func (s *stubTraceQuerier) GetTraces(ctx context.Context, params GetTraceParams)
 	return s.traceBatches
 }
 
+// serveFindTraces makes FindTraces answer for the rest of the test, which it refuses by default.
+func serveFindTraces(t *testing.T) {
+	testutils.SetFeatureGate(t, DisableFindTracesGate, false)
+}
+
+// TestFindTraces_RefusedByDefault leaves the gate alone, so that it also pins the default.
+func TestFindTraces_RefusedByDefault(t *testing.T) {
+	searched := false
+	qs := &stubTraceQuerier{
+		findTraceIDs: func(context.Context) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
+			searched = true
+			return func(func(PageChunk[[]tracestore.FoundTraceID], error) bool) {}
+		},
+	}
+
+	var errs []error
+	for traces, err := range FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{ServiceName: "svc"})) {
+		assert.Empty(t, traces)
+		errs = append(errs, err)
+	}
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], errors.ErrUnsupported)
+	require.EqualError(t, errs[0], "FindTraces is disabled by the feature gate jaeger.query.disableFindTraces; "+
+		"search for trace summaries or spans, and then request the traces by ID. "+
+		"The operator can restore FindTraces with --feature-gates=-jaeger.query.disableFindTraces")
+	assert.False(t, searched)
+	assert.Empty(t, qs.gotGetTraces)
+}
+
 // TestFindTraces_LoadsTheTracesOfAllChunksInOneCall covers a search whose trace IDs arrive in
 // several chunks, one of them empty: the traces of all chunks are loaded with one request,
 // within the time range that the search returned for each trace.
 func TestFindTraces_LoadsTheTracesOfAllChunksInOneCall(t *testing.T) {
+	serveFindTraces(t)
 	var (
 		traceA = pcommon.TraceID([16]byte{0xa})
 		traceB = pcommon.TraceID([16]byte{0xb})
@@ -127,6 +158,7 @@ func TestFindTraces_LoadsTheTracesOfAllChunksInOneCall(t *testing.T) {
 // trace alone: the oversized trace is cut and gets the warning, and the trace that
 // follows it in the same chunk is returned whole.
 func TestFindTraces_TruncatesOnlyTheOversizedTrace(t *testing.T) {
+	serveFindTraces(t)
 	var (
 		oversizedTraceID = pcommon.TraceID([16]byte{0xa})
 		smallTraceID     = pcommon.TraceID([16]byte{0xb})
@@ -156,6 +188,7 @@ func TestFindTraces_TruncatesOnlyTheOversizedTrace(t *testing.T) {
 }
 
 func TestFindTraces_EmptySearchResultCausesNoRequestForTraces(t *testing.T) {
+	serveFindTraces(t)
 	qs := &stubTraceQuerier{
 		findTraceIDs: func(context.Context) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
 			return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
@@ -173,6 +206,7 @@ func TestFindTraces_EmptySearchResultCausesNoRequestForTraces(t *testing.T) {
 // TestFindTraces_SearchErrorEndsTheStreamBeforeAnyRequestForTraces covers a search that fails
 // after it found a trace, read by a consumer that keeps ranging after the error.
 func TestFindTraces_SearchErrorEndsTheStreamBeforeAnyRequestForTraces(t *testing.T) {
+	serveFindTraces(t)
 	qs := &stubTraceQuerier{
 		findTraceIDs: func(context.Context) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
 			return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
@@ -204,6 +238,7 @@ func TestFindTraces_SearchErrorEndsTheStreamBeforeAnyRequestForTraces(t *testing
 // gives to the request for the traces: the context that the search for trace IDs
 // stored, and the context of the caller when the search stored none.
 func TestFindTraces_RequestsTracesWithTheContextOfTheSearch(t *testing.T) {
+	serveFindTraces(t)
 	oneTraceID := func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
 		yield(PageChunk[[]tracestore.FoundTraceID]{
 			Results: []tracestore.FoundTraceID{{TraceID: testTraceID}},
@@ -255,6 +290,7 @@ func TestFindTraces_RequestsTracesWithTheContextOfTheSearch(t *testing.T) {
 // TestFindTraces_ErrorOfTheRequestForTracesEndsTheStream covers a consumer that keeps ranging
 // after GetTraces yields an error, when GetTraces has another batch to yield after the error.
 func TestFindTraces_ErrorOfTheRequestForTracesEndsTheStream(t *testing.T) {
+	serveFindTraces(t)
 	qs := &stubTraceQuerier{
 		findTraceIDs: func(context.Context) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
 			return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
@@ -279,6 +315,7 @@ func TestFindTraces_ErrorOfTheRequestForTracesEndsTheStream(t *testing.T) {
 // an archive storage configured, where a result hook drops the only trace that the primary
 // storage returned.
 func TestFindTraces_DoesNotLookInTheArchiveForATraceThatAResultHookDropped(t *testing.T) {
+	serveFindTraces(t)
 	archive := &fakeReader{batch: tracesWith("k", "archived")}
 	qs := NewQueryService(&fakeReader{batch: tracesWith("k", "v")}, nil, QueryServiceOptions{
 		ArchiveTraceReader: archive,
@@ -294,6 +331,7 @@ func TestFindTraces_DoesNotLookInTheArchiveForATraceThatAResultHookDropped(t *te
 }
 
 func TestFindTraces_Success(t *testing.T) {
+	serveFindTraces(t)
 	tqs := initializeTestService()
 
 	duration := 20 * time.Millisecond
@@ -330,6 +368,7 @@ func TestFindTraces_Success(t *testing.T) {
 }
 
 func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		rawTraces  bool
 		attributes pcommon.Map
@@ -407,6 +446,7 @@ func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
 }
 
 func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		rawTraces           bool
 		traces              []ptrace.Traces
@@ -541,6 +581,7 @@ func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
 // expectation, so a call to the reader would fail the test. The same rules apply to FindTraceSummaries,
 // which shares prepareSearchQuery, so one call stands for both.
 func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
+	serveFindTraces(t)
 	// window fills in what a case left unset, so a case about the time range sets its own.
 	window := func(q TraceQueryParams) TraceQueryParams {
 		q.Attributes = pcommon.NewMap()
@@ -624,6 +665,7 @@ func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 // the rejection happens before storage is touched — the search has no expectation set in
 // the rejecting cases, so a call to the reader would fail the test.
 func TestFindTraces_ServiceNameRequired(t *testing.T) {
+	serveFindTraces(t)
 	serviceless := filterQuery(nil)
 	forwards := func(reader *tracestoremocks.Reader) *tracestoremocks.Reader {
 		mockTraceSearch(reader, mock.AnythingOfType("tracestore.TraceQueryParams"), []ptrace.Traces{makeTestTrace()})
@@ -680,6 +722,7 @@ func TestFindTraces_ServiceNameRequired(t *testing.T) {
 // copy of the answer: every service-less search asks the reader again, so a backend that was
 // unreachable at startup is not written off for the life of the process.
 func TestFindTraces_ServiceNameCapabilityAskedEveryTime(t *testing.T) {
+	serveFindTraces(t)
 	serviceless := filterQuery(nil)
 	reader := new(tracestoremocks.Reader)
 	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
@@ -721,6 +764,7 @@ func forwardsOneTrace(reader *tracestoremocks.Reader, dispatched *tracestore.Tra
 // backends that do not evaluate a filter yet: the reader receives the predicate fields it
 // already understands and no filter at all.
 func TestFindTraces_FilterReachesStorageAsLegacyFields(t *testing.T) {
+	serveFindTraces(t)
 	query := filterQuery(p.And(
 		p.Resource().Service.Eq("cart"),
 		tag(expression.OpEq, "http.status_code", "500")))
@@ -745,6 +789,7 @@ func TestFindTraces_FilterReachesStorageAsLegacyFields(t *testing.T) {
 // TestFindTraces_FilterReachesADeclaringReader covers the other branch: a reader that
 // declares filter support gets the filter itself.
 func TestFindTraces_FilterReachesADeclaringReader(t *testing.T) {
+	serveFindTraces(t)
 	filter := p.Span().Attr("http.route").Matches("/cart/.*")
 	query := filterQuery(filter)
 
@@ -770,6 +815,7 @@ func TestFindTraces_FilterReachesADeclaringReader(t *testing.T) {
 // every service is satisfied by a filter that names one — and still refuses a filter that
 // does not.
 func TestFindTraces_FilterCanNameTheServiceForABackendThatRequiresOne(t *testing.T) {
+	serveFindTraces(t)
 	filterOn := func(level expression.Level, name, value string) *expression.Call {
 		return p.RefOf(&expression.FieldRef{Level: level, Name: name}).Eq(value)
 	}
@@ -803,6 +849,7 @@ func TestFindTraces_FilterCanNameTheServiceForABackendThatRequiresOne(t *testing
 // reader that cannot report its capabilities reads as the least capable one, which is why an
 // unreachable backend refuses the same filter.
 func TestFindTraces_UnservableFilterIsRefusedBeforeStorage(t *testing.T) {
+	serveFindTraces(t)
 	query := filterQuery(p.Or(
 		tag(expression.OpEq, "a", "1"),
 		tag(expression.OpEq, "b", "2")))

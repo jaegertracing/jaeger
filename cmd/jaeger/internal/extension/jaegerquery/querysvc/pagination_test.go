@@ -34,6 +34,7 @@ func setPagination(t *testing.T, enabled bool) {
 // Pagination — ever sees it. FindTraces streams whole traces with no field to carry a
 // continuation token (RFC 0014 §4).
 func TestFindTraces_RejectsPagination(t *testing.T) {
+	serveFindTraces(t)
 	enablePagination(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
@@ -264,6 +265,7 @@ func TestPagination_SurvivesInterceptorFilterRewrite(t *testing.T) {
 // disabled it sees exactly today's behavior for an unpaginated search (RFC 0014 G5). Driven
 // through FindTraces, which is the RPC a zero Pagination must still work on.
 func TestPrepareSearchQuery_PaginationZeroValueSkipsGate(t *testing.T) {
+	serveFindTraces(t)
 	setPagination(t, false)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
