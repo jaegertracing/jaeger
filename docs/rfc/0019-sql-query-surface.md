@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-10-23
-- **Last Updated:** 2026-12-28
+- **Last Updated:** 2026-12-29
 - **Related:** [RFC 0005 (structured query filters)](0005-structured-query-filters.md) · [RFC 0016 (span search)](0016-span-search.md) · [RFC 0014 (search result pagination)](0014-search-result-pagination.md) · [RFC 0011 (trace summary API)](0011-trace-summary-api.md) · [ADR-002 (MCP server)](../adr/002-mcp-server.md) · [ADR-013 (storage capability declaration)](../adr/013-storage-capability-declaration.md)
 
 ---
@@ -66,7 +66,7 @@ Three facts about the code shape the design.
 
 **The filter is already an expression tree with a closed vocabulary.** `jaeger-idl/query/expression/v1` defines sixteen operators (`and`, `or`, `not`, `eq`, `ne`, `gt`, `lt`, `gte`, `lte`, `regex`, `exists`, `in`, `not_in`, `some`, `phrase`, `fulltext`), five levels, and a per-level list of built-in fields (`traceID`, `spanID`, `parentSpanID`, `name`, `kind`, `startTime`, `endTime`, `duration`, `status`, `statusMessage` on the span; `service` and `schemaURL` on the resource; and so on). A constant travels as text with an optional type hint, and `tracestore.ResolveFilterConstants` reads it as the type of the field beside it, so `duration > "2s"` is already a valid and typed comparison ([RFC 0005 §5.4](0005-structured-query-filters.md#54-typed-values)). A SQL `WHERE` clause over these names is a one-to-one rewrite.
 
-**The result shape is settled per query service method.** `FindTraces` returns whole traces, `FindTraceIDs` identities, `FindTraceSummaries` per-trace statistics (RFC 0011), and `FindSpans` (RFC 0016) the matching spans with ordering and a keyset cursor (RFC 0014). RFC 0016 reserved `projection`, `group_by` and `having` fields and concluded that aggregation needs a separate row-returning method. The SQL compiler's job is to pick the method from the statement's shape (§4.4), not to invent a result type.
+**The result shape is settled per query service method.** `FindTraceIDs` returns identities, `FindTraceSummaries` per-trace statistics (RFC 0011), and `FindSpans` (RFC 0016) the matching spans with ordering and a keyset cursor (RFC 0014). RFC 0016 reserved `projection`, `group_by` and `having` fields and concluded that aggregation needs a separate row-returning method. The SQL compiler's job is to pick the method from the statement's shape (§4.4), not to invent a result type.
 
 **Capabilities are declared.** Each backend declares the levels and operators it evaluates (`FilterCapabilities`), and the query service refuses a filter the backend did not declare. A SQL statement compiles to the same filter, so the same check applies to it with no new mechanism.
 
@@ -138,7 +138,7 @@ The compiler picks the query service method from the `SELECT` list and the `FROM
 | `SELECT DISTINCT trace_id FROM spans WHERE …` | `FindTraceIDs` | filter, window, limit, cursor |
 | `SELECT * FROM spans WHERE …` | `FindSpans` (RFC 0016) | filter, window, order, limit, cursor |
 | `SELECT span_id, duration, … FROM spans WHERE …` | `FindSpans` | the above plus a reference-only `projection`, which the query service refuses until it has a result the projection can shape (RFC 0016 §5, M2 of §9) |
-| `SELECT * FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE …)` | `FindTraces` | the inner filter and window; `LIMIT` on the outer query is `search_depth` |
+| `SELECT * FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE …)` | `FindTraceSummaries` (RFC 0011) | the inner filter and window; `LIMIT` on the outer query is `search_depth` |
 | `SELECT trace_id, root_service, span_count, … FROM traces WHERE trace_id IN (…)` | refused | the expression tree has no trace level (RFC 0005 §5.1) to carry a summary column as a reference, so the compiler cannot keep the list and `FindTraceSummaries` (RFC 0011) has no field to shape its result by it; reserved until both exist |
 | `SELECT … FROM spans … GROUP BY …`, any aggregate function | refused | reserved for the method of RFC 0016 §5 |
 
@@ -165,7 +165,7 @@ flowchart LR
     shape --> compile[["compile"]]
     compile --> expr["RFC 0005 Expression<br/>+ window, order,<br/>limit, projection"]
     expr --> caps[["capability check<br/>(ADR-013)"]]
-    caps --> rpc["FindTraceIDs / FindSpans /<br/>FindTraces"]
+    caps --> rpc["FindTraceIDs / FindSpans /<br/>FindTraceSummaries"]
 ```
 
 **Parse** is the library's job. Its output is the library's AST for the whole statement, including constructs the dialect will refuse; a full-dialect parser is an asset here, because a model that writes `GROUP BY` gets "aggregation is not supported yet" instead of a tokenizer error at the first unexpected keyword.
