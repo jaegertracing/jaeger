@@ -52,12 +52,6 @@ func (f *fakeReader) SearchCapabilities(context.Context) (tracestore.SearchCapab
 	return *f.capabilities, nil
 }
 
-// FindTraces fails the test, because the query service searches for trace IDs and loads the
-// traces by ID.
-func (*fakeReader) FindTraces(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	panic("the query service must not call FindTraces of the reader")
-}
-
 func (f *fakeReader) GetTraces(ctx context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 	f.gotGetTracesCtx = ctx
 	return func(yield func([]ptrace.Traces, error) bool) {

@@ -40,15 +40,6 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 		}
 		count++
 	}
-	mockReader.On("FindTraces", context.Background(), tracestore.TraceQueryParams{}).
-		Return(emptyIter[ptrace.Traces](traces, nil))
-	count = 0
-	for range mrs.FindTraces(context.Background(), tracestore.TraceQueryParams{}) {
-		if count != 0 {
-			break
-		}
-		count++
-	}
 	mockReader.On("FindTraceIDs", context.Background(), tracestore.TraceQueryParams{}).
 		Return(pageChunkIter([]tracestore.PageChunk[[]tracestore.FoundTraceID]{{Results: []tracestore.FoundTraceID{{TraceID: [16]byte{}}, {TraceID: [16]byte{}}}}}, nil))
 	count = 0
@@ -64,14 +55,11 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 		"requests|operation=get_operations|result=err": 0,
 		"requests|operation=get_trace|result=ok":       1,
 		"requests|operation=get_trace|result=err":      0,
-		"requests|operation=find_traces|result=ok":     1,
-		"requests|operation=find_traces|result=err":    0,
 		"requests|operation=find_trace_ids|result=ok":  1,
 		"requests|operation=find_trace_ids|result=err": 0,
 		"requests|operation=get_services|result=ok":    1,
 		"requests|operation=get_services|result=err":   0,
 		"responses|operation=get_trace":                2,
-		"responses|operation=find_traces":              2,
 		"responses|operation=find_trace_ids":           2,
 		"responses|operation=get_operations":           1,
 		"responses|operation=get_services":             1,
@@ -79,7 +67,7 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 
 	existingKeys := []string{
 		"latency|operation=get_operations|result=ok.P50",
-		"latency|operation=find_traces|result=ok.P50", // this is not exhaustive
+		"latency|operation=find_trace_ids|result=ok.P50", // this is not exhaustive
 	}
 	nonExistentKeys := []string{
 		"latency|operation=get_operations|result=err.P50",
@@ -128,11 +116,6 @@ func TestFailingUnderlyingCalls(t *testing.T) {
 	for range mrs.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
 		t.Log("GetTraces iteration")
 	}
-	mockReader.On("FindTraces", context.Background(), tracestore.TraceQueryParams{}).
-		Return(emptyIter[ptrace.Traces](nil, returningErr))
-	for range mrs.FindTraces(context.Background(), tracestore.TraceQueryParams{}) {
-		t.Log("FindTraces iteration")
-	}
 	mockReader.On("FindTraceIDs", context.Background(), tracestore.TraceQueryParams{}).
 		Return(pageChunkIter[[]tracestore.FoundTraceID](nil, returningErr))
 	for range mrs.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{}) {
@@ -144,8 +127,6 @@ func TestFailingUnderlyingCalls(t *testing.T) {
 		"requests|operation=get_operations|result=err": 1,
 		"requests|operation=get_trace|result=ok":       0,
 		"requests|operation=get_trace|result=err":      1,
-		"requests|operation=find_traces|result=ok":     0,
-		"requests|operation=find_traces|result=err":    1,
 		"requests|operation=find_trace_ids|result=ok":  0,
 		"requests|operation=find_trace_ids|result=err": 1,
 		"requests|operation=get_services|result=ok":    0,
