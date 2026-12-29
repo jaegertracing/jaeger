@@ -84,7 +84,7 @@ func (h *Handler) internalFindTraces(
 		return asStatusError(err)
 	}
 	queryParams.RawTraces = request.GetQuery().GetRawTraces()
-	findTracesIter := h.QueryService.FindTraces(ctx, queryParams)
+	findTracesIter := querysvc.FindTraces(ctx, h.QueryService, queryParams)
 	return receiveTraces(findTracesIter, streamSend)
 }
 

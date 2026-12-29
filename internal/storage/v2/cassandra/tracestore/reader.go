@@ -16,8 +16,7 @@ import (
 )
 
 type TraceReader struct {
-	// Cassandra does not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// Cassandra does not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 	// SpanSearch is unsupported in Cassandra for now.
 	tracestore.UnsupportedSpanSearch

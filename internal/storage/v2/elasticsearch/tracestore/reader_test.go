@@ -321,21 +321,27 @@ func TestTraceReader_FindTraces_Errors(t *testing.T) {
 	})
 }
 
+// A found trace ID carries the search window as its time range, the window that FindTraces
+// searched, so that a lookup by the found ID reads the same indices as FindTraces did.
 func TestTraceReader_FindTraceIDs(t *testing.T) {
+	start := time.UnixMicro(1_700_000_000_000_000).UTC()
+	end := start.Add(time.Hour)
 	coreReader := &mocks.Reader{}
-	reader := TraceReader{spanReader: coreReader}
-	dbTraceIDs := []dbmodel.TraceID{
+	coreReader.On("FindTraceIDs", mock.Anything, mock.Anything).Return([]dbmodel.TraceID{
 		"00000000000000010000000000000000",
 		"00000000000000020000000000000000",
 		"00000000000000030000000000000000",
+	}, nil)
+	reader := TraceReader{spanReader: coreReader}
+	expected := []tracestore.FoundTraceID{
+		{TraceID: fromDBTraceId(t, "00000000000000010000000000000000").TraceID, Start: start, End: end},
+		{TraceID: fromDBTraceId(t, "00000000000000020000000000000000").TraceID, Start: start, End: end},
+		{TraceID: fromDBTraceId(t, "00000000000000030000000000000000").TraceID, Start: start, End: end},
 	}
-	expected := make([]tracestore.FoundTraceID, 0, len(dbTraceIDs))
-	for _, dbTraceID := range dbTraceIDs {
-		expected = append(expected, fromDBTraceId(t, dbTraceID))
-	}
-	coreReader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(dbTraceIDs, nil)
 	for chunk, err := range reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
-		Attributes: pcommon.NewMap(),
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: start,
+		StartTimeMax: end,
 	}) {
 		require.NoError(t, err)
 		require.Empty(t, chunk.NextPageToken)

@@ -190,14 +190,18 @@ func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQu
 			return
 		}
 		otelTraceIds := make([]tracestore.FoundTraceID, 0, len(traceIds))
-		for _, traceId := range traceIds {
-			dbTraceId, err := traceId.ToOTEL()
+		// The search window is the hint for each found ID: FindTraces searched that window, so
+		// a lookup by ID with it reads the same indices.
+		for _, traceID := range traceIds {
+			dbTraceId, err := traceID.ToOTEL()
 			if err != nil {
 				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 				return
 			}
 			otelTraceIds = append(otelTraceIds, tracestore.FoundTraceID{
 				TraceID: dbTraceId,
+				Start:   query.StartTimeMin,
+				End:     query.StartTimeMax,
 			})
 		}
 		// The trace searches do not page yet (RFC 0014 M3), so the page is the last one.

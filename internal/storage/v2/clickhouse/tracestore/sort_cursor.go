@@ -10,10 +10,9 @@ import (
 
 // sortCursor is where a page ended: the sort values of its last row, one per sort term, in
 // the form the continuation predicate binds. A continuation resumes strictly after them. A
-// span search breaks a tie with the span ID, the last term of every effective order. The span
-// ID is not unique in the spans table: a span stored twice ties on every term, and when such a
-// pair straddles a page boundary the second copy is not returned. Elasticsearch makes the same
-// departure from RFC 0016 §6.4 by default.
+// span search breaks a tie with the span ID, the last term of every effective order. A span
+// stored twice ties on every term, so the second copy is not returned when the pair straddles a
+// page boundary, which RFC 0016 §6.1 permits.
 //
 // TODO: write a span hash at ingestion and append it as the last sort term, so that the
 // tie-breaker is unique and no copy is lost.
