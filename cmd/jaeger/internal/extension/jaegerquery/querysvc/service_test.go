@@ -2090,3 +2090,76 @@ func TestStopWhenDone(t *testing.T) {
 		assert.Equal(t, 1, taken)
 	})
 }
+
+// TestSearch_ContextDoneWhileReadingCapabilities covers a storage that does not report its
+// capabilities before the request ends. The error must say that and not that the storage lacks
+// a capability.
+func TestSearch_ContextDoneWhileReadingCapabilities(t *testing.T) {
+	serveFindTraces(t)
+	withoutServiceName := filterQuery(nil)
+	withFilter := filterQuery(p.Or(
+		tag(expression.OpEq, "a", "1"),
+		tag(expression.OpEq, "b", "2"),
+	))
+	searches := []struct {
+		name string
+		run  func(ctx context.Context, qs *QueryService) error
+	}{
+		{
+			name: "FindSpans",
+			run: func(ctx context.Context, qs *QueryService) error {
+				var searchErr error
+				for _, err := range qs.FindSpans(ctx, SpanQueryParams{
+					StartTimeMin: time.Unix(0, 0),
+					StartTimeMax: time.Unix(1, 0),
+				}) {
+					searchErr = err
+				}
+				return searchErr
+			},
+		},
+		{
+			name: "FindTraceSummaries without a service name",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := flattenPageChunks(qs.FindTraceSummaries(ctx, withoutServiceName))
+				return err
+			},
+		},
+		{
+			name: "FindTraceSummaries with a filter",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := flattenPageChunks(qs.FindTraceSummaries(ctx, withFilter))
+				return err
+			},
+		},
+		{
+			name: "FindTraces without a service name",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := jiter.FlattenWithErrors(FindTraces(ctx, qs, withoutServiceName))
+				return err
+			},
+		},
+		{
+			name: "FindTraces with a filter",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := jiter.FlattenWithErrors(FindTraces(ctx, qs, withFilter))
+				return err
+			},
+		},
+	}
+	for _, search := range searches {
+		t.Run(search.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+			defer cancel()
+			reader := new(tracestoremocks.Reader)
+			reader.On("SearchCapabilities", mock.Anything).
+				Run(func(mock.Arguments) { <-ctx.Done() }).
+				Return(tracestore.SearchCapabilities{}, errors.New("storage client: no answer"))
+			qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+			err := search.run(ctx, qs)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, errors.ErrUnsupported)
+		})
+	}
+}

@@ -74,6 +74,9 @@ type QueryOptions struct {
 	// configuration sets it, and ResolvedMaxSpansPerTrace applies DefaultMaxSpansPerTrace otherwise.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
 	MaxSpansPerTrace configoptional.Optional[uint] `mapstructure:"max_spans_per_trace"`
+	// RequestTimeout is the maximum duration of one request to the query API over HTTP or gRPC.
+	// A client can set a shorter deadline for its request but not a longer one.
+	RequestTimeout time.Duration `mapstructure:"request_timeout"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -89,9 +92,13 @@ type QueryOptions struct {
 // DefaultMaxSpansPerTrace is the limit on the spans of a trace when neither key is set.
 const DefaultMaxSpansPerTrace = 100000
 
+// DefaultRequestTimeout is the maximum duration of a request when request_timeout is not set.
+const DefaultRequestTimeout = 60 * time.Second
+
 func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
 		MaxClockSkewAdjust: 0, // disabled by default
+		RequestTimeout:     DefaultRequestTimeout,
 		AI: configoptional.Default(jaegerai.Config{
 			AgentURL:            jaegerai.DefaultAgentURL,
 			MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
@@ -146,6 +153,15 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 		return *v
 	}
 	return DefaultMaxSpansPerTrace
+}
+
+// ValidateRequestTimeout fails when request_timeout is not above 0, because every limit of a
+// service must always be in effect (RFC 0026, section 3).
+func ValidateRequestTimeout(c *QueryOptions) error {
+	if c.RequestTimeout <= 0 {
+		return fmt.Errorf("request_timeout must be above 0, got %s", c.RequestTimeout)
+	}
+	return nil
 }
 
 // ValidateMaxSpansPerTrace fails when both keys are set, when max_trace_size
