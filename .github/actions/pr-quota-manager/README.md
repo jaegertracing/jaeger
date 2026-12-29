@@ -124,9 +124,7 @@ The quota does not apply to the authors listed in [`EXEMPT_AUTHORS`](./pr-quota-
 
 ## Integration with GitHub Actions
 
-`.github/workflows/pr-author-quota.yml` calls the action for the existing
-author quota on pull request opened, closed, reopened, or pushed events, and on
-manual workflow dispatch. Manual runs pass `username`, and optionally `dryRun`.
+This repository no longer calls the action: its workflow `pr-author-quota.yml` was removed when the PR lifecycle reconciler took over the policy. Manual runs of that workflow passed `username`, and optionally `dryRun`.
 
 The action runs the script through `actions/github-script` with the repository's built-in `GITHUB_TOKEN`. The `pull_request_target` trigger runs in the base repository context, so that token carries the workflow's declared write permissions even for pull requests from forks.
 

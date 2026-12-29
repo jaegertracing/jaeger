@@ -64,11 +64,7 @@ The stale workflow applies its own idle timer to a flagged pull request, indepen
 
 ## When the action runs
 
-`.github/workflows/pr-linked-issue.yml` runs once a day with `close-expired-pull-requests`, and reacts when a pull request is opened, edited or reopened, when `no-issue-needed` is added to or removed from a pull request, and when an issue is closed, reopened, or has `help wanted` added or removed. The run that a pull request or issue event starts does not call the action. It dispatches the workflow on the default branch once for each pull request to check, and the dispatched run calls the action. For a pull request event that is the pull request. For an issue event it is each open pull request of this repository linked to the issue.
-
-All dispatched runs for one pull request share a concurrency group, so two events never write to the same pull request at once. A concurrency group holds one waiting run, so GitHub cancels a waiting run when a newer one arrives, and the newer one checks the pull request. The cancelled run is on the default branch and does not appear among the checks of the pull request. The cost is that a check that fails also shows only as a failed run on the default branch; the check on the pull request reports whether the dispatch succeeded. The scheduled run of the workflow checks only the pull requests that are already flagged, so a pull request that was open before the workflow existed is flagged only when one of those events touches it. The scheduled run is outside the concurrency groups, so it can write to a pull request at the same time as a check that an event started. Each of the two acts on the labels that it read at its start.
-
-Linking an issue through the sidebar, and a label or state change on a linked issue in another repository, fire no event for the pull request. A flagged pull request is checked again by the next scheduled run. A pull request that is not flagged is checked again when its description is edited, or when the workflow is run manually for it.
+This repository no longer calls the action. Its workflow `pr-linked-issue.yml` was removed when the PR lifecycle reconciler took over the policy.
 
 ## The comment
 

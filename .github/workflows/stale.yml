@@ -42,8 +42,8 @@ jobs:
           only-issue-labels: 'question'
 
           # Pull requests are handled by the PR lifecycle workflow, which sets
-          # the stale label on them once it writes. The exemption keeps this
-          # action from removing that label when the pull request is updated.
+          # the stale label on them. The exemption keeps this action from
+          # removing that label when the pull request is updated.
           days-before-pr-stale: -1
           days-before-pr-close: -1
           exempt-pr-labels: 'stale'

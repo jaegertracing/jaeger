@@ -3,7 +3,8 @@
 
 # Applies the contribution policy to the open pull requests: their labels,
 # the notice comment and the closing of an abandoned one. Every run of the
-# `reconcile` job also reports in its job summary what it changed.
+# `reconcile` job reports the changes it plans in its job summary, and its log
+# says how many it made.
 
 name: 'PR Lifecycle'
 
@@ -77,13 +78,12 @@ jobs:
       actions: read # to restore the cache of the previous run
       checks: read # the gathering reads the check status of each pull request
       contents: read
-      issues: write # labels and comments on issues and pull requests
+      issues: write # the issues API changes the labels and comments of a pull request
       pull-requests: write # labels, comments and closing of pull requests
       statuses: read
     steps:
       - uses: jaegertracing/maintainer-tools/pr-lifecycle@d794e879cfe760afe52a0b7d166b73fe096149c3 # main
         with:
-          # The run makes the changes that it reports.
           write: true
           # A pull request gets `stale` after this many days without
           # activity by a person, while the next step is its author's.

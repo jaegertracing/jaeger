@@ -163,7 +163,7 @@ The following workflows operate independently and are **not** part of the orches
 ### Automated Checks
 - **ci-summary-report.yml** - Fan-in workflow triggered after CI Orchestrator completes; posts a consolidated PR comment with performance metrics comparison and code coverage gating (see `docs/adr/004-migrating-coverage-gating-to-github-actions.md`)
 - **pr-changelog-label.yml** - Requires a `changelog:` label on every PR
-- **pr-lifecycle.yml** - Reconciles the policy labels of every open PR, and its comments and closings. It reports each change in its job summary
+- **pr-lifecycle.yml** - Reconciles the policy labels of every open PR, and its comments and closings. It reports the planned changes in its job summary
 - **dco_merge_group.yml** - DCO verification for merge groups
 
 ### Opt-in Checks
