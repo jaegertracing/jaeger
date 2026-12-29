@@ -90,7 +90,7 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 | --- | --- | --- |
 | R1 (response size) | P6 | `GetTraces` will return a stream, over gRPC and over HTTP (3.6). |
 | R2 (query) | P4 | A request with more trace IDs than `max_trace_ids` will be rejected with `INVALID_ARGUMENT`, and a `page_size` above `max_page_size` will be reduced (3.1). The width of a time range is not covered (section 6). |
-| R4 (memory) | P2, P3 | `max_spans_per_trace` will bound the trace that the query service collects for the adjusters and for a summary (3.5). A reader that loads a whole trace before its first chunk does not satisfy the rule until its M5 change. |
+| R4 (memory) | P2, P3 | `max_spans_per_trace` will bound the trace that the query service collects for the adjusters and for a summary (3.5), and `max_page_size` will bound a page of `FindSpans` (3.1). Both limits will count spans and not bytes, so large spans are a known gap (RFC 0026, entry 7.1.18). A reader that loads a whole trace before its first chunk does not satisfy the rule until its M5 change. |
 | R5 (time) | P8 | `request_timeout` will be set by the server that receives the request (3.5, 3.7). |
 | R6 (truncation) | P1 | A chunk and a trace summary will carry `truncated` (3.5, 3.6). The summaries of Elasticsearch/OpenSearch are a known gap (3.5). |
 | R7 (partial results) | | A trace that fails to load will end the stream with an error (3.6). The incomplete results of Elasticsearch/OpenSearch are a known gap (RFC 0026, entry 7.1.17). |

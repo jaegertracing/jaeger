@@ -169,6 +169,7 @@ The inventory is incomplete until M2 is delivered. Apart from section 7.2, a ser
 - **7.1.15 Requests in progress (R13).** The query service sets no limit on the number of requests in progress. The gRPC setting `max_concurrent_streams` is unset by default and counts the streams of one connection only (`cmd/jaeger/internal/extension/jaegerquery/internal/server.go`). Observed at `5e7773b2a`.
 - **7.1.16 Spans lost while a trace is archived (R3).** `ArchiveTrace` returns every error of the storage, but a storage can lose a span without an error, and the request then succeeds. The Elasticsearch/OpenSearch writer does so in the two cases of 7.3.5, and the client of a remote storage does so in the case of 7.3.12. A trace that the reader returns incomplete (7.1.17) is archived incomplete (`cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go`). Observed at `42291d5b1`.
 - **7.1.17 Incomplete results of Elasticsearch/OpenSearch (R7).** The search client ignores the fields `_shards.failed` and `timed_out` of a search response. When some shards fail or the search times out in the backend, and the backend returns the hits that it has, the query service returns them as a complete result (`internal/storage/elasticsearch/esclient/search.go`). Observed at `42291d5b1`.
+- **7.1.18 Limits that count spans (R4).** `max_spans_per_trace` and `MaxPageSize` limit the number of spans in a trace and in a page of `FindSpans`, but not their size in bytes, and the query service sets no limit on the size of one span. The memory that large spans take therefore has no maximum (`cmd/jaeger/internal/extension/jaegerquery/querysvc/service.go` and `conversion.go` in the same directory). Observed at `42291d5b1`.
 
 ### 7.2 Every service
 
@@ -189,6 +190,7 @@ This section covers the remote storage API, Jaeger's client of it, and the serve
 - **7.3.10 Tenant of a trace (R12).** With tenancy enabled, the server checks the tenant of a request, but the backends of 7.1.14 do not use it, so a client of one tenant can receive a trace that another tenant wrote (`internal/storage/v2/`). Observed at `5e7773b2a`.
 - **7.3.11 Requests in progress (R13).** The server sets no limit on the number of requests in progress. `max_concurrent_streams` is unset by default and counts the streams of one connection only (`cmd/remote-storage/app/server.go`). Observed at `5e7773b2a`.
 - **7.3.12 Partial success at the client (R3).** Jaeger's client of the remote storage API ignores `partial_success` in the response to `Export`, so a write from which the server rejected spans looks complete (`internal/storage/v2/grpc/tracewriter.go`). Observed at `42291d5b1`.
+- **7.3.13 Incomplete results of Elasticsearch/OpenSearch (R7).** With this backend, the server returns the incomplete results of 7.1.17 as complete (`internal/storage/v2/grpc/handler.go`). Observed at `42291d5b1`.
 
 ---
 
