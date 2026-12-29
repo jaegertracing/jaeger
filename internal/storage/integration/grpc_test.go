@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/config/configgrpc"
@@ -103,6 +104,10 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 		GRPC().
 		WithoutTraceSummaries()
 	s.CleanUp = s.cleanUp
+	if external {
+		// Clear data left by an earlier run that stopped before cleanup.
+		purgeExternalStorage(t)
+	}
 }
 
 func (s *GRPCStorageIntegrationTestSuite) close(t *testing.T) {
@@ -131,7 +136,11 @@ func purgeExternalStorage(t *testing.T) {
 	t.Logf("Purging external storage via %s", addr)
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, addr, http.NoBody)
 	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
+	// Use a dedicated transport so idle connections are closed before the leak check.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)

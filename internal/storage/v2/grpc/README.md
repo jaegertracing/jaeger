@@ -55,15 +55,17 @@ make build-storage-integration-tester
 
 Run the binary with `STORAGE=grpc`. With no `REMOTE_STORAGE_ENDPOINT`, the binary starts its own in-process memory storage on `localhost:17271` and does not test an external backend.
 
-To test an external gRPC storage backend, set `REMOTE_STORAGE_ENDPOINT` to that backend. Set `REMOTE_STORAGE_WRITER_ENDPOINT` when writes use a different endpoint. Set `PURGER_ENDPOINT` to an HTTP URL that accepts POST and clears the backend; the suite calls it from cleanup between cases.
+To test an external gRPC storage backend, set `REMOTE_STORAGE_ENDPOINT` to that backend. Set `REMOTE_STORAGE_WRITER_ENDPOINT` when writes use a different endpoint. Set `PURGER_ENDPOINT` to an HTTP URL that accepts POST and clears the backend; the suite calls it once before the tests start and during cleanup afterwards. Use a dedicated test backend because both calls erase its data.
 
 ```bash
 STORAGE=grpc \
 REMOTE_STORAGE_ENDPOINT=${MY_REMOTE_STORAGE_ENDPOINT} \
 REMOTE_STORAGE_WRITER_ENDPOINT=${MY_REMOTE_STORAGE_WRITER_ENDPOINT} \
 PURGER_ENDPOINT=${MY_PURGER_ENDPOINT} \
-./jaeger-storage-integration-tester-linux-amd64 -test.v
+./cmd/storage-integration-tester/jaeger-storage-integration-tester-linux-amd64 -test.v -test.timeout 10m
 ```
+
+This path is for a Linux amd64 binary built from the repository root. From an extracted `jaeger-tools` release archive, replace it with `./jaeger-storage-integration-tester` (or `./jaeger-storage-integration-tester.exe` on Windows).
 
 The clone-and-make instructions above run the end-to-end suite in `cmd/jaeger/internal/integration`, which starts Jaeger and talks to the backend through it. The standalone binary runs `internal/storage/integration` directly against the gRPC storage client.
 
