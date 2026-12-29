@@ -6,6 +6,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
@@ -164,6 +165,7 @@ func (h *Handler) FindSpans(req *storage.FindSpansRequest, srv storage.TraceRead
 	if err != nil {
 		return err
 	}
+	query = boundSpanQueryParams(query)
 	for chunk, err := range h.traceReader.FindSpans(srv.Context(), query) {
 		if err != nil {
 			return readerStatus(err)
@@ -200,11 +202,42 @@ func toSpanQueryParams(wire *storage.SpanQueryParameters) (tracestore.SpanQueryP
 	}, nil
 }
 
+// boundSpanQueryParams fills in the default page size and clamps an oversized one, matching the
+// bounds the query service applies before dispatching a span search (RFC 0016 §6).
+func boundSpanQueryParams(query tracestore.SpanQueryParams) tracestore.SpanQueryParams {
+	if query.Pagination.PageSize == 0 {
+		query.Pagination.PageSize = tracestore.DefaultPageSize
+	}
+	query.Pagination.PageSize = min(query.Pagination.PageSize, tracestore.MaxPageSize)
+	return query
+}
+
+// boundTraceQueryParams applies the page bounds the query service applies to a paginated trace
+// search (RFC 0014 §4): a page size is required, cannot be combined with search depth, and is
+// clamped to MaxPageSize. Feature gate and capability checks stay with the query service.
+func boundTraceQueryParams(query tracestore.TraceQueryParams) (tracestore.TraceQueryParams, error) {
+	if query.Pagination == nil {
+		return query, nil
+	}
+	if query.SearchDepth != 0 {
+		return query, readerStatus(fmt.Errorf("%w: it cannot be combined with search depth", tracestore.ErrPaginationInvalid))
+	}
+	if query.Pagination.PageSize == 0 {
+		return query, readerStatus(fmt.Errorf("%w: page size is required whenever pagination is present", tracestore.ErrPaginationInvalid))
+	}
+	query.Pagination.PageSize = min(query.Pagination.PageSize, tracestore.MaxPageSize)
+	return query, nil
+}
+
 func (h *Handler) FindTraceSummaries(
 	req *storage.FindTraceSummariesRequest,
 	srv storage.TraceReader_FindTraceSummariesServer,
 ) error {
 	query, err := h.toTraceQueryParams(req.Query)
+	if err != nil {
+		return err
+	}
+	query, err = boundTraceQueryParams(query)
 	if err != nil {
 		return err
 	}
@@ -259,6 +292,10 @@ func (h *Handler) FindTraceIDs(
 	foundTraceIDs := []*storage.FoundTraceID{}
 	var nextPageToken string
 	query, err := h.toTraceQueryParams(req.Query)
+	if err != nil {
+		return nil, err
+	}
+	query, err = boundTraceQueryParams(query)
 	if err != nil {
 		return nil, err
 	}
@@ -359,8 +396,8 @@ func (h *Handler) GetCapabilities(
 // toTraceQueryParams translates a wire query into the reader's shape. It also finalizes the
 // filter, because the decoder only builds the tree and does not validate it, and it refuses a
 // query that carries both a filter and the legacy predicate fields (RFC 0005 §7). Both refusals
-// are InvalidArgument. It does not validate Pagination or consult the reader's capabilities:
-// converting a query toward what the reader supports is the query service's job (ADR-013).
+// are InvalidArgument. It does not apply the pagination feature gate or consult the reader's
+// capabilities: those belong to the query service (ADR-013).
 func (*Handler) toTraceQueryParams(t *storage.TraceQueryParameters) (tracestore.TraceQueryParams, error) {
 	if t == nil {
 		return tracestore.TraceQueryParams{}, status.Error(codes.InvalidArgument, "missing query")
