@@ -304,7 +304,7 @@ A time range that the caller sends with such a search still applies, with the me
 
 ### 3.8 The start and end timestamps of a `GetTraces` request
 
-A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it. The names of the fields are not tied to the `start_time` of a span, because the values are whatever the search of the same backend returned and do not have to be span start times: Elasticsearch, for example, returns the time range of the search.
+A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it. The two instants do not have to be the start times of spans.
 
 The pair tells a backend which data it can skip when it loads the trace. The contract of a load by trace ID is:
 
@@ -312,10 +312,6 @@ The pair tells a backend which data it can skip when it loads the trace. The con
 - When a request has a timestamp, a backend MAY skip the data that is older than the first timestamp or newer than the second, by a margin that the backend chooses. A backend may also ignore the pair.
 - A caller SHOULD pass the pair that a search returned for that trace. With other values, the server MAY return an incomplete trace.
 - A response that is incomplete because of the pair does not say so. R6 of RFC 0026 requires a statement only for a trace that is cut at a limit, and a backend that skips data does not know whether the data held spans of the trace.
-
-Elasticsearch and ClickHouse bound the load by the pair. The margin of Elasticsearch is the `max_trace_duration` setting, 24 hours by default, on both sides, and ClickHouse has no margin. Cassandra, Badger and Memory ignore the pair.
-
-The two backends differ in the pair that a search returns. ClickHouse returns the earliest and the latest span start of the trace among the spans that are stored when the search runs. Elasticsearch returns the time range of the search, because it does not store the time bounds of a trace. As a limitation of Elasticsearch, a trace with spans that start more than `max_trace_duration` before or after the time range of the search is therefore returned without those spans, even when the caller passes the pair that the search returned. An operator who has such traces raises `max_trace_duration`. A request without a start does not always avoid the loss: with periodic indices, Elasticsearch replaces a missing start with the current time minus `max_span_age`, 72 hours by default, so the load leaves out spans that are older than that start by more than the margin.
 
 ### 3.9 Clients
 
