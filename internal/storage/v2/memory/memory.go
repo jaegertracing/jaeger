@@ -27,12 +27,20 @@ const errorAttribute = "error"
 var (
 	errInvalidSearchDepth = errors.New("search depth must be greater than 0")
 	errUnknownTenant      = errors.New("tenant is not in the configured tenant list")
+	// Only a configuration of the jaeger binary can reach this error, so the
+	// message names its jaeger_storage extension (RFC 0024 §4.2).
+	errTenancyNotEnabled = errors.New(
+		"multi_tenancy is not enabled in jaeger_storage; move the multi_tenancy block there",
+	)
+	errTenantRequired = errors.New(
+		"no tenant in the call, but multi_tenancy is enabled; " +
+			"the store accepts only the tenants of multi_tenancy.tenants",
+	)
 )
 
 // Store is an in-memory store of traces
 type Store struct {
-	// The in-memory store does not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// The in-memory store does not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 
 	mu sync.RWMutex
@@ -43,9 +51,8 @@ type Store struct {
 	// allowedTenants holds the configured tenant list when multi-tenancy is
 	// enabled, and is nil otherwise. A tenant outside it never gets a ring, so
 	// memory stays bounded even when no tenancy interceptor runs in front of
-	// the store. The empty tenant is always accepted: writes that reach the
-	// store without a tenant, such as those from the collector pipeline, share
-	// one ring.
+	// the store. The empty tenant gets a ring only when the list is nil. The
+	// list is set when the store is built and never changes.
 	allowedTenants map[string]struct{}
 }
 
@@ -64,10 +71,17 @@ func NewStore(cfg Configuration, tenancyOpts tenancy.Options) (*Store, error) {
 	}, nil
 }
 
-// ValidateTenancy rejects an unrestricted tenant list for the memory store.
+// ValidateTenancy rejects a tenant list that the memory store cannot hold: an
+// unrestricted list, and a list with an empty tenant name.
 func ValidateTenancy(opts tenancy.Options) error {
-	if opts.Enabled && len(opts.Tenants) == 0 {
+	if !opts.Enabled {
+		return nil
+	}
+	if len(opts.Tenants) == 0 {
 		return errors.New("multi-tenancy is enabled with an empty tenant list; the memory store allocates a trace ring per tenant and would grow without a bound; set multi_tenancy.tenants")
+	}
+	if slices.Contains(opts.Tenants, "") {
+		return errors.New("multi_tenancy.tenants holds an empty tenant name; the memory store accepts no call without a tenant when multi-tenancy is enabled; remove the empty entry")
 	}
 	return nil
 }
@@ -83,34 +97,26 @@ func allowList(opts tenancy.Options) map[string]struct{} {
 	return allowed
 }
 
-// applyTenancy replaces the tenant list of a store that is already built and
-// drops the rings of tenants outside the new list. opts must already have
-// passed ValidateTenancy.
-func (st *Store) applyTenancy(opts tenancy.Options) {
-	allowed := allowList(opts)
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.allowedTenants = allowed
-	for tenantID := range st.perTenant {
-		if !st.isAllowedLocked(tenantID) {
-			delete(st.perTenant, tenantID)
+func (st *Store) validateTenant(tenantID string) error {
+	if st.allowedTenants == nil {
+		if tenantID == "" {
+			return nil
 		}
+		return fmt.Errorf("tenant %q received, but %w", tenantID, errTenancyNotEnabled)
 	}
-}
-
-// isAllowedLocked reports whether tenantID may have a ring. st.mu must be held.
-func (st *Store) isAllowedLocked(tenantID string) bool {
-	if st.allowedTenants == nil || tenantID == "" {
-		return true
+	if tenantID == "" {
+		return errTenantRequired
 	}
-	_, ok := st.allowedTenants[tenantID]
-	return ok
+	if _, ok := st.allowedTenants[tenantID]; !ok {
+		return fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
+	}
+	return nil
 }
 
 // tenantFor returns the storage of the tenant in ctx, refusing a tenant that
-// is not in the configured tenant list before any ring is allocated for it.
-// perTenant only ever holds allowed tenants (rings are created under the check
-// and applyTenancy prunes the rest), so an existing ring needs no check.
+// the store does not accept before any ring is allocated for it.
+// perTenant only ever holds accepted tenants, because rings are created under
+// the check, so an existing ring needs no check.
 func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
 	tenantID := tenancy.GetTenant(ctx)
 	st.mu.RLock()
@@ -121,18 +127,10 @@ func (st *Store) tenantFor(ctx context.Context) (*Tenant, error) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	if !st.isAllowedLocked(tenantID) {
-		return nil, fmt.Errorf("%w: %q", errUnknownTenant, tenantID)
+	if err := st.validateTenant(tenantID); err != nil {
+		return nil, err
 	}
 	return st.getOrCreateLocked(tenantID), nil
-}
-
-// getTenant returns the per-tenant storage, creating it if needed, without
-// checking the tenant list. Only tests call it; the store goes through tenantFor.
-func (st *Store) getTenant(tenantID string) *Tenant {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return st.getOrCreateLocked(tenantID)
 }
 
 func (st *Store) getOrCreateLocked(tenantID string) *Tenant {
@@ -203,7 +201,7 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 			Levels:    expression.Levels(),
 			Operators: supportedOperators(),
 		},
-		// FindSpans below evaluates the same filter engine as FindTraces, over
+		// FindSpans below evaluates the same filter engine as FindTraceIDs, over
 		// every span in the store rather than per matched trace (RFC 0016).
 		SpanSearch:  true,
 		SpanSorting: true,
@@ -214,7 +212,7 @@ func (*Store) SearchCapabilities(context.Context) (tracestore.SearchCapabilities
 }
 
 // FindSpans returns every span in the store matching query, across however
-// many traces they belong to (RFC 0016). Unlike FindTraces, which finds
+// many traces they belong to (RFC 0016). Unlike FindTraceIDs, which finds
 // traces containing at least one matching span, FindSpans's result holds
 // exactly the matching spans and nothing else: two matching spans that
 // happen to share a trace do not pull in the rest of that trace's spans, and
@@ -268,34 +266,8 @@ func (st *Store) FindSpans(ctx context.Context, query tracestore.SpanQueryParams
 	}
 }
 
-func (st *Store) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	m, tenantErr := st.tenantFor(ctx)
-	return func(yield func([]ptrace.Traces, error) bool) {
-		if tenantErr != nil {
-			yield(nil, tenantErr)
-			return
-		}
-		traceAndIds, err := m.findTraceAndIds(query)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-
-		for i := range traceAndIds {
-			trace, err := m.cloneTrace(traceAndIds[i].trace)
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			if !yield([]ptrace.Traces{trace}, nil) {
-				return
-			}
-		}
-	}
-}
-
 // FindTraceIDs without Pagination returns the most recently written matching
-// traces up to SearchDepth, as FindTraces does. With Pagination it sorts the
+// traces up to SearchDepth. With Pagination it sorts the
 // matching traces by traceKey, returns the page that follows the query's
 // token, at most PageSize traces, and carries the next page's token if more
 // traces match.

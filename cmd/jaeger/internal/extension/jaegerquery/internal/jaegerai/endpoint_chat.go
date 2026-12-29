@@ -94,14 +94,21 @@ func (h *chatEndpoint) announceMCP(ctx context.Context, caps acp.AgentCapabiliti
 func turnServerHeaders(ctx context.Context, grant turnGrant) []acp.HttpHeader {
 	header := make(http.Header)
 	for _, c := range headerforwarding.CapturedFromContext(ctx) {
-		header.Set(c.Header.HTTPName, c.Value)
+		// Delete the name first, so that two header_forwarding entries that
+		// read the same inbound header do not list all of its values twice.
+		header.Del(c.Header.HTTPName)
+		for _, v := range c.Values {
+			header.Add(c.Header.HTTPName, v)
+		}
 	}
 	bearertoken.SetAuthorizationHeader(ctx, header)
 	header.Set(turnTokenHeader, grant.token)
 	names := slices.Sorted(maps.Keys(header))
 	headers := make([]acp.HttpHeader, 0, len(names))
 	for _, name := range names {
-		headers = append(headers, acp.HttpHeader{Name: name, Value: header.Get(name)})
+		for _, v := range header.Values(name) {
+			headers = append(headers, acp.HttpHeader{Name: name, Value: v})
+		}
 	}
 	return headers
 }

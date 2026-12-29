@@ -11,7 +11,9 @@ package mocks
 
 import (
 	"context"
+	"iter"
 
+	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/elasticsearch/tracestore/core/dbmodel"
 	mock "github.com/stretchr/testify/mock"
 )
@@ -245,74 +247,6 @@ func (_c *Reader_FindTraceSummaries_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
-// FindTraces provides a mock function for the type Reader
-func (_mock *Reader) FindTraces(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.Trace, error) {
-	ret := _mock.Called(ctx, traceQuery)
-
-	if len(ret) == 0 {
-		panic("no return value specified for FindTraces")
-	}
-
-	var r0 []dbmodel.Trace
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, dbmodel.TraceQueryParameters) ([]dbmodel.Trace, error)); ok {
-		return returnFunc(ctx, traceQuery)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, dbmodel.TraceQueryParameters) []dbmodel.Trace); ok {
-		r0 = returnFunc(ctx, traceQuery)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]dbmodel.Trace)
-		}
-	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, dbmodel.TraceQueryParameters) error); ok {
-		r1 = returnFunc(ctx, traceQuery)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
-}
-
-// Reader_FindTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindTraces'
-type Reader_FindTraces_Call struct {
-	*mock.Call
-}
-
-// FindTraces is a helper method to define mock.On call
-//   - ctx context.Context
-//   - traceQuery dbmodel.TraceQueryParameters
-func (_e *Reader_Expecter) FindTraces(ctx interface{}, traceQuery interface{}) *Reader_FindTraces_Call {
-	return &Reader_FindTraces_Call{Call: _e.mock.On("FindTraces", ctx, traceQuery)}
-}
-
-func (_c *Reader_FindTraces_Call) Run(run func(ctx context.Context, traceQuery dbmodel.TraceQueryParameters)) *Reader_FindTraces_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 dbmodel.TraceQueryParameters
-		if args[1] != nil {
-			arg1 = args[1].(dbmodel.TraceQueryParameters)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *Reader_FindTraces_Call) Return(traces []dbmodel.Trace, err error) *Reader_FindTraces_Call {
-	_c.Call.Return(traces, err)
-	return _c
-}
-
-func (_c *Reader_FindTraces_Call) RunAndReturn(run func(ctx context.Context, traceQuery dbmodel.TraceQueryParameters) ([]dbmodel.Trace, error)) *Reader_FindTraces_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetOperations provides a mock function for the type Reader
 func (_mock *Reader) GetOperations(ctx context.Context, query dbmodel.OperationQueryParameters) ([]dbmodel.Operation, error) {
 	ret := _mock.Called(ctx, query)
@@ -444,31 +378,22 @@ func (_c *Reader_GetServices_Call) RunAndReturn(run func(ctx context.Context) ([
 }
 
 // GetTraces provides a mock function for the type Reader
-func (_mock *Reader) GetTraces(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error) {
-	ret := _mock.Called(ctx, query)
+func (_mock *Reader) GetTraces(ctx context.Context, lookups []core.TraceLookup) iter.Seq2[[]dbmodel.Span, error] {
+	ret := _mock.Called(ctx, lookups)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetTraces")
 	}
 
-	var r0 []dbmodel.Trace
-	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, []dbmodel.TraceID) ([]dbmodel.Trace, error)); ok {
-		return returnFunc(ctx, query)
-	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, []dbmodel.TraceID) []dbmodel.Trace); ok {
-		r0 = returnFunc(ctx, query)
+	var r0 iter.Seq2[[]dbmodel.Span, error]
+	if returnFunc, ok := ret.Get(0).(func(context.Context, []core.TraceLookup) iter.Seq2[[]dbmodel.Span, error]); ok {
+		r0 = returnFunc(ctx, lookups)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).([]dbmodel.Trace)
+			r0 = ret.Get(0).(iter.Seq2[[]dbmodel.Span, error])
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, []dbmodel.TraceID) error); ok {
-		r1 = returnFunc(ctx, query)
-	} else {
-		r1 = ret.Error(1)
-	}
-	return r0, r1
+	return r0
 }
 
 // Reader_GetTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetTraces'
@@ -478,20 +403,20 @@ type Reader_GetTraces_Call struct {
 
 // GetTraces is a helper method to define mock.On call
 //   - ctx context.Context
-//   - query []dbmodel.TraceID
-func (_e *Reader_Expecter) GetTraces(ctx interface{}, query interface{}) *Reader_GetTraces_Call {
-	return &Reader_GetTraces_Call{Call: _e.mock.On("GetTraces", ctx, query)}
+//   - lookups []core.TraceLookup
+func (_e *Reader_Expecter) GetTraces(ctx interface{}, lookups interface{}) *Reader_GetTraces_Call {
+	return &Reader_GetTraces_Call{Call: _e.mock.On("GetTraces", ctx, lookups)}
 }
 
-func (_c *Reader_GetTraces_Call) Run(run func(ctx context.Context, query []dbmodel.TraceID)) *Reader_GetTraces_Call {
+func (_c *Reader_GetTraces_Call) Run(run func(ctx context.Context, lookups []core.TraceLookup)) *Reader_GetTraces_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
 			arg0 = args[0].(context.Context)
 		}
-		var arg1 []dbmodel.TraceID
+		var arg1 []core.TraceLookup
 		if args[1] != nil {
-			arg1 = args[1].([]dbmodel.TraceID)
+			arg1 = args[1].([]core.TraceLookup)
 		}
 		run(
 			arg0,
@@ -501,12 +426,12 @@ func (_c *Reader_GetTraces_Call) Run(run func(ctx context.Context, query []dbmod
 	return _c
 }
 
-func (_c *Reader_GetTraces_Call) Return(traces []dbmodel.Trace, err error) *Reader_GetTraces_Call {
-	_c.Call.Return(traces, err)
+func (_c *Reader_GetTraces_Call) Return(seq2 iter.Seq2[[]dbmodel.Span, error]) *Reader_GetTraces_Call {
+	_c.Call.Return(seq2)
 	return _c
 }
 
-func (_c *Reader_GetTraces_Call) RunAndReturn(run func(ctx context.Context, query []dbmodel.TraceID) ([]dbmodel.Trace, error)) *Reader_GetTraces_Call {
+func (_c *Reader_GetTraces_Call) RunAndReturn(run func(ctx context.Context, lookups []core.TraceLookup) iter.Seq2[[]dbmodel.Span, error]) *Reader_GetTraces_Call {
 	_c.Call.Return(run)
 	return _c
 }

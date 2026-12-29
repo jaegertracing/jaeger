@@ -15,7 +15,10 @@ import (
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
-var _ confmap.Unmarshaler = (*Config)(nil)
+var (
+	_ confmap.Unmarshaler = (*Config)(nil)
+	_ confmap.Validator   = (*Config)(nil)
+)
 
 type Config struct {
 	configgrpc.ClientConfig `mapstructure:",squash"`
@@ -28,7 +31,9 @@ type Config struct {
 	// backend returns responses exceeding 4 MiB (e.g. large traces).
 	MaxRecvMsgSizeMiB int `mapstructure:"max_recv_msg_size_mib"`
 
-	Tenancy                      tenancy.Options                    `mapstructure:"multi_tenancy"`
+	// TenancyLegacy is the legacy multi_tenancy block of this backend. The
+	// tenancy options that NewFactory receives replace it (RFC 0024).
+	TenancyLegacy                tenancy.Options                    `mapstructure:"multi_tenancy"`
 	HeaderForwarding             []headerforwarding.ForwardedHeader `mapstructure:"header_forwarding"`
 	exporterhelper.TimeoutConfig `mapstructure:",squash"`
 }
@@ -49,4 +54,8 @@ func (cfg *Config) Unmarshal(conf *confmap.Conf) error {
 	cfg.BalancerName = strings.ToLower(cfg.BalancerName)
 	cfg.Writer.BalancerName = strings.ToLower(cfg.Writer.BalancerName)
 	return nil
+}
+
+func (cfg *Config) Validate() error {
+	return tenancy.ValidateLegacyOptions(cfg.TenancyLegacy)
 }

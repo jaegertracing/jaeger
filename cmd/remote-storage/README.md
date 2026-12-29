@@ -128,6 +128,8 @@ storage:
         max_traces: 100000
 ```
 
+The top-level `multi_tenancy` block also applies to the storage backends. A gRPC backend sends the tenant to its remote storage server in the tenancy header when the top-level block is enabled. A `multi_tenancy` block inside a gRPC backend is deprecated: it is used, with a warning in the log, only while the top-level block is not enabled, and it is ignored with a warning when both are enabled. With the feature gate `jaeger.tenancy.config.rejectLegacyLocations` enabled, a configuration that enables the block inside a gRPC backend fails validation.
+
 Enabling `multi_tenancy` does not authenticate callers. See [Trust boundary](#trust-boundary).
 
 ## Trust boundary

@@ -50,7 +50,7 @@ type Reader interface {
 
 	// FindSpans returns an iterator over pages of spans matching the query.
 	//
-	// Unlike FindTraces, a yielded ptrace.Traces may hold spans from many traces:
+	// Unlike GetTraces, a yielded ptrace.Traces may hold spans from many traces:
 	// the result is a set of spans, not a set of traces. Spans are returned as
 	// stored, with no query-time adjustment (RFC 0016 §7).
 	//
@@ -59,10 +59,8 @@ type Reader interface {
 	// UnsupportedSpanSearch.
 	FindSpans(ctx context.Context, query SpanQueryParams) iter.Seq2[PageChunk[ptrace.Traces], error]
 
-	// FindTraces returns an iterator that retrieves traces matching query parameters.
+	// FindTraceIDs returns an iterator that retrieves IDs of traces matching query parameters.
 	// The iterator is single-use: once consumed, it cannot be used again.
-	//
-	// The chunking rules is the same as for GetTraces.
 	//
 	// If no matching traces are found, the function returns an empty iterator.
 	// If an error is encountered, the iterator returns the error and stops.
@@ -70,18 +68,6 @@ type Reader interface {
 	// There's currently an implementation-dependent ambiguity whether all query filters
 	// (such as multiple tags) must apply to the same span within a trace, or can be satisfied
 	// by different spans.
-	FindTraces(ctx context.Context, query TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]
-
-	// FindTraceIDs returns an iterator that retrieves IDs of traces matching query parameters.
-	// The iterator is single-use: once consumed, it cannot be used again.
-	//
-	// If no matching traces are found, the function returns an empty iterator.
-	// If an error is encountered, the iterator returns the error and stops.
-	//
-	// This function behaves identically to FindTraces, except that it returns only the list
-	// of matching trace IDs. This is useful in some contexts, such as batch jobs, where a
-	// large list of trace IDs may be queried first and then the full traces are loaded
-	// in batches.
 	FindTraceIDs(ctx context.Context, query TraceQueryParams) iter.Seq2[PageChunk[[]FoundTraceID], error]
 
 	// FindTraceSummaries returns an iterator over lightweight summaries of the traces
@@ -90,9 +76,8 @@ type Reader interface {
 	//
 	// Backends that can compute summaries natively (e.g. via a storage-side aggregation)
 	// should do so. Backends that cannot must yield errors.ErrUnsupported (wrapped with
-	// %w) as the first error, before any batch; the caller then falls back to FindTraces
-	// plus client-side aggregation. Such backends can embed UnsupportedTraceSummaries to
-	// get this behavior for free.
+	// %w) as the first error, before any batch. Such backends can embed
+	// UnsupportedTraceSummaries to get this behavior for free.
 	//
 	// The iterator streams result batches; each yielded batch may contain one or more
 	// summaries, and implementations may yield incrementally rather than buffering all
@@ -114,6 +99,9 @@ type Reader interface {
 // GetTraceParams contains single-trace parameters for a GetTraces request.
 // Some storage backends (e.g. Tempo) perform GetTraces much more efficiently
 // if they know the approximate time range of the trace.
+//
+// Start and End are hints and not search conditions, and both are inclusive: End can be
+// the start timestamp of the last span of the trace (RFC 0027 §3.8).
 type GetTraceParams struct {
 	// TraceID is the ID of the trace to retrieve. Required.
 	TraceID pcommon.TraceID
@@ -142,6 +130,10 @@ type PageChunk[T any] struct {
 // definition of each field in this message, refer to `SpanQueryParameters` in `jaeger.api_v3`
 // (https://github.com/jaegertracing/jaeger-idl/blob/main/proto/api_v3/query_service.proto).
 type SpanQueryParams struct {
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax) and must compare it with the start timestamp of a span.
+	// A Reader that stores the timestamp in a unit coarser than a nanosecond rounds
+	// StartTimeMin down and StartTimeMax up to that unit (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	Filter       *expression.Call // RFC 0005
@@ -174,7 +166,11 @@ type TraceQueryParams struct {
 	ServiceName   string
 	OperationName string
 	// Attributes must initialized with pcommon.NewMap() before use.
-	Attributes   pcommon.Map
+	Attributes pcommon.Map
+	// A Reader must treat StartTimeMin and StartTimeMax as the half-open time range
+	// [StartTimeMin, StartTimeMax). A trace matches only through a span whose start timestamp
+	// is in the range, and a Reader that tests all conditions on one span must test the range
+	// on that span. The bounds are rounded as on SpanQueryParams (RFC 0027 §3.2, §3.3, §3.6).
 	StartTimeMin time.Time
 	StartTimeMax time.Time
 	DurationMin  time.Duration
@@ -220,17 +216,17 @@ type Pagination struct {
 }
 
 // ReplacePaginationWithDepth converts a pagination request into a search depth for a trace search that
-// does not page. The page size becomes the search depth, and a token is refused, because such a
-// search cannot have produced one. A query without Pagination is returned unchanged. The query
-// service applies it before dispatch to a reader that declares no Paginated capability; a
-// reader that declares the capability for FindSpans while its trace searches do not page
-// applies it itself (RFC 0014 §6.2).
+// returns a single page. The page size becomes the search depth, and a page token is an error,
+// because such a search accepts none. A query without Pagination is returned unchanged. The
+// query service applies it before dispatch to a reader that declares no Paginated capability; a
+// reader that declares the capability while one of its trace searches returns a single page
+// applies it to that search itself (RFC 0014 §6.2).
 func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error) {
 	if q.Pagination == nil {
 		return q, nil
 	}
 	if q.Pagination.PageToken != "" {
-		return TraceQueryParams{}, fmt.Errorf("%w: trace searches on this storage backend do not page yet", ErrPaginationUnsupported)
+		return TraceQueryParams{}, fmt.Errorf("%w: this trace search returns a single page and accepts no page token", ErrPaginationUnsupported)
 	}
 	q.SearchDepth = q.Pagination.PageSize
 	q.Pagination = nil
@@ -244,6 +240,9 @@ func (q TraceQueryParams) ReplacePaginationWithDepth() (TraceQueryParams, error)
 // that can perform more efficient queries when they know the approximate time range.
 // The value should not be used for precise time-based filtering or assumptions.
 // It is meant as a rough boundary and may not be populated in all cases.
+//
+// When a Reader sets them, the hint is the search window that the search used. A GetTraces
+// call with the same values loads the spans that FindTraces loads for that search (RFC 0027 §3.8).
 type FoundTraceID struct {
 	TraceID pcommon.TraceID
 	Start   time.Time
