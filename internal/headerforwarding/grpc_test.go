@@ -13,6 +13,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 )
 
@@ -30,14 +31,6 @@ var testHeaders = []headerforwarding.ForwardedHeader{
 		// GRPCName and GRPCOutboundName both fall back to HTTPName
 	},
 }
-
-// mockServerStream implements grpc.ServerStream for testing.
-type mockServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (m *mockServerStream) Context() context.Context { return m.ctx }
 
 // capturedToMap converts []CapturedHeader to a map[httpName]values for easy assertion.
 func capturedToMap(captured []headerforwarding.CapturedHeader) map[string][]string {
@@ -110,7 +103,7 @@ func TestStreamServerInterceptor_ExtractsFromMetadata(t *testing.T) {
 		gotMap = capturedToMap(headerforwarding.CapturedFromContext(ss.Context()))
 		return nil
 	}
-	err := interceptor(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{}, handler)
+	err := interceptor(nil, grpcserverstream.WithContext(ctx, nil), &grpc.StreamServerInfo{}, handler)
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"x-user": {"alice"}}, gotMap)
 }
@@ -125,7 +118,7 @@ func TestStreamServerInterceptor_KeepsEveryValueOfRepeatedMetadata(t *testing.T)
 		gotMap = capturedToMap(headerforwarding.CapturedFromContext(ss.Context()))
 		return nil
 	}
-	err := interceptor(nil, &mockServerStream{ctx: ctx}, &grpc.StreamServerInfo{}, handler)
+	err := interceptor(nil, grpcserverstream.WithContext(ctx, nil), &grpc.StreamServerInfo{}, handler)
 	require.NoError(t, err)
 	assert.Equal(t, map[string][]string{"x-user": {"mallory", "alice"}}, gotMap)
 }
