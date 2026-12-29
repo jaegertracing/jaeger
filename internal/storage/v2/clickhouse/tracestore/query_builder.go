@@ -20,6 +20,26 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 )
 
+// errorAttributeKey is the Jaeger search convention's pseudo-attribute for a span's OTLP
+// status: error=true matches a span whose status is Error, and error=false matches every
+// other status, Unset included, the same convention the memory store applies
+// (internal/storage/v2/memory/filter.go, errorVirtualAttribute). The tag is written on the
+// span, so this legacy map, which carries no level, still only ever means the span's own
+// status, never a resource-level attribute.
+const errorAttributeKey = "error"
+
+// errorStatusValue is the value the status_code column stores for the Error status.
+const errorStatusValue = "Error"
+
+// errorStatusOperator returns the SQL comparison operator that tests s.status_code for the
+// Error status when isError is true, or against every other status when it is false.
+func errorStatusOperator(isError bool) string {
+	if isError {
+		return "="
+	}
+	return "!="
+}
+
 // marshalValueForQuery is a simpler wrapper around xpdata.JSONMarshaler.
 // It can be overridden in tests to simulate marshaling errors.
 var marshalValueForQuery = func(v pcommon.Value) (string, error) {
@@ -286,17 +306,63 @@ func (r *Reader) appendTraceSearchConditions(
 		}
 		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
-		attributeMetadata, err := r.getAttributeMetadata(ctx, query.Attributes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get attribute metadata: %w", err)
-		}
+		var attributes pcommon.Map
+		var skipRest bool
+		attributes, args, skipRest = q.appendLegacyErrorCondition(args, query.Attributes)
+		if !skipRest {
+			attributeMetadata, err := r.getAttributeMetadata(ctx, attributes)
+			if err != nil {
+				return nil, fmt.Errorf("failed to get attribute metadata: %w", err)
+			}
 
-		args, err = q.buildAttributeConditions(args, query.Attributes, attributeMetadata)
-		if err != nil {
-			return nil, err
+			args, err = q.buildAttributeConditions(args, attributes, attributeMetadata)
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 	return args, nil
+}
+
+// appendLegacyErrorCondition writes the condition for the error key of the legacy Attributes
+// map, the same convention the memory store applies to the error attribute (errorAttributeKey):
+// error=true is the span's status being Error, and error=false is every other status, Unset
+// included, rather than a literal stored attribute. The returned map always has the key
+// removed, so the caller never searches attributes for it again. It reports skipRest=true only
+// when the value is unparseable, which matches no span regardless of every other key, so the
+// caller can skip searching them rather than because it would be wrong to.
+func (q *sqlBuilder) appendLegacyErrorCondition(args []any, attributes pcommon.Map) (pcommon.Map, []any, bool) {
+	errAttr, ok := attributes.Get(errorAttributeKey)
+	if !ok {
+		return attributes, args, false
+	}
+	remaining := pcommon.NewMap()
+	attributes.CopyTo(remaining)
+	remaining.Remove(errorAttributeKey)
+
+	isError, valid := errorBoolAttributeValue(errAttr)
+	if !valid {
+		q.appendAnd("false")
+		return remaining, args, true
+	}
+	q.appendAnd("s.status_code " + errorStatusOperator(isError) + " ?")
+	args = append(args, errorStatusValue)
+	return remaining, args, false
+}
+
+// errorBoolAttributeValue reads the legacy Attributes map's error value as a bool: a stored
+// bool reads directly, and a stored string reads as the word it spells, so that error="true"
+// behaves the same as error=true.
+func errorBoolAttributeValue(attr pcommon.Value) (isError bool, ok bool) {
+	switch attr.Type() {
+	case pcommon.ValueTypeBool:
+		return attr.Bool(), true
+	case pcommon.ValueTypeStr:
+		v, err := strconv.ParseBool(attr.Str())
+		return v, err == nil
+	default:
+		return false, false
+	}
 }
 
 // appendFilter lowers a structured filter as one more AND clause of a WHERE that already has a

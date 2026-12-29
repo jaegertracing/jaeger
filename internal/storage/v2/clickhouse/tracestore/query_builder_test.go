@@ -15,6 +15,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
@@ -63,6 +64,87 @@ func TestBuildFindTraceIDsQuery_AttributeMetadataError(t *testing.T) {
 	reader := NewReader(td, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	_, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: buildTestAttributes()})
 	require.ErrorContains(t, err, "failed to get attribute metadata")
+}
+
+// TestBuildFindTraceIDsQuery_LegacyErrorAttribute covers the error key of the legacy
+// Attributes map (#9184): a boolean value tests s.status_code, error=false matching every
+// other status, Unset included, rather than a literal stored attribute, mirroring the
+// structured filter's isErrorTag/errorBoolValue and the memory store's errorVirtualAttribute.
+// An unparseable value matches no span, and another key of the same query is still searched.
+func TestBuildFindTraceIDsQuery_LegacyErrorAttribute(t *testing.T) {
+	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+
+	t.Run("error=true tests the status column", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutBool(errorAttributeKey, true)
+		q, args, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "s.status_code = ?")
+		assert.Contains(t, args, errorStatusValue)
+	})
+
+	t.Run("error=false matches every other status, Unset included", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutBool(errorAttributeKey, false)
+		q, args, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "s.status_code != ?")
+		assert.Contains(t, args, errorStatusValue)
+	})
+
+	t.Run("a stored boolean word behaves the same as a boolean value", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutStr(errorAttributeKey, "true")
+		q, _, err := reader.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "s.status_code = ?")
+	})
+
+	t.Run("a non-boolean, non-string value matches no span", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutInt(errorAttributeKey, 1)
+		driver := &clickhousetest.Driver{
+			QueryResponses: map[string]*clickhousetest.QueryResponse{
+				sql.SelectAttributeMetadata: {Err: assert.AnError},
+			},
+		}
+		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+		q, _, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "AND false")
+	})
+
+	t.Run("an unparseable value matches no span and does not query attribute metadata", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutStr(errorAttributeKey, "not-a-bool")
+		driver := &clickhousetest.Driver{
+			QueryResponses: map[string]*clickhousetest.QueryResponse{
+				sql.SelectAttributeMetadata: {Err: assert.AnError},
+			},
+		}
+		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+		q, _, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "AND false")
+	})
+
+	t.Run("another key of the same query is still searched", func(t *testing.T) {
+		attrs := pcommon.NewMap()
+		attrs.PutBool(errorAttributeKey, true)
+		attrs.PutStr("http.method", "GET")
+		driver := &clickhousetest.Driver{
+			QueryResponses: map[string]*clickhousetest.QueryResponse{
+				sql.SelectAttributeMetadata: {
+					Rows: &clickhousetest.Rows[dbmodel.AttributeMetadata]{ScanFn: scanAttributeMetadataFn()},
+				},
+			},
+		}
+		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+		q, args, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		require.NoError(t, err)
+		assert.Contains(t, q.String(), "s.status_code = ?")
+		assert.Contains(t, args, "GET")
+	})
 }
 
 func TestBuildStringAttributeCondition_Fallbacks(t *testing.T) {
