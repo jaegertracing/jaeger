@@ -15,7 +15,7 @@ func TestMemoryStorage(t *testing.T) {
 
 	s := &E2EStorageIntegration{
 		ConfigFile:   "../../config.yaml",
-		FeatureGates: paginationGates,
+		FeatureGates: queryGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
 			Capabilities: capabilities.Memory(),

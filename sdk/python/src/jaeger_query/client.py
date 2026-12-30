@@ -20,6 +20,7 @@ committed under ``src/api_v3``. Install the ``grpc`` extra to get the runtime.
 
 from __future__ import annotations
 
+import datetime as dt
 from collections.abc import Iterator, Mapping, Sequence
 
 import grpc
@@ -84,13 +85,38 @@ class QueryClient:
     # -- search --------------------------------------------------------------
 
     def find_traces(self, query: Query) -> Iterator[trace_pb2.TracesData]:
-        """Search for traces, yielding the response chunks as they arrive.
+        """Search for traces, yielding the chunks of each found trace in turn.
 
-        Each chunk carries whole spans. Use :meth:`find_trace_summaries` when a
-        search-results listing is all that is needed.
+        Each chunk carries whole spans. The method reads the summaries of all
+        found traces and then requests each trace separately, so use
+        :meth:`find_trace_summaries` when a search-results listing is all that
+        is needed. The client's timeout applies to each request separately. A
+        trace that is not found without time bounds is requested once more with
+        the time range of the query, and is skipped if it is not found again.
         """
-        request = pb.FindTracesRequest(query=self.to_proto(query))
-        yield from self._stub.FindTraces(request, timeout=self._timeout, metadata=self._metadata)
+        params = self.to_proto(query)
+        query_range = (params.start_time_min.ToDatetime(dt.UTC), params.start_time_max.ToDatetime(dt.UTC))
+        # The search ends before the first trace is requested, because its deadline would
+        # otherwise have to cover all the trace requests as well.
+        for summary in list(self.find_trace_summaries(query)):
+            # The first request has no bounds, because bounds can cut off the spans of the trace
+            # that are outside of them. The second has the range of the query, because without
+            # bounds a backend may look only at recent data and miss an older trace.
+            for start_time, end_time in ((None, None), query_range):
+                has_received_chunk = False
+                try:
+                    for chunk in self.get_trace(
+                        summary.trace_id,
+                        start_time=start_time,
+                        end_time=end_time,
+                        raw_traces=params.raw_traces,
+                    ):
+                        has_received_chunk = True
+                        yield chunk
+                    break
+                except grpc.RpcError as error:
+                    if has_received_chunk or error.code() != grpc.StatusCode.NOT_FOUND:
+                        raise
 
     def find_trace_summaries(self, query: Query) -> Iterator[pb.TraceSummary]:
         """Search for traces, yielding one lightweight summary per match."""

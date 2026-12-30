@@ -13,7 +13,7 @@ import (
 
 var _ spanstore.Writer = (*SpanWriter)(nil)
 
-// SpanReader wraps a tracestore.Writer so that it can be downgraded to implement
+// SpanWriter wraps a tracestore.Writer so that it can be downgraded to implement
 // the v1 spanstore.Writer interface.
 type SpanWriter struct {
 	traceWriter tracestore.Writer

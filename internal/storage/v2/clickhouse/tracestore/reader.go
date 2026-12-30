@@ -39,8 +39,8 @@ const (
 	readRowsAttribute  = "clickhouse.read_rows"
 	readBytesAttribute = "clickhouse.read_bytes"
 
-	// maxQueryTextBytes limits the statement text on a span. The text of the trace_spans
-	// statement grows with the search depth, to about 1 MB at a depth of 10,000.
+	// maxQueryTextBytes limits the statement text on a span, because the text of a search
+	// statement grows with the number of conditions in the filter of the query.
 	maxQueryTextBytes = 16 * 1024
 )
 
@@ -288,29 +288,6 @@ func (r *Reader) GetOperations(
 		return nil, err
 	}
 	return operations, nil
-}
-
-// FindTraces runs the search in three statements: the candidate trace IDs, their global time
-// bounds, and the spans of each trace within its own bounds.
-func (r *Reader) FindTraces(
-	ctx context.Context,
-	query tracestore.TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		traceIDs, err := r.searchTracesToDepth(ctx, query)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		if len(traceIDs) == 0 {
-			return
-		}
-		q, args := r.buildFindTracesQuery(traceIDs)
-		err = r.runStatement(ctx, statementTraceSpans, q, args, nil, yieldSpanRow(yield))
-		if err != nil && !errors.Is(err, errStopReading) {
-			yield(nil, err)
-		}
-	}
 }
 
 func (r *Reader) FindTraceIDs(
