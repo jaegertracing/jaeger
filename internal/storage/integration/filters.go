@@ -463,7 +463,9 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 	// comes back with an error is retried for a minute and a half before it is called a failure —
 	// which for a whole battery is half an hour of a CI run spent on one misconfiguration. So the
 	// first filter goes straight to the reader, whose error says what is actually wrong.
-	s.requireFilterIsServed(t, filterQuery(t, scope, start, end))
+	scopeQuery := filterQuery(t, scope, start, end)
+	s.requireFilterIsServed(t, scopeQuery)
+	stored := s.loadStoredFilterCorpus(t, corpus, scopeQuery)
 
 	// RFC 0005 §7 promises that a backend either evaluates a predicate or refuses it, and never
 	// answers a predicate it cannot evaluate with a wider result set. Which of the two a case
@@ -484,7 +486,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 				requireRefusal(t, err)
 				return
 			}
-			expected := filterCorpusTraces(t, corpus, testCase.expected)
+			expected := filterCorpusTraces(t, stored, testCase.expected)
 			actual := s.findTracesByQuery(t, query, expected)
 			CompareTraceSlices(t, expected, actual)
 		})
@@ -514,7 +516,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 				require.ErrorContains(t, err, "traceState")
 				continue
 			}
-			expected := filterCorpusTraces(t, corpus, []string{"search"})
+			expected := filterCorpusTraces(t, stored, []string{"search"})
 			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
 		}
 	})
@@ -534,7 +536,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 		query := filterQuery(t, p.And(scope, p.Span().Attr("retry.count").Gt(10)), start, end)
 		switch outcome := s.Capabilities.AttributeComparison(); outcome {
 		case capabilities.AttributeComparisonNumeric:
-			expected := filterCorpusTraces(t, corpus, []string{"cart_post"})
+			expected := filterCorpusTraces(t, stored, []string{"cart_post"})
 			CompareTraceSlices(t, expected, s.findTracesByQuery(t, query, expected))
 		case capabilities.AttributeComparisonRefused:
 			// The reader refuses inside its lowering rather than at the capability edge, so the
@@ -703,6 +705,42 @@ func (s *StorageIntegration) writeFilterCorpus(t *testing.T) map[string]ptrace.T
 	return corpus
 }
 
+// loadStoredFilterCorpus loads the filter corpus back from storage through scopeQuery and indexes
+// it by fixture name. Comparing each case against the backend's own readback rather than the raw
+// JSON fixture matches RunFilterRewriteTest: a backend that folds scope attributes or drops link
+// attributes on readback (declared via Scope_Attributes / Link_Attributes) is still held to
+// selecting the exact expected traces of the corpus.
+func (s *StorageIntegration) loadStoredFilterCorpus(
+	t *testing.T,
+	corpus map[string]ptrace.Traces,
+	scopeQuery *tracestore.TraceQueryParams,
+) map[string]ptrace.Traces {
+	t.Helper()
+	nameByTraceID := make(map[pcommon.TraceID]string, len(corpus))
+	all := make([]ptrace.Traces, 0, len(corpus))
+	for name, trace := range corpus {
+		all = append(all, trace)
+		for _, span := range jptrace.SpanIter(trace) {
+			nameByTraceID[span.TraceID()] = name
+			break
+		}
+	}
+	returned := s.findTracesByQuery(t, scopeQuery, all)
+	stored := make(map[string]ptrace.Traces, len(corpus))
+	for _, trace := range returned {
+		var id pcommon.TraceID
+		for _, span := range jptrace.SpanIter(trace) {
+			id = span.TraceID()
+			break
+		}
+		name, ok := nameByTraceID[id]
+		require.True(t, ok, "scope query returned unexpected trace ID %s", id)
+		stored[name] = trace
+	}
+	require.Len(t, stored, len(corpus), "scope query did not return every filter corpus trace")
+	return stored
+}
+
 // filterCorpusTraces resolves the fixture names a case expects. A name no fixture carries is a
 // failure here rather than an empty trace that fails the comparison further along.
 func filterCorpusTraces(t *testing.T, corpus map[string]ptrace.Traces, names []string) []ptrace.Traces {
@@ -710,7 +748,9 @@ func filterCorpusTraces(t *testing.T, corpus map[string]ptrace.Traces, names []s
 	for _, name := range names {
 		trace, ok := corpus[name]
 		require.True(t, ok, "no fixture named %q in %s", name, filterCorpusDir)
-		traces = append(traces, trace)
+		cloned := ptrace.NewTraces()
+		trace.CopyTo(cloned)
+		traces = append(traces, cloned)
 	}
 	return traces
 }
