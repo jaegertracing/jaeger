@@ -78,8 +78,8 @@ jobs:
       actions: read # to restore the cache of the previous run
       checks: read # the gathering reads the check status of each pull request
       contents: read
-      issues: write # the issues API changes the labels and comments of a pull request
-      pull-requests: write # labels, comments and closing of pull requests
+      issues: write # write mode of the action requires it, with pull-requests: write
+      pull-requests: write
       statuses: read
     steps:
       - uses: jaegertracing/maintainer-tools/pr-lifecycle@25dc2c846a37d70bdf80322472a11645edd326d0 # main
