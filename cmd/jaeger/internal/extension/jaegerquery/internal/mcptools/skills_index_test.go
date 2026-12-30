@@ -102,3 +102,21 @@ func parseSkillsIndex(index string) map[string]string {
 func normalizeSpace(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+func TestSkillsIndexLineEndings(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		eol  string
+	}{
+		{name: "LF", eol: "\n"},
+		{name: "CRLF", eol: "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte("---" + tc.eol + "name: demo" + tc.eol + "description: hello" + tc.eol + "---" + tc.eol + "body")
+			assert.Equal(t, "name: demo\ndescription: hello", string(skillFrontmatterOf(t, raw)))
+
+			index := "# Skills" + tc.eol + tc.eol + "- [demo](demo/SKILL.md) — hello" + tc.eol + "world" + tc.eol
+			assert.Equal(t, map[string]string{"demo/SKILL.md": "hello world"}, parseSkillsIndex(index))
+		})
+	}
+}
