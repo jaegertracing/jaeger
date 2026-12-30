@@ -151,9 +151,9 @@ linters:
             - '^fmt\.(Print|Fprint)(f|ln)?$'
             - 'strings\.Builder\.Write.*'
             - 'bytes\.Buffer\.Write.*'
-        # existing packages conflict with stdlib names or use underscores; cannot rename
+        # existing packages that conflict with stdlib names or use underscores
+        # cannot be renamed; they are excluded by path below
         - name: package-naming
-          disabled: true
     staticcheck:
       checks:
         - all
@@ -195,6 +195,13 @@ linters:
           - revive
         text: "unchecked-type-assertion"
         path: (_test\.go|internal/cache/lru\.go)
+      # package-naming: these packages predate the rule and cannot be renamed
+      # without breaking importers (log/http shadow stdlib, types is a generic
+      # name, storage_v2 contains an underscore). New packages must comply.
+      - linters:
+          - revive
+        text: "package-naming"
+        path: (examples/hotrod/pkg/log|internal/sampling/http|cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types|internal/storage/v2/api)/[^/]+\.go$
     paths:
       - .*.pb.go$
       - mocks
