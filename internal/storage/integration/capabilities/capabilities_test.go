@@ -17,6 +17,7 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 	"WithoutPagination":            Capabilities.WithoutPagination,
 	"WithoutTraceIDSearch":         Capabilities.WithoutTraceIDSearch,
 	"WithoutSpanSearch":            Capabilities.WithoutSpanSearch,
+	"WithoutTraceSummaries":        Capabilities.WithoutTraceSummaries,
 	"WithoutSpanSorting":           Capabilities.WithoutSpanSorting,
 	"WithoutSpanAttributeOrdering": Capabilities.WithoutSpanAttributeOrdering,
 	"WithoutNativeFilters":         Capabilities.WithoutNativeFilters,
@@ -30,16 +31,15 @@ var optOuts = map[string]func(Capabilities) Capabilities{
 var outcomeModifiers = map[string]func(Capabilities) Capabilities{
 	"WithoutNumericAttributes":              Capabilities.WithoutNumericAttributes,
 	"WithNumericAttributesEnabledAtUpgrade": Capabilities.WithNumericAttributesEnabledAtUpgrade,
+	"WithoutRepeatableReads":                Capabilities.WithoutRepeatableReads,
 }
 
 // backends is the backend declarations, so that each is checked once and called once.
 var backends = map[string]func() Capabilities{
 	"Memory":                 Memory,
-	"MemoryE2E":              MemoryE2E,
 	"GRPC":                   GRPC,
 	"Cassandra":              Cassandra,
 	"ClickHouse":             ClickHouse,
-	"ClickHouseE2E":          ClickHouseE2E,
 	"Badger":                 Badger,
 	"Elasticsearch":          Elasticsearch,
 	"ElasticsearchSmokeTest": ElasticsearchSmokeTest,
@@ -80,25 +80,12 @@ func TestOptOutsAreAllListed(t *testing.T) {
 	}
 }
 
-func TestE2EDeclarationsKeepTheBoundsOfTheirReader(t *testing.T) {
-	// An e2e suite reaches the same reader as the direct suite of its backend, and jaeger-query
-	// passes both bounds of a time range through unchanged, so the two declarations must agree
-	// on the bounds. A change that makes a reader follow a rule has to remove the field from
-	// every constructor of that reader.
-	for _, pair := range []struct {
-		name        string
-		direct, e2e func() Capabilities
-	}{
-		{name: "Memory", direct: Memory, e2e: MemoryE2E},
-		{name: "Kafka", direct: Memory, e2e: Kafka},
-		{name: "ClickHouse", direct: ClickHouse, e2e: ClickHouseE2E},
-	} {
-		t.Run(pair.name, func(t *testing.T) {
-			direct, e2e := pair.direct(), pair.e2e()
-			assert.Equal(t, direct.SearchIncludesUpperBound(), e2e.SearchIncludesUpperBound())
-			assert.Equal(t, direct.SearchExcludesLowerBound(), e2e.SearchExcludesLowerBound())
-			assert.Equal(t, direct.SearchExcludesSpanBelowUpperBound(), e2e.SearchExcludesSpanBelowUpperBound())
-			assert.Equal(t, direct.DependenciesIncludeUpperBound(), e2e.DependenciesIncludeUpperBound())
+func TestEveryBackendConstructorDeclaresRepeatableReads(t *testing.T) {
+	// The suite that runs against a single node uses the same constructor, and without
+	// repeatable reads it would stop asserting that a request excludes a record outside its time range.
+	for name, backend := range backends {
+		t.Run(name, func(t *testing.T) {
+			assert.True(t, backend().ReadsAreRepeatable())
 		})
 	}
 }

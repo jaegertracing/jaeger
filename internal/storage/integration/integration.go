@@ -10,6 +10,7 @@ import (
 	"embed"
 	"encoding/json"
 	"fmt"
+	"iter"
 	"math"
 	"os"
 	"regexp"
@@ -59,6 +60,12 @@ const (
 	StorageMemoryV2 StorageType = "memory_v2"
 )
 
+// TraceFinder is the whole-trace search of the public query API. It is not part of
+// tracestore.Reader, so that the storage reader no longer carries FindTraces.
+type TraceFinder interface {
+	FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]
+}
+
 // StorageIntegration holds components for storage integration test.
 // The intended usage is as follows:
 // - a specific storage implementation declares its own test functions
@@ -68,8 +75,11 @@ const (
 // Some implementations may declare multiple tests, with different settings,
 // and RunAll() under different conditions.
 type StorageIntegration struct {
-	TraceWriter      tracestore.Writer
-	TraceReader      tracestore.Reader
+	TraceWriter tracestore.Writer
+	TraceReader tracestore.Reader
+	// TraceFinder is the public FindTraces of the query API. Only the e2e harness sets it. Direct
+	// runs leave it nil and do not run the FindTraces cases.
+	TraceFinder      TraceFinder
 	DependencyWriter depstore.Writer
 	DependencyReader depstore.Reader
 	SamplingStore    samplingstore.Store
@@ -182,6 +192,13 @@ func (s *StorageIntegration) skipIfNeeded(t *testing.T) {
 	}
 }
 
+// requireTraceFinder skips the test when the harness has no public query API to search with.
+func (s *StorageIntegration) requireTraceFinder(t *testing.T) {
+	if s.TraceFinder == nil {
+		t.Skip("needs the public query API: the e2e harness sets TraceFinder")
+	}
+}
+
 func (*StorageIntegration) waitForCondition(t *testing.T, predicate func(t *testing.T) bool) bool {
 	const iterations = 100 // Will wait at most 100 seconds.
 	for i := range iterations {
@@ -209,7 +226,7 @@ func (s *StorageIntegration) testGetServices(t *testing.T) {
 		}
 		slices.Sort(actual)
 		t.Logf("Retrieved services: %v", actual)
-		if len(actual) > len(expected) {
+		if len(actual) > len(expected) && s.TraceFinder != nil {
 			// If the storage backend returns more services than expected, let's log traces for those
 			t.Log("🛑 Found unexpected services!")
 			for _, service := range actual {
@@ -217,7 +234,7 @@ func (s *StorageIntegration) testGetServices(t *testing.T) {
 				// before anything else, where a zero value panics, and the memory store
 				// rejects a non-positive depth. 100 is what Cassandra and Elasticsearch
 				// default to when the field is unset, and it exceeds the whole corpus.
-				iterTraces := s.TraceReader.FindTraces(context.Background(), tracestore.TraceQueryParams{
+				iterTraces := s.TraceFinder.FindTraces(context.Background(), tracestore.TraceQueryParams{
 					ServiceName:  service,
 					Attributes:   pcommon.NewMap(),
 					StartTimeMin: time.Now().Add(-2 * time.Hour),
@@ -467,6 +484,7 @@ func (s *StorageIntegration) testGetTrace(t *testing.T) {
 }
 
 func (s *StorageIntegration) testFindTraces(t *testing.T) {
+	s.requireTraceFinder(t)
 	s.skipIfNeeded(t)
 
 	expectations := s.Corpus.QueryExpectations(t)
@@ -555,6 +573,7 @@ func (s *StorageIntegration) testFindTraceSummaries(t *testing.T) {
 // self-report would pass vacuously when the backend under-reports, whereas the harness
 // knows which backend it started (RFC 0013 §3.7).
 func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
+	s.requireTraceFinder(t)
 	s.skipIfNeeded(t)
 	if s.Capabilities.SearchRequiresServiceName() {
 		t.Skip("this storage backend requires a service name to search")
@@ -591,6 +610,7 @@ func (s *StorageIntegration) testFindTracesWithoutServiceName(t *testing.T) {
 // that drops or rounds its upper bound, and the search of the second window fails for a backend
 // that drops or rounds its lower bound.
 func (s *StorageIntegration) testFindTracesWithSubSecondWindow(t *testing.T) {
+	s.requireTraceFinder(t)
 	s.skipIfNeeded(t)
 	windowQuery := func(from, to time.Duration) *tracestore.TraceQueryParams {
 		return &tracestore.TraceQueryParams{
@@ -635,7 +655,7 @@ func (s *StorageIntegration) testFindTracesWithSubSecondWindow(t *testing.T) {
 func (s *StorageIntegration) findTracesByQuery(t *testing.T, query *tracestore.TraceQueryParams, expected []ptrace.Traces) []ptrace.Traces {
 	var traces []ptrace.Traces
 	found := s.waitForCondition(t, func(t *testing.T) bool {
-		iterTraces := s.TraceReader.FindTraces(context.Background(), *query)
+		iterTraces := s.TraceFinder.FindTraces(context.Background(), *query)
 		var err error
 		traces, err = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
 		if err != nil {
@@ -789,9 +809,6 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 	// which is the millisecond, and no backend rounds it.
 	upperBound := time.Now().Truncate(time.Second)
 	lowerBound := upperBound.Add(-time.Minute)
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
-	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
-
 	getDependencies := func(endTime time.Time) ([]model.DependencyLink, error) {
 		actual, err := s.DependencyReader.GetDependencies(
 			context.Background(),
@@ -806,8 +823,12 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 		return actual, err
 	}
 
-	// A link that is not readable yet is absent from every result, so the request that must
-	// leave the fourth link out proves nothing until a wider request has returned it.
+	// A backend makes a record readable some time after it accepts it. The record on the upper
+	// bound is therefore written first, and the record inside the range only after a request
+	// has returned the first. In the opposite order, a reader that includes the upper bound
+	// answers the request that ends on the bound with the expected links for as long as only
+	// the record inside the range is readable.
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), upperBound, []model.DependencyLink{linkOnUpperBound}))
 	var actual []model.DependencyLink
 	found := s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
@@ -816,23 +837,42 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 			t.Log(err)
 			return false
 		}
-		return assert.ObjectsAreEqualValues(expectedWithLinkOnUpperBound, actual)
+		return assert.ObjectsAreEqualValues([]model.DependencyLink{linkOnUpperBound}, actual)
 	})
-
 	if !assert.True(t, found) {
-		t.Log("\t Expected:", expectedWithLinkOnUpperBound)
+		t.Log("\t Expected:", linkOnUpperBound)
 		t.Log("\t Actual  :", actual)
 		return
 	}
+	require.NoError(t, s.DependencyWriter.WriteDependencies(t.Context(), lowerBound, links))
 
 	// The time range is half-open, so a record exactly on the upper bound is outside it
-	// (RFC 0027 §3.5). This request runs once: repeating it until three links come back would
-	// pass on a backend that returns the fourth link at first.
-	if s.Capabilities.DependenciesIncludeUpperBound() {
+	// (RFC 0027 §3.5). The record on the bound was readable before the other record was
+	// written, so on a deployment with repeatable reads a result that holds the links inside
+	// the range would also hold the link on the bound if the reader included the bound.
+	readsAreRepeatable := s.Capabilities.ReadsAreRepeatable()
+	includesUpperBound := s.Capabilities.DependenciesIncludeUpperBound()
+	if includesUpperBound {
 		expected = expectedWithLinkOnUpperBound
 	}
-	actual, err := getDependencies(upperBound)
-	require.NoError(t, err)
+	_ = s.waitForCondition(t, func(t *testing.T) bool {
+		var err error
+		actual, err = getDependencies(upperBound)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		if !includesUpperBound {
+			if readsAreRepeatable {
+				require.NotContains(t, actual, linkOnUpperBound)
+			} else {
+				actual = slices.DeleteFunc(actual, func(link model.DependencyLink) bool {
+					return link.Parent == linkOnUpperBound.Parent
+				})
+			}
+		}
+		return assert.ObjectsAreEqualValues(expected, actual)
+	})
 	assert.Equal(t, expected, actual)
 }
 

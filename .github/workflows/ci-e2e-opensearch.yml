@@ -47,7 +47,10 @@ jobs:
       with:
         submodules: true
 
+    # Only the direct tests build the es-index-cleaner and es-rollover binaries.
     - uses: ./.github/actions/setup-go
+      with:
+        build-cache: ${{ matrix.version.storage_test == 'direct' && 'test+binary' || 'test' }}
 
     - name: Run ${{ matrix.version.distribution }} integration tests
       id: test-execution

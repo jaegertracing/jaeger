@@ -318,7 +318,7 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 	}
 
 	success = true
-	f.conn = conn
+	f.conn = newDeadlineHidingConn(conn, opts.Protocol)
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
 	f.deduplicateSpans = deduplicateSpans

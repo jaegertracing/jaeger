@@ -166,6 +166,9 @@ func runClickHouseStorageSuite(t *testing.T, database string, attributeLayout st
 			Capabilities: capabilities.ClickHouse(),
 		},
 	}
+	if ClickHouseClusterName() != "" {
+		s.Capabilities = s.Capabilities.WithoutRepeatableReads()
+	}
 	s.CleanUp = s.cleanUp
 	s.initialize(t, database, attributeLayout, hoistedAttributes)
 	s.RunAll(t)

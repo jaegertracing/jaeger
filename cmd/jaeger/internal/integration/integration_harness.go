@@ -65,7 +65,8 @@ type E2EStorageIntegration struct {
 	// PropagateEnvVars contains a list of environment variables to propagate
 	// from the test process to the jaeger binary.
 	PropagateEnvVars []string
-	// FeatureGates contains a list of feature gate IDs to enable for the Jaeger binary.
+	// FeatureGates contains a list of feature gate IDs to enable for the Jaeger binary, or to
+	// disable when the ID has the prefix "-".
 	FeatureGates []string
 
 	binary *Binary // set by e2eInitialize; allows mid-test shutdown via binary.Stop(t)
@@ -82,10 +83,13 @@ func (s *E2EStorageIntegration) args(configFiles []string) []string {
 	return args
 }
 
-// paginationGates enables the RFC 0014 pagination gate explicitly, so that the suites do not
-// depend on its default. The pagination and span ordering tests send page tokens through the
-// query service.
-var paginationGates = []string{querysvc.PaginationGate.ID()}
+// queryGates is for the binary that serves the queries of the shared suites, which send page
+// tokens and search for whole traces through FindTraces. An earlier release refuses to start
+// with it, because it does not know every gate in the list.
+var queryGates = []string{
+	querysvc.PaginationGate.ID(),
+	"-" + querysvc.DisableFindTracesGate.ID(),
+}
 
 // numericAttributesEnvVar is the environment variable the Elasticsearch and OpenSearch e2e
 // configuration files read indices.spans.numeric_attributes from. It defaults to on there, so
@@ -188,6 +192,8 @@ func (s *E2EStorageIntegration) e2eInitialize(t *testing.T, storage string) {
 	traceReader, err := createTraceReader(logger, ports.QueryGRPC, nil)
 	require.NoError(t, err)
 	s.TraceReader = traceReader
+	// The public FindTraces of Query API v3 is the whole-trace search of e2e runs.
+	s.TraceFinder = traceReader
 	s.DependencyReader = &dependencyReader{client: traceReader.client}
 
 	t.Cleanup(func() {

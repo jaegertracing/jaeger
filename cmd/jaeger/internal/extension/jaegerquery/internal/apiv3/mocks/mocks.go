@@ -107,6 +107,65 @@ func (_c *QueryService_FindSpans_Call) RunAndReturn(run func(ctx context.Context
 	return _c
 }
 
+// FindTraceIDs provides a mock function for the type QueryService
+func (_mock *QueryService) FindTraceIDs(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error] {
+	ret := _mock.Called(ctx, query)
+
+	if len(ret) == 0 {
+		panic("no return value specified for FindTraceIDs")
+	}
+
+	var r0 iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error]
+	if returnFunc, ok := ret.Get(0).(func(context.Context, querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error]); ok {
+		r0 = returnFunc(ctx, query)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error])
+		}
+	}
+	return r0
+}
+
+// QueryService_FindTraceIDs_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindTraceIDs'
+type QueryService_FindTraceIDs_Call struct {
+	*mock.Call
+}
+
+// FindTraceIDs is a helper method to define mock.On call
+//   - ctx context.Context
+//   - query querysvc.TraceQueryParams
+func (_e *QueryService_Expecter) FindTraceIDs(ctx interface{}, query interface{}) *QueryService_FindTraceIDs_Call {
+	return &QueryService_FindTraceIDs_Call{Call: _e.mock.On("FindTraceIDs", ctx, query)}
+}
+
+func (_c *QueryService_FindTraceIDs_Call) Run(run func(ctx context.Context, query querysvc.TraceQueryParams)) *QueryService_FindTraceIDs_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 querysvc.TraceQueryParams
+		if args[1] != nil {
+			arg1 = args[1].(querysvc.TraceQueryParams)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *QueryService_FindTraceIDs_Call) Return(seq2 iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error]) *QueryService_FindTraceIDs_Call {
+	_c.Call.Return(seq2)
+	return _c
+}
+
+func (_c *QueryService_FindTraceIDs_Call) RunAndReturn(run func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.FoundTraceID], error]) *QueryService_FindTraceIDs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // FindTraceSummaries provides a mock function for the type QueryService
 func (_mock *QueryService) FindTraceSummaries(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error] {
 	ret := _mock.Called(ctx, query)
@@ -162,65 +221,6 @@ func (_c *QueryService_FindTraceSummaries_Call) Return(seq2 iter.Seq2[querysvc.P
 }
 
 func (_c *QueryService_FindTraceSummaries_Call) RunAndReturn(run func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error]) *QueryService_FindTraceSummaries_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// FindTraces provides a mock function for the type QueryService
-func (_mock *QueryService) FindTraces(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	ret := _mock.Called(ctx, query)
-
-	if len(ret) == 0 {
-		panic("no return value specified for FindTraces")
-	}
-
-	var r0 iter.Seq2[[]ptrace.Traces, error]
-	if returnFunc, ok := ret.Get(0).(func(context.Context, querysvc.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]); ok {
-		r0 = returnFunc(ctx, query)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(iter.Seq2[[]ptrace.Traces, error])
-		}
-	}
-	return r0
-}
-
-// QueryService_FindTraces_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'FindTraces'
-type QueryService_FindTraces_Call struct {
-	*mock.Call
-}
-
-// FindTraces is a helper method to define mock.On call
-//   - ctx context.Context
-//   - query querysvc.TraceQueryParams
-func (_e *QueryService_Expecter) FindTraces(ctx interface{}, query interface{}) *QueryService_FindTraces_Call {
-	return &QueryService_FindTraces_Call{Call: _e.mock.On("FindTraces", ctx, query)}
-}
-
-func (_c *QueryService_FindTraces_Call) Run(run func(ctx context.Context, query querysvc.TraceQueryParams)) *QueryService_FindTraces_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 context.Context
-		if args[0] != nil {
-			arg0 = args[0].(context.Context)
-		}
-		var arg1 querysvc.TraceQueryParams
-		if args[1] != nil {
-			arg1 = args[1].(querysvc.TraceQueryParams)
-		}
-		run(
-			arg0,
-			arg1,
-		)
-	})
-	return _c
-}
-
-func (_c *QueryService_FindTraces_Call) Return(seq2 iter.Seq2[[]ptrace.Traces, error]) *QueryService_FindTraces_Call {
-	_c.Call.Return(seq2)
-	return _c
-}
-
-func (_c *QueryService_FindTraces_Call) RunAndReturn(run func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error]) *QueryService_FindTraces_Call {
 	_c.Call.Return(run)
 	return _c
 }
