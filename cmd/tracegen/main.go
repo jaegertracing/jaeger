@@ -33,6 +33,9 @@ import (
 
 var flagAdaptiveSamplingEndpoint string
 
+// exportErrs collects span export failures so main can exit nonzero.
+var exportErrs = &exportFailures{}
+
 func main() {
 	zc := zap.NewDevelopmentConfig()
 	zc.Level = zap.NewAtomicLevelAt(zapcore.Level(-8)) // level used by OTEL's Debug()
@@ -61,14 +64,16 @@ func main() {
 
 	otel.SetTextMapPropagator(propagation.TraceContext{})
 
-	exportErrs := &recordingErrorHandler{}
-	otel.SetErrorHandler(exportErrs)
+	// Record failures where spans are exported. The global OpenTelemetry error
+	// handler also receives errors the SDK recovers from, such as an unsupported
+	// OTEL_TRACES_SAMPLER value, which do not mean an export failed.
+	exportErrs = &exportFailures{}
 
 	tracers, shutdown := createTracers(cfg, logger)
 
 	runErr := tracegen.Run(cfg, tracers, logger)
 	// Flush queued spans before deciding the exit status. Export failures are
-	// reported through the OpenTelemetry error handler, not returned by Shutdown.
+	// recorded by the exporter wrapper, not returned by Shutdown.
 	shutdownErr := shutdown(context.Background())
 	if runErr != nil {
 		logger.Fatal("trace generation failed", zap.Error(runErr))
@@ -79,27 +84,40 @@ func main() {
 	}
 }
 
-// recordingErrorHandler records OpenTelemetry export errors and preserves the
-// default stderr logging so a rejected batch is still visible.
-type recordingErrorHandler struct {
+// exportFailures records errors returned by the span exporters.
+type exportFailures struct {
 	mu   sync.Mutex
 	errs []error
 }
 
-func (h *recordingErrorHandler) Handle(err error) {
-	if err == nil {
-		return
-	}
-	h.mu.Lock()
-	h.errs = append(h.errs, err)
-	h.mu.Unlock()
-	fmt.Fprintf(os.Stderr, "%s\n", err)
+func (f *exportFailures) wrap(exporter sdktrace.SpanExporter) sdktrace.SpanExporter {
+	return &recordingExporter{SpanExporter: exporter, failures: f}
 }
 
-func (h *recordingErrorHandler) Err() error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return errors.Join(h.errs...)
+func (f *exportFailures) record(err error) {
+	f.mu.Lock()
+	f.errs = append(f.errs, err)
+	f.mu.Unlock()
+}
+
+// recordingExporter passes calls through to a SpanExporter and records export errors.
+type recordingExporter struct {
+	sdktrace.SpanExporter
+	failures *exportFailures
+}
+
+func (e *recordingExporter) ExportSpans(ctx context.Context, spans []sdktrace.ReadOnlySpan) error {
+	err := e.SpanExporter.ExportSpans(ctx, spans)
+	if err != nil {
+		e.failures.record(err)
+	}
+	return err
+}
+
+func (f *exportFailures) Err() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return errors.Join(f.errs...)
 }
 
 func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, func(context.Context) error) {
@@ -118,6 +136,7 @@ func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, fu
 		if err != nil {
 			logger.Sugar().Fatalf("cannot create trace exporter %s: %s", cfg.TraceExporter, err)
 		}
+		exp = exportErrs.wrap(exp)
 		logger.Sugar().Infof("using %s trace exporter for service %s", cfg.TraceExporter, svc)
 
 		res, err := resource.New(
