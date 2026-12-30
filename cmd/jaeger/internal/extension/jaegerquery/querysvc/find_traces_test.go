@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"testing"
 	"time"
 
@@ -83,10 +84,10 @@ func (s *stubTraceQuerier) FindTraceIDs(ctx context.Context, _ TraceQueryParams)
 	return s.findTraceIDs(ctx)
 }
 
-func (s *stubTraceQuerier) GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (s *stubTraceQuerier) GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error] {
 	s.gotGetTracesCtx = append(s.gotGetTracesCtx, ctx)
 	s.gotGetTraces = append(s.gotGetTraces, params)
-	return s.traceBatches
+	return limitSpansPerTrace(s.traceBatches, math.MaxInt, false)
 }
 
 // serveFindTraces makes FindTraces answer for the rest of the test, which it refuses by default.
@@ -163,13 +164,17 @@ func TestFindTraces_TruncatesOnlyTheOversizedTrace(t *testing.T) {
 		oversizedTraceID = pcommon.TraceID([16]byte{0xa})
 		smallTraceID     = pcommon.TraceID([16]byte{0xb})
 	)
+	secondPart := traceWithSpans(oversizedTraceID, 2)
+	secondPartSpans := secondPart.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	secondPartSpans.At(0).SetSpanID(pcommon.SpanID([8]byte{3}))
+	secondPartSpans.At(1).SetSpanID(pcommon.SpanID([8]byte{4}))
 	reader := new(tracestoremocks.Reader)
 	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
 		Return(foundTraceIDs([]tracestore.FoundTraceID{{TraceID: oversizedTraceID}, {TraceID: smallTraceID}})).Once()
 	reader.On("GetTraces", mock.Anything, mock.Anything).
 		Return(traceBatches(
 			[]ptrace.Traces{traceWithSpans(oversizedTraceID, 2)},
-			[]ptrace.Traces{traceWithSpans(oversizedTraceID, 2)},
+			[]ptrace.Traces{secondPart},
 			[]ptrace.Traces{traceWithSpans(smallTraceID, 2)},
 		)).Once()
 	qs := NewQueryService(reader, nil, QueryServiceOptions{MaxSpansPerTrace: 3})
@@ -183,7 +188,7 @@ func TestFindTraces_TruncatesOnlyTheOversizedTrace(t *testing.T) {
 	firstSpan := got[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	warnings, ok := firstSpan.Attributes().Get("@jaeger@warnings")
 	require.True(t, ok)
-	assert.Contains(t, warnings.Slice().At(0).Str(), "trace has more than 3 spans")
+	assert.Equal(t, "too many spans, showing first 3 only", warnings.Slice().At(0).Str())
 	assert.Equal(t, 2, got[1].SpanCount())
 }
 

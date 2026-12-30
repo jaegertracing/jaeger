@@ -166,10 +166,15 @@ type Interceptor interface {
 	// multi-batch result. Returning an error aborts the stream. Return the inbound
 	// context and traces unchanged for a no-op.
 	//
-	// OnTraceResult does not always receive every span of a trace. When one trace is
-	// loaded by ID and exceeds the span limit (max_spans_per_trace), the query service
-	// stops loading it at the limit,
-	// so a decision about the whole trace cannot depend on the spans beyond the limit.
+	// Each element of the batch holds spans of one trace, and the elements of one trace are
+	// consecutive, also across batches. The returned elements must keep both properties and the
+	// order of the traces. If the order changes or a trace is added, any truncated trace of the
+	// batch may reach the caller without the warning that it was truncated.
+	//
+	// OnTraceResult does not always receive every span of a trace. The span limit
+	// (max_spans_per_trace) is applied before it, so a decision about the whole trace
+	// cannot depend on the spans beyond the limit, and a span that it removes still
+	// counts toward the limit.
 	OnTraceResult(ctx context.Context, traces []ptrace.Traces) (context.Context, []ptrace.Traces, error)
 
 	// OnSpanQuery runs before a span search (RFC 0016) executes, with the same

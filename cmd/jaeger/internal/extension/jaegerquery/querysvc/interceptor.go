@@ -14,6 +14,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -162,16 +163,16 @@ func finalizeInterceptorFilter(returned *expression.Call) (*expression.Call, err
 // An OnTraceResult error ends the stream rather than yielding later batches, which could leak results
 // the failed sanitize or redaction was meant to withhold.
 //
-// It wraps the batches as storage yielded them, before the query service aggregates and adjusts
-// them, so an interceptor rewrites the traces the reader actually returned.
+// It wraps the chunks after the limit on spans per trace is applied and before the query service
+// aggregates and adjusts them.
 func (qs QueryService) interceptTraceResults(
 	ctx context.Context,
-	seq iter.Seq2[[]ptrace.Traces, error],
-) iter.Seq2[[]ptrace.Traces, error] {
+	seq iter.Seq2[[]tracestore.TraceChunk, error],
+) iter.Seq2[[]tracestore.TraceChunk, error] {
 	if len(qs.options.Interceptors) == 0 {
 		return seq
 	}
-	return interceptBatches(seq, qs.traceResultInterceptor(ctx))
+	return interceptChunks(seq, qs.traceResultInterceptor(ctx))
 }
 
 // traceResultInterceptor returns the function that hands one batch to every interceptor's
@@ -190,28 +191,85 @@ func (qs QueryService) traceResultInterceptor(ctx context.Context) func([]ptrace
 	}
 }
 
-func interceptBatches(
-	seq iter.Seq2[[]ptrace.Traces, error],
+// interceptChunks passes only the spans of each slice of chunks to intercept, and builds the chunks
+// again from what it returns. Truncated is restored by trace ID and not by position, because
+// intercept may return fewer elements than it received. A chunk that is left without spans is dropped, because its
+// trace ID would reveal a trace that an interceptor hid. The exception is the truncated chunk of
+// a trace whose earlier spans were already returned.
+func interceptChunks(
+	seq iter.Seq2[[]tracestore.TraceChunk, error],
 	intercept func([]ptrace.Traces) ([]ptrace.Traces, error),
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		for traces, err := range seq {
+) iter.Seq2[[]tracestore.TraceChunk, error] {
+	return func(yield func([]tracestore.TraceChunk, error) bool) {
+		var lastReturnedTraceID pcommon.TraceID
+		for chunks, err := range seq {
 			if err != nil {
 				if !yield(nil, err) {
 					return
 				}
 				continue
 			}
+			traces := make([]ptrace.Traces, len(chunks))
+			for i, chunk := range chunks {
+				traces[i] = chunk.Spans
+			}
 			traces, err = intercept(traces)
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			if !yield(traces, nil) {
+			chunks = restoreTruncation(chunks, wrapInTraceChunks(traces), lastReturnedTraceID)
+			if len(chunks) == 0 {
+				continue
+			}
+			lastReturnedTraceID = chunks[len(chunks)-1].TraceID
+			if !yield(chunks, nil) {
 				return
 			}
 		}
 	}
+}
+
+func wrapInTraceChunks(traces []ptrace.Traces) []tracestore.TraceChunk {
+	chunks := make([]tracestore.TraceChunk, 0, len(traces))
+	for _, spans := range traces {
+		if spans.SpanCount() > 0 {
+			chunks = append(chunks, tracestore.TraceChunk{TraceID: jptrace.GetTraceID(spans), Spans: spans})
+		}
+	}
+	return chunks
+}
+
+// restoreTruncation returns interceptedChunks with Truncated set on the last chunk of each trace that
+// is truncated in originalChunks. The intercepted chunks must keep the order of the traces and add no
+// trace. Otherwise all of them are still returned, but any of the truncated traces can lack the flag.
+//
+// Of the traces returned before this slice, only the last one can continue in it, so
+// lastReturnedTraceID is enough to decide whether a trace without chunks was already returned.
+func restoreTruncation(
+	originalChunks, interceptedChunks []tracestore.TraceChunk,
+	lastReturnedTraceID pcommon.TraceID,
+) []tracestore.TraceChunk {
+	restoredChunks := make([]tracestore.TraceChunk, 0, len(interceptedChunks)+1)
+	for _, chunk := range originalChunks {
+		for len(interceptedChunks) > 0 && interceptedChunks[0].TraceID == chunk.TraceID {
+			restoredChunks = append(restoredChunks, interceptedChunks[0])
+			interceptedChunks = interceptedChunks[1:]
+		}
+		if !chunk.Truncated {
+			continue
+		}
+		if last := len(restoredChunks) - 1; last >= 0 && restoredChunks[last].TraceID == chunk.TraceID {
+			restoredChunks[last].Truncated = true
+		} else if chunk.TraceID == lastReturnedTraceID {
+			restoredChunks = append(restoredChunks, tracestore.TraceChunk{
+				TraceID:   chunk.TraceID,
+				Spans:     ptrace.NewTraces(),
+				Truncated: true,
+			})
+		}
+	}
+	return append(restoredChunks, interceptedChunks...)
 }
 
 // interceptSpanResults hands every chunk of seq to the interceptors' OnSpanResult in order, with

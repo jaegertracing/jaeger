@@ -17,6 +17,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/criticalpath"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
 // mockGetCriticalPathQueryService is a mock implementation for testing get_critical_path
@@ -28,14 +29,14 @@ type mockGetCriticalPathQueryService struct {
 func (m *mockGetCriticalPathQueryService) GetTraces(
 	_ context.Context,
 	_ querysvc.GetTraceParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
+) iter.Seq2[[]tracestore.TraceChunk, error] {
+	return chunksFromTraces(func(yield func([]ptrace.Traces, error) bool) {
 		if m.err != nil {
 			yield(nil, m.err)
 			return
 		}
 		yield(m.traces, nil)
-	}
+	})
 }
 
 // createCriticalPathTestTrace creates a simple test trace with critical path

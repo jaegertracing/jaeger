@@ -5,6 +5,7 @@ package querysvc
 
 import (
 	"iter"
+	"math"
 	"testing"
 	"time"
 
@@ -61,7 +62,7 @@ func makeMultiServiceTrace() ptrace.Traces {
 }
 
 func TestComputeSummaries_Empty(t *testing.T) {
-	summaries, err := jiter.FlattenWithErrors(computeSummaries(func(_ func([]ptrace.Traces, error) bool) {}, noopAdjuster))
+	summaries, err := jiter.FlattenWithErrors(computeSummaries(func(_ func([]tracestore.TraceChunk, error) bool) {}, noopAdjuster))
 	require.NoError(t, err)
 	assert.Empty(t, summaries)
 }
@@ -70,7 +71,12 @@ func TestComputeSummaries_Error(t *testing.T) {
 	seq := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 		yield(nil, assert.AnError)
 	})
-	summaries, err := jiter.FlattenWithErrors(computeSummaries(seq, noopAdjuster))
+	summaries, err := jiter.FlattenWithErrors(
+		computeSummaries(
+			limitSpansPerTrace(seq, math.MaxInt, false),
+			noopAdjuster,
+		),
+	)
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Empty(t, summaries)
 }
@@ -79,7 +85,12 @@ func TestComputeSummaries_MultiService(t *testing.T) {
 	seq := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 		yield([]ptrace.Traces{makeMultiServiceTrace()}, nil)
 	})
-	summaries, err := jiter.FlattenWithErrors(computeSummaries(seq, noopAdjuster))
+	summaries, err := jiter.FlattenWithErrors(
+		computeSummaries(
+			limitSpansPerTrace(seq, math.MaxInt, false),
+			noopAdjuster,
+		),
+	)
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
 
@@ -134,7 +145,12 @@ func TestComputeSummaries_MultiChunk(t *testing.T) {
 	seq := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 		yield([]ptrace.Traces{chunk1, chunk2}, nil)
 	})
-	summaries, err := jiter.FlattenWithErrors(computeSummaries(seq, noopAdjuster))
+	summaries, err := jiter.FlattenWithErrors(
+		computeSummaries(
+			limitSpansPerTrace(seq, math.MaxInt, false),
+			noopAdjuster,
+		),
+	)
 	require.NoError(t, err)
 	require.Len(t, summaries, 1)
 	assert.Equal(t, 2, summaries[0].SpanCount)

@@ -64,7 +64,8 @@ func (h *getTraceTopologyHandler) handle(
 		return nil, types.GetTraceTopologyOutput{}, err
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
+	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
+	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
 
 	// AggregateTraces reassembles the full trace so TotalSpanCount counts every span and
 	// the tree is built from all of them. Capping here, in container order, would drop a

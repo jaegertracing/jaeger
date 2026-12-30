@@ -4,7 +4,6 @@
 package jptrace
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -136,56 +135,6 @@ func TestAggregateTraces_RespectsEarlyReturn(t *testing.T) {
 	require.Equal(t, trace1, lastResult)
 }
 
-func TestAggregateTracesWithLimit(t *testing.T) {
-	createTrace := func(traceID byte, spanCount int) ptrace.Traces {
-		trace := ptrace.NewTraces()
-		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
-		for i := 0; i < spanCount; i++ {
-			span := spans.AppendEmpty()
-			span.SetTraceID(pcommon.TraceID([16]byte{traceID}))
-		}
-		return trace
-	}
-
-	tests := []struct {
-		name           string
-		maxSize        int
-		inputSpans     int
-		expectedSpans  int
-		expectTruncate bool
-	}{
-		{"no_limit", 0, 5, 5, false},
-		{"under_limit", 10, 5, 5, false},
-		{"over_limit", 3, 5, 3, true},
-		{"exact_limit", 5, 5, 5, false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{createTrace(1, tt.inputSpans)}, nil)
-			}
-
-			var result []ptrace.Traces
-			AggregateTracesWithLimit(tracesSeq, tt.maxSize)(func(trace ptrace.Traces, _ error) bool {
-				result = append(result, trace)
-				return true
-			})
-
-			require.Len(t, result, 1)
-			assert.Equal(t, tt.expectedSpans, result[0].SpanCount())
-
-			// Check for truncation warning
-			if tt.expectTruncate {
-				firstSpan := result[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
-				warnings := GetWarnings(firstSpan)
-				assert.NotEmpty(t, warnings, "expected truncation warning")
-				assert.Contains(t, warnings[len(warnings)-1], fmt.Sprintf("trace has more than %d spans", tt.maxSize))
-			}
-		})
-	}
-}
-
 func TestCopySpansUpToLimit(t *testing.T) {
 	src := ptrace.NewTraces()
 	spans := src.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
@@ -194,7 +143,7 @@ func TestCopySpansUpToLimit(t *testing.T) {
 	}
 
 	dest := ptrace.NewTraces()
-	copySpansUpToLimit(dest, src, 3)
+	CopySpansUpToLimit(dest, src, 3)
 
 	assert.Equal(t, 3, dest.SpanCount())
 }
@@ -211,7 +160,7 @@ func TestCopySpansUpToLimit_MultipleResourceSpans(t *testing.T) {
 	ss1.Spans().AppendEmpty().SetName("rs1-span1")
 
 	dest := ptrace.NewTraces()
-	copySpansUpToLimit(dest, src, 3)
+	CopySpansUpToLimit(dest, src, 3)
 
 	require.Equal(t, 3, dest.SpanCount())
 	require.Equal(t, 2, dest.ResourceSpans().Len())
@@ -230,7 +179,7 @@ func TestCopySpansUpToLimit_MultipleScopeSpans(t *testing.T) {
 	ss1.Spans().AppendEmpty().SetName("ss1-span1")
 
 	dest := ptrace.NewTraces()
-	copySpansUpToLimit(dest, src, 3)
+	CopySpansUpToLimit(dest, src, 3)
 
 	require.Equal(t, 3, dest.SpanCount())
 	require.Equal(t, 1, dest.ResourceSpans().Len())
@@ -242,7 +191,7 @@ func TestCopySpansUpToLimit_MultipleScopeSpans(t *testing.T) {
 
 func TestCopySpansUpToLimit_NoEmptyContainers(t *testing.T) {
 	// src has two resources: the first has no scopes, the second has spans.
-	// copySpansUpToLimit should not create an empty ResourceSpans for the first resource.
+	// CopySpansUpToLimit should not create an empty ResourceSpans for the first resource.
 	src := ptrace.NewTraces()
 	src.ResourceSpans().AppendEmpty() // empty resource, no scopes
 	spans := src.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
@@ -251,187 +200,10 @@ func TestCopySpansUpToLimit_NoEmptyContainers(t *testing.T) {
 	}
 
 	dest := ptrace.NewTraces()
-	copySpansUpToLimit(dest, src, 2)
+	CopySpansUpToLimit(dest, src, 2)
 
 	assert.Equal(t, 2, dest.SpanCount())
 	assert.Equal(t, 1, dest.ResourceSpans().Len(), "empty resource should not be copied")
-}
-
-func TestAggregateTracesWithLimit_MultiBatch(t *testing.T) {
-	// A trace that arrives in three batches should produce exactly one truncation
-	// warning even when subsequent batches arrive after the limit is already reached.
-	createBatch := func(traceID byte, spanCount int) ptrace.Traces {
-		trace := ptrace.NewTraces()
-		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
-		for i := 0; i < spanCount; i++ {
-			span := spans.AppendEmpty()
-			span.SetTraceID(pcommon.TraceID([16]byte{traceID}))
-		}
-		return trace
-	}
-
-	// Limit is 3. Batch 1: 2 spans (under limit). Batch 2: 2 spans (partial copy, hits limit).
-	// Batch 3: 2 spans (already at limit, ignored).
-	tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
-		if !yield([]ptrace.Traces{createBatch(1, 2)}, nil) {
-			return
-		}
-		if !yield([]ptrace.Traces{createBatch(1, 2)}, nil) {
-			return
-		}
-		yield([]ptrace.Traces{createBatch(1, 2)}, nil)
-	}
-
-	var result []ptrace.Traces
-	AggregateTracesWithLimit(tracesSeq, 3)(func(trace ptrace.Traces, _ error) bool {
-		result = append(result, trace)
-		return true
-	})
-
-	require.Len(t, result, 1)
-	assert.Equal(t, 3, result[0].SpanCount())
-
-	firstSpan := result[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
-	warnings := GetWarnings(firstSpan)
-	assert.Len(t, warnings, 1, "should have exactly one truncation warning, not one per extra batch")
-	assert.Contains(t, warnings[0], fmt.Sprintf("trace has more than %d spans", 3))
-}
-
-// TestAggregateTracesWithLimit_ExactLimitThenOverflow specifically tests the scenario
-// where the first batch fills the trace to exactly maxSize (no warning yet), and a
-// subsequent batch then causes the first overflow and must trigger the truncation warning.
-func TestAggregateTracesWithLimit_ExactLimitThenOverflow(t *testing.T) {
-	createBatch := func(traceID byte, spanCount int) ptrace.Traces {
-		trace := ptrace.NewTraces()
-		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
-		for i := 0; i < spanCount; i++ {
-			span := spans.AppendEmpty()
-			span.SetTraceID(pcommon.TraceID([16]byte{traceID}))
-		}
-		return trace
-	}
-
-	// Batch 1 has exactly maxSize spans — fits without truncation, no warning added yet.
-	// Batch 2 has 1 more span — must be dropped AND must trigger the warning.
-	tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
-		if !yield([]ptrace.Traces{createBatch(1, 3)}, nil) {
-			return
-		}
-		yield([]ptrace.Traces{createBatch(1, 1)}, nil)
-	}
-
-	var result []ptrace.Traces
-	AggregateTracesWithLimit(tracesSeq, 3)(func(trace ptrace.Traces, _ error) bool {
-		result = append(result, trace)
-		return true
-	})
-
-	require.Len(t, result, 1)
-	assert.Equal(t, 3, result[0].SpanCount())
-
-	firstSpan := result[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
-	warnings := GetWarnings(firstSpan)
-	assert.Len(t, warnings, 1, "overflow after exact-limit batch must produce exactly one truncation warning")
-	assert.Contains(t, warnings[0], fmt.Sprintf("trace has more than %d spans", 3))
-}
-
-func TestAggregateSingleTraceWithLimit(t *testing.T) {
-	createTrace := func(spanCount int) ptrace.Traces {
-		trace := ptrace.NewTraces()
-		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
-		for range spanCount {
-			spans.AppendEmpty().SetTraceID(pcommon.TraceID([16]byte{1}))
-		}
-		return trace
-	}
-	tests := []struct {
-		name                  string
-		maxSize               int
-		batches               [][]ptrace.Traces
-		expectedPulledBatches int
-		expectedSpans         int
-		expectedTruncated     bool
-	}{
-		{
-			name:    "stops at the batch that exceeds the limit",
-			maxSize: 4,
-			batches: [][]ptrace.Traces{
-				{createTrace(1), createTrace(1), createTrace(1)},
-				{createTrace(1)},
-				{createTrace(1)},
-				{createTrace(1)},
-			},
-			expectedPulledBatches: 3,
-			expectedSpans:         4,
-			expectedTruncated:     true,
-		},
-		{
-			name:    "stops at a first batch that exceeds the limit",
-			maxSize: 4,
-			batches: [][]ptrace.Traces{
-				{createTrace(5)},
-				{createTrace(1)},
-			},
-			expectedPulledBatches: 1,
-			expectedSpans:         4,
-			expectedTruncated:     true,
-		},
-		{
-			name:    "loads a trace at the limit whole",
-			maxSize: 4,
-			batches: [][]ptrace.Traces{
-				{createTrace(2)},
-				{createTrace(2)},
-			},
-			expectedPulledBatches: 2,
-			expectedSpans:         4,
-		},
-		{
-			name:    "loads every batch without a limit",
-			maxSize: 0,
-			batches: [][]ptrace.Traces{
-				{createTrace(2)},
-				{createTrace(2)},
-			},
-			expectedPulledBatches: 2,
-			expectedSpans:         4,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			pulledBatches := 0
-			tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
-				for _, batch := range tt.batches {
-					pulledBatches++
-					if !yield(batch, nil) {
-						return
-					}
-				}
-			}
-			var result []ptrace.Traces
-			for trace, err := range AggregateSingleTraceWithLimit(tracesSeq, tt.maxSize) {
-				require.NoError(t, err)
-				result = append(result, trace)
-			}
-			require.Len(t, result, 1)
-			assert.Equal(t, tt.expectedPulledBatches, pulledBatches)
-			assert.Equal(t, tt.expectedSpans, result[0].SpanCount())
-			firstSpan := result[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
-			_, hasWarning := firstSpan.Attributes().Get(WarningsAttribute)
-			assert.Equal(t, tt.expectedTruncated, hasWarning)
-		})
-	}
-}
-
-func TestMarkAndCheckTruncated(t *testing.T) {
-	trace := ptrace.NewTraces()
-	firstSpan := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-	assert.Empty(t, GetWarnings(firstSpan))
-	markTraceTruncated(trace, 10)
-	// Now should have truncation warning
-	warnings := GetWarnings(firstSpan)
-	assert.NotEmpty(t, warnings)
-	assert.Contains(t, warnings[0], "trace has more than 10 spans")
 }
 
 func TestAggregateTraces_HandlesEmptyTraces(t *testing.T) {

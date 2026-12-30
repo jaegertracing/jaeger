@@ -225,7 +225,7 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			}
 			gw.qs.
 				On("GetTraces", matchContext, expectedParams).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(chunksOf(makeTestTrace()))).Once()
 
 			q := url.Values{}
 			for k, v := range tc.params {
@@ -263,7 +263,7 @@ func TestHTTPGatewayGetTracePrettyPrint(t *testing.T) {
 			gw := setupHTTPGatewayNoServer(t, "")
 			gw.qs.
 				On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(chunksOf(makeTestTrace()))).Once()
 
 			r := httptest.NewRequest(http.MethodGet, "/api/v3/traces/1"+tc.query, http.NoBody)
 			w := httptest.NewRecorder()
@@ -316,7 +316,7 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 			expectedParams := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: tc.traceID}}}
 			gw.qs.
 				On("GetTraces", matchContext, expectedParams).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(chunksOf(makeTestTrace()))).Once()
 
 			r, err := http.NewRequest(http.MethodGet, tc.urlPath, http.NoBody)
 			require.NoError(t, err)
@@ -331,7 +331,7 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 func TestHTTPGatewayGetTraceEmptyResponse(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asSeq2([]ptrace.Traces{})).Once()
+		Return(asSeq2(chunksOf())).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)
@@ -477,7 +477,7 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 func TestHTTPGatewayGetTraceInternalErrors(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
+		Return(asFailedSeq2[[]tracestore.TraceChunk](assert.AnError)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)

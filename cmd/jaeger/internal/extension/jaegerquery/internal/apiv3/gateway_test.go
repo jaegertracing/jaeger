@@ -27,6 +27,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/mocks"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -72,6 +73,15 @@ func asSeq2[T any](chunks ...T) iter.Seq2[T, error] {
 	}
 }
 
+// chunksOf returns one chunk for each of the given traces.
+func chunksOf(traces ...ptrace.Traces) []tracestore.TraceChunk {
+	chunks := make([]tracestore.TraceChunk, len(traces))
+	for i, spans := range traces {
+		chunks[i] = tracestore.TraceChunk{TraceID: jptrace.GetTraceID(spans), Spans: spans}
+	}
+	return chunks
+}
+
 // asFailedSeq2 returns the result of a query service call that fails with err.
 func asFailedSeq2[T any](err error) iter.Seq2[T, error] {
 	return func(yield func(T, error) bool) {
@@ -102,7 +112,7 @@ func mockFindTraces(t *testing.T, qs *mocks.QueryService, query any, ids []pcomm
 		return
 	}
 	qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: requested}).
-		Return(asSeq2(traces)).Once()
+		Return(asSeq2(chunksOf(traces...))).Once()
 }
 
 type testGateway struct {
@@ -225,7 +235,7 @@ func (gw *testGateway) runGatewayGetTrace(t *testing.T) {
 	query := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}
 	gw.qs.
 		On("GetTraces", matchContext, query).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+		Return(asSeq2(chunksOf(makeTestTrace()))).Once()
 	gw.verifyGetTraces(t, "/api/v3/traces/1", traceID)
 }
 

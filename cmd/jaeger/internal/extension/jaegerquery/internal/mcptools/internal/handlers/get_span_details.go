@@ -23,7 +23,7 @@ import (
 
 // queryServiceGetTracesInterface defines the interface we need from QueryService for get_span_details
 type queryServiceGetTracesInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error]
 }
 
 // getSpanDetailsHandler implements the get_span_details MCP tool.
@@ -66,7 +66,8 @@ func (h *getSpanDetailsHandler) handle(
 		spanIDSet[spanID] = struct{}{}
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
+	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
+	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
 
 	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
 	aggregatedIter := jptrace.AggregateTraces(tracesIter)

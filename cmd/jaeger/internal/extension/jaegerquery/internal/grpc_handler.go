@@ -85,8 +85,11 @@ func (g *GRPCHandler) GetTrace(r *api_v2.GetTraceRequest, stream api_v2.QuerySer
 		},
 		RawTraces: r.RawTraces,
 	}
-	getTracesIter := g.queryService.GetTraces(stream.Context(), query)
-	traces, err := v1adapter.V1TracesFromSeq2(getTracesIter)
+	traces, err := v1adapter.V1TracesFromSeq2(
+		querysvc.UnwrapChunksForLegacyEndpoints(
+			g.queryService.GetTraces(stream.Context(), query),
+		),
+	)
 	if err != nil {
 		g.logger.Error("failed to fetch spans from the backend", zap.Error(err))
 		return status.Errorf(codes.Internal, "failed to fetch spans from the backend: %v", err)
