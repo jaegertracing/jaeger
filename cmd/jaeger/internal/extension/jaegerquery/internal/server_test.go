@@ -1850,7 +1850,7 @@ func TestInitRouterOTLPProxy(t *testing.T) {
 		t.Cleanup(func() { require.NoError(t, cs.Close()) })
 
 		rr := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodConnect, "/api/otlp/v1/traces", nil)
+		req := httptest.NewRequest(http.MethodConnect, "/api/otlp/v1/traces", http.NoBody)
 		handler.ServeHTTP(rr, req)
 
 		require.Equal(t, http.StatusMethodNotAllowed, rr.Code)
