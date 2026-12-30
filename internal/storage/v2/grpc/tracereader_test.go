@@ -5,8 +5,10 @@ package grpc
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"iter"
+	"math"
 	"net"
 	"testing"
 	"time"
@@ -29,6 +31,8 @@ import (
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 func flattenPageChunks[T any](seq iter.Seq2[tracestore.PageChunk[[]T], error]) ([]T, error) {
@@ -985,7 +989,7 @@ func TestTraceReader_RefusesUnencodableFilter(t *testing.T) {
 
 func TestToProtoQueryParameters_SearchDepth(t *testing.T) {
 	t.Run("zero and max encode as-is", func(t *testing.T) {
-		for _, depth := range []uint32{0, 1, tracestore.MaxSearchDepth} {
+		for _, depth := range []uint32{0, 1, maxSearchDepth + 1, math.MaxInt32} {
 			got, err := toProtoQueryParameters(tracestore.TraceQueryParams{
 				Attributes:  pcommon.NewMap(),
 				SearchDepth: depth,
@@ -996,7 +1000,7 @@ func TestToProtoQueryParameters_SearchDepth(t *testing.T) {
 	})
 
 	t.Run("above max is refused", func(t *testing.T) {
-		for _, depth := range []uint32{tracestore.MaxSearchDepth + 1} {
+		for _, depth := range []uint32{math.MaxInt32 + 1} {
 			_, err := toProtoQueryParameters(tracestore.TraceQueryParams{
 				Attributes:  pcommon.NewMap(),
 				SearchDepth: depth,
@@ -1121,6 +1125,43 @@ func TestSpanQueryConversionDoesNotValidate(t *testing.T) {
 	got, err := toSpanQueryParams(wire)
 	require.NoError(t, err)
 	assert.Equal(t, query, got)
+}
+
+func TestFindSpans_RemotePageShorterThanRequested(t *testing.T) {
+	const totalSpans = maxSpansPerPage + 2500
+	store, err := memory.NewStore(memory.Configuration{MaxTraces: 1}, tenancy.Options{})
+	require.NoError(t, err)
+	traces := ptrace.NewTraces()
+	spans := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for i := range totalSpans {
+		span := spans.AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{1})
+		var spanID pcommon.SpanID
+		binary.BigEndian.PutUint32(spanID[:], i+1)
+		span.SetSpanID(spanID)
+	}
+	require.NoError(t, store.WriteTraces(t.Context(), traces))
+	remote := spanRemote(t, store)
+
+	returnedSpanIDs := make(map[pcommon.SpanID]struct{})
+	findPage := func(token tracestore.PageToken) (int, tracestore.PageToken) {
+		chunks, err := jiter.CollectWithErrors(remote.FindSpans(t.Context(), tracestore.SpanQueryParams{
+			Pagination: tracestore.Pagination{PageSize: maxSpansPerPage + 2000, PageToken: token},
+		}))
+		require.NoError(t, err)
+		require.Len(t, chunks, 1)
+		for _, span := range jptrace.SpanIter(chunks[0].Results) {
+			returnedSpanIDs[span.SpanID()] = struct{}{}
+		}
+		return chunks[0].Results.SpanCount(), chunks[0].NextPageToken
+	}
+	firstCount, token := findPage("")
+	assert.Equal(t, int(maxSpansPerPage), firstCount)
+	require.NotEmpty(t, token)
+	secondCount, token := findPage(token)
+	assert.Equal(t, 2500, secondCount)
+	assert.Empty(t, token)
+	assert.Len(t, returnedSpanIDs, int(totalSpans))
 }
 
 type spanProxyServer struct {

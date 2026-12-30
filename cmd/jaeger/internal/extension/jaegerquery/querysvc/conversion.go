@@ -14,11 +14,11 @@ import (
 // caller's request; conversion_test.go checks by reflection that every field is carried across.
 
 // toReaderQuery checks the fields every trace search carries whichever filtering model it uses,
-// and returns the query in the reader's shape with DefaultSearchDepth applied where the caller
-// left the bound unset and an oversized page clamped rather than refused (RFC 0014 §4, AIP-158).
-// The API handlers only translate their wire shape into the request; what a query must satisfy
-// is decided here, once.
-func (q TraceQueryParams) toReaderQuery() (tracestore.TraceQueryParams, error) {
+// and returns the query in the reader's shape with DefaultSearchDepth, or maxTracesPerPage when
+// that is lower, applied where the caller left the bound unset. A page above maxTracesPerPage is clamped rather than refused (RFC 0014 §4,
+// AIP-158), and a search depth above it is refused. The API handlers only translate their wire
+// shape into the request; what a query must satisfy is decided here, once.
+func (q TraceQueryParams) toReaderQuery(maxTracesPerPage uint32) (tracestore.TraceQueryParams, error) {
 	query := tracestore.TraceQueryParams{
 		ServiceName:   q.ServiceName,
 		OperationName: q.OperationName,
@@ -42,12 +42,12 @@ func (q TraceQueryParams) toReaderQuery() (tracestore.TraceQueryParams, error) {
 	if q.DurationMin > 0 && q.DurationMax > 0 && q.DurationMax < q.DurationMin {
 		return query, fmt.Errorf("%w: max duration cannot be less than min duration", tracestore.ErrInvalidQuery)
 	}
-	if q.SearchDepth > tracestore.MaxSearchDepth {
-		return query, fmt.Errorf("%w: search depth must be in [0, %d]", tracestore.ErrInvalidQuery, tracestore.MaxSearchDepth)
+	if q.SearchDepth > maxTracesPerPage {
+		return query, fmt.Errorf("%w: search depth must be in [0, %d]", tracestore.ErrInvalidQuery, maxTracesPerPage)
 	}
 	if q.Pagination == nil {
 		if q.SearchDepth == 0 {
-			query.SearchDepth = DefaultSearchDepth
+			query.SearchDepth = min(DefaultSearchDepth, maxTracesPerPage)
 		}
 		return query, nil
 	}
@@ -65,7 +65,7 @@ func (q TraceQueryParams) toReaderQuery() (tracestore.TraceQueryParams, error) {
 			tracestore.ErrPaginationInvalid)
 	}
 	query.Pagination = &tracestore.Pagination{
-		PageSize:  min(q.Pagination.PageSize, tracestore.MaxPageSize),
+		PageSize:  min(q.Pagination.PageSize, maxTracesPerPage),
 		PageToken: tracestore.PageToken(q.Pagination.PageToken),
 	}
 	return query, nil
@@ -75,9 +75,9 @@ func (q TraceQueryParams) toReaderQuery() (tracestore.TraceQueryParams, error) {
 // time window, applies the pagination gate, and fills in or clamps the page size. A page token is
 // what makes the request a paginated one, and that is what the feature gate governs. The page
 // size is only the bound (RFC 0016 §6): unset means DefaultPageSize, as an omitted size does on
-// Elasticsearch, and an oversized one is clamped rather than refused (RFC 0014 §4). The filter
-// and the reader's capabilities are prepareSpanSearchQuery's, since they depend on the backend.
-func (q SpanQueryParams) toReaderQuery() (tracestore.SpanQueryParams, error) {
+// Elasticsearch, or maxSpansPerPage when that is lower. A page size above maxSpansPerPage is
+// clamped rather than refused (RFC 0014 §4). The filter and the reader's capabilities are prepareSpanSearchQuery's, since they depend on the backend.
+func (q SpanQueryParams) toReaderQuery(maxSpansPerPage uint32) (tracestore.SpanQueryParams, error) {
 	order, err := tracestore.NormalizeSpanOrder(q.OrderBy)
 	if err != nil {
 		return tracestore.SpanQueryParams{}, err
@@ -105,6 +105,6 @@ func (q SpanQueryParams) toReaderQuery() (tracestore.SpanQueryParams, error) {
 	if q.Pagination.PageSize == 0 {
 		query.Pagination.PageSize = DefaultPageSize
 	}
-	query.Pagination.PageSize = min(query.Pagination.PageSize, tracestore.MaxPageSize)
+	query.Pagination.PageSize = min(query.Pagination.PageSize, maxSpansPerPage)
 	return query, nil
 }

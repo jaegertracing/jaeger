@@ -96,8 +96,8 @@ func traceQueryParams(query *api_v3.TraceQueryParameters) (querysvc.TraceQueryPa
 		return querysvc.TraceQueryParams{}, status.Error(codes.InvalidArgument, "missing query")
 	}
 	depth := query.GetSearchDepth()
-	if depth < 0 || depth > int32(tracestore.MaxSearchDepth) {
-		return querysvc.TraceQueryParams{}, fmt.Errorf("%w: search depth must be in [0, %d]", tracestore.ErrInvalidQuery, tracestore.MaxSearchDepth)
+	if depth < 0 {
+		return querysvc.TraceQueryParams{}, fmt.Errorf("%w: search depth must not be negative", tracestore.ErrInvalidQuery)
 	}
 	searchDepth := uint32(depth)
 	queryParams := querysvc.TraceQueryParams{

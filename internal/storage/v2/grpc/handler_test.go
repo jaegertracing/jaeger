@@ -1270,7 +1270,7 @@ func TestHandler_SearchDepthValidation(t *testing.T) {
 		},
 		{
 			name:        "exceeding max search depth",
-			searchDepth: int32(tracestore.MaxSearchDepth) + 1,
+			searchDepth: int32(maxSearchDepth) + 1,
 			expectedErr: true,
 		},
 		{
@@ -1352,6 +1352,32 @@ func TestSpanServerRefusals(t *testing.T) {
 	sendErr := errors.New("send failed")
 	err = handler.FindSpans(&storage.FindSpansRequest{Query: &storage.SpanQueryParameters{}}, &spanStream{err: sendErr})
 	require.ErrorIs(t, err, sendErr)
+}
+
+func TestHandler_FindSpansPageSize(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		requestedPageSize uint32
+		wantPageSize      uint32
+	}{
+		{name: "unset is passed on", requestedPageSize: 0, wantPageSize: 0},
+		{name: "at the maximum is kept", requestedPageSize: maxSpansPerPage, wantPageSize: maxSpansPerPage},
+		{name: "above the maximum is reduced", requestedPageSize: maxSpansPerPage + 1, wantPageSize: maxSpansPerPage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := new(tracestoremocks.Reader)
+			reader.On("FindSpans", mock.Anything, tracestore.SpanQueryParams{
+				Pagination: tracestore.Pagination{PageSize: tc.wantPageSize},
+			}).Return(spanSequence(nil, nil)).Once()
+			wire, err := toProtoSpanQuery(tracestore.SpanQueryParams{
+				Pagination: tracestore.Pagination{PageSize: tc.requestedPageSize},
+			})
+			require.NoError(t, err)
+			err = NewHandler(reader, nil, nil).FindSpans(&storage.FindSpansRequest{Query: wire}, &spanStream{})
+			require.NoError(t, err)
+			reader.AssertExpectations(t)
+		})
+	}
 }
 
 func TestHandler_FindSpansPreservesQuery(t *testing.T) {

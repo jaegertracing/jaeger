@@ -6,6 +6,7 @@ package tracestore
 import (
 	"context"
 	"iter"
+	"math"
 
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
@@ -135,10 +136,10 @@ func (r *TraceReader) FindSpans(ctx context.Context, query tracestore.SpanQueryP
 				return
 			}
 		}
-		// The query service clamps the page size (RFC 0014 §4); a caller reaching the reader
-		// directly gets the same bound, and the conversion happens only under it.
-		pageSize := int(tracestore.MaxPageSize)
-		if query.Pagination.PageSize <= tracestore.MaxPageSize {
+		// Where int has 32 bits, a larger page size would overflow it, as would the one more
+		// document that the core reader requests to detect a next page.
+		pageSize := math.MaxInt32 - 1
+		if query.Pagination.PageSize < math.MaxInt32 {
 			pageSize = int(query.Pagination.PageSize)
 		}
 		page, err := r.spanReader.FindSpans(ctx, dbmodel.SpanQueryParameters{

@@ -74,5 +74,11 @@ func (cfg *Config) Validate() error {
 	if err := queryapp.ValidateRequestTimeout(&cfg.QueryOptions); err != nil {
 		return err
 	}
+	if err := queryapp.ValidateMaxSpansPerPage(&cfg.QueryOptions); err != nil {
+		return err
+	}
+	if err := queryapp.ValidateMaxTracesPerPage(&cfg.QueryOptions); err != nil {
+		return err
+	}
 	return queryapp.ValidateMaxSpansPerTrace(&cfg.QueryOptions)
 }

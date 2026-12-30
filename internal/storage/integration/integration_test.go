@@ -86,8 +86,8 @@ func (f *recordingTraceFinder) FindTraces(_ context.Context, query tracestore.Tr
 }
 
 func TestQueryToTraceQueryParamsPreservesSearchDepth(t *testing.T) {
-	query := Query{NumTraces: tracestore.MaxSearchDepth + 1}
-	assert.Equal(t, tracestore.MaxSearchDepth+1, query.ToTraceQueryParams(t).SearchDepth)
+	query := Query{NumTraces: maxSearchDepth + 1}
+	assert.Equal(t, maxSearchDepth+1, query.ToTraceQueryParams(t).SearchDepth)
 }
 
 // TestQueryFixturesHaveDistinctStartTimesPerService guards the shared search fixtures against two

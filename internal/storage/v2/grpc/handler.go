@@ -27,6 +27,16 @@ import (
 // refusals, so the storage client restores only the reasons this server attached.
 const errorInfoDomain = "jaeger.storage.v2"
 
+// The limits of the storage server on a search. The query service has limits of its own, which
+// an operator can set higher than these.
+const (
+	// maxSearchDepth is the largest search depth. The server refuses a larger one.
+	maxSearchDepth uint32 = 10000
+	// maxSpansPerPage is the largest page of a span search. The server reduces a larger page
+	// size to it.
+	maxSpansPerPage uint32 = 10000
+)
+
 var (
 	_ storage.TraceReaderServer      = (*Handler)(nil)
 	_ storage.DependencyReaderServer = (*Handler)(nil)
@@ -194,7 +204,7 @@ func toSpanQueryParams(wire *storage.SpanQueryParameters) (tracestore.SpanQueryP
 		Filter:       filter,
 		OrderBy:      order,
 		Pagination: tracestore.Pagination{
-			PageSize:  wire.GetPagination().GetPageSize(),
+			PageSize:  min(wire.GetPagination().GetPageSize(), maxSpansPerPage),
 			PageToken: tracestore.PageToken(wire.GetPagination().GetPageToken()),
 		},
 	}, nil
@@ -373,8 +383,8 @@ func (*Handler) toTraceQueryParams(t *storage.TraceQueryParameters) (tracestore.
 		return tracestore.TraceQueryParams{}, status.Error(codes.InvalidArgument, err.Error())
 	}
 	depth := t.SearchDepth
-	if depth < 0 || depth > int32(tracestore.MaxSearchDepth) {
-		return tracestore.TraceQueryParams{}, status.Errorf(codes.InvalidArgument, "SearchDepth must be in [0, %d]", tracestore.MaxSearchDepth)
+	if depth < 0 || depth > int32(maxSearchDepth) {
+		return tracestore.TraceQueryParams{}, status.Errorf(codes.InvalidArgument, "SearchDepth must be in [0, %d]", maxSearchDepth)
 	}
 	searchDepth := uint32(depth)
 	query := tracestore.TraceQueryParams{

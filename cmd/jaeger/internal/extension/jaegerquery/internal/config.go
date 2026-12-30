@@ -17,6 +17,7 @@ import (
 	"go.opentelemetry.io/collector/featuregate"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/ports"
@@ -77,6 +78,14 @@ type QueryOptions struct {
 	// RequestTimeout is the maximum duration of one request to the query API over HTTP or gRPC.
 	// A client can set a shorter deadline for its request but not a longer one.
 	RequestTimeout time.Duration `mapstructure:"request_timeout"`
+	// MaxSpansPerPage is the maximum number of spans in one page of a response to FindSpans, the
+	// search for spans by filter. A larger page_size is reduced to this value.
+	MaxSpansPerPage uint `mapstructure:"max_spans_per_page"`
+	// MaxTracesPerPage is the maximum number of traces in one response to a search for traces by
+	// filter, such as FindTraceSummaries. It does not limit the number of trace IDs that a request
+	// contains. A larger page_size is reduced to this value. A larger search_depth, which a
+	// request sets instead of page_size when it does not paginate, is refused.
+	MaxTracesPerPage uint `mapstructure:"max_traces_per_page"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -99,6 +108,8 @@ func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
 		MaxClockSkewAdjust: 0, // disabled by default
 		RequestTimeout:     DefaultRequestTimeout,
+		MaxSpansPerPage:    uint(querysvc.DefaultMaxSpansPerPage),
+		MaxTracesPerPage:   uint(querysvc.DefaultMaxTracesPerPage),
 		AI: configoptional.Default(jaegerai.Config{
 			AgentURL:            jaegerai.DefaultAgentURL,
 			MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
@@ -160,6 +171,26 @@ func (c *QueryOptions) ResolvedMaxSpansPerTrace() int {
 func ValidateRequestTimeout(c *QueryOptions) error {
 	if c.RequestTimeout <= 0 {
 		return fmt.Errorf("request_timeout must be above 0, got %s", c.RequestTimeout)
+	}
+	return nil
+}
+
+// ValidateMaxSpansPerPage fails when max_spans_per_page is 0, because every limit of a service must
+// always be in effect (RFC 0026, section 3), and when it does not fit in uint32, the type of
+// page_size in the query API.
+func ValidateMaxSpansPerPage(c *QueryOptions) error {
+	if c.MaxSpansPerPage == 0 || c.MaxSpansPerPage > math.MaxUint32 {
+		return fmt.Errorf("max_spans_per_page must be between 1 and %d, got %d", uint32(math.MaxUint32), c.MaxSpansPerPage)
+	}
+	return nil
+}
+
+// ValidateMaxTracesPerPage fails when max_traces_per_page is 0, for the same reason as
+// ValidateMaxSpansPerPage, and when it does not fit in int32, the type of search_depth in the
+// query API.
+func ValidateMaxTracesPerPage(c *QueryOptions) error {
+	if c.MaxTracesPerPage == 0 || c.MaxTracesPerPage > math.MaxInt32 {
+		return fmt.Errorf("max_traces_per_page must be between 1 and %d, got %d", math.MaxInt32, c.MaxTracesPerPage)
 	}
 	return nil
 }

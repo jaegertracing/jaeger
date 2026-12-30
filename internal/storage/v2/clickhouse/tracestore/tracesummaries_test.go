@@ -287,7 +287,7 @@ func TestFindTraceSummaries_SearchDepthAboveMaximum(t *testing.T) {
 	query.SearchDepth = testReaderConfig.MaxSearchDepth + 1
 
 	err := findTraceSummariesError(reader, query)
-	require.EqualError(t, err, "search depth 1001 exceeds maximum allowed 1000")
+	require.EqualError(t, err, "invalid query: search depth 1001 exceeds maximum allowed 1000")
 	assert.Empty(t, conn.RecordedQueries, "a refused query never reaches the database")
 }
 
@@ -463,8 +463,8 @@ func TestFindTraceSummaries_Refusals(t *testing.T) {
 }
 
 // TestFindTraceSummaries_PageSizeAboveMaximum requests a page larger than the reader allows.
-// The reader reduces the page size to the smaller of the maximum search depth and the maximum
-// page size, and the statement asks for one row more than the reduced size.
+// The reader reduces the page size to its maximum search depth, whatever value an operator sets,
+// and the statement asks for one row more than the reduced size.
 func TestFindTraceSummaries_PageSizeAboveMaximum(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -472,14 +472,14 @@ func TestFindTraceSummaries_PageSizeAboveMaximum(t *testing.T) {
 		wantRowLimit   uint64
 	}{
 		{
-			name:           "maximum search depth",
+			name:           "lower than the default",
 			maxSearchDepth: 1000,
 			wantRowLimit:   1001,
 		},
 		{
-			name:           "maximum page size",
-			maxSearchDepth: tracestore.MaxPageSize + 5,
-			wantRowLimit:   uint64(tracestore.MaxPageSize) + 1,
+			name:           "higher than the default",
+			maxSearchDepth: 20000,
+			wantRowLimit:   20001,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -487,7 +487,7 @@ func TestFindTraceSummaries_PageSizeAboveMaximum(t *testing.T) {
 			config := testReaderConfig
 			config.MaxSearchDepth = tc.maxSearchDepth
 			reader := NewReader(conn, NestedLayout{}, config, telemetry.NoopSettings())
-			findTraceSummaries(t, reader, traceSummaryQuery(&tracestore.Pagination{PageSize: tracestore.MaxPageSize + 10}))
+			findTraceSummaries(t, reader, traceSummaryQuery(&tracestore.Pagination{PageSize: 50000}))
 			require.Len(t, conn.RecordedQueries, 1)
 			assert.Equal(t, []any{"service-b", now.Add(-time.Hour).UnixNano(), now.UnixNano(), tc.wantRowLimit}, conn.RecordedArgs[0])
 		})

@@ -400,27 +400,42 @@ func TestFindTracesSendError(t *testing.T) {
 	require.ErrorContains(t, err, "failed to send response")
 }
 
-// TestFindTracesRefusesSearchDepthOutOfRange pins that a negative search_depth, which this handler used to replace with
-// the default, and one above the maximum, which it used to forward, are both InvalidArgument end to end. No expectation
-// is set on the mock, so a request reaching the query service aborts the test.
+// The query service enforces the maximum and is a mock here. The case "above the maximum" therefore checks only how the
+// handler reports the refusal.
 func TestFindTracesRefusesSearchDepthOutOfRange(t *testing.T) {
-	for name, depth := range map[string]int32{
-		"negative":          -1,
-		"above the maximum": int32(tracestore.MaxSearchDepth + 1),
+	serveFindTraces(t)
+	errAboveMaximum := fmt.Errorf("%w: search depth must be in [0, 10]", tracestore.ErrInvalidQuery)
+	for name, tc := range map[string]struct {
+		depth   int32
+		wantErr string
+	}{
+		"negative": {
+			depth:   -1,
+			wantErr: "search depth must not be negative",
+		},
+		"above the maximum": {
+			depth:   11,
+			wantErr: errAboveMaximum.Error(),
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tsc := newTestServerClient(t)
+			if tc.depth > 0 {
+				tsc.qs.On("FindTraceIDs", matchContext, mock.MatchedBy(func(query querysvc.TraceQueryParams) bool {
+					return query.SearchDepth == uint32(tc.depth)
+				})).Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](errAboveMaximum)).Once()
+			}
 			responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 				Query: &api_v3.TraceQueryParameters{
 					ServiceName:  "myservice",
 					StartTimeMin: time.Now().Add(-2 * time.Hour),
 					StartTimeMax: time.Now(),
-					SearchDepth:  depth,
+					SearchDepth:  tc.depth,
 				},
 			})
 			require.NoError(t, err)
 			recv, err := responseStream.Recv()
-			require.ErrorContains(t, err, "search depth must be in [0, 10000]")
+			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, codes.InvalidArgument, status.Code(err))
 			assert.Nil(t, recv)
 		})

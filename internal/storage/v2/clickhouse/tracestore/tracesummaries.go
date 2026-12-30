@@ -105,8 +105,9 @@ func (r *Reader) traceSummaryPageRequest(query tracestore.TraceQueryParams) (pag
 	}
 	// A page holds at most as many traces as a search without Pagination returns, which is the
 	// maximum search depth.
-	maxPageSize := min(tracestore.MaxPageSize, r.config.MaxSearchDepth)
-	return newPageRequest(query.Fingerprint, *query.Pagination, traceIDPageSort, maxPageSize)
+	pagination := *query.Pagination
+	pagination.PageSize = min(pagination.PageSize, r.config.MaxSearchDepth)
+	return newPageRequest(query.Fingerprint, pagination, traceIDPageSort)
 }
 
 // summarizeTraces returns the summary of each of the given traces, in the order given. A

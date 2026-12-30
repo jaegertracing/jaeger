@@ -109,6 +109,8 @@ func (s *server) Start(ctx context.Context, host component.Host) error {
 	opts := querysvc.QueryServiceOptions{
 		MaxClockSkewAdjust: s.config.MaxClockSkewAdjust,
 		MaxSpansPerTrace:   s.config.ResolvedMaxSpansPerTrace(),
+		MaxSpansPerPage:    uint32(s.config.MaxSpansPerPage),  //nolint:gosec // G115: ValidateMaxSpansPerPage checks the range
+		MaxTracesPerPage:   uint32(s.config.MaxTracesPerPage), //nolint:gosec // G115: ValidateMaxTracesPerPage checks the range
 		Interceptors:       interceptors,
 	}
 	if err := s.addArchiveStorage(&opts, storageExt); err != nil {

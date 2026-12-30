@@ -114,12 +114,6 @@ type GetTraceParams struct {
 	End time.Time
 }
 
-// MaxSearchDepth is the largest SearchDepth the query API and the gRPC storage
-// client accept. It matches ClickHouse's default MaxSearchDepth (10000): a
-// search window, not an int32 bound. 0 is valid and means "backend default" on
-// several stores.
-const MaxSearchDepth uint32 = 10000
-
 // PageChunk carries one streamed chunk of a page. A page may span several chunks
 // to satisfy transport message limits without changing the page boundary.
 // NextPageToken is set only on the final chunk: an empty token there means
@@ -195,11 +189,6 @@ type TraceQueryParams struct {
 	Pagination *Pagination
 }
 
-// MaxPageSize is the largest Pagination.PageSize the query service accepts. A larger request
-// is clamped down to this value rather than refused, the treatment AIP-158 prescribes for a
-// page-size field (RFC 0014 §4).
-const MaxPageSize uint32 = 10000
-
 // Pagination asks for one page of a search result and, on continuation, says where the
 // previous page stopped. It mirrors jaeger.api_v3.Pagination and jaeger.storage.v2.Pagination
 // (RFC 0014 §4, §6).
@@ -209,6 +198,9 @@ type Pagination struct {
 	// Pagination is present, and the query service refuses a zero PageSize before a Reader ever
 	// sees the query (RFC 0014 §4). A span search has no other bound, so there the query
 	// service fills in a default instead (see SpanQueryParams.Pagination).
+	//
+	// A Reader must not apply a fixed maximum of its own, because it would cut the pages of an
+	// operator who raises the maximum of the query service.
 	PageSize uint32
 	// PageToken continues a previous search. Empty starts a new one. It is the token the
 	// Reader itself returned in PageChunk.NextPageToken; the PageToken type says what the
