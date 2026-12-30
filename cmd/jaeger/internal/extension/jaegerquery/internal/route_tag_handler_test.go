@@ -115,6 +115,7 @@ func TestQueryServerSpanIsNamedAfterRoute(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			opts := &QueryOptions{
+				RequestTimeout: DefaultRequestTimeout,
 				HTTP: confighttp.ServerConfig{
 					NetAddr: confignet.AddrConfig{Endpoint: ":0", Transport: confignet.TransportTypeTCP},
 				},

@@ -262,7 +262,7 @@ func TestFindTraces(t *testing.T) {
 	tsc := newTestServerClient(t)
 	tMin := time.Now().Add(-2 * time.Hour).UTC()
 	tMax := time.Now().UTC()
-	tsc.qs.On("FindTraces", matchContext, querysvc.TraceQueryParams{
+	qp := querysvc.TraceQueryParams{
 		ServiceName:   "myservice",
 		OperationName: "foobar",
 		Attributes:    jptrace.PlainMapToPcommonMap(map[string]string{"foo": "bar"}),
@@ -271,8 +271,8 @@ func TestFindTraces(t *testing.T) {
 		DurationMin:   1 * time.Second,
 		DurationMax:   2 * time.Second,
 		SearchDepth:   10,
-	}).
-		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
+	}
+	mockFindTraces(t, tsc.qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: &api_v3.TraceQueryParameters{
@@ -368,8 +368,7 @@ func TestFindTracesLeavesSearchDepthUnset(t *testing.T) {
 	// default is the query service's to apply.
 	tsc := newTestServerClient(t)
 	query, qp := mockGRPCFindQueries()
-	tsc.qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
+	mockFindTraces(t, tsc.qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: query,
@@ -384,8 +383,7 @@ func TestFindTracesLeavesSearchDepthUnset(t *testing.T) {
 func TestFindTracesSendError(t *testing.T) {
 	qs := newQueryServiceMock(t)
 	query, qp := mockGRPCFindQueries()
-	qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
+	mockFindTraces(t, qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 	h := &Handler{
 		QueryService: qs,
 	}
@@ -403,8 +401,8 @@ func TestFindTracesSendError(t *testing.T) {
 }
 
 // TestFindTracesRefusesSearchDepthOutOfRange pins that a negative search_depth, which this handler used to replace with
-// the default, and one above the maximum, which it used to forward, are both InvalidArgument end to end. No FindTraces
-// expectation is set, so a request reaching the query service aborts the test.
+// the default, and one above the maximum, which it used to forward, are both InvalidArgument end to end. No expectation
+// is set on the mock, so a request reaching the query service aborts the test.
 func TestFindTracesRefusesSearchDepthOutOfRange(t *testing.T) {
 	for name, depth := range map[string]int32{
 		"negative":          -1,
@@ -429,7 +427,22 @@ func TestFindTracesRefusesSearchDepthOutOfRange(t *testing.T) {
 	}
 }
 
+func TestFindTracesRefusedByDefault(t *testing.T) {
+	tsc := newTestServerClient(t)
+	query, _ := mockGRPCFindQueries()
+	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
+		Query: query,
+	})
+	require.NoError(t, err)
+	recv, err := responseStream.Recv()
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, querysvc.ErrFindTracesDisabled.Error(), status.Convert(err).Message())
+	assert.Nil(t, recv)
+	assert.Empty(t, tsc.qs.Calls)
+}
+
 func TestFindTracesQueryNil(t *testing.T) {
+	serveFindTraces(t)
 	tsc := newTestServerClient(t)
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{})
 	require.NoError(t, err)
@@ -438,8 +451,8 @@ func TestFindTracesQueryNil(t *testing.T) {
 	assert.Equal(t, codes.InvalidArgument, status.Code(err))
 	assert.Nil(t, recv)
 
-	tsc.qs.On("FindTraces", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
-		Return(asFailedSeq2[[]jptrace.AggregatedTrace](errMissingTraceTimeRange)).Once()
+	tsc.qs.On("FindTraceIDs", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](errMissingTraceTimeRange)).Once()
 	responseStream, err = tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: &api_v3.TraceQueryParameters{},
 	})
@@ -451,10 +464,11 @@ func TestFindTracesQueryNil(t *testing.T) {
 }
 
 func TestFindTracesStorageError(t *testing.T) {
+	serveFindTraces(t)
 	tsc := newTestServerClient(t)
 	query, qp := mockGRPCFindQueries()
-	tsc.qs.On("FindTraces", matchContext, qp).
-		Return(asFailedSeq2[[]jptrace.AggregatedTrace](assert.AnError)).Once()
+	tsc.qs.On("FindTraceIDs", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](assert.AnError)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: query,
@@ -892,8 +906,7 @@ func TestFindTracesWithFilter(t *testing.T) {
 		p.Resource().Service.Eq("myservice"),
 		p.Attr("foo").Eq("bar"),
 	)
-	tsc.qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
+	mockFindTraces(t, tsc.qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: query,
@@ -909,13 +922,14 @@ func TestFindTracesWithFilter(t *testing.T) {
 // query service, which is where a decoded tree is validated; what this asserts is the gRPC
 // mapping of it.
 func TestFindTracesMalformedFilter(t *testing.T) {
+	serveFindTraces(t)
 	tsc := newTestServerClient(t)
 	query, qp := mockGRPCFindQueries()
 	query.ServiceName, qp.ServiceName = "", ""
 	query.Filter = &expressionproto.Call{Op: "matches"}
 	qp.Filter = &expression.Call{Op: "matches", Args: []expression.Expression{}}
-	tsc.qs.On("FindTraces", matchContext, qp).
-		Return(asFailedSeq2[[]jptrace.AggregatedTrace](errUnknownFilterOperator)).Once()
+	tsc.qs.On("FindTraceIDs", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](errUnknownFilterOperator)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: query,
@@ -953,11 +967,12 @@ func TestFindTracesUndecodableFilter(t *testing.T) {
 // storage cannot serve: the request is well-formed, so it is Unimplemented rather than
 // InvalidArgument or the Unknown a bare error would produce (RFC 0013 §3.3).
 func TestFindTracesServiceNameRequired(t *testing.T) {
+	serveFindTraces(t)
 	tsc := newTestServerClient(t)
 	query, qp := mockGRPCFindQueries()
 	query.ServiceName, qp.ServiceName = "", ""
-	tsc.qs.On("FindTraces", matchContext, qp).
-		Return(asFailedSeq2[[]jptrace.AggregatedTrace](querysvc.ErrServiceNameRequired)).Once()
+	tsc.qs.On("FindTraceIDs", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](querysvc.ErrServiceNameRequired)).Once()
 
 	responseStream, err := tsc.client.FindTraces(context.Background(), &api_v3.FindTracesRequest{
 		Query: query,

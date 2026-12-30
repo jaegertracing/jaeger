@@ -30,6 +30,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 // Utility functions used from http_gateway_test.go.
@@ -86,6 +87,31 @@ func asAggregatedTraces(traces ...ptrace.Traces) []jptrace.AggregatedTrace {
 		out[i] = jptrace.AggregatedTrace{Traces: t}
 	}
 	return out
+}
+
+// serveFindTraces makes FindTraces answer for the rest of the test, which the query service refuses by default.
+func serveFindTraces(t *testing.T) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
+}
+
+// mockFindTraces makes the search of qs for query find the given trace IDs, and makes the request to qs for the traces
+// with these IDs return the given traces. The request is expected only when the search finds an ID, because
+// querysvc.FindTraces loads nothing otherwise.
+func mockFindTraces(t *testing.T, qs *mocks.QueryService, query any, ids []pcommon.TraceID, traces ...ptrace.Traces) {
+	serveFindTraces(t)
+	foundIDs := make([]tracestore.FoundTraceID, len(ids))
+	requested := make([]tracestore.GetTraceParams, len(ids))
+	for i, id := range ids {
+		foundIDs[i] = tracestore.FoundTraceID{TraceID: id}
+		requested[i] = tracestore.GetTraceParams{TraceID: id}
+	}
+	qs.On("FindTraceIDs", matchContext, query).
+		Return(asSeq2(querysvc.PageChunk[[]tracestore.FoundTraceID]{Results: foundIDs})).Once()
+	if len(ids) == 0 {
+		return
+	}
+	qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: requested}).
+		Return(asSeq2(asAggregatedTraces(traces...))).Once()
 }
 
 type testGateway struct {
@@ -214,8 +240,7 @@ func (gw *testGateway) runGatewayGetTrace(t *testing.T) {
 
 func (gw *testGateway) runGatewayFindTraces(t *testing.T) {
 	q, qp := mockHTTPFindQueries()
-	gw.qs.On("FindTraces", matchContext, qp).
-		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
+	mockFindTraces(t, gw.qs, qp, []pcommon.TraceID{traceID}, makeTestTrace())
 	gw.verifyGetTraces(t, "/api/v3/traces?"+q.Encode(), traceID)
 }
 
