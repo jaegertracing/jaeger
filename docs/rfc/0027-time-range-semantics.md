@@ -626,7 +626,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Size S. The result is the same.
 - **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`, with the requests that carry the same pair in jaeger-idl: `GetTraceRequest` in api_v2 and api_v3, and `ArchiveTraceRequest` in api_v2.
   - Before: "Start of the time interval to search for trace ID".
-  - Change: state the contract of section 3.8. The comment on `FoundTraceID` says that the pair is for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds. [jaeger-idl PR #239](https://github.com/jaegertracing/jaeger-idl/pull/239) replaces them in jaeger-idl. ✅ [PR #10710](https://github.com/jaegertracing/jaeger/pull/10710) replaces them in `reader.go`.
+  - Change: state the contract of section 3.8. The comment on `FoundTraceID` says that the pair is for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds. [jaeger-idl PR #243](https://github.com/jaegertracing/jaeger-idl/pull/243) replaces them in jaeger-idl. ✅ [PR #10710](https://github.com/jaegertracing/jaeger/pull/10710) replaces them in `reader.go`.
   - Size S. The result is the same.
 - **6.6.5 Query parameters of the storage API**: `TraceQueryParams` and `SpanQueryParams` in `internal/storage/v2/api/tracestore/reader.go:170-181`, `:141-146`, and `QueryParameters` in `internal/storage/v2/api/depstore/reader.go:13-17`.
   - Before: no comment on the bounds.

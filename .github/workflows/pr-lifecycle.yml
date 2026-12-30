@@ -82,7 +82,7 @@ jobs:
       pull-requests: write # labels, comments and closing of pull requests
       statuses: read
     steps:
-      - uses: jaegertracing/maintainer-tools/pr-lifecycle@d794e879cfe760afe52a0b7d166b73fe096149c3 # main
+      - uses: jaegertracing/maintainer-tools/pr-lifecycle@25dc2c846a37d70bdf80322472a11645edd326d0 # main
         with:
           write: true
           # A pull request gets `stale` after this many days without
