@@ -68,9 +68,11 @@ func TestBuildFindTraceIDsQuery_AttributeMetadataError(t *testing.T) {
 
 // TestBuildFindTraceIDsQuery_LegacyErrorAttribute covers the error key of the legacy
 // Attributes map (#9184): a boolean value tests s.status_code, error=false matching every
-// other status, Unset included, rather than a literal stored attribute, mirroring the
-// structured filter's isErrorTag/errorBoolValue and the memory store's errorVirtualAttribute.
-// An unparseable value matches no span, and another key of the same query is still searched.
+// other status, Unset included, rather than a literal stored attribute, mirroring the memory
+// store's errorVirtualAttribute. A value that isn't the convention's bool or bool-string keeps
+// its literal attribute match instead, the same way the elasticsearch backend's
+// asErrorTagEquality falls through to attributeValueMatch, and another key of the same query is
+// still searched either way.
 func TestBuildFindTraceIDsQuery_LegacyErrorAttribute(t *testing.T) {
 	reader := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 
@@ -100,32 +102,40 @@ func TestBuildFindTraceIDsQuery_LegacyErrorAttribute(t *testing.T) {
 		assert.Contains(t, q.String(), "s.status_code = ?")
 	})
 
-	t.Run("a non-boolean, non-string value matches no span", func(t *testing.T) {
+	t.Run("a non-boolean, non-string value keeps its literal match", func(t *testing.T) {
 		attrs := pcommon.NewMap()
 		attrs.PutInt(errorAttributeKey, 1)
 		driver := &clickhousetest.Driver{
 			QueryResponses: map[string]*clickhousetest.QueryResponse{
-				sql.SelectAttributeMetadata: {Err: assert.AnError},
+				sql.SelectAttributeMetadata: {
+					Rows: &clickhousetest.Rows[dbmodel.AttributeMetadata]{ScanFn: scanAttributeMetadataFn()},
+				},
 			},
 		}
 		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-		q, _, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		q, args, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
 		require.NoError(t, err)
-		assert.Contains(t, q.String(), "AND false")
+		assert.NotContains(t, q.String(), "s.status_code")
+		assert.NotContains(t, q.String(), "AND false")
+		assert.Contains(t, args, int64(1))
 	})
 
-	t.Run("an unparseable value matches no span and does not query attribute metadata", func(t *testing.T) {
+	t.Run("an unparseable value keeps its literal match", func(t *testing.T) {
 		attrs := pcommon.NewMap()
 		attrs.PutStr(errorAttributeKey, "not-a-bool")
 		driver := &clickhousetest.Driver{
 			QueryResponses: map[string]*clickhousetest.QueryResponse{
-				sql.SelectAttributeMetadata: {Err: assert.AnError},
+				sql.SelectAttributeMetadata: {
+					Rows: &clickhousetest.Rows[dbmodel.AttributeMetadata]{ScanFn: scanAttributeMetadataFn()},
+				},
 			},
 		}
 		r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-		q, _, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
+		q, args, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{Attributes: attrs})
 		require.NoError(t, err)
-		assert.Contains(t, q.String(), "AND false")
+		assert.NotContains(t, q.String(), "s.status_code")
+		assert.NotContains(t, q.String(), "AND false")
+		assert.Contains(t, args, "not-a-bool")
 	})
 
 	t.Run("another key of the same query is still searched", func(t *testing.T) {

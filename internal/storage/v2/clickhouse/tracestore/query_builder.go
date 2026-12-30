@@ -307,18 +307,15 @@ func (r *Reader) appendTraceSearchConditions(
 		args = q.appendTimeRange(args, query.StartTimeMin, query.StartTimeMax)
 
 		var attributes pcommon.Map
-		var skipRest bool
-		attributes, args, skipRest = q.appendLegacyErrorCondition(args, query.Attributes)
-		if !skipRest {
-			attributeMetadata, err := r.getAttributeMetadata(ctx, attributes)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get attribute metadata: %w", err)
-			}
+		attributes, args = q.appendLegacyErrorCondition(args, query.Attributes)
+		attributeMetadata, err := r.getAttributeMetadata(ctx, attributes)
+		if err != nil {
+			return nil, fmt.Errorf("failed to get attribute metadata: %w", err)
+		}
 
-			args, err = q.buildAttributeConditions(args, attributes, attributeMetadata)
-			if err != nil {
-				return nil, err
-			}
+		args, err = q.buildAttributeConditions(args, attributes, attributeMetadata)
+		if err != nil {
+			return nil, err
 		}
 	}
 	return args, nil
@@ -327,32 +324,32 @@ func (r *Reader) appendTraceSearchConditions(
 // appendLegacyErrorCondition writes the condition for the error key of the legacy Attributes
 // map, the same convention the memory store applies to the error attribute (errorAttributeKey):
 // error=true is the span's status being Error, and error=false is every other status, Unset
-// included, rather than a literal stored attribute. The returned map always has the key
-// removed, so the caller never searches attributes for it again. It reports skipRest=true only
-// when the value is unparseable, which matches no span regardless of every other key, so the
-// caller can skip searching them rather than because it would be wrong to.
-func (q *sqlBuilder) appendLegacyErrorCondition(args []any, attributes pcommon.Map) (pcommon.Map, []any, bool) {
+// included, rather than a literal stored attribute. This only holds when the value is a bool or
+// a string spelling one; any other value is not the search convention's error flag, so the
+// caller keeps it in the returned map and searches it as a literal attribute, the same way the
+// elasticsearch backend's asErrorTagEquality falls through to attributeValueMatch.
+func (q *sqlBuilder) appendLegacyErrorCondition(args []any, attributes pcommon.Map) (pcommon.Map, []any) {
 	errAttr, ok := attributes.Get(errorAttributeKey)
 	if !ok {
-		return attributes, args, false
+		return attributes, args
+	}
+	isError, valid := errorBoolAttributeValue(errAttr)
+	if !valid {
+		return attributes, args
 	}
 	remaining := pcommon.NewMap()
 	attributes.CopyTo(remaining)
 	remaining.Remove(errorAttributeKey)
 
-	isError, valid := errorBoolAttributeValue(errAttr)
-	if !valid {
-		q.appendAnd("false")
-		return remaining, args, true
-	}
 	q.appendAnd("s.status_code " + errorStatusOperator(isError) + " ?")
 	args = append(args, errorStatusValue)
-	return remaining, args, false
+	return remaining, args
 }
 
 // errorBoolAttributeValue reads the legacy Attributes map's error value as a bool: a stored
 // bool reads directly, and a stored string reads as the word it spells, so that error="true"
-// behaves the same as error=true.
+// behaves the same as error=true. ok is false for any other value, bool-string included, which
+// marks it as not the search convention's error flag rather than as unmatchable.
 func errorBoolAttributeValue(attr pcommon.Value) (isError bool, ok bool) {
 	switch attr.Type() {
 	case pcommon.ValueTypeBool:
