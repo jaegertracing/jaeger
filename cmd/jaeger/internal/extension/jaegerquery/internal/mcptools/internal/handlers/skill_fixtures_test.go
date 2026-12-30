@@ -104,6 +104,27 @@ func errorsOf(t *testing.T, name string) (types.GetTraceErrorsOutput, skillFixtu
 	return out, manifest
 }
 
+// attributesOf returns the attributes get_span_details reports for the given spans,
+// keyed by span ID.
+func attributesOf(t *testing.T, name string, spanIDs ...string) map[string]map[string]any {
+	t.Helper()
+	traces, manifest := loadSkillFixture(t, name)
+	h := &getSpanDetailsHandler{
+		queryService:             newMockYieldingTraces(traces),
+		maxSpanDetailsPerRequest: skillFixtureSpanLimit,
+	}
+	_, out, err := h.handle(context.Background(), &mcp.CallToolRequest{},
+		types.GetSpanDetailsInput{TraceID: manifest.TraceID, SpanIDs: spanIDs})
+	require.NoError(t, err)
+	require.Empty(t, out.Error)
+
+	attrs := make(map[string]map[string]any, len(out.Spans))
+	for _, s := range out.Spans {
+		attrs[s.SpanID] = s.Attributes
+	}
+	return attrs
+}
+
 // siblings returns the spans sharing a parent and operation name, keyed by the
 // parent path. This is step 2 of detect-n-plus-one: "group child spans by
 // operation name under each parent".
@@ -359,6 +380,15 @@ func TestSkillFixtures_RecoveredErrors(t *testing.T) {
 		require.Less(t, i+1, len(group), "the last call failed and was never retried")
 		assert.NotEqual(t, "Error", group[i+1].Status,
 			"the call after a failure must succeed for the failure to be recovered")
+
+		// Topology does not carry attributes, so a success for another driver would
+		// look the same there. get_span_details shows it is the same call again.
+		failedID := s.Path[strings.LastIndex(s.Path, "/")+1:]
+		retryID := group[i+1].Path[strings.LastIndex(group[i+1].Path, "/")+1:]
+		attrs := attributesOf(t, "recovered_errors", failedID, retryID)
+		require.NotEmpty(t, attrs[failedID]["param.driverID"])
+		assert.Equal(t, attrs[failedID]["param.driverID"], attrs[retryID]["param.driverID"],
+			"the retry must be for the driver whose lookup failed")
 	}
 }
 
@@ -448,4 +478,39 @@ func TestSkillFixtures_RecoveredErrorsAgent(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{expected.RetrySpanID}, retries)
+
+	// Both calls carry the same arguments, so the second one is a retry of the first
+	// and not an unrelated call of the same tool.
+	const argsKey = "gen_ai.tool.call.arguments"
+	attrs := attributesOf(t, "recovered_errors_agent", expected.RecoveredSpanID, expected.RetrySpanID)
+	require.NotEmpty(t, attrs[expected.RecoveredSpanID][argsKey])
+	assert.Equal(t, attrs[expected.RecoveredSpanID][argsKey], attrs[expected.RetrySpanID][argsKey])
+}
+
+// TestSkillFixtures_RecoveredErrorsTruncated covers a topology cut by the per-request
+// limit: the failed call is returned and its retry is not. The output must show that
+// spans are missing, or the skill would take the failure for an unrecovered one.
+func TestSkillFixtures_RecoveredErrorsTruncated(t *testing.T) {
+	traces, manifest := loadSkillFixture(t, "recovered_errors_agent")
+	var expected struct {
+		RecoveredSpanID string `json:"recovered_span_id"`
+		RetrySpanID     string `json:"retry_span_id"`
+	}
+	manifest.expect(t, &expected)
+
+	h := &getTraceTopologyHandler{
+		queryService:             newMockYieldingTraces(traces),
+		maxSpanDetailsPerRequest: 6,
+	}
+	_, out, err := h.handle(context.Background(), &mcp.CallToolRequest{},
+		types.GetTraceTopologyInput{TraceID: manifest.TraceID})
+	require.NoError(t, err)
+
+	returned := make([]string, 0, len(out.Spans))
+	for _, s := range out.Spans {
+		returned = append(returned, s.Path[strings.LastIndex(s.Path, "/")+1:])
+	}
+	require.Contains(t, returned, expected.RecoveredSpanID)
+	require.NotContains(t, returned, expected.RetrySpanID)
+	assert.Less(t, len(out.Spans), out.TotalSpanCount)
 }

@@ -122,6 +122,12 @@
                   }
                 },
                 {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": {
+                    "stringValue": "{\"user_id\":\"u-4821\"}"
+                  }
+                },
+                {
                   "key": "error.type",
                   "value": {
                     "stringValue": "500"
@@ -158,6 +164,12 @@
                   "key": "gen_ai.tool.call.id",
                   "value": {
                     "stringValue": "call_2"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": {
+                    "stringValue": "{\"user_id\":\"u-4821\"}"
                   }
                 }
               ]

@@ -24,8 +24,15 @@ originating failure, not just the symptoms.
    parent-child relationships among the error spans. Then check that the
    request failed at all. Find the topmost failed calls: the error spans whose
    parent has no error status. A topmost failed call is recovered if a later
-   call of the same operation under the same parent succeeded; the error spans
-   below it belong to that call and were recovered with it. If the root has no
+   call of the same operation under the same parent succeeded and retried the
+   same work; the error spans below it belong to that call and were recovered
+   with it. The operation name alone does not show a retry: use
+   `get_span_details` to check that both calls have the same input attributes,
+   or that an event on the parent records the retry. If neither is there, report
+   the recovery as uncertain and keep the failed call as a candidate. If `spans`
+   is shorter than `total_span_count`, or a span has `truncated_children`, the
+   retry may be among the missing spans: when you find none, say the topology is
+   incomplete rather than calling the failure unrecovered. If the root has no
    error status and every topmost failed call was recovered, the request
    succeeded. Report the errors as recovered: which calls failed, and that their
    retries succeeded. There is no root cause to find, so stop here. Otherwise,

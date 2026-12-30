@@ -38,7 +38,7 @@
   ],
   "notes": [
     "Agent workloads retry tool and model calls as a matter of course, so a trace with error spans under a successful root is the common case for traces the AI assistant is asked about.",
-    "The retry is a later sibling with the same operation under the same parent, which is what lets a procedure tell a recovered error from a failure.",
+    "The retry is a later sibling with the same operation under the same parent, and carries the same gen_ai.tool.call.arguments, which is what lets a procedure tell a recovered error from a failure.",
     "Constructed, not captured: 10 spans across 3 services, timestamps pinned to a fixed epoch."
   ]
 }
