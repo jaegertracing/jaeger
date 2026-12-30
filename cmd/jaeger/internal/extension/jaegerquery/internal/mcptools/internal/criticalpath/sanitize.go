@@ -4,7 +4,8 @@
 package criticalpath
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 )
@@ -114,8 +115,8 @@ func spanIDsInParentFirstOrder(spanMap map[pcommon.SpanID]CPSpan) []pcommon.Span
 	for spanID := range spanMap {
 		spanIDs = append(spanIDs, spanID)
 	}
-	sort.Slice(spanIDs, func(i, j int) bool {
-		return depth[spanIDs[i]] < depth[spanIDs[j]]
+	slices.SortFunc(spanIDs, func(a, b pcommon.SpanID) int {
+		return cmp.Compare(depth[a], depth[b])
 	})
 	return spanIDs
 }
