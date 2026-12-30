@@ -26,7 +26,9 @@ func computeSummaries(seq iter.Seq2[[]tracestore.TraceChunk, error], adj adjuste
 				return
 			}
 			adj.Adjust(trace.Spans)
-			if !yield([]tracestore.TraceSummary{summarizeTrace(trace.Spans)}, nil) {
+			summary := summarizeTrace(trace.Spans)
+			summary.Truncated = trace.Truncated
+			if !yield([]tracestore.TraceSummary{summary}, nil) {
 				return
 			}
 		}

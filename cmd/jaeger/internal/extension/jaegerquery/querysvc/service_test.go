@@ -977,12 +977,13 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 			expectedTruncated:    true,
 		},
 		{
-			name:                 "raw traces drain the reader",
+			name:                 "raw trace over the limit stops the reader",
 			maxTraceSize:         maxTraceSize,
 			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
 			rawTraces:            true,
-			expectedPulledChunks: chunkCount,
-			expectedSpans:        chunkCount,
+			expectedPulledChunks: maxTraceSize + 1,
+			expectedSpans:        maxTraceSize,
+			expectedTruncated:    true,
 		},
 		{
 			name:                 "no limit drains the reader",
@@ -1033,8 +1034,9 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 			assert.Equal(t, tt.expectedSpans, spanCount)
 			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
 			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
-			assert.Equal(t, tt.expectedTruncated, gotChunks[len(gotChunks)-1].Truncated)
-			firstSpan := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			lastChunk := gotChunks[len(gotChunks)-1]
+			assert.Equal(t, tt.expectedTruncated, lastChunk.Truncated)
+			firstSpan := lastChunk.Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
 			assert.Equal(t, tt.expectedTruncated, hasWarning)
 		})
@@ -1067,6 +1069,289 @@ func TestGetTraces_StopsArchiveReaderAtMaxSpansPerTrace(t *testing.T) {
 	require.Len(t, gotChunks, 2)
 	assert.Equal(t, maxTraceSize, gotChunks[1].Spans.SpanCount())
 	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
+}
+
+// truncationWarnings lists the spans that have warnings, each as the first byte of its trace ID,
+// its span ID and the warnings.
+func truncationWarnings(chunks []tracestore.TraceChunk) []string {
+	var descriptions []string
+	for _, chunk := range chunks {
+		for _, span := range jptrace.SpanIter(chunk.Spans) {
+			if warnings := jptrace.GetWarnings(span); len(warnings) > 0 {
+				descriptions = append(descriptions, fmt.Sprintf("%x[%d] %v", chunk.TraceID[0], span.SpanID()[0], warnings))
+			}
+		}
+	}
+	return descriptions
+}
+
+func TestGetTraces_LimitsRawTraces(t *testing.T) {
+	const warningAtLimit3 = " [too many spans, showing first 3 only]"
+	tests := []struct {
+		name             string
+		maxSpansPerTrace int
+		batches          [][]ptrace.Traces
+		hiddenSpanIDs    []byte
+		want             [][]string
+		wantWarnings     []string
+	}{
+		{
+			name:             "trace not found",
+			maxSpansPerTrace: 3,
+		},
+		{
+			name:             "exactly at the limit",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3)}},
+			want:             [][]string{{"a[1 2]"}, {"a[3]"}},
+		},
+		{
+			name:             "one above the limit",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1)}, {spansOf(traceIDA, 2, 3)}, {spansOf(traceIDA, 4)}},
+			want:             [][]string{{"a[1]"}, {"a[2 3] truncated"}},
+			wantWarnings:     []string{"a[2]" + warningAtLimit3},
+		},
+		{
+			name:             "several traces",
+			maxSpansPerTrace: 3,
+			batches: [][]ptrace.Traces{
+				{spansOf(traceIDA, 1, 2)},
+				{spansOf(traceIDA, 3, 4)},
+				{spansOf(traceIDB, 1, 2, 3)},
+			},
+			want:         [][]string{{"a[1 2]"}, {"a[3] truncated"}, {"b[1 2 3]"}},
+			wantWarnings: []string{"a[3]" + warningAtLimit3},
+		},
+		{
+			name:    "no limit",
+			batches: [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+			want:    [][]string{{"a[1 2]"}, {"a[3 4]"}},
+		},
+		{
+			name:             "an interceptor removes the first span of the last chunk",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1)}, {spansOf(traceIDA, 2, 3)}, {spansOf(traceIDA, 4)}},
+			hiddenSpanIDs:    []byte{2},
+			want:             [][]string{{"a[1]"}, {"a[3] truncated"}},
+			wantWarnings:     []string{"a[3]" + warningAtLimit3},
+		},
+		{
+			name:             "an interceptor removes every span of the last chunk",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+			hiddenSpanIDs:    []byte{3},
+			want:             [][]string{{"a[1 2]"}, {"a[] truncated"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qs := NewQueryService(
+				&multiBatchReader{fakeReader: &fakeReader{}, batches: tt.batches},
+				nil,
+				QueryServiceOptions{
+					MaxSpansPerTrace: tt.maxSpansPerTrace,
+					Interceptors:     []queryinterceptor.Interceptor{fakeInterceptor{onResult: hideSpans(tt.hiddenSpanIDs...)}},
+				},
+			)
+			var chunks []tracestore.TraceChunk
+			got := describeChunks(func(yield func([]tracestore.TraceChunk, error) bool) {
+				for batch, err := range qs.GetTraces(t.Context(), GetTraceParams{
+					TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}, {TraceID: traceIDB}},
+					RawTraces: true,
+				}) {
+					chunks = append(chunks, batch...)
+					if !yield(batch, err) {
+						return
+					}
+				}
+			})
+			assert.Equal(t, tt.want, got)
+			assert.Equal(t, tt.wantWarnings, truncationWarnings(chunks))
+		})
+	}
+}
+
+func TestGetTraces_LimitsRawTracesOfTheArchive(t *testing.T) {
+	archiveReader := &multiBatchReader{
+		fakeReader: &fakeReader{},
+		batches:    [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+	}
+	qs := NewQueryService(&multiBatchReader{fakeReader: &fakeReader{}}, nil, QueryServiceOptions{
+		MaxSpansPerTrace:   3,
+		ArchiveTraceReader: archiveReader,
+	})
+	chunks, err := jiter.FlattenWithErrors(qs.GetTraces(t.Context(), GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}},
+		RawTraces: true,
+	}))
+	require.NoError(t, err)
+	require.Len(t, chunks, 2)
+	assert.Equal(t, "a[3] truncated", describeChunk(chunks[1]))
+	assert.Equal(t, []string{"a[3] [too many spans, showing first 3 only]"}, truncationWarnings(chunks))
+}
+
+// recordingWriter keeps what it is asked to write.
+type recordingWriter struct {
+	writtenChunks []tracestore.TraceChunk
+}
+
+func (w *recordingWriter) WriteTraces(_ context.Context, spans ptrace.Traces) error {
+	w.writtenChunks = append(w.writtenChunks, tracestore.TraceChunk{TraceID: jptrace.GetTraceID(spans), Spans: spans})
+	return nil
+}
+
+func TestArchiveTrace_LimitsSpans(t *testing.T) {
+	tests := []struct {
+		name             string
+		maxSpansPerTrace int
+		batches          [][]ptrace.Traces
+		readerErr        error
+		want             []string
+	}{
+		{
+			name:             "exactly at the limit",
+			maxSpansPerTrace: 4,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+			want:             []string{"a[1 2]", "a[3 4]"},
+		},
+		{
+			name:             "one above the limit",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+			want:             []string{"a[1 2]", "a[3]"},
+		},
+		{
+			name:    "no limit",
+			batches: [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+			want:    []string{"a[1 2]", "a[3 4]"},
+		},
+		{
+			name:             "the reader fails after a part of the trace",
+			maxSpansPerTrace: 2,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}},
+			readerErr:        assert.AnError,
+			want:             []string{"a[1 2]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			query := tracestore.GetTraceParams{TraceID: traceIDA}
+			tqs := initializeTestService()
+			tqs.traceReader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{query}).
+				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+					for _, batch := range tt.batches {
+						if !yield(batch, nil) {
+							return
+						}
+					}
+					if tt.readerErr != nil {
+						yield(nil, tt.readerErr)
+					}
+				})).Once()
+			writer := &recordingWriter{}
+			qs := NewQueryService(tqs.traceReader, nil, QueryServiceOptions{
+				MaxSpansPerTrace:   tt.maxSpansPerTrace,
+				ArchiveTraceWriter: writer,
+			})
+
+			require.ErrorIs(t, qs.ArchiveTrace(t.Context(), query), tt.readerErr)
+			var got []string
+			for _, chunk := range writer.writtenChunks {
+				got = append(got, describeChunk(chunk))
+			}
+			assert.Equal(t, tt.want, got)
+			assert.Empty(t, truncationWarnings(writer.writtenChunks))
+		})
+	}
+}
+
+// twoTraceReader finds traceIDA and traceIDB, so that the query service loads both in one call.
+type twoTraceReader struct {
+	*multiBatchReader
+}
+
+func (twoTraceReader) FindTraceIDs(
+	context.Context,
+	tracestore.TraceQueryParams,
+) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
+	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+			Results: []tracestore.FoundTraceID{{TraceID: traceIDA}, {TraceID: traceIDB}},
+		}, nil)
+	}
+}
+
+func TestFindTraceSummaries_ErrUnsupported_LimitsSpans(t *testing.T) {
+	batches := func() [][]ptrace.Traces {
+		return [][]ptrace.Traces{
+			{spansOf(traceIDA, 1, 2)},
+			{spansOf(traceIDA, 3, 4)},
+			{spansOf(traceIDB, 1, 2, 3)},
+		}
+	}
+	type summaryFields struct {
+		TraceID   pcommon.TraceID
+		SpanCount int
+		Truncated bool
+	}
+	tests := []struct {
+		name             string
+		maxSpansPerTrace int
+		hiddenSpanIDs    []byte
+		want             []summaryFields
+	}{
+		{
+			name:             "one trace above the limit and one exactly at it",
+			maxSpansPerTrace: 3,
+			want: []summaryFields{
+				{TraceID: traceIDA, SpanCount: 3, Truncated: true},
+				{TraceID: traceIDB, SpanCount: 3},
+			},
+		},
+		{
+			name: "no limit",
+			want: []summaryFields{
+				{TraceID: traceIDA, SpanCount: 4},
+				{TraceID: traceIDB, SpanCount: 3},
+			},
+		},
+		{
+			name:             "an interceptor removes every span of the last chunk",
+			maxSpansPerTrace: 3,
+			hiddenSpanIDs:    []byte{3},
+			want: []summaryFields{
+				{TraceID: traceIDA, SpanCount: 2, Truncated: true},
+				{TraceID: traceIDB, SpanCount: 2},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			qs := NewQueryService(
+				twoTraceReader{&multiBatchReader{
+					fakeReader: &fakeReader{summaryErr: errors.ErrUnsupported},
+					batches:    batches(),
+				}},
+				nil,
+				QueryServiceOptions{
+					MaxSpansPerTrace: tt.maxSpansPerTrace,
+					Interceptors:     []queryinterceptor.Interceptor{fakeInterceptor{onResult: hideSpans(tt.hiddenSpanIDs...)}},
+				},
+			)
+			summaries, err := flattenPageChunks(qs.FindTraceSummaries(t.Context(), searchQuery(TraceQueryParams{})))
+			require.NoError(t, err)
+			var got []summaryFields
+			for _, summary := range summaries {
+				got = append(got, summaryFields{
+					TraceID:   summary.TraceID,
+					SpanCount: summary.SpanCount,
+					Truncated: summary.Truncated,
+				})
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
 }
 
 func TestQueryServiceGetServicesReturnsEmptySlice(t *testing.T) {
@@ -1237,7 +1522,7 @@ func TestFindTraceIDs_StoresTheContextOfTheQueryHooks(t *testing.T) {
 }
 
 func TestFindTraceSummaries_NativePath(t *testing.T) {
-	want := []tracestore.TraceSummary{{RootServiceName: "native"}}
+	want := []tracestore.TraceSummary{{RootServiceName: "native", Truncated: true}}
 	nativeReader := &mockSummaryReader{summaries: want, nextPageToken: "next-page"}
 	declaresSearchWithoutServiceName(&nativeReader.Reader, true)
 

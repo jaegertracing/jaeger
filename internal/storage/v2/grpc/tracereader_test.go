@@ -690,6 +690,7 @@ func TestTraceReader_FindTraceSummaries_Success(t *testing.T) {
 			Services: []*storage.ServiceSummary{
 				{Name: "frontend", SpanCount: 2, ErrorSpanCount: 1},
 			},
+			Truncated: true,
 		},
 		{
 			TraceId:              []byte{1, 2, 3, 4, 5, 6, 7, 8},
@@ -726,6 +727,8 @@ func TestTraceReader_FindTraceSummaries_Success(t *testing.T) {
 	assert.Equal(t, 1, got[0].ErrorSpanCount)
 	require.Len(t, got[0].Services, 1)
 	assert.Equal(t, "frontend", got[0].Services[0].Name)
+	assert.True(t, got[0].Truncated)
+	assert.False(t, got[1].Truncated)
 
 	assert.Equal(t, pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8}), got[1].TraceID)
 	assert.Equal(t, "backend", got[1].RootServiceName)

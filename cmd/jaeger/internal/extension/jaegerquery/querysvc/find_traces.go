@@ -92,6 +92,7 @@ func (k skipArchiveLookupKey) isSet(ctx context.Context) bool {
 //   - A trace may be split across several consecutive ptrace.Traces objects, whether or not
 //     RawTraces is set. An object without spans is never returned.
 //   - The traces are adjusted unless RawTraces is true.
+//   - A trace above MaxSpansPerTrace is truncated and has a warning, as GetTraces describes.
 func FindTraces(
 	ctx context.Context,
 	qs traceQuerier,

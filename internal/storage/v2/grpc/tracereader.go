@@ -285,6 +285,7 @@ func convertSummaryBatch(protos []*storage.TraceSummary) []tracestore.TraceSumma
 			ErrorSpanCount:    int(ps.GetErrorSpanCount()),
 			OrphanSpanCount:   int(ps.GetOrphanSpanCount()),
 			Services:          svcs,
+			Truncated:         ps.GetTruncated(),
 		}
 	}
 	return batch

@@ -42,7 +42,8 @@ type QueryServiceOptions struct {
 	// MaxClockSkewAdjust is the maximum duration by which to adjust a span.
 	MaxClockSkewAdjust time.Duration
 	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
-	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
+	// A larger trace is truncated. The limit applies to every load of a trace by ID: a raw or an adjusted
+	// trace, a trace to be archived, and a trace whose summary the query service computes.
 	MaxSpansPerTrace int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
@@ -161,20 +162,18 @@ func NewQueryService(
 // Returned iterator behavior:
 //   - A trace may be returned as several consecutive chunks, whether or not RawTraces is set. A
 //     consumer that needs the whole trace merges them.
-//   - A chunk that has no spans, in storage or after the interceptors, is left out.
-//   - When RawTraces is false (default), the traces are adjusted. A trace above MaxSpansPerTrace has
-//     Truncated set on its last chunk and a warning on its first span.
-//   - When RawTraces is true, the traces are not adjusted and have no limit on spans per trace.
+//   - A chunk that has no spans, in storage or after the interceptors, is left out. The exception is
+//     the last chunk of a truncated raw trace, which is needed for its Truncated flag.
+//   - The traces are adjusted unless RawTraces is true.
 //   - Archive reader traces (if any) are processed the same way and yielded after
 //     all primary reader traces.
+//   - A trace above MaxSpansPerTrace has Truncated set on its last chunk and a warning on the first
+//     span of that chunk. There is no warning when an interceptor left that chunk without spans.
 func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]tracestore.TraceChunk, error] {
 	maxSpansPerTrace := qs.options.MaxSpansPerTrace
-	if params.RawTraces {
-		maxSpansPerTrace = math.MaxInt
-	}
 	truncationWarning := fmt.Sprintf("too many spans, showing first %d only", maxSpansPerTrace)
 	return func(yield func([]tracestore.TraceChunk, error) bool) {
 		getTraces := func(
@@ -446,7 +445,7 @@ func (qs QueryService) checkServiceName(ctx context.Context, query tracestore.Tr
 // of lightweight summary information. It calls the trace reader's FindTraceSummaries;
 // readers that cannot compute summaries natively yield errors.ErrUnsupported (wrapped
 // with %w) as the first error, in which case FindTraceSummaries transparently falls
-// back to loading whole traces and computing summaries from them. A refusal that
+// back to loading each trace, up to MaxSpansPerTrace, and computing its summary. A refusal that
 // carries a tracestore.ErrorReason also matches errors.ErrUnsupported when the backend
 // lacks a capability the query needs, but it names a problem with the query, which the
 // fallback would only hit again, so it is returned to the caller instead.
@@ -465,7 +464,7 @@ func (qs QueryService) FindTraceSummaries(
 		for chunk, err := range stopWhenDone(ctx, qs.traceReader.FindTraceSummaries(ctx, readerQuery)) {
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) && tracestore.ErrorReason(err) == "" {
-					qs.computeSummariesFromFullTraces(ctx, readerQuery, yield)
+					qs.computeSummariesFromTraces(ctx, readerQuery, yield)
 					return
 				}
 				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
@@ -518,7 +517,7 @@ func (qs QueryService) dispatchTraceIDSearch(
 	}
 }
 
-func (qs QueryService) computeSummariesFromFullTraces(
+func (qs QueryService) computeSummariesFromTraces(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
 	yield func(PageChunk[[]tracestore.TraceSummary], error) bool,
@@ -562,7 +561,7 @@ func (qs QueryService) loadTracesByIDs(
 			ctx,
 			qs.traceReader,
 			getTraceParamsFromIDs(ids),
-			math.MaxInt,
+			qs.options.MaxSpansPerTrace,
 		),
 		intercept,
 	)
@@ -579,6 +578,9 @@ func getTraceParamsFromIDs(ids []tracestore.FoundTraceID) []tracestore.GetTraceP
 // ArchiveTrace archives a trace specified by the given query parameters.
 // If the ArchiveTraceWriter is not configured, it returns
 // an error indicating that there is no archive span storage available.
+//
+// A trace above MaxSpansPerTrace is archived up to that limit, and the result is nil, as for a
+// complete trace. This is a known gap (RFC 0026, entry 7.1.21).
 func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTraceParams) error {
 	if qs.options.ArchiveTraceWriter == nil {
 		return errNoArchiveSpanStorage
@@ -592,7 +594,7 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		ctx,
 		qs.traceReader,
 		[]tracestore.GetTraceParams{query},
-		math.MaxInt,
+		qs.options.MaxSpansPerTrace,
 	)(func(chunks []tracestore.TraceChunk, err error) bool {
 		if err != nil {
 			archiveErr = err

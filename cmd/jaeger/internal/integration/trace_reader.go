@@ -328,6 +328,7 @@ func (r *traceReader) FindTraceSummaries(
 					ErrorSpanCount:    int(ps.GetErrorSpanCount()),
 					OrphanSpanCount:   int(ps.GetOrphanSpanCount()),
 					Services:          svcs,
+					Truncated:         ps.GetTruncated(),
 				}
 			}
 			chunk := tracestore.PageChunk[[]tracestore.TraceSummary]{

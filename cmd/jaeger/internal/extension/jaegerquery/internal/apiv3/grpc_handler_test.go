@@ -525,7 +525,7 @@ func TestFindTraceSummaries(t *testing.T) {
 	query, qp := mockGRPCFindQueries()
 	tsc.qs.On("FindTraceSummaries", matchContext, qp).
 		Return(asSeq2(querysvc.PageChunk[[]tracestore.TraceSummary]{
-			Results: []tracestore.TraceSummary{{TraceID: traceID}},
+			Results: []tracestore.TraceSummary{{TraceID: traceID, Truncated: true}, {TraceID: traceID}},
 		})).Once()
 
 	responseStream, err := tsc.client.FindTraceSummaries(context.Background(), &api_v3.FindTraceSummariesRequest{
@@ -534,8 +534,10 @@ func TestFindTraceSummaries(t *testing.T) {
 	require.NoError(t, err)
 	recv, err := responseStream.Recv()
 	require.NoError(t, err)
-	require.Len(t, recv.GetSummaries(), 1)
+	require.Len(t, recv.GetSummaries(), 2)
 	assert.Equal(t, traceID.String(), recv.GetSummaries()[0].GetTraceId())
+	assert.True(t, recv.GetSummaries()[0].GetTruncated())
+	assert.False(t, recv.GetSummaries()[1].GetTruncated())
 }
 
 func TestFindTraceSummariesPreservesNextPageToken(t *testing.T) {
