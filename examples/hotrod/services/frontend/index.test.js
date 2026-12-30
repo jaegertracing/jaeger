@@ -44,6 +44,7 @@ function loadPage(pathname = '/') {
     let header;
     const callbacks = [];
     const xhr = {
+      state() { return state; },
       done(callback) {
         if (state === 'resolved') callback(data);
         else if (state === 'pending') callbacks.push(callback);
@@ -191,4 +192,62 @@ test('uses the current base path for config and dispatch', () => {
   dispatch.resolve(ride);
   page.requests[0].resolve(config);
   assertLinks(page.rows[0]);
+});
+
+test('retries failed config and caches the successful retry', () => {
+  const page = loadPage('/hotrod');
+  page.dispatch().resolve(ride);
+  const failedRow = page.rows[0];
+  page.requests[0].reject();
+  page.dispatch().resolve(ride);
+  assertRide(page.rows[0]);
+  assert.ok(!page.rows[0].content.includes('<a '));
+  const retry = page.requests.findLast(request => request.url.startsWith('/hotrod/config?'));
+  assert.notEqual(retry, page.requests[0]);
+  assert.equal(retry.options.method, 'GET');
+  retry.resolve(config);
+  assertLinks(page.rows[0]);
+  assertRide(failedRow);
+  assert.ok(!failedRow.content.includes('<a '));
+  page.dispatch().resolve(ride);
+  assertLinks(page.rows[0]);
+  assert.equal(page.requests.filter(request => request.url.startsWith('/hotrod/config?')).length, 2);
+  assert.equal(page.logs.filter(args => args[0] === 'config').length, 1);
+});
+
+test('shares a pending config retry across overlapping rides', () => {
+  const page = loadPage();
+  const first = page.dispatch('123');
+  const firstRow = page.rows[0];
+  const second = page.dispatch('392');
+  const secondRow = page.rows[0];
+  page.requests[0].reject();
+  const secondTraceID = 'abcdefabcdefabcdefabcdefabcdefab';
+  second.resolve({ ...ride, Driver: 'T999999C' }, `00-${secondTraceID}-1234567890123456-01`);
+  first.resolve(ride);
+  assertRide(firstRow);
+  assertRide(secondRow, 'T999999C');
+  assert.ok(!firstRow.content.includes('<a '));
+  assert.ok(!secondRow.content.includes('<a '));
+  const configs = page.requests.filter(request => request.url.startsWith('/config?'));
+  assert.equal(configs.length, 2);
+  configs[1].resolve(config);
+  assertLinks(firstRow);
+  assertLinks(secondRow, 'T999999C', secondTraceID);
+});
+
+test('recovers after repeated config failures without blocking rides', () => {
+  const page = loadPage();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    page.requests.filter(request => request.url.startsWith('/config?'))[attempt].reject();
+    page.dispatch().resolve(ride);
+    assertRide(page.rows[0]);
+    assert.ok(!page.rows[0].content.includes('<a '));
+    assert.equal(page.requests.filter(request => request.url.startsWith('/config?')).length, attempt + 2);
+  }
+  page.requests.findLast(request => request.url.startsWith('/config?')).resolve(config);
+  assertLinks(page.rows[0]);
+  page.dispatch().resolve(ride);
+  assertLinks(page.rows[0]);
+  assert.equal(page.requests.filter(request => request.url.startsWith('/config?')).length, 3);
 });

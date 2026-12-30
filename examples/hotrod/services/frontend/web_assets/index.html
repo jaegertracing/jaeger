@@ -80,12 +80,19 @@ $(".uuid").html(`Your web client's id: <strong>${clientUUID}</strong>`);
 var pathPrefix = window.location.pathname;
 pathPrefix = pathPrefix != "/" ? pathPrefix : '';
 
-const configRequest = $.ajax(pathPrefix + '/config?nonse=' + Math.random(), {
-  method: 'GET',
-  success: function(data, textStatus) {
-    console.log('config', data);
-  },
-});
+let configRequest;
+function loadConfig() {
+  if (!configRequest || configRequest.state() === 'rejected') {
+    configRequest = $.ajax(pathPrefix + '/config?nonse=' + Math.random(), {
+      method: 'GET',
+      success: function(data, textStatus) {
+        console.log('config', data);
+      },
+    });
+  }
+  return configRequest;
+}
+loadConfig();
 
 $(".hotrod-button").click(function(evt) {
   lastRequestID++;
@@ -110,7 +117,7 @@ $(".hotrod-button").click(function(evt) {
 
       const duration = formatDuration(data.ETA);
       freshCar.html(`HotROD <b>${data.Driver}</b> arriving in ${duration} [req: ${requestID}, latency: ${after-before}ms]`);
-      configRequest.done(function(config) {
+      loadConfig().done(function(config) {
         if (!config || !config['jaeger']) {
           return;
         }
