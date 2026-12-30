@@ -5,6 +5,7 @@ package integration
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -52,4 +53,35 @@ func TestPurgeExternalStoragePostsToPurger(t *testing.T) {
 	t.Setenv(purgerEndpointEnv, srv.URL)
 	purgeExternalStorage(t)
 	require.Equal(t, http.MethodPost, method)
+}
+
+func TestExternalGRPCCapabilities(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	require.NoError(t, listener.Close())
+
+	server := StartNewRemoteMemoryStorage(t, port)
+	defer server.Close(t)
+	purger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer purger.Close()
+
+	t.Setenv(remoteStorageEndpointEnv, fmt.Sprintf("localhost:%d", port))
+	t.Setenv(remoteStorageWriterEndpointEnv, "")
+	t.Setenv(purgerEndpointEnv, purger.URL)
+	for _, tc := range []struct {
+		backend            string
+		includesUpperBound bool
+	}{
+		{backend: "", includesUpperBound: false},
+		{backend: "memory", includesUpperBound: true},
+	} {
+		t.Setenv(remoteStorageBackendEnv, tc.backend)
+		s := &GRPCStorageIntegrationTestSuite{}
+		s.initialize(t)
+		assert.Equal(t, tc.includesUpperBound, s.Capabilities.SearchIncludesUpperBound(), "backend %q", tc.backend)
+		s.close(t)
+	}
 }

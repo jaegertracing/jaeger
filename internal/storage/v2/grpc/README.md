@@ -57,6 +57,8 @@ Run the binary with `STORAGE=grpc`. With no `REMOTE_STORAGE_ENDPOINT`, the binar
 
 To test an external gRPC storage backend, set `REMOTE_STORAGE_ENDPOINT` to that backend. Set `REMOTE_STORAGE_WRITER_ENDPOINT` when writes use a different endpoint. Set `PURGER_ENDPOINT` to an HTTP URL that accepts POST and clears the backend; the suite calls it once before the tests start and during cleanup afterwards. Use a dedicated test backend because both calls erase its data.
 
+By default, an external backend is tested against the storage contract: a search includes spans that start at the beginning of the time range and excludes spans that start at its end. Set `REMOTE_STORAGE_BACKEND=memory` only when the external backend is Jaeger's memory store, which includes spans that start at the end of the range.
+
 ```bash
 STORAGE=grpc \
 REMOTE_STORAGE_ENDPOINT=${MY_REMOTE_STORAGE_ENDPOINT} \

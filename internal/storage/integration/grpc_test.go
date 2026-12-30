@@ -28,6 +28,7 @@ import (
 const (
 	remoteStorageEndpointEnv       = "REMOTE_STORAGE_ENDPOINT"
 	remoteStorageWriterEndpointEnv = "REMOTE_STORAGE_WRITER_ENDPOINT"
+	remoteStorageBackendEnv        = "REMOTE_STORAGE_BACKEND"
 	purgerEndpointEnv              = "PURGER_ENDPOINT"
 )
 
@@ -100,9 +101,21 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.DependencyReader, err = f.CreateDependencyReader()
 	require.NoError(t, err)
 
-	s.Capabilities = capabilities.
-		GRPC().
-		WithoutTraceSummaries()
+	var caps capabilities.Capabilities
+	if external {
+		backend := os.Getenv(remoteStorageBackendEnv)
+		switch backend {
+		case "":
+			caps = capabilities.ExternalGRPC()
+		case "memory":
+			caps = capabilities.GRPC()
+		default:
+			require.FailNow(t, "REMOTE_STORAGE_BACKEND must be empty or memory")
+		}
+	} else {
+		caps = capabilities.GRPC()
+	}
+	s.Capabilities = caps.WithoutTraceSummaries()
 	s.CleanUp = s.cleanUp
 	if external {
 		// Clear data left by an earlier run that stopped before cleanup.
@@ -154,7 +167,7 @@ func TestGRPCRemoteStorage(t *testing.T) {
 		testutils.VerifyGoLeaksOnce(t)
 	})
 	s := &GRPCStorageIntegrationTestSuite{}
-	s.initialize(t)
 	defer s.close(t)
+	s.initialize(t)
 	s.RunAll(t)
 }
