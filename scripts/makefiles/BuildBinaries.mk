@@ -196,4 +196,4 @@ build-ocb: $(OCB)
 .PHONY: build-storage-integration-tester
 build-storage-integration-tester:
 	mkdir -p ./cmd/storage-integration-tester
-	GOOS=$(GOOS) GOARCH=$(GOARCH) go test -c ./internal/storage/integration/ -o ./cmd/storage-integration-tester/jaeger-storage-integration-tester-$(GOOS)-$(GOARCH)
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go test -c ./internal/storage/integration/ -o ./cmd/storage-integration-tester/jaeger-storage-integration-tester-$(GOOS)-$(GOARCH)
