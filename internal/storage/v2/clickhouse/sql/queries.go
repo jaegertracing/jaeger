@@ -202,10 +202,30 @@ INSERT INTO
         scope_double_attributes,
         scope_int_attributes,
         scope_str_attributes,
-        scope_complex_attributes
+        scope_complex_attributes,
+        flags,
+        dropped_attributes_count,
+        dropped_events_count,
+        dropped_links_count,
+        events.dropped_attributes_count,
+        links.dropped_attributes_count,
+        links.flags,
+        resource_schema_url,
+        scope_schema_url,
+        scope_dropped_attributes_count
     )
 VALUES
     (
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
+        ?,
         ?,
         ?,
         ?,
@@ -408,7 +428,17 @@ SELECT
     mapKeys(scope_str_attributes),
     mapValues(scope_str_attributes),
     mapKeys(scope_complex_attributes),
-    mapValues(scope_complex_attributes)
+    mapValues(scope_complex_attributes),
+    flags,
+    dropped_attributes_count,
+    dropped_events_count,
+    dropped_links_count,
+    events.dropped_attributes_count,
+    links.dropped_attributes_count,
+    links.flags,
+    resource_schema_url,
+    scope_schema_url,
+    scope_dropped_attributes_count
 FROM
     spans s`
 

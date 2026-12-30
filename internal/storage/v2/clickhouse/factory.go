@@ -26,6 +26,7 @@ import (
 	clickhousemigrate "github.com/golang-migrate/migrate/v4/database/clickhouse"
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"go.opentelemetry.io/collector/config/configoptional"
 	"go.uber.org/zap"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
@@ -380,39 +381,107 @@ func (c *contextConn) QueryContext(ctx context.Context, query string, args []sql
 	return nil, sqldriver.ErrSkip
 }
 
-func (b *schemaBuilder) migrationSourceFS() (fs.FS, error) {
-	mergeTree, err := b.cfg.TableEngine.engineClause(mergeTreeFamily)
+type schemaStatement struct {
+	name  string
+	query string
+}
+
+func renderSchemaStatements(
+	cfg Configuration,
+	layout chtracestore.AttributeLayout,
+	hoistedColumns []chtracestore.HoistedColumn,
+) ([]schemaStatement, error) {
+	mergeTree, err := cfg.TableEngine.engineClause(mergeTreeFamily)
 	if err != nil {
 		return nil, err
 	}
-	aggregatingMergeTree, err := b.cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
+	aggregatingMergeTree, err := cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
 	if err != nil {
 		return nil, err
 	}
-	hoistedColumns, err := newHoistedColumns(b.cfg.HoistedAttributes)
+	cluster, err := cfg.TableEngine.clusterConfig()
 	if err != nil {
 		return nil, err
+	}
+	suffix := ""
+	if cluster != nil {
+		suffix = localTableSuffix
 	}
 	params := schemaTemplateParams{
-		TTLSeconds:           int64(b.cfg.TTL / time.Second),
+		layout:               layout,
+		TTLSeconds:           int64(cfg.TTL / time.Second),
 		MergeTree:            mergeTree,
 		AggregatingMergeTree: aggregatingMergeTree,
+		HoistedColumns:       hoistedColumns,
+		LocalTableSuffix:     suffix,
 	}
-	for _, column := range hoistedColumns {
-		params.HoistedColumns = append(params.HoistedColumns, column.Definition())
+	schema := []struct {
+		name        string
+		query       string
+		publicName  string
+		shardingKey string
+	}{
+		{"spans table", chsql.CreateSpansTable, spansTable, "cityHash64(trace_id)"},
+		{"services table", chsql.CreateServicesTable, "services", ""},
+		{"services materialized view", chsql.CreateServicesMaterializedView, "", ""},
+		{"operations table", chsql.CreateOperationsTable, "operations", ""},
+		{"operations materialized view", chsql.CreateOperationsMaterializedView, "", ""},
+		{"trace id timestamps table", chsql.CreateTraceIDTimestampsTable, "trace_id_timestamps", "cityHash64(trace_id)"},
+		{"trace id timestamps materialized view", chsql.CreateTraceIDTimestampsMaterializedView, "", ""},
+		{"attribute metadata table", chsql.CreateAttributeMetadataTable, "attribute_metadata", ""},
+		{"attribute metadata materialized view", chsql.CreateAttributeMetadataMaterializedView, "", ""},
+		{"event attribute metadata materialized view", chsql.CreateEventAttributeMetadataMaterializedView, "", ""},
+		{"link attribute metadata materialized view", chsql.CreateLinkAttributeMetadataMaterializedView, "", ""},
+		{"dependencies table", chsql.CreateDependenciesTable, dependenciesTable, "cityHash64(timestamp)"},
 	}
-	raw, err := fs.ReadFile(chsql.MigrationFiles, "000001_initial_schema.up.sql")
-	if err != nil {
-		return nil, fmt.Errorf("failed to read initial schema migration: %w", err)
+	statements := make([]schemaStatement, 0, len(schema))
+	for _, s := range schema {
+		query, err := loadTemplate(s.name, s.query, params)
+		if err != nil {
+			return nil, err
+		}
+		statements = append(statements, schemaStatement{name: s.name, query: query})
+		if cluster != nil && s.publicName != "" {
+			name := strings.TrimSuffix(s.name, "table") + "distributed table"
+			distributedQuery, err := loadTemplate(name, chsql.CreateDistributedTable, distributedTableParams{
+				Table:       s.publicName,
+				LocalTable:  s.publicName + suffix,
+				Cluster:     cluster.Name,
+				ShardingKey: s.shardingKey,
+			})
+			if err != nil {
+				return nil, err
+			}
+			statements = append(statements, schemaStatement{name: name, query: distributedQuery})
+		}
 	}
-	rendered, err := loadTemplate("000001_initial_schema.up.sql", string(raw), params)
+	return statements, nil
+}
+
+func (b *schemaBuilder) migrationSourceFS(layout chtracestore.AttributeLayout) (fs.FS, error) {
+	if layout == nil {
+		layout = chtracestore.NestedLayout{}
+	}
+	hoistedColumns, err := newHoistedColumns(b.cfg.HoistedAttributes, layout)
 	if err != nil {
 		return nil, err
 	}
+	statements, err := renderSchemaStatements(b.cfg, layout, hoistedColumns)
+	if err != nil {
+		return nil, err
+	}
+	var initial strings.Builder
+	for i, stmt := range statements {
+		if i > 0 {
+			initial.WriteString(";\n\n")
+		}
+		initial.WriteString(strings.TrimSpace(stmt.query))
+	}
+	initial.WriteString(";\n")
 	return renderedMigrationFS{
 		base: chsql.MigrationFiles,
 		rendered: map[string][]byte{
-			"000001_initial_schema.up.sql": []byte(rendered),
+			"000001_initial_schema.up.sql": []byte(initial.String()),
 		},
 	}, nil
 }
@@ -509,7 +578,7 @@ func checkRequiredSpanColumns(ctx context.Context, conn driver.Conn) error {
 	return nil
 }
 
-func (b *schemaBuilder) build(ctx context.Context, conn driver.Conn) error {
+func (b *schemaBuilder) build(ctx context.Context, conn driver.Conn, layout chtracestore.AttributeLayout, migrationFS fs.FS) error {
 	if !b.cfg.CreateSchema {
 		rawSource, err := newSourceDriver(chsql.MigrationFiles, ".")
 		if err != nil {
@@ -523,9 +592,12 @@ func (b *schemaBuilder) build(ctx context.Context, conn driver.Conn) error {
 		return checkSchemaReadOnly(ctx, conn, binaryVersion)
 	}
 
-	migrationFS, err := b.migrationSourceFS()
-	if err != nil {
-		return err
+	if migrationFS == nil {
+		var err error
+		migrationFS, err = b.migrationSourceFS(layout)
+		if err != nil {
+			return err
+		}
 	}
 
 	db := dbsql.OpenDB(&contextConnector{
@@ -675,50 +747,20 @@ var DropSchemaObjectsStatements = []string{
 
 // BaselineSchemaStatements returns the 12 schema baseline DDL statements without TTL.
 func BaselineSchemaStatements() ([]string, error) {
-	params := schemaTemplateParams{
-		TTLSeconds:           0,
-		MergeTree:            "MergeTree",
-		AggregatingMergeTree: "AggregatingMergeTree",
+	cfg := DefaultConfiguration()
+	cfg.CreateSchema = true
+	cfg.TableEngine = TableEngine{
+		MergeTree: configoptional.Some(MergeTreeEngine{}),
 	}
-	createSpansTableQuery, err := loadTemplate("create_spans_table", chsql.CreateSpansTable, params)
+	statements, err := renderSchemaStatements(cfg, chtracestore.NestedLayout{}, nil)
 	if err != nil {
 		return nil, err
 	}
-	createServicesTableQuery, err := loadTemplate("create_services_table", chsql.CreateServicesTable, params)
-	if err != nil {
-		return nil, err
+	out := make([]string, len(statements))
+	for i, s := range statements {
+		out[i] = s.query
 	}
-	createOperationsTableQuery, err := loadTemplate("create_operations_table", chsql.CreateOperationsTable, params)
-	if err != nil {
-		return nil, err
-	}
-	createTraceIDTsTableQuery, err := loadTemplate("create_trace_id_timestamps_table", chsql.CreateTraceIDTimestampsTable, params)
-	if err != nil {
-		return nil, err
-	}
-	createAttrMetadataTableQuery, err := loadTemplate("create_attribute_metadata_table", chsql.CreateAttributeMetadataTable, params)
-	if err != nil {
-		return nil, err
-	}
-	createDepsTableQuery, err := loadTemplate("create_dependencies_table", chsql.CreateDependenciesTable, params)
-	if err != nil {
-		return nil, err
-	}
-
-	return []string{
-		createSpansTableQuery,
-		createServicesTableQuery,
-		chsql.CreateServicesMaterializedView,
-		createOperationsTableQuery,
-		chsql.CreateOperationsMaterializedView,
-		createTraceIDTsTableQuery,
-		chsql.CreateTraceIDTimestampsMaterializedView,
-		createAttrMetadataTableQuery,
-		chsql.CreateAttributeMetadataMaterializedView,
-		chsql.CreateEventAttributeMetadataMaterializedView,
-		chsql.CreateLinkAttributeMetadataMaterializedView,
-		createDepsTableQuery,
-	}, nil
+	return out, nil
 }
 
 type Factory struct {
@@ -752,6 +794,13 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 	}
 
 	builder := newSchemaBuilder(cfg, opts)
+	var migrationFS fs.FS
+	if cfg.CreateSchema {
+		migrationFS, err = builder.migrationSourceFS(layout)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	f := &Factory{
 		config: cfg,
@@ -781,7 +830,7 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
-	if err := builder.build(ctx, conn); err != nil {
+	if err := builder.build(ctx, conn, layout, migrationFS); err != nil {
 		return nil, err
 	}
 

@@ -243,6 +243,7 @@ func TestBuildFieldComparison_SchemaURLWrongConstantType(t *testing.T) {
 	require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 	assert.ErrorContains(t, err, "an integer constant declares a type this comparison cannot use")
 }
+
 func TestBuildFieldComparison_OrdersDuration(t *testing.T) {
 	tests := []struct {
 		op      expression.Operator
@@ -737,15 +738,16 @@ func TestBuildFindTraceIDsQuery_WithSchemaURLFilter(t *testing.T) {
 		StartTimeMin: time.Unix(0, 0),
 		StartTimeMax: time.Unix(100, 0),
 	}
-	sqlText, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
+	q, args, err := r.buildFindTraceIDsQuery(t.Context(), query)
 	require.NoError(t, err)
+	sqlText := q.String()
 	assert.Contains(t, sqlText, "s.resource_schema_url = ?")
 	assert.Contains(t, sqlText, "s.scope_schema_url = ?")
 	assert.Equal(t, []any{
 		"https://opentelemetry.io/schemas/1.24.0",
 		"https://opentelemetry.io/schemas/1.21.0",
-		time.Unix(0, 0),
-		time.Unix(100, 0),
+		time.Unix(0, 0).UnixNano(),
+		time.Unix(100, 0).UnixNano(),
 		testReaderConfig.DefaultSearchDepth,
 	}, args)
 }
@@ -1391,7 +1393,7 @@ func TestBuildFilterCondition_ExistsNeAndMembership_Refusals(t *testing.T) {
 		},
 		{
 			name:   "exists on a field without a column mapping",
-			filter: call(expression.OpExists, fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL)),
+			filter: call(expression.OpExists, fieldRef(expression.LevelSpan, "unknownField")),
 			err:    tracestore.ErrFilterUnsupported,
 		},
 		{
@@ -1446,7 +1448,7 @@ func TestBuildFilterCondition_ExistsNeAndMembership_Refusals(t *testing.T) {
 		},
 		{
 			name:   "not_in on a field without a column mapping",
-			filter: call(expression.OpNotIn, fieldRef(expression.LevelResource, expression.ResourceFieldSchemaURL), list("", "v")),
+			filter: call(expression.OpNotIn, fieldRef(expression.LevelSpan, "unknownField"), list("", "v")),
 			err:    tracestore.ErrFilterUnsupported,
 		},
 		{
@@ -1764,7 +1766,7 @@ func TestBuildFilterCondition_Regex_Refusals(t *testing.T) {
 		},
 		{
 			name:   "a field without a column",
-			filter: call(expression.OpRegex, fieldRef(expression.LevelScope, expression.ScopeFieldSchemaURL), str("v")),
+			filter: call(expression.OpRegex, fieldRef(expression.LevelSpan, "unknownField"), str("v")),
 			err:    tracestore.ErrFilterUnsupported,
 		},
 		{

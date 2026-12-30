@@ -22,7 +22,8 @@ CREATE TABLE
             double_attributes Map(String, Float64),
             int_attributes Map(String, Int64),
             str_attributes Map(String, String),
-            complex_attributes Map(String, String)
+            complex_attributes Map(String, String),
+            dropped_attributes_count UInt32
         ),
         links Nested (
             trace_id String,
@@ -32,7 +33,9 @@ CREATE TABLE
             double_attributes Map(String, Float64),
             int_attributes Map(String, Int64),
             str_attributes Map(String, String),
-            complex_attributes Map(String, String)
+            complex_attributes Map(String, String),
+            dropped_attributes_count UInt32,
+            flags UInt32
         ),
         service_name String,
         resource_bool_attributes Map(String, Bool),
@@ -47,6 +50,13 @@ CREATE TABLE
         scope_int_attributes Map(String, Int64),
         scope_str_attributes Map(String, String),
         scope_complex_attributes Map(String, String),
+        resource_schema_url String,
+        scope_schema_url String,
+        flags UInt32,
+        dropped_attributes_count UInt32,
+        dropped_events_count UInt32,
+        dropped_links_count UInt32,
+        scope_dropped_attributes_count UInt32,
         `span_str` Nullable(String) MATERIALIZED if(mapContains(str_attributes, 'gen_ai.request.model'), str_attributes['gen_ai.request.model'], NULL) CODEC(ZSTD(1)),
         `span_int` Nullable(Int64) MATERIALIZED if(mapContains(int_attributes, 'gen_ai.usage.input_tokens'), int_attributes['gen_ai.usage.input_tokens'], NULL) CODEC(ZSTD(1)),
         `span_double` Nullable(Float64) MATERIALIZED if(mapContains(double_attributes, 'ratio'), double_attributes['ratio'], NULL) CODEC(ZSTD(1)),
