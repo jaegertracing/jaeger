@@ -67,45 +67,29 @@ func (h *getTraceErrorsHandler) handle(
 		return nil, types.GetTraceErrorsOutput{}, err
 	}
 
-	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
-	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
-
-	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
+	trace, err := loadTrace(ctx, h.queryService, params)
+	if err != nil {
+		return nil, types.GetTraceErrorsOutput{}, err
+	}
 
 	// Pass 1: collect all error candidates.
 	var candidates []errorCandidate
-	var parentOf map[string]string
-	traceFound := false
-
-	for trace, err := range aggregatedIter {
-		if err != nil {
+	for pos, span := range jptrace.SpanIter(trace.Spans) {
+		if err := ctx.Err(); err != nil {
 			return nil, types.GetTraceErrorsOutput{}, err
 		}
+		if span.Status().Code() == ptrace.StatusCodeError {
+			candidates = append(candidates, errorCandidate{
+				pos:    pos,
+				span:   span,
+				spanID: span.SpanID().String(),
+			})
+		}
+	}
 
-		traceFound = true
-		traceHasErrors := false
-		for pos, span := range jptrace.SpanIter(trace) {
-			if err := ctx.Err(); err != nil {
-				return nil, types.GetTraceErrorsOutput{}, err
-			}
-			if span.Status().Code() == ptrace.StatusCodeError {
-				traceHasErrors = true
-				candidates = append(candidates, errorCandidate{
-					pos:    pos,
-					span:   span,
-					spanID: span.SpanID().String(),
-				})
-			}
-		}
-		if !traceHasErrors {
-			continue
-		}
-
-		if parentOf == nil {
-			parentOf = make(map[string]string)
-		}
-		for _, span := range jptrace.SpanIter(trace) {
+	parentOf := make(map[string]string)
+	if len(candidates) > 0 {
+		for _, span := range jptrace.SpanIter(trace.Spans) {
 			parentID := ""
 			if !span.ParentSpanID().IsEmpty() {
 				parentID = span.ParentSpanID().String()
@@ -114,11 +98,7 @@ func (h *getTraceErrorsHandler) handle(
 		}
 	}
 
-	if !traceFound {
-		return nil, types.GetTraceErrorsOutput{}, errors.New("trace not found")
-	}
-
-	// TotalErrorCount is the full count before any limit is applied.
+	// TotalErrorCount counts every loaded error span, before the limit of the tool is applied.
 	totalErrors := len(candidates)
 
 	// Pass 2: identify propagated errors and compute depth using the full span tree.
@@ -142,6 +122,7 @@ func (h *getTraceErrorsHandler) handle(
 		TraceID:         input.TraceID,
 		TotalErrorCount: totalErrors,
 		Spans:           errorSpans,
+		TraceTruncated:  trace.Truncated,
 	}
 
 	return nil, output, nil

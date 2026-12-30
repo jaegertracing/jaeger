@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"math"
 	"time"
 
@@ -20,11 +19,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
-
-// queryServiceGetTracesInterface defines the interface we need from QueryService for get_span_details
-type queryServiceGetTracesInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error]
-}
 
 // getSpanDetailsHandler implements the get_span_details MCP tool.
 // This tool fetches full OTLP details (attributes, events, links, status) for specific spans
@@ -66,46 +60,30 @@ func (h *getSpanDetailsHandler) handle(
 		spanIDSet[spanID] = struct{}{}
 	}
 
-	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
-	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
-
-	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
+	trace, err := loadTrace(ctx, h.queryService, params)
+	if err != nil {
+		return nil, types.GetSpanDetailsOutput{}, err
+	}
 
 	// Collect spans matching the requested span IDs
 	var spanDetails []types.SpanDetail
-	traceFound := false
+	for pos, span := range jptrace.SpanIter(trace.Spans) {
+		spanIDStr := span.SpanID().String()
 
-	for trace, err := range aggregatedIter {
-		if err != nil {
-			// For singular lookups, return error directly
-			return nil, types.GetSpanDetailsOutput{}, fmt.Errorf("failed to get trace: %w", err)
+		// Check if this span ID is in the requested set
+		if _, found := spanIDSet[spanIDStr]; found {
+			detail := buildSpanDetail(pos, span)
+			spanDetails = append(spanDetails, detail)
+
+			// Remove from set to track which spans we've found
+			delete(spanIDSet, spanIDStr)
 		}
-
-		traceFound = true
-
-		// Iterate through all spans in the trace
-		for pos, span := range jptrace.SpanIter(trace) {
-			spanIDStr := span.SpanID().String()
-
-			// Check if this span ID is in the requested set
-			if _, found := spanIDSet[spanIDStr]; found {
-				detail := buildSpanDetail(pos, span)
-				spanDetails = append(spanDetails, detail)
-
-				// Remove from set to track which spans we've found
-				delete(spanIDSet, spanIDStr)
-			}
-		}
-	}
-
-	if !traceFound {
-		return nil, types.GetSpanDetailsOutput{}, errors.New("trace not found")
 	}
 
 	output := types.GetSpanDetailsOutput{
-		TraceID: input.TraceID,
-		Spans:   spanDetails,
+		TraceID:        input.TraceID,
+		Spans:          spanDetails,
+		TraceTruncated: trace.Truncated,
 	}
 
 	// Report any span IDs that were not found

@@ -443,3 +443,73 @@ func TestFindTracesHandler_ColumnListSchemaMatchesBehavior(t *testing.T) {
 	assert.Equal(t, refused, schemaSaysNoColumnList(t, input),
 		"the find_traces schema must say %q exactly when a column list is refused; got %v", types.NoColumnList, err)
 }
+
+// storageSummaryReader is a storage that computes trace summaries itself.
+type storageSummaryReader struct {
+	*memory.Store
+	summary tracestore.TraceSummary
+}
+
+func (r *storageSummaryReader) FindTraceSummaries(
+	context.Context,
+	tracestore.TraceQueryParams,
+) iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error] {
+	return func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
+		yield(tracestore.PageChunk[[]tracestore.TraceSummary]{Results: []tracestore.TraceSummary{r.summary}}, nil)
+	}
+}
+
+func TestFindTracesHandler_Handle_TraceTruncated(t *testing.T) {
+	for _, tt := range truncationTestCases {
+		t.Run(tt.name, func(t *testing.T) {
+			store, err := memory.NewStore(memory.Configuration{MaxTraces: 10}, tenancy.Options{})
+			require.NoError(t, err)
+			for _, batch := range makeSpanBatches(tt.storedSpans) {
+				batch.ResourceSpans().At(0).Resource().Attributes().PutStr("service.name", "service-a")
+				require.NoError(t, store.WriteTraces(context.Background(), batch))
+			}
+			readers := []struct {
+				name   string
+				reader tracestore.Reader
+			}{
+				{
+					name:   "summary computed by the query service",
+					reader: store,
+				},
+				{
+					name: "summary computed by the storage",
+					reader: &storageSummaryReader{
+						Store: store,
+						summary: tracestore.TraceSummary{
+							TraceID:   testTraceIDBytes,
+							SpanCount: tt.loadedSpans,
+							Truncated: tt.expectTruncated,
+						},
+					},
+				},
+			}
+			for _, rr := range readers {
+				t.Run(rr.name, func(t *testing.T) {
+					handler := &findTracesHandler{
+						queryService: querysvc.NewQueryService(
+							rr.reader, store, querysvc.QueryServiceOptions{MaxSpansPerTrace: testMaxSpansPerTrace},
+						),
+						maxResults: 100,
+					}
+
+					_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.FindTracesInput{
+						SQL: `
+							SELECT DISTINCT trace_id
+							FROM spans
+							WHERE between(start_time, '2025-12-31T00:00:00Z', '2026-01-02T00:00:00Z')`,
+					})
+
+					require.NoError(t, err)
+					require.Len(t, output.Traces, 1)
+					assert.Equal(t, tt.loadedSpans, output.Traces[0].SpanCount)
+					assert.Equal(t, tt.expectTruncated, output.Traces[0].TraceTruncated)
+				})
+			}
+		})
+	}
+}

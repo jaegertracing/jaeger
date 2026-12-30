@@ -155,7 +155,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_trace_errors",
 		Description: "Get full details for all error-status spans in a trace. " +
 			"Results may be truncated to the server limit; " +
-			"compare total_error_count with the number of returned spans to detect truncation. " +
+			"compare total_error_count with the number of returned spans to detect this. " +
+			"trace_truncated reports a different cut: Jaeger did not load every span of the trace. " +
 			"Spans are ordered leaf-first: errors with no errored descendants come first, deepest first, " +
 			"so a truncated subset keeps likely root causes and drops the errors they propagated into.",
 		Annotations: toolAnnotations,
@@ -168,7 +169,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"(e.g. 'rootID/parentID/spanID'). " +
 			"Results may be truncated to the server limit, keeping a depth-first prefix " +
 			"(later roots and sibling subtrees are omitted); " +
-			"compare total_span_count with the number of returned spans to detect truncation. " +
+			"compare total_span_count with the number of returned spans to detect this. " +
+			"trace_truncated reports a different cut: Jaeger did not load every span of the trace. " +
 			"Does NOT include attributes, events, or links.",
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))

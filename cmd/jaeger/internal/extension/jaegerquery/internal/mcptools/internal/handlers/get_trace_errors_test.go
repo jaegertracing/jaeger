@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"iter"
 	"math"
 	"slices"
 	"testing"
@@ -15,10 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
-	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 )
 
 func TestGetTraceErrorsHandler_Handle_NonFiniteAttributes(t *testing.T) {
@@ -275,17 +272,7 @@ func TestGetTraceErrorsHandler_Handle_MultipleIterations(t *testing.T) {
 		{spanID: "span002", operation: "/api/error2", hasError: true, errorMessage: "Error 2"},
 	})
 
-	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				// Yield multiple batches successfully - they should be merged
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
-			}
-		},
-	}
-
-	handler := &getTraceErrorsHandler{queryService: mock}
+	handler := &getTraceErrorsHandler{queryService: newQueryServiceWithBatches(testTrace1, testTrace2)}
 
 	input := types.GetTraceErrorsInput{
 		TraceID: traceID,
@@ -829,4 +816,40 @@ func TestGetTraceErrorsHandler_Handle_MixedDepthErrors(t *testing.T) {
 	require.Len(t, output.Spans, 1)
 	assert.Equal(t, spanIDToHex(deepID), output.Spans[0].SpanID,
 		"deeper error span (depth 2) should be selected over shallower one (depth 1)")
+}
+
+func TestGetTraceErrorsHandler_Handle_TraceTruncated(t *testing.T) {
+	for _, tt := range truncationTestCases {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &getTraceErrorsHandler{
+				queryService: newQueryServiceWithBatches(makeSpanBatches(tt.storedSpans)...),
+			}
+
+			_, output, err := handler.handle(
+				context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID},
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.loadedSpans, output.TotalErrorCount)
+			assert.Equal(t, tt.expectTruncated, output.TraceTruncated)
+		})
+	}
+}
+
+// TestGetTraceErrorsHandler_Handle_ToolLimitIsNotTraceTruncated checks that the limit of the tool
+// on returned spans does not set the field about the limit on loaded spans.
+func TestGetTraceErrorsHandler_Handle_ToolLimitIsNotTraceTruncated(t *testing.T) {
+	handler := &getTraceErrorsHandler{
+		queryService:             newQueryServiceWithBatches(makeSpanBatches(testMaxSpansPerTrace)...),
+		maxSpanDetailsPerRequest: 1,
+	}
+
+	_, output, err := handler.handle(
+		context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{TraceID: testTraceID},
+	)
+
+	require.NoError(t, err)
+	assert.Len(t, output.Spans, 1)
+	assert.Equal(t, testMaxSpansPerTrace, output.TotalErrorCount)
+	assert.False(t, output.TraceTruncated)
 }

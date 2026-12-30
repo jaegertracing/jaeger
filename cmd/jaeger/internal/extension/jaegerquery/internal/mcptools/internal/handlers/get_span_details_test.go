@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"iter"
 	"math"
 	"strings"
 	"testing"
@@ -312,20 +311,12 @@ func TestGetSpanDetailsHandler_Handle_PartialResults(t *testing.T) {
 		{spanID: spanID1, operation: "/api/test1"},
 	})
 
-	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				// Yield first batch successfully
-				if !yield([]ptrace.Traces{testTrace1}, nil) {
-					return // Stop if consumer doesn't want more
-				}
-				// Yield error - for singular lookups this should abort
-				yield(nil, errors.New("database connection failed"))
-			}
-		},
-	}
+	queryService := querysvc.NewQueryService(&batchReader{
+		batches: []ptrace.Traces{testTrace1},
+		err:     errors.New("database connection failed"),
+	}, nil, querysvc.QueryServiceOptions{})
 
-	handler := &getSpanDetailsHandler{queryService: mock, maxSpanDetailsPerRequest: 50}
+	handler := &getSpanDetailsHandler{queryService: queryService, maxSpanDetailsPerRequest: 50}
 
 	input := types.GetSpanDetailsInput{
 		TraceID: traceID,
@@ -353,17 +344,10 @@ func TestGetSpanDetailsHandler_Handle_MultipleIterations(t *testing.T) {
 		{spanID: spanID2, operation: "/api/test2"},
 	})
 
-	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				// Yield multiple batches successfully - they should be merged
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
-			}
-		},
+	handler := &getSpanDetailsHandler{
+		queryService:             newQueryServiceWithBatches(testTrace1, testTrace2),
+		maxSpanDetailsPerRequest: 50,
 	}
-
-	handler := &getSpanDetailsHandler{queryService: mock, maxSpanDetailsPerRequest: 50}
 
 	input := types.GetSpanDetailsInput{
 		TraceID: traceID,
@@ -755,4 +739,27 @@ func TestParseSpanID(t *testing.T) {
 		_, err := parseSpanID("0000000000000000")
 		require.EqualError(t, err, "span ID must not be all zero")
 	})
+}
+
+func TestGetSpanDetailsHandler_Handle_TraceTruncated(t *testing.T) {
+	for _, tt := range truncationTestCases {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &getSpanDetailsHandler{
+				queryService:             newQueryServiceWithBatches(makeSpanBatches(tt.storedSpans)...),
+				maxSpanDetailsPerRequest: 50,
+			}
+			input := types.GetSpanDetailsInput{TraceID: testTraceID}
+			for i := range tt.storedSpans {
+				input.SpanIDs = append(input.SpanIDs, testSpanID(i).String())
+			}
+
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+
+			require.NoError(t, err)
+			assert.Len(t, output.Spans, tt.loadedSpans)
+			assert.Equal(t, tt.expectTruncated, output.TraceTruncated)
+			// A stored span that was not loaded is reported as not found.
+			assert.Equal(t, tt.expectTruncated, output.Error != "")
+		})
+	}
 }

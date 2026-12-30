@@ -6,7 +6,6 @@ package handlers
 import (
 	"context"
 	"errors"
-	"iter"
 	"testing"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
-	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
@@ -508,16 +506,7 @@ func TestGetTraceTopologyHandler_Handle_MultipleIterations(t *testing.T) {
 		{spanID: childSpanID, parentSpanID: rootSpanID, operation: "/api/child"},
 	})
 
-	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
-			}
-		},
-	}
-
-	handler := &getTraceTopologyHandler{queryService: mock}
+	handler := &getTraceTopologyHandler{queryService: newQueryServiceWithBatches(testTrace1, testTrace2)}
 
 	input := types.GetTraceTopologyInput{TraceID: traceID, Depth: 0}
 	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
@@ -1024,4 +1013,41 @@ func withStartOrder(td ptrace.Traces, spanIDs ...string) ptrace.Traces {
 		}
 	}
 	return td
+}
+
+func TestGetTraceTopologyHandler_Handle_TraceTruncated(t *testing.T) {
+	for _, tt := range truncationTestCases {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &getTraceTopologyHandler{
+				queryService: newQueryServiceWithBatches(makeSpanBatches(tt.storedSpans)...),
+			}
+
+			_, output, err := handler.handle(
+				context.Background(), &mcp.CallToolRequest{}, types.GetTraceTopologyInput{TraceID: testTraceID},
+			)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.loadedSpans, output.TotalSpanCount)
+			assert.Len(t, output.Spans, tt.loadedSpans)
+			assert.Equal(t, tt.expectTruncated, output.TraceTruncated)
+		})
+	}
+}
+
+// TestGetTraceTopologyHandler_Handle_ToolLimitIsNotTraceTruncated checks that the limit of the tool
+// on returned spans does not set the field about the limit on loaded spans.
+func TestGetTraceTopologyHandler_Handle_ToolLimitIsNotTraceTruncated(t *testing.T) {
+	handler := &getTraceTopologyHandler{
+		queryService:             newQueryServiceWithBatches(makeSpanBatches(testMaxSpansPerTrace)...),
+		maxSpanDetailsPerRequest: 1,
+	}
+
+	_, output, err := handler.handle(
+		context.Background(), &mcp.CallToolRequest{}, types.GetTraceTopologyInput{TraceID: testTraceID},
+	)
+
+	require.NoError(t, err)
+	assert.Len(t, output.Spans, 1)
+	assert.Equal(t, testMaxSpansPerTrace, output.TotalSpanCount)
+	assert.False(t, output.TraceTruncated)
 }

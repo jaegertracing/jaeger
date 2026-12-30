@@ -15,9 +15,10 @@ type GetSpanDetailsInput struct {
 
 // GetSpanDetailsOutput defines the output of the get_span_details MCP tool.
 type GetSpanDetailsOutput struct {
-	TraceID string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
-	Spans   []SpanDetail `json:"spans,omitempty" jsonschema:"List of span details"`
-	Error   string       `json:"error,omitempty" jsonschema:"Error message if some spans were not found"`
+	TraceID        string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
+	Spans          []SpanDetail `json:"spans,omitempty" jsonschema:"List of span details"`
+	Error          string       `json:"error,omitempty" jsonschema:"Error message if some spans were not found"`
+	TraceTruncated bool         `json:"trace_truncated" jsonschema:"True if the trace has more spans than Jaeger loaded; a span reported as not found may then exist"`
 }
 
 // SpanDetail contains full OTLP span data including attributes, events, and links.

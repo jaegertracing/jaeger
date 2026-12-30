@@ -121,12 +121,12 @@ func limitSpansPerTrace(
 	}
 }
 
-// aggregateTraceChunks merges the chunks of each trace into one chunk, for the consumers that need every
+// AggregateTraceChunks merges the chunks of each trace into one chunk, for the consumers that need every
 // span of a trace at once. It modifies the spans of the first chunk of each trace, so the caller must
 // not use the chunks of seq afterwards. The result is Truncated when any of the merged chunks is. A
 // trace without spans is left out. After an error, only the trace that was being merged is still
 // returned, without the spans that the error cut off.
-func aggregateTraceChunks(seq iter.Seq2[[]tracestore.TraceChunk, error]) iter.Seq2[tracestore.TraceChunk, error] {
+func AggregateTraceChunks(seq iter.Seq2[[]tracestore.TraceChunk, error]) iter.Seq2[tracestore.TraceChunk, error] {
 	return func(yield func(tracestore.TraceChunk, error) bool) {
 		trace := tracestore.TraceChunk{Spans: ptrace.NewTraces()}
 		for chunks, err := range seq {

@@ -21,6 +21,7 @@ type GetTraceTopologyOutput struct {
 	TraceID        string         `json:"trace_id"         jsonschema:"Unique identifier for the trace"`
 	TotalSpanCount int            `json:"total_span_count" jsonschema:"Total number of spans in the trace. With depth 0 a shorter spans list means the per-request limit cut it; with depth > 0 truncated_children marks where the depth limit cut the tree"`
 	Spans          []TopologySpan `json:"spans"            jsonschema:"Flat depth-first list of spans (possibly truncated to server-configured limit); Path encodes parent-child relationships"`
+	TraceTruncated bool           `json:"trace_truncated" jsonschema:"True if the trace has more spans than Jaeger loaded; total_span_count and spans then cover only the loaded spans"`
 }
 
 // TopologySpan represents a span in the flat trace topology output.
