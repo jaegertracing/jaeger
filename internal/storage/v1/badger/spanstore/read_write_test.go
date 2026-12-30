@@ -403,10 +403,19 @@ func TestFindTraceIDsBefore1970(t *testing.T) {
 	starts := map[uint64]time.Time{
 		1: time.Unix(0, -5500),
 		2: time.Unix(0, -3000),
+		3: time.Unix(0, -1800),
+		4: time.Unix(0, -1500),
+		5: time.Unix(0, -1001),
+		6: time.Unix(0, -1000),
+		7: time.Unix(0, -1),
+		8: time.Unix(0, 0),
+		9: time.Unix(0, 1000),
 	}
 	queries := []spanstore.TraceQueryParameters{
 		{},
 		{ServiceName: "service"},
+		{ServiceName: "service", OperationName: "operation"},
+		{ServiceName: "service", Tags: map[string]string{"k": "v"}},
 		{DurationMin: time.Millisecond},
 	}
 	runFactoryTest(t, func(tb testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
@@ -418,11 +427,18 @@ func TestFindTraceIDsBefore1970(t *testing.T) {
 				Process:       model.NewProcess("service", nil),
 				StartTime:     start,
 				Duration:      time.Second,
+				Tags:          model.KeyValues{model.String("k", "v")},
 			}))
 		}
 		for _, query := range queries {
 			for upper, expected := range map[int64][]uint64{
-				-1500: {1, 2},
+				-1500: {1, 2, 3},
+				-1001: {1, 2, 3, 4},
+				-1000: {1, 2, 3, 4, 5},
+				-1:    {1, 2, 3, 4, 5, 6},
+				0:     {1, 2, 3, 4, 5, 6, 7},
+				1000:  {1, 2, 3, 4, 5, 6, 7, 8},
+				2000:  {1, 2, 3, 4, 5, 6, 7, 8, 9},
 				-5200: {1}, // in the same microsecond as the first span
 			} {
 				query.StartTimeMin, query.StartTimeMax = time.Unix(0, -10_000), time.Unix(0, upper)
@@ -434,6 +450,47 @@ func TestFindTraceIDsBefore1970(t *testing.T) {
 				}
 				assert.ElementsMatch(tb, expected, found, "%+v, upper bound %d ns", query, upper)
 			}
+		}
+	})
+}
+
+func TestFindTraceIDsEpochBoundary(t *testing.T) {
+	t.Parallel()
+	runFactoryTest(t, func(tb testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		write := func(id, span uint64, ns int64, service string, duration time.Duration) {
+			require.NoError(tb, sw.WriteSpan(context.Background(), &model.Span{
+				TraceID: model.NewTraceID(0, id), SpanID: model.NewSpanID(span),
+				Process: model.NewProcess(service, nil), OperationName: "operation",
+				StartTime: time.Unix(0, ns), Duration: duration,
+			}))
+		}
+		// The two spans share a timestamp key. Only the later span has the
+		// requested service and duration, and it starts exactly on the bound.
+		write(1, 1, -1800, "other", time.Microsecond)
+		write(1, 2, -1500, "service", time.Second)
+		write(2, 3, -1700, "service", time.Second)
+		write(3, 4, 1000, "service", time.Second)
+		write(4, 5, -2001, "service", time.Second)
+		write(5, 6, -2000, "service", time.Second)
+		for _, query := range []spanstore.TraceQueryParameters{
+			{ServiceName: "service"}, {DurationMin: time.Millisecond},
+		} {
+			query.StartTimeMin, query.StartTimeMax = time.Unix(0, -1999), time.Unix(0, -1500)
+			ids, err := sr.FindTraceIDs(context.Background(), &query)
+			require.NoError(tb, err)
+			assert.Equal(tb, []model.TraceID{model.NewTraceID(0, 2)}, ids)
+		}
+		for _, query := range []spanstore.TraceQueryParameters{{}, {ServiceName: "service"}} {
+			query.StartTimeMin, query.StartTimeMax = time.Unix(0, -3000), time.Unix(0, -2000)
+			ids, err := sr.FindTraceIDs(t.Context(), &query)
+			require.NoError(tb, err)
+			assert.Equal(tb, []model.TraceID{model.NewTraceID(0, 4)}, ids)
+
+			query.StartTimeMin, query.StartTimeMax = time.Unix(0, -2000), time.Unix(0, 2000)
+			query.NumTraces = 1
+			ids, err = sr.FindTraceIDs(t.Context(), &query)
+			require.NoError(tb, err)
+			assert.Equal(tb, []model.TraceID{model.NewTraceID(0, 3)}, ids)
 		}
 	})
 }

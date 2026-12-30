@@ -80,6 +80,33 @@ func TestEncodingTypes(t *testing.T) {
 	})
 }
 
+func TestBoundaryReadErrors(t *testing.T) {
+	t.Parallel()
+	runWithBadger(t, func(store *badger.DB, t *testing.T) {
+		span := createDummySpan()
+		span.StartTime = time.Unix(0, -1800)
+		cache := NewCacheStore(store, time.Hour)
+		writer := NewSpanWriter(store, cache, time.Hour)
+		reader := NewTraceReader(store, cache, false)
+		require.NoError(t, writer.WriteSpan(t.Context(), &span))
+
+		// Leave the index intact but make the primary value unreadable.
+		key, _, err := createTraceKV(&span, protoEncoding, model.TimeAsEpochMicroseconds(span.StartTime))
+		require.NoError(t, err)
+		require.NoError(t, store.Update(func(txn *badger.Txn) error {
+			return txn.SetEntry(&badger.Entry{Key: key, Value: []byte{0x08}, UserMeta: protoEncoding})
+		}))
+		for _, query := range []spanstore.TraceQueryParameters{
+			{}, {ServiceName: "service"}, {DurationMin: time.Millisecond},
+		} {
+			query.StartTimeMin = time.Unix(0, -2000)
+			query.StartTimeMax = time.Unix(0, -1500)
+			_, err := reader.FindTraceIDs(t.Context(), &query)
+			require.Error(t, err)
+		}
+	})
+}
+
 func TestDecodeErrorReturns(t *testing.T) {
 	t.Parallel()
 	garbage := []byte{0x08}
