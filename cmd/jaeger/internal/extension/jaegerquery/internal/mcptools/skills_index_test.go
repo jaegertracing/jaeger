@@ -66,7 +66,7 @@ func TestBuiltinSkillIndexMatchesFrontmatter(t *testing.T) {
 // fails the test if the file does not open with one.
 func skillFrontmatterOf(t *testing.T, content []byte) []byte {
 	t.Helper()
-	text := string(content)
+	text := strings.ReplaceAll(string(content), "\r\n", "\n")
 	require.True(t, strings.HasPrefix(text, "---\n"),
 		"skill file does not open with YAML frontmatter")
 	rest := text[len("---\n"):]
@@ -79,6 +79,7 @@ func skillFrontmatterOf(t *testing.T, content []byte) []byte {
 // keyed by the path the entry links to. An entry may wrap over several lines,
 // and entries are separated by a blank line.
 func parseSkillsIndex(index string) map[string]string {
+	index = strings.ReplaceAll(index, "\r\n", "\n")
 	entries := map[string]string{}
 	for _, block := range strings.Split(index, "\n\n") {
 		block = strings.TrimSpace(block)
