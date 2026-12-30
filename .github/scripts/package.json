@@ -1,7 +1,7 @@
 {
   "name": "jaeger-ci-scripts",
   "version": "1.0.0",
-  "description": "Jaeger CI scripts for managing pull request quotas and other automation tasks.",
+  "description": "Jaeger CI scripts and their tests.",
   "scripts": {
     "test": "jest",
     "test:coverage": "jest --coverage",
@@ -10,7 +10,6 @@
   "keywords": [
     "github",
     "pull-request",
-    "quota",
     "management"
   ],
   "author": "Jaeger Team",
@@ -25,6 +24,7 @@
     "jest": "30.5.2"
   },
   "overrides": {
+    "glob": "14.0.6",
     "minimatch": "11.0.10"
   },
   "jest": {
@@ -40,9 +40,6 @@
       "<rootDir>/actions"
     ],
     "collectCoverageFrom": [
-      "actions/pr-quota-manager/pr-quota-manager.js",
-      "actions/pr-duplicates/pr-duplicates.js",
-      "actions/pr-linked-issue/pr-linked-issue.js",
       "scripts/ci-summary-report-publish.js"
     ]
   }

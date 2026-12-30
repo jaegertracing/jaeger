@@ -90,10 +90,14 @@ func (b *Binary) Start(t *testing.T) {
 // escalated to SIGKILL, which cannot be caught or ignored, so Stop always
 // terminates the process rather than trusting it to cooperate.
 //
+// The escalation fails the test, because a killed binary did not finish its
+// shutdown: the data that it accepted and had not stored yet is lost, and a
+// later test that reads the storage fails far from the cause.
+//
 // It is safe to call more than once (and after the process has already exited):
 // once the process has been reaped, signalling it returns os.ErrProcessDone,
 // which is treated as a successful stop.
-func (b *Binary) Stop(t *testing.T) {
+func (b *Binary) Stop(t testing.TB) {
 	t.Helper()
 	timeout := b.ShutdownTimeout
 	if timeout == 0 {
@@ -118,7 +122,7 @@ func (b *Binary) Stop(t *testing.T) {
 	case <-exited:
 		t.Logf("%s exited on SIGTERM", b.Name)
 	case <-time.After(timeout):
-		t.Logf("%s did not exit within %v of SIGTERM, sending SIGKILL", b.Name, timeout)
+		t.Errorf("%s did not exit within %v of SIGTERM, sending SIGKILL", b.Name, timeout)
 		if err := b.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("Failed to kill %s process: %v", b.Name, err)
 		}

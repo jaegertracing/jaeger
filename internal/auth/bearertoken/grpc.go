@@ -9,18 +9,11 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 )
 
 const Key = "bearer.token"
-
-type tokenatedServerStream struct {
-	grpc.ServerStream
-	context context.Context
-}
-
-func (tss *tokenatedServerStream) Context() context.Context {
-	return tss.context
-}
 
 // extract bearer token from the metadata
 func ValidTokenFromGRPCMetadata(ctx context.Context, bearerHeader string) (string, error) {
@@ -51,10 +44,7 @@ func NewStreamServerInterceptor() grpc.StreamServerInterceptor {
 			return err
 		}
 
-		return handler(srv, &tokenatedServerStream{
-			ServerStream: ss,
-			context:      ContextWithBearerToken(ss.Context(), bearerToken),
-		})
+		return handler(srv, grpcserverstream.WithContext(ContextWithBearerToken(ss.Context(), bearerToken), ss))
 	}
 }
 

@@ -39,6 +39,12 @@ var ErrProjectionUnsupported = tracestore.Unsupported("a column list is not supp
 // The same query is valid on a deployment with the gate on.
 var ErrPaginationDisabled = tracestore.Unsupported("pagination is disabled")
 
+// ErrFindTracesDisabled is returned by FindTraces while DisableFindTracesGate is enabled. It
+// gives the flag because the client that sees it may have to ask the operator for the call back.
+var ErrFindTracesDisabled = tracestore.Unsupported("FindTraces is disabled by the feature gate " +
+	DisableFindTracesGate.ID() + "; search for trace summaries or spans, and then request the traces by ID. " +
+	"The operator can restore FindTraces with --feature-gates=-" + DisableFindTracesGate.ID())
+
 // ErrInterceptorFilter reports that a query interceptor returned a filter jaeger-query will not
 // send to storage. It is deliberately in neither refusal family: the caller's request was fine,
 // and the fault is in the extension this deployment configured.

@@ -335,6 +335,94 @@ func TestAggregateTracesWithLimit_ExactLimitThenOverflow(t *testing.T) {
 	assert.Contains(t, warnings[0], fmt.Sprintf("trace has more than %d spans", 3))
 }
 
+func TestAggregateSingleTraceWithLimit(t *testing.T) {
+	createTrace := func(spanCount int) ptrace.Traces {
+		trace := ptrace.NewTraces()
+		spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+		for range spanCount {
+			spans.AppendEmpty().SetTraceID(pcommon.TraceID([16]byte{1}))
+		}
+		return trace
+	}
+	tests := []struct {
+		name                  string
+		maxSize               int
+		batches               [][]ptrace.Traces
+		expectedPulledBatches int
+		expectedSpans         int
+		expectedTruncated     bool
+	}{
+		{
+			name:    "stops at the batch that exceeds the limit",
+			maxSize: 4,
+			batches: [][]ptrace.Traces{
+				{createTrace(1), createTrace(1), createTrace(1)},
+				{createTrace(1)},
+				{createTrace(1)},
+				{createTrace(1)},
+			},
+			expectedPulledBatches: 3,
+			expectedSpans:         4,
+			expectedTruncated:     true,
+		},
+		{
+			name:    "stops at a first batch that exceeds the limit",
+			maxSize: 4,
+			batches: [][]ptrace.Traces{
+				{createTrace(5)},
+				{createTrace(1)},
+			},
+			expectedPulledBatches: 1,
+			expectedSpans:         4,
+			expectedTruncated:     true,
+		},
+		{
+			name:    "loads a trace at the limit whole",
+			maxSize: 4,
+			batches: [][]ptrace.Traces{
+				{createTrace(2)},
+				{createTrace(2)},
+			},
+			expectedPulledBatches: 2,
+			expectedSpans:         4,
+		},
+		{
+			name:    "loads every batch without a limit",
+			maxSize: 0,
+			batches: [][]ptrace.Traces{
+				{createTrace(2)},
+				{createTrace(2)},
+			},
+			expectedPulledBatches: 2,
+			expectedSpans:         4,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pulledBatches := 0
+			tracesSeq := func(yield func([]ptrace.Traces, error) bool) {
+				for _, batch := range tt.batches {
+					pulledBatches++
+					if !yield(batch, nil) {
+						return
+					}
+				}
+			}
+			var result []ptrace.Traces
+			for trace, err := range AggregateSingleTraceWithLimit(tracesSeq, tt.maxSize) {
+				require.NoError(t, err)
+				result = append(result, trace)
+			}
+			require.Len(t, result, 1)
+			assert.Equal(t, tt.expectedPulledBatches, pulledBatches)
+			assert.Equal(t, tt.expectedSpans, result[0].SpanCount())
+			firstSpan := result[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			_, hasWarning := firstSpan.Attributes().Get(WarningsAttribute)
+			assert.Equal(t, tt.expectedTruncated, hasWarning)
+		})
+	}
+}
+
 func TestMarkAndCheckTruncated(t *testing.T) {
 	trace := ptrace.NewTraces()
 	firstSpan := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()

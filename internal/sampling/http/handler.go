@@ -12,7 +12,6 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/jaegertracing/jaeger/internal/metrics"
-	p2json "github.com/jaegertracing/jaeger/internal/uimodel/converter/v1/json"
 )
 
 const mimeTypeApplicationJSON = "application/json"
@@ -113,10 +112,10 @@ func (h *Handler) serveSamplingHTTP(
 }
 
 func (h *Handler) encodeProto(strategy *api_v2.SamplingStrategyResponse) ([]byte, error) {
-	str, err := p2json.SamplingStrategyResponseToJSON(strategy)
+	str, err := samplingStrategyResponseToJSON(strategy)
 	if err != nil {
 		h.metrics.BadProtoFailures.Inc(1)
-		return nil, fmt.Errorf("SamplingStrategyResponseToJSON failed: %w", err)
+		return nil, fmt.Errorf("cannot encode sampling strategy as JSON: %w", err)
 	}
 	h.metrics.SamplingRequestSuccess.Inc(1)
 	return []byte(str), nil

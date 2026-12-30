@@ -85,10 +85,24 @@ func fromAPIFilterCapabilities(caps *api_v3.FilterCapabilities) *tracestore.Filt
 	}
 }
 
-func createTraceReader(logger *zap.Logger, port int) (*traceReader, error) {
+// requestHeaders implements credentials.PerRPCCredentials, because that is the
+// one dial option with which gRPC adds headers to unary and streaming calls
+// alike.
+type requestHeaders map[string]string
+
+func (h requestHeaders) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
+	return h, nil
+}
+
+func (requestHeaders) RequireTransportSecurity() bool {
+	return false
+}
+
+func createTraceReader(logger *zap.Logger, port int, headers map[string]string) (*traceReader, error) {
 	logger.Info("Creating the trace reader", zap.Int("port", port))
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithPerRPCCredentials(requestHeaders(headers)),
 	}
 
 	cc, err := grpc.NewClient(ports.PortToHostPort(port), opts...)

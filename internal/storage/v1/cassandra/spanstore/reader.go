@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 	"time"
 
 	"go.opentelemetry.io/collector/featuregate"
@@ -133,7 +132,6 @@ type CoreSpanReader interface {
 	GetServices(ctx context.Context) ([]string, error)
 	GetOperations(ctx context.Context, query tracestore.OperationQueryParams) ([]tracestore.Operation, error)
 	GetTrace(ctx context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error)
-	FindTraces(ctx context.Context, traceQuery *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error]
 	FindTraceIDs(ctx context.Context, traceQuery *tracestore.TraceQueryParams) ([]dbmodel.TraceID, error)
 }
 
@@ -268,30 +266,6 @@ func validateQuery(p *tracestore.TraceQueryParams) error {
 		return ErrDurationAndTagQueryNotSupported
 	}
 	return nil
-}
-
-// FindTraces retrieves traces that match the traceQuery
-func (s *SpanReader) FindTraces(ctx context.Context, traceQuery *tracestore.TraceQueryParams) iter.Seq2[dbmodel.Trace, error] {
-	return func(yield func(dbmodel.Trace, error) bool) {
-		dbTraceIDs, err := s.FindTraceIDs(ctx, traceQuery)
-		if err != nil {
-			yield(dbmodel.Trace{}, err)
-			return
-		}
-		for _, traceID := range dbTraceIDs {
-			spans, err := s.GetTrace(ctx, traceID)
-			if err != nil {
-				s.logger.Error("Failure to read trace", zap.String("trace_id", traceID.String()), zap.Error(err))
-				continue
-			}
-			if len(spans) == 0 {
-				continue
-			}
-			if !yield(dbmodel.Trace{Spans: spans}, nil) {
-				return
-			}
-		}
-	}
 }
 
 // FindTraceIDs retrieve traceIDs that match the traceQuery

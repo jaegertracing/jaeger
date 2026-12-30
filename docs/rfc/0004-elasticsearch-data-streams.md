@@ -3,7 +3,7 @@
 - **Status:** Partially Implemented
 - **Author:** Yuri Shkuro
 - **Created:** 2026-06-18
-- **Last Updated:** 2026-06-21
+- **Last Updated:** 2026-12-29
 - **Issue:** [#4708](https://github.com/jaegertracing/jaeger/issues/4708)
 - **Supersedes:** [Google Doc proposal](https://docs.google.com/document/d/1WDQJmHGjnyck5h1DDvZf4ZJnTaXEF-wUvR6k_lipWJ4), [Draft ADR PR #7974](https://github.com/jaegertracing/jaeger/pull/7974)
 
@@ -526,7 +526,7 @@ With a known time range (e.g., 1-hour window):
 
 This is a **100–1000× improvement**. A lookup index that maps `trace_id → (min_start, max_end)` makes this possible.
 
-Note: ES/OpenSearch have no bloom-filter-based shard pruning for arbitrary keyword fields. The `can_match` phase only uses min/max timestamp metadata. Custom `routing` by trace_id would help point-gets but breaks time-range queries (FindTraces) and is incompatible with data streams. There is no way to solve this problem from the query side alone.
+Note: ES/OpenSearch have no bloom-filter-based shard pruning for arbitrary keyword fields. The `can_match` phase only uses min/max timestamp metadata. Custom `routing` by trace_id would help point-gets but breaks time-range queries (FindTraceIDs) and is incompatible with data streams. There is no way to solve this problem from the query side alone.
 
 #### Solution: `jaeger.trace_timestamps` Index
 
@@ -626,7 +626,7 @@ This holds because:
 
 This index solves the GetTrace time-range problem. It does NOT solve TraceSummary (which requires root service/operation, span count, error count, per-service breakdown). Maintaining a full TraceSummary via scripted upserts would require complex scripts with conditional logic (root span detection, counters) and significantly higher update frequency.
 
-Recommendation: TraceSummary remains client-computed via the existing `SummaryReader` fallback (FindTraces + `computeSummaries()` in Go). The trace-timestamps index is focused and minimal.
+Recommendation: TraceSummary remains client-computed via the existing fallback of the query service (`FindTraceIDs`, `GetTraces`, and `computeSummaries()` in Go). The trace-timestamps index is focused and minimal.
 
 #### Retention and Cleanup
 

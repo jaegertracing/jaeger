@@ -88,9 +88,9 @@ type Expected struct {
 	// SpanIDs maps each readable span ID to its OTLP span ID in hex, so that a
 	// failure can be traced back to a line of the YAML file.
 	SpanIDs map[string]string `yaml:"-" json:"spanIds"`
-	// Nodes is in the order that RFC 0023, section 5.3 gives. The YAML file
-	// states the nodes in that order.
-	Nodes []Node `yaml:"nodes" json:"nodes"`
+	// Nodes holds the service nodes in the order that RFC 0023, section 5.3
+	// gives. The YAML file states them in that order.
+	Nodes []ServiceNode `yaml:"nodes" json:"nodes"`
 	// Links is sorted by caller and then by callee.
 	Links []Link `yaml:"links" json:"links,omitempty"`
 	// Graphs holds the expected output of the graph derivations that the
@@ -101,23 +101,24 @@ type Expected struct {
 	Paths [][][]string `yaml:"paths" json:"paths,omitempty"`
 }
 
-// Node is the expected output of the nodes derivation for one node.
-type Node struct {
-	// Entry is empty for a synthetic node.
-	Entry string `yaml:"entry" json:"entry,omitempty"`
-	// Spans holds every span of the node, the entry span included, sorted by
-	// start time and then by ID. The YAML file states the spans in that order.
+// ServiceNode is the expected output of the nodes derivation for one service node.
+type ServiceNode struct {
+	// EntrySpan is empty for a synthetic service node.
+	EntrySpan string `yaml:"entry" json:"entry,omitempty"`
+	// Spans holds every span of the service node, the entry span included,
+	// sorted by start time and then by ID. The YAML file states the spans in
+	// that order.
 	Spans []string `yaml:"spans" json:"spans,omitempty"`
-	// Parent is the entry span of the parent node.
+	// Parent is the entry span of the parent service node.
 	Parent     string `yaml:"parent" json:"parent,omitempty"`
 	CallerSpan string `yaml:"caller" json:"caller,omitempty"`
-	// Synthetic reports whether the node stands for a callee that reported no
-	// spans. The YAML file states the service of such a node.
-	Synthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
-	// For a node with an entry span, Service, Instance and Endpoint are copied
-	// from the entry span when the fixture is materialized, and the YAML file
-	// does not state them. For a synthetic node, the YAML file states Service,
-	// and Endpoint is copied from the caller span.
+	// IsSynthetic reports whether the service node stands for a callee that
+	// reported no spans. The YAML file states the service of such a service node.
+	IsSynthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
+	// For a service node with an entry span, Service, Instance and Endpoint are
+	// copied from the entry span when the fixture is materialized, and the YAML
+	// file does not state them. For a synthetic service node, the YAML file
+	// states Service, and Endpoint is copied from the caller span.
 	Service  string `yaml:"service" json:"service"`
 	Instance string `yaml:"-" json:"instance,omitempty"`
 	Endpoint string `yaml:"-" json:"endpoint"`
@@ -127,11 +128,11 @@ type Node struct {
 type MergedNode struct {
 	// Key is the node key, which is a list of values.
 	Key []string `yaml:"key" json:"key"`
-	// Parent is the position of the parent merged node in the list, counted
-	// from zero. It is absent for a merged node without a parent.
-	Parent    *int `yaml:"parent" json:"parent,omitempty"`
-	Count     int  `yaml:"count" json:"count"`
-	Synthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
+	// ParentIndex is the position of the parent merged node in the list,
+	// counted from zero. It is absent for a merged node without a parent.
+	ParentIndex *int `yaml:"parent" json:"parent,omitempty"`
+	Count       int  `yaml:"count" json:"count"`
+	IsSynthetic bool `yaml:"synthetic" json:"synthetic,omitempty"`
 	// Duration and SelfTime are in milliseconds in the YAML file and in
 	// nanoseconds in the generated file.
 	Duration int64 `yaml:"duration" json:"durationNanos,omitempty"`
@@ -320,26 +321,26 @@ func (s spec) expected() Expected {
 		expected.SpanIDs[spanSpec.ID] = derivedID(spanSpec.ID)
 	}
 	for i := range s.Expect.Nodes {
-		node := &s.Expect.Nodes[i]
-		derivedNode := Node{
-			Entry:      derivedID(node.Entry),
-			Parent:     derivedID(node.Parent),
-			CallerSpan: derivedID(node.CallerSpan),
-			Synthetic:  node.Synthetic,
+		serviceNode := &s.Expect.Nodes[i]
+		derivedServiceNode := ServiceNode{
+			EntrySpan:   derivedID(serviceNode.EntrySpan),
+			Parent:      derivedID(serviceNode.Parent),
+			CallerSpan:  derivedID(serviceNode.CallerSpan),
+			IsSynthetic: serviceNode.IsSynthetic,
 		}
-		if node.Synthetic {
-			derivedNode.Service = node.Service
-			derivedNode.Endpoint = spansByID[node.CallerSpan].name()
+		if serviceNode.IsSynthetic {
+			derivedServiceNode.Service = serviceNode.Service
+			derivedServiceNode.Endpoint = spansByID[serviceNode.CallerSpan].name()
 		} else {
-			entry := spansByID[node.Entry]
-			derivedNode.Service = entry.Service
-			derivedNode.Instance = entry.Instance
-			derivedNode.Endpoint = entry.name()
+			entry := spansByID[serviceNode.EntrySpan]
+			derivedServiceNode.Service = entry.Service
+			derivedServiceNode.Instance = entry.Instance
+			derivedServiceNode.Endpoint = entry.name()
 		}
-		for _, readableID := range node.Spans {
-			derivedNode.Spans = append(derivedNode.Spans, derivedID(readableID))
+		for _, readableID := range serviceNode.Spans {
+			derivedServiceNode.Spans = append(derivedServiceNode.Spans, derivedID(readableID))
 		}
-		expected.Nodes = append(expected.Nodes, derivedNode)
+		expected.Nodes = append(expected.Nodes, derivedServiceNode)
 	}
 	expected.Links = append(expected.Links, s.Expect.Links...)
 	slices.SortFunc(expected.Links, func(a, b Link) int {
@@ -350,12 +351,12 @@ func (s spec) expected() Expected {
 			expected.Graphs = make(map[string][]MergedNode)
 		}
 		// The YAML file states durations in milliseconds.
-		derivedNodes := slices.Clone(mergedNodes)
-		for i := range derivedNodes {
-			derivedNodes[i].Duration *= int64(time.Millisecond)
-			derivedNodes[i].SelfTime *= int64(time.Millisecond)
+		derivedMergedNodes := slices.Clone(mergedNodes)
+		for i := range derivedMergedNodes {
+			derivedMergedNodes[i].Duration *= int64(time.Millisecond)
+			derivedMergedNodes[i].SelfTime *= int64(time.Millisecond)
 		}
-		expected.Graphs[name] = derivedNodes
+		expected.Graphs[name] = derivedMergedNodes
 	}
 	expected.Paths = s.Expect.Paths
 	return expected

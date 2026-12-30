@@ -16,8 +16,7 @@ import (
 )
 
 type TraceReader struct {
-	// Cassandra does not compute trace summaries natively; fall back to
-	// FindTraces + client-side aggregation.
+	// Cassandra does not compute trace summaries.
 	tracestore.UnsupportedTraceSummaries
 	// SpanSearch is unsupported in Cassandra for now.
 	tracestore.UnsupportedSpanSearch
@@ -57,21 +56,6 @@ func (r *TraceReader) GetTraces(ctx context.Context, traceIDs ...tracestore.GetT
 				continue
 			}
 			td := FromDBModel(spans)
-			if !yield([]ptrace.Traces{td}, nil) {
-				return
-			}
-		}
-	}
-}
-
-func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		for trace, err := range r.reader.FindTraces(ctx, &query) {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-			td := FromDBModel(trace.Spans)
 			if !yield([]ptrace.Traces{td}, nil) {
 				return
 			}
