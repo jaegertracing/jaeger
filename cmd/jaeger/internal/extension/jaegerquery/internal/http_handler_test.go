@@ -40,7 +40,6 @@ import (
 	depsmocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
-	ui "github.com/jaegertracing/jaeger/internal/uimodel"
 )
 
 const millisToNanosMultiplier = int64(time.Millisecond / time.Nanosecond)
@@ -82,16 +81,6 @@ func tracesIter(traces ...ptrace.Traces) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
 		yield(traces, nil)
 	}
-}
-
-// structuredTraceResponse is similar to structuredResponse but defines `data`
-// explicitly as []*ui.Trace, making it easier to parse & validate.
-type structuredTraceResponse struct {
-	Traces []*ui.Trace       `json:"data"`
-	Total  int               `json:"total"`
-	Limit  int               `json:"limit"`
-	Offset int               `json:"offset"`
-	Errors []structuredError `json:"errors"`
 }
 
 func initializeTestServerWithHandler(t *testing.T, queryOptions querysvc.QueryServiceOptions, options ...HandlerOption) *testServer {
@@ -160,12 +149,17 @@ func TestLogOnServerError(t *testing.T) {
 	qs := querysvc.NewQueryService(traceReader, dependencyStorage, querysvc.QueryServiceOptions{})
 	h := NewAPIHandler(qs, HandlerOptions.Logger(logger))
 	e := errors.New("test error")
-	h.handleError(&httptest.ResponseRecorder{}, e, http.StatusInternalServerError)
-	require.Len(t, logs.All(), 1)
-	log := logs.All()[0]
-	assert.Equal(t, "HTTP handler, Internal Server Error", log.Message)
-	require.Len(t, log.Context, 1)
-	assert.Equal(t, e, log.Context[0].Interface)
+	for statusCode, message := range map[int]string{
+		http.StatusInternalServerError: "HTTP handler, Internal Server Error",
+		http.StatusGatewayTimeout:      "HTTP handler, Gateway Timeout",
+	} {
+		h.handleError(&httptest.ResponseRecorder{}, e, statusCode)
+		entries := logs.TakeAll()
+		require.Len(t, entries, 1)
+		assert.Equal(t, message, entries[0].Message)
+		require.Len(t, entries[0].Context, 1)
+		assert.Equal(t, e, entries[0].Context[0].Interface)
+	}
 }
 
 // httpResponseErrWriter implements the http.ResponseWriter interface that returns an error on Write.

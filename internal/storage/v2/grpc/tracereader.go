@@ -139,35 +139,6 @@ func (tr *TraceReader) GetOperations(
 	return operations, nil
 }
 
-func (tr *TraceReader) FindTraces(
-	ctx context.Context,
-	params tracestore.TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		query, err := toProtoQueryParameters(params)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		rpcCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		stream, err := tr.client.FindTraces(rpcCtx, &storage.FindTracesRequest{Query: query})
-		if err != nil {
-			yield(nil, fmt.Errorf("failed to execute FindTraces: %w", readerError(err)))
-			return
-		}
-		for received, err := stream.Recv(); !errors.Is(err, io.EOF); received, err = stream.Recv() {
-			if err != nil {
-				yield(nil, fmt.Errorf("received error from grpc stream: %w", readerError(err)))
-				return
-			}
-			if !yield([]ptrace.Traces{received.ToTraces()}, nil) {
-				return
-			}
-		}
-	}
-}
-
 // readerError restores the error types marked by readerStatus at the storage boundary.
 func readerError(err error) error {
 	return tracestore.ErrorFromStatus(err, errorInfoDomain)

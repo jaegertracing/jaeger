@@ -89,7 +89,7 @@ func TestTenancyWithMemory(t *testing.T) {
 
 	s := &E2EStorageIntegration{
 		ConfigFile:         "../../config.yaml",
-		ConfigOverlays:     []string{"testdata/overlay-tenancy.yaml"},
+		ConfigOverlays:     []string{"config-overlays/tenancy.yaml"},
 		SkipStorageCleaner: true,
 	}
 	s.e2eInitialize(t, "memory_tenancy")
@@ -110,7 +110,7 @@ func TestTenancyWithRemoteStorage(t *testing.T) {
 
 	remoteBackend := &E2EStorageIntegration{
 		ConfigFile:         "../../config-remote-storage-backend.yaml",
-		ConfigOverlays:     []string{"testdata/overlay-tenancy.yaml"},
+		ConfigOverlays:     []string{"config-overlays/tenancy.yaml"},
 		SkipStorageCleaner: true,
 		HealthCheckPort:    12133,
 		MetricsPort:        8887,
@@ -122,7 +122,7 @@ func TestTenancyWithRemoteStorage(t *testing.T) {
 
 	collector := &E2EStorageIntegration{
 		ConfigFile:         "../../config-remote-storage.yaml",
-		ConfigOverlays:     []string{"testdata/overlay-tenancy.yaml"},
+		ConfigOverlays:     []string{"config-overlays/tenancy.yaml"},
 		SkipStorageCleaner: true,
 	}
 	collector.e2eInitialize(t, "grpc_tenancy")
@@ -178,8 +178,8 @@ func TestTenancyWithBatching(t *testing.T) {
 	s := &E2EStorageIntegration{
 		ConfigFile: "../../config.yaml",
 		ConfigOverlays: []string{
-			"testdata/overlay-tenancy.yaml",
-			"testdata/overlay-tenancy-batching.yaml",
+			"config-overlays/tenancy.yaml",
+			"config-overlays/tenancy-batching.yaml",
 		},
 		SkipStorageCleaner: true,
 	}

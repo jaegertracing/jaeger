@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Applies the contribution policy to the open pull requests: their labels,
-# the notice comment and the closing of an abandoned one. This is a dry run:
-# every run of the `reconcile` job reports in its job summary what it would
-# change, and changes nothing.
+# the notice comment and the closing of an abandoned one. Every run of the
+# `reconcile` job reports the changes it plans in its job summary, and its log
+# says how many it made.
 
-name: 'PR Lifecycle (dry run)'
+name: 'PR Lifecycle'
 
 on:
   # Every event below runs the workflow file of the default branch. The
@@ -74,19 +74,17 @@ jobs:
       group: pr-lifecycle
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    # The permissions of a dry run. A run with `write: true` needs
-    # `issues: write` and `pull-requests: write`.
     permissions:
       actions: read # to restore the cache of the previous run
       checks: read # the gathering reads the check status of each pull request
       contents: read
-      issues: read
-      pull-requests: read
+      issues: write # write mode of the action requires it, with pull-requests: write
+      pull-requests: write
       statuses: read
     steps:
-      # The step does not set `write`, so the action changes nothing.
-      - uses: jaegertracing/maintainer-tools/pr-lifecycle@5b7d4b6b185fbded3c1777fbaba24f9d6f693e9b # main
+      - uses: jaegertracing/maintainer-tools/pr-lifecycle@25dc2c846a37d70bdf80322472a11645edd326d0 # main
         with:
+          write: true
           # A pull request gets `stale` after this many days without
           # activity by a person, while the next step is its author's.
           idle-notice-days: 14
