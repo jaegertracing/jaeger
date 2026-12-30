@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	dbsql "database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -121,9 +122,9 @@ var localTableEngine = TableEngine{
 	MergeTree: configoptional.Some(MergeTreeEngine{}),
 }
 
-// buildSchema renders the schema for cfg as NewFactory does, with the attribute layout and the
-// hoisted columns that cfg selects.
-func buildSchema(cfg Configuration) (*schemaBuilder, error) {
+// buildSchema renders the schema statements for cfg as NewFactory does, with the attribute
+// layout and the hoisted columns that cfg selects.
+func buildSchema(cfg Configuration) ([]schemaStatement, error) {
 	layout, err := cfg.attributeLayout()
 	if err != nil {
 		return nil, err
@@ -132,23 +133,8 @@ func buildSchema(cfg Configuration) (*schemaBuilder, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newSchemaBuilder(cfg, layout, hoistedColumns)
+	return renderSchemaStatements(cfg, layout, hoistedColumns)
 }
-
-// schemaQuery returns the statement newSchemaBuilder renders under the given name for
-// localTableEngine and no TTL, so the tests expect exactly what the factory executes.
-func schemaQuery(t *testing.T, name string) string {
-	builder, err := buildSchema(Configuration{CreateSchema: true, TableEngine: localTableEngine})
-	require.NoError(t, err)
-	for _, stmt := range builder.statements {
-		if stmt.name == name {
-			return stmt.query
-		}
-	}
-	require.Failf(t, "unknown schema statement", "%s", name)
-	return ""
-}
-
 func TestNewFactory_Errors(t *testing.T) {
 	servicesCreationQuery := `CREATE TABLE
     IF NOT EXISTS services (name String) ENGINE = AggregatingMergeTree
@@ -384,6 +370,7 @@ func TestNewSchemaBuilder_Errors(t *testing.T) {
 		Protocol:     "http",
 		Addresses:    []string{srv.Listener.Addr().String()},
 		CreateSchema: true,
+		TableEngine:  localTableEngine,
 	}
 	opts, err := Options(context.Background(), cfg)
 	require.NoError(t, err)
@@ -395,8 +382,11 @@ func TestNewSchemaBuilder_Errors(t *testing.T) {
 			return &mockSourceDriver{firstErr: errors.New("mock binary version error")}, nil
 		}
 		b := newSchemaBuilder(cfg, opts)
-		err := b.build(context.Background())
-		require.ErrorContains(t, err, "failed to determine binary schema version: mock binary version error")
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+		err = b.build(context.Background(), conn)
+		require.ErrorContains(t, err, "failed to apply migrations: mock binary version error")
 	})
 
 	t.Run("source driver error", func(t *testing.T) {
@@ -406,7 +396,10 @@ func TestNewSchemaBuilder_Errors(t *testing.T) {
 			return nil, errors.New("mock source driver error")
 		}
 		b := newSchemaBuilder(cfg, opts)
-		err = b.build(context.Background())
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+		err = b.build(context.Background(), conn)
 		require.ErrorContains(t, err, "failed to create migration source driver: mock source driver error")
 	})
 
@@ -417,7 +410,10 @@ func TestNewSchemaBuilder_Errors(t *testing.T) {
 			return nil, errors.New("mock database driver error")
 		}
 		b := newSchemaBuilder(cfg, opts)
-		err = b.build(context.Background())
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+		err = b.build(context.Background(), conn)
 		require.ErrorContains(t, err, "failed to create migration database driver: mock database driver error")
 	})
 
@@ -428,82 +424,173 @@ func TestNewSchemaBuilder_Errors(t *testing.T) {
 			return nil, errors.New("mock migrate instance error")
 		}
 		b := newSchemaBuilder(cfg, opts)
-		err = b.build(context.Background())
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+		err = b.build(context.Background(), conn)
 		require.ErrorContains(t, err, "failed to create migrate instance: mock migrate instance error")
 	})
 }
 
-func TestSchemaBuilder_VersionChecking(t *testing.T) {
-	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
-	defer srv.Close()
+func schemaReadOnlyTestServer(t *testing.T, hasMigrations bool, version int64, dirty uint8, spanCols []string) *httptest.Server {
+	fakeServer := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+	t.Cleanup(fakeServer.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		query := string(body)
+		switch {
+		case strings.Contains(query, "name = 'schema_migrations'"):
+			block := chproto.NewBlock()
+			block.AddColumn("1", "UInt8")
+			if hasMigrations {
+				block.Append(uint8(1))
+			}
+			var buf proto.Buffer
+			block.Encode(&buf, clickhouse.ClientTCPProtocolVersion)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(buf.Buf)
+		case strings.Contains(query, "FROM schema_migrations"):
+			block := chproto.NewBlock()
+			block.AddColumn("version", "Int64")
+			block.AddColumn("dirty", "UInt8")
+			block.Append(version, dirty)
+			var buf proto.Buffer
+			block.Encode(&buf, clickhouse.ClientTCPProtocolVersion)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(buf.Buf)
+		case strings.Contains(query, "FROM system.columns"):
+			block := chproto.NewBlock()
+			block.AddColumn("name", "String")
+			for _, col := range spanCols {
+				block.Append(col)
+			}
+			var buf proto.Buffer
+			block.Encode(&buf, clickhouse.ClientTCPProtocolVersion)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(buf.Buf)
+		default:
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			fakeServer.Config.Handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
 
-	cfg := Configuration{
-		Protocol:     "http",
-		Addresses:    []string{srv.Listener.Addr().String()},
-		CreateSchema: false,
-	}
-	opts, err := Options(context.Background(), cfg)
-	require.NoError(t, err)
+func TestSchemaBuilder_VersionChecking(t *testing.T) {
+	t.Run("binary version error", func(t *testing.T) {
+		srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
+		defer srv.Close()
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
+		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		orig := newSourceDriver
+		defer func() { newSourceDriver = orig }()
+		newSourceDriver = func(_ fs.FS, _ string) (source.Driver, error) {
+			return &mockSourceDriver{firstErr: errors.New("mock binary version error")}, nil
+		}
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
+		require.ErrorContains(t, err, "failed to determine binary schema version: mock binary version error")
+	})
 
 	t.Run("database version newer than binary refuses startup", func(t *testing.T) {
-		b := newSchemaBuilder(cfg, opts)
-
-		// Set up mock driver where database version is 3, while binary is 2
-		orig := newDatabaseDriver
-		defer func() { newDatabaseDriver = orig }()
-		newDatabaseDriver = func(db *dbsql.DB, config *clickhousemigrate.Config) (database.Driver, error) {
-			drv, err := orig(db, config)
-			require.NoError(t, err)
-			return &mockVersionDriver{Driver: drv, version: 3}, nil
+		srv := schemaReadOnlyTestServer(t, true, 3, 0, nil)
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
 		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
-		err = b.build(context.Background())
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
 		require.ErrorContains(t, err, "database schema version 3 is newer than binary version 2")
 	})
 
-	t.Run("database version equal to binary allows startup", func(t *testing.T) {
-		b := newSchemaBuilder(cfg, opts)
-
-		orig := newDatabaseDriver
-		defer func() { newDatabaseDriver = orig }()
-		newDatabaseDriver = func(db *dbsql.DB, config *clickhousemigrate.Config) (database.Driver, error) {
-			drv, err := orig(db, config)
-			require.NoError(t, err)
-			return &mockVersionDriver{Driver: drv, version: 2}, nil
+	t.Run("database version older than binary refuses startup", func(t *testing.T) {
+		srv := schemaReadOnlyTestServer(t, true, 1, 0, nil)
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
 		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
-		err = b.build(context.Background())
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
+		require.ErrorContains(t, err, "database schema version 1 is older than binary version 2")
+	})
+
+	t.Run("dirty database schema refuses startup", func(t *testing.T) {
+		srv := schemaReadOnlyTestServer(t, true, 2, 1, nil)
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
+		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
+		require.ErrorContains(t, err, "database schema is dirty at version 2")
+	})
+
+	t.Run("database version equal to binary allows startup", func(t *testing.T) {
+		srv := schemaReadOnlyTestServer(t, true, 2, 0, nil)
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
+		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
 		require.NoError(t, err)
 	})
 
-	t.Run("database version check error", func(t *testing.T) {
-		b := newSchemaBuilder(cfg, opts)
-
-		orig := newDatabaseDriver
-		defer func() { newDatabaseDriver = orig }()
-		newDatabaseDriver = func(db *dbsql.DB, config *clickhousemigrate.Config) (database.Driver, error) {
-			drv, err := orig(db, config)
-			require.NoError(t, err)
-			return &mockVersionDriver{Driver: drv, err: errors.New("mock version error")}, nil
+	t.Run("unversioned schema missing required column refuses startup", func(t *testing.T) {
+		srv := schemaReadOnlyTestServer(t, false, 0, 0, []string{"id", "trace_id"})
+		cfg := Configuration{
+			Protocol:     "http",
+			Addresses:    []string{srv.Listener.Addr().String()},
+			CreateSchema: false,
 		}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
-		err = b.build(context.Background())
-		require.ErrorContains(t, err, "failed to read database schema version")
+		b := newSchemaBuilder(cfg, opts)
+		err = b.build(context.Background(), conn)
+		require.ErrorContains(t, err, "spans table is missing required column")
 	})
-}
-
-type mockVersionDriver struct {
-	database.Driver
-	version int
-	dirty   bool
-	err     error
-}
-
-func (m *mockVersionDriver) Version() (int, bool, error) {
-	if m.err != nil {
-		return 0, false, m.err
-	}
-	return m.version, m.dirty, nil
 }
 
 func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
@@ -514,6 +601,7 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 		Protocol:     "http",
 		Addresses:    []string{srv.Listener.Addr().String()},
 		CreateSchema: true,
+		TableEngine:  localTableEngine,
 	}
 	opts, err := Options(context.Background(), cfg)
 	require.NoError(t, err)
@@ -522,6 +610,9 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 		b := newSchemaBuilder(cfg, opts)
 		b.backoffInitialInterval = 1 * time.Millisecond
 		b.backoffMaxElapsedTime = 200 * time.Millisecond
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
 		attempts := 0
 		orig := newDatabaseDriver
@@ -541,7 +632,7 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 			}, nil
 		}
 
-		err = b.build(context.Background())
+		err = b.build(context.Background(), conn)
 		require.NoError(t, err)
 		assert.Equal(t, 2, attempts)
 	})
@@ -550,6 +641,9 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 		b := newSchemaBuilder(cfg, opts)
 		b.backoffInitialInterval = 1 * time.Millisecond
 		b.backoffMaxElapsedTime = 10 * time.Millisecond
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
 		orig := newDatabaseDriver
 		defer func() { newDatabaseDriver = orig }()
@@ -564,7 +658,7 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 			}, nil
 		}
 
-		err = b.build(context.Background())
+		err = b.build(context.Background(), conn)
 		require.ErrorContains(t, err, "schema migration dirty after backoff")
 	})
 
@@ -572,6 +666,9 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 		b := newSchemaBuilder(cfg, opts)
 		b.backoffInitialInterval = 50 * time.Millisecond
 		b.backoffMaxElapsedTime = 5 * time.Second
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
 
 		orig := newDatabaseDriver
 		defer func() { newDatabaseDriver = orig }()
@@ -592,7 +689,7 @@ func TestSchemaBuilder_ConcurrencyAndRetry(t *testing.T) {
 			cancel()
 		}()
 
-		err = b.build(ctx)
+		err = b.build(ctx, conn)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }
@@ -719,7 +816,8 @@ func TestLoadTemplate(t *testing.T) {
 
 func TestCreateSpansTableTemplate(t *testing.T) {
 	t.Run("without TTL", func(t *testing.T) {
-		queryWithoutTTL := schemaQuery(t, "spans table")
+		queryWithoutTTL, err := loadTemplate("test_no_ttl", sql.CreateSpansTable, schemaTemplateParams{TTLSeconds: 0, MergeTree: "MergeTree"})
+		require.NoError(t, err)
 		assert.NotContains(t, queryWithoutTTL, "TTL start_time")
 	})
 
@@ -737,7 +835,7 @@ func TestCreateSpansTableTemplate(t *testing.T) {
 func TestSchemaBuilder_AttributeLayout(t *testing.T) {
 	for _, layout := range []string{"nested", "map"} {
 		t.Run(layout+" layout", func(t *testing.T) {
-			builder, err := buildSchema(Configuration{
+			statements, err := buildSchema(Configuration{
 				CreateSchema:    true,
 				TableEngine:     localTableEngine,
 				AttributeLayout: layout,
@@ -789,7 +887,7 @@ func TestSchemaBuilder_AttributeLayout(t *testing.T) {
 			})
 			require.NoError(t, err)
 			var queries []string
-			for _, statement := range builder.statements {
+			for _, statement := range statements {
 				switch statement.name {
 				case "spans table",
 					"attribute metadata materialized view",
@@ -808,7 +906,7 @@ func TestSchemaBuilder_AttributeLayout(t *testing.T) {
 // three hoisted attributes have a text index. Each index follows its column, and the column
 // without the section gets none.
 func TestSchemaBuilder_TextIndex(t *testing.T) {
-	builder, err := buildSchema(Configuration{
+	statements, err := buildSchema(Configuration{
 		CreateSchema: true,
 		TableEngine:  localTableEngine,
 		HoistedAttributes: []HoistedAttribute{
@@ -840,6 +938,75 @@ func TestSchemaBuilder_TextIndex(t *testing.T) {
 	})
 	require.NotEqual(t, -1, spansTableIndex)
 	clickhousetest.VerifyQuerySnapshot(t, builder.statements[spansTableIndex].query)
+=======
+// TestCreateSpansTable_HoistedColumns snapshots the spans table with one hoisted column per
+// stored type and level, a key that needs escaping, a column name that is a keyword, and a
+// codec that ClickHouse stores in another spelling.
+func TestCreateSpansTable_HoistedColumns(t *testing.T) {
+	hoisted, err := newHoistedColumns([]HoistedAttribute{
+		{
+			Key:    "gen_ai.request.model",
+			Level:  "span",
+			Type:   "string",
+			Column: "span_str",
+		},
+		{
+			Key:    "gen_ai.usage.input_tokens",
+			Level:  "span",
+			Type:   "int",
+			Column: "span_int",
+		},
+		{
+			Key:    "ratio",
+			Level:  "span",
+			Type:   "double",
+			Column: "span_double",
+		},
+		{
+			Key:    "cached",
+			Level:  "span",
+			Type:   "bool",
+			Column: "span_bool",
+		},
+		{
+			Key:    "gen_ai.request.model",
+			Level:  "resource",
+			Type:   "string",
+			Column: "resource_str",
+		},
+		{
+			Key:    "shard",
+			Level:  "resource",
+			Type:   "int",
+			Column: "resource_int",
+			Codec:  "ZSTD(03)",
+		},
+		{
+			Key:    `it's a \key`,
+			Level:  "resource",
+			Type:   "string",
+			Column: "index",
+		},
+	})
+	require.NoError(t, err)
+	params := schemaTemplateParams{MergeTree: "MergeTree"}
+	for _, column := range hoisted {
+		params.HoistedColumns = append(params.HoistedColumns, column.Definition())
+	}
+	query, err := loadTemplate("test_hoisted", sql.CreateSpansTable, params)
+	require.NoError(t, err)
+	clickhousetest.VerifyQuerySnapshot(t, query)
+}
+
+func TestNewSchemaBuilder_InvalidHoistedAttribute(t *testing.T) {
+	b := newSchemaBuilder(Configuration{
+		CreateSchema:      true,
+		TableEngine:       localTableEngine,
+		HoistedAttributes: []HoistedAttribute{{Key: "k"}},
+	}, nil)
+	_, err := b.migrationSourceFS()
+	require.ErrorContains(t, err, "hoisted_attributes[0]")
+>>>>>>> 7ea3cbf30 (fix(clickhouse): address rebase conflicts and CodeRabbit review feedback (#9789))
 }
 
 // TestNewFactory_SpansTableMissing checks that the factory runs the check: the test server
@@ -888,7 +1055,7 @@ func hoistedColumnServer(t *testing.T, state hoistedColumnState, textIndexTokeni
 			block.AddColumn("tokenizer", "String")
 			block.AddColumn("processor_arguments", "Array(String)")
 			block.Append(textIndexTokenizer, []string{})
-		case strings.Contains(string(body), "FROM system.tables"):
+		case strings.Contains(string(body), "FROM system.tables") && !strings.Contains(string(body), "schema_migrations"):
 			block.AddColumn("name", "String")
 			block.AddColumn("engine", "String")
 			block.Append("spans", "MergeTree")
@@ -1308,7 +1475,8 @@ func TestNewFactory_AttributeLayoutMismatch(t *testing.T) {
 
 func TestCreateTraceIDTimestampsTableTemplate(t *testing.T) {
 	t.Run("without TTL", func(t *testing.T) {
-		queryWithoutTTL := schemaQuery(t, "trace id timestamps table")
+		queryWithoutTTL, err := loadTemplate("test_no_ttl_trace", sql.CreateTraceIDTimestampsTable, schemaTemplateParams{TTLSeconds: 0, AggregatingMergeTree: "AggregatingMergeTree"})
+		require.NoError(t, err)
 		assert.NotContains(t, queryWithoutTTL, "TTL end")
 	})
 
@@ -1319,22 +1487,13 @@ func TestCreateTraceIDTimestampsTableTemplate(t *testing.T) {
 	})
 }
 
-// TestSchemaBuilder_Engines checks that every table the builder creates carries the ENGINE
-// clause the configured TableEngine renders, and that the materialized views carry none.
+// TestSchemaBuilder_Engines checks that the rendered initial migration carries the ENGINE
+// clause the configured TableEngine renders, and preserves configured TTL.
 func TestSchemaBuilder_Engines(t *testing.T) {
-	mergeTreeTables := map[string]bool{
-		"spans table":        true,
-		"dependencies table": true,
-	}
-	aggregatingTables := map[string]bool{
-		"services table":            true,
-		"operations table":          true,
-		"trace id timestamps table": true,
-		"attribute metadata table":  true,
-	}
 	tests := []struct {
 		name            string
 		engine          TableEngine
+		ttl             time.Duration
 		wantMergeTree   string
 		wantAggregating string
 	}{
@@ -1360,36 +1519,39 @@ func TestSchemaBuilder_Engines(t *testing.T) {
 					ReplicaName: "{replica}",
 				}),
 			},
+			ttl:             24 * time.Hour,
 			wantMergeTree:   "ENGINE = ReplicatedMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')",
 			wantAggregating: "ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/{database}/{table}', '{replica}')",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			builder, err := buildSchema(Configuration{CreateSchema: true, TableEngine: tt.engine})
+			b := newSchemaBuilder(Configuration{
+				CreateSchema: true,
+				TableEngine:  tt.engine,
+				TTL:          tt.ttl,
+			}, nil)
+			mfs, err := b.migrationSourceFS()
 			require.NoError(t, err)
-			seen := 0
-			for _, stmt := range builder.statements {
-				assert.NotContains(t, stmt.query, "{{", stmt.name)
-				// The clause must end at whitespace, so that a bare ReplicatedMergeTree
-				// is not satisfied by ReplicatedMergeTree('...') and vice versa.
-				switch {
-				case mergeTreeTables[stmt.name]:
-					assert.Regexp(t, regexp.QuoteMeta(tt.wantMergeTree)+`\s`, stmt.query, stmt.name)
-					seen++
-				case aggregatingTables[stmt.name]:
-					assert.Regexp(t, regexp.QuoteMeta(tt.wantAggregating)+`\s`, stmt.query, stmt.name)
-					seen++
-				default:
-					assert.NotContains(t, stmt.query, "ENGINE", stmt.name)
-				}
+			data, err := fs.ReadFile(mfs, "000001_initial_schema.up.sql")
+			require.NoError(t, err)
+			rendered := string(data)
+			assert.NotContains(t, rendered, "{{")
+			assert.Regexp(t, regexp.QuoteMeta(tt.wantMergeTree)+`\s`, rendered)
+			assert.Regexp(t, regexp.QuoteMeta(tt.wantAggregating)+`\s`, rendered)
+			if tt.ttl > 0 {
+				assert.Contains(t, rendered, "TTL start_time + INTERVAL 86400 SECOND DELETE")
+				assert.Contains(t, rendered, "TTL end + INTERVAL 86400 SECOND DELETE")
+			} else {
+				assert.NotContains(t, rendered, "TTL start_time")
+				assert.NotContains(t, rendered, "TTL end")
 			}
-			assert.Equal(t, len(mergeTreeTables)+len(aggregatingTables), seen)
 		})
 	}
 
 	t.Run("unset engine is refused", func(t *testing.T) {
-		_, err := buildSchema(Configuration{CreateSchema: true})
+		b := newSchemaBuilder(Configuration{CreateSchema: true}, nil)
+		_, err := b.migrationSourceFS()
 		require.ErrorContains(t, err, "`create_schema` requires `table_engine`")
 	})
 }
@@ -1495,4 +1657,177 @@ func TestBaselineSchemaStatements(t *testing.T) {
 		_, err := BaselineSchemaStatements()
 		require.ErrorContains(t, err, "mock template error 2")
 	})
+}
+
+func TestRenderedMigrationFileInfo(t *testing.T) {
+	b := newSchemaBuilder(Configuration{
+		CreateSchema: true,
+		TableEngine:  localTableEngine,
+	}, nil)
+	mfs, err := b.migrationSourceFS()
+	require.NoError(t, err)
+	f, err := mfs.Open("000001_initial_schema.up.sql")
+	require.NoError(t, err)
+	defer f.Close()
+	info, err := f.Stat()
+	require.NoError(t, err)
+	assert.Equal(t, "000001_initial_schema.up.sql", info.Name())
+	assert.Positive(t, info.Size())
+	assert.Equal(t, fs.FileMode(0o444), info.Mode())
+	assert.True(t, info.ModTime().IsZero())
+	assert.False(t, info.IsDir())
+	assert.Nil(t, info.Sys())
+}
+
+type mockSQLDriverConn struct {
+	sqldriver.Conn
+}
+
+type mockSQLConnector struct {
+	conn    sqldriver.Conn
+	connErr error
+	driver  sqldriver.Driver
+}
+
+func (m *mockSQLConnector) Connect(context.Context) (sqldriver.Conn, error) {
+	if m.connErr != nil {
+		return nil, m.connErr
+	}
+	return m.conn, nil
+}
+
+func (m *mockSQLConnector) Driver() sqldriver.Driver { return m.driver }
+
+func TestContextConnectorAndConn(t *testing.T) {
+	baseCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	connErr := errors.New("connect failed")
+	cc := &contextConnector{
+		inner: &mockSQLConnector{connErr: connErr},
+		ctx:   baseCtx,
+	}
+	_, err := cc.Connect(context.Background())
+	require.ErrorIs(t, err, connErr)
+	assert.Nil(t, cc.Driver())
+
+	plainConn := &contextConn{Conn: &mockSQLDriverConn{}, ctx: baseCtx}
+	_, err = plainConn.ExecContext(context.Background(), "SELECT 1", nil)
+	require.ErrorIs(t, err, sqldriver.ErrSkip)
+	rows, err := plainConn.QueryContext(context.Background(), "SELECT 1", nil)
+	if rows != nil {
+		_ = rows.Close()
+	}
+	require.ErrorIs(t, err, sqldriver.ErrSkip)
+}
+
+func TestSchemaReadOnly_ErrorPaths(t *testing.T) {
+	t.Run("schema_migrations table check query error", func(t *testing.T) {
+		srv := clickhousetest.NewServer(clickhousetest.FailureConfig{
+			"schema_migrations": errors.New("table check failed"),
+		})
+		defer srv.Close()
+		cfg := Configuration{Protocol: "http", Addresses: []string{srv.Listener.Addr().String()}}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		err = checkSchemaReadOnly(context.Background(), conn, 2)
+		require.ErrorContains(t, err, "failed to check schema_migrations table")
+	})
+
+	t.Run("schema_migrations version query error", func(t *testing.T) {
+		srv := clickhousetest.NewServer(clickhousetest.FailureConfig{
+			"FROM schema_migrations": errors.New("version read failed"),
+		})
+		defer srv.Close()
+		// Wrap server so schema_migrations table check returns 1 row while SELECT FROM schema_migrations errors.
+		wrapper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "name = 'schema_migrations'") {
+				block := chproto.NewBlock()
+				block.AddColumn("1", "UInt8")
+				block.Append(uint8(1))
+				var buf proto.Buffer
+				block.Encode(&buf, clickhouse.ClientTCPProtocolVersion)
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write(buf.Buf)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			srv.Config.Handler.ServeHTTP(w, r)
+		}))
+		defer wrapper.Close()
+
+		cfg := Configuration{Protocol: "http", Addresses: []string{wrapper.Listener.Addr().String()}}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		err = checkSchemaReadOnly(context.Background(), conn, 2)
+		require.ErrorContains(t, err, "failed to read database schema version")
+	})
+
+	t.Run("negative schema version refused", func(t *testing.T) {
+		srv := schemaReadOnlyTestServer(t, true, -1, 0, nil)
+		cfg := Configuration{Protocol: "http", Addresses: []string{srv.Listener.Addr().String()}}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		err = checkSchemaReadOnly(context.Background(), conn, 2)
+		require.ErrorContains(t, err, "is invalid")
+	})
+
+	t.Run("spans columns query error", func(t *testing.T) {
+		srv := clickhousetest.NewServer(clickhousetest.FailureConfig{
+			"FROM system.columns": errors.New("columns read failed"),
+		})
+		defer srv.Close()
+		cfg := Configuration{Protocol: "http", Addresses: []string{srv.Listener.Addr().String()}}
+		opts, err := Options(context.Background(), cfg)
+		require.NoError(t, err)
+		conn, err := clickhouse.Open(opts)
+		require.NoError(t, err)
+		defer conn.Close()
+
+		err = checkRequiredSpanColumns(context.Background(), conn)
+		require.ErrorContains(t, err, "failed to read spans table columns")
+	})
+}
+
+type mockSetVersionErrDriver struct {
+	database.Driver
+	err error
+}
+
+func (m *mockSetVersionErrDriver) SetVersion(int, bool) error {
+	return m.err
+}
+
+func TestDrainingDatabaseDriver_SetVersionError(t *testing.T) {
+	gate := newMigrationBodyGate()
+	drv := &drainingDatabaseDriver{
+		Driver: &mockSetVersionErrDriver{err: errors.New("set version failed")},
+		gate:   gate,
+	}
+	err := drv.SetVersion(1, true)
+	require.ErrorContains(t, err, "set version failed")
+}
+
+func TestSchemaBuilder_MigrationTemplateError(t *testing.T) {
+	orig := loadTemplate
+	defer func() { loadTemplate = orig }()
+	loadTemplate = func(_, _ string, _ any) (string, error) {
+		return "", errors.New("mock migration template error")
+	}
+	b := newSchemaBuilder(Configuration{CreateSchema: true, TableEngine: localTableEngine}, nil)
+	_, err := b.migrationSourceFS()
+	require.ErrorContains(t, err, "mock migration template error")
 }

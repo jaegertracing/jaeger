@@ -61,9 +61,11 @@ func dedupeSpans(trace ptrace.Traces) {
 	newSpans := ptrace.NewResourceSpansSlice()
 	for _, resourceSpan := range trace.ResourceSpans().All() {
 		newResourceSpan := newSpans.AppendEmpty()
+		newResourceSpan.SetSchemaUrl(resourceSpan.SchemaUrl())
 		resourceSpan.Resource().CopyTo(newResourceSpan.Resource())
 		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
 			newScopeSpan := newResourceSpan.ScopeSpans().AppendEmpty()
+			newScopeSpan.SetSchemaUrl(scopeSpan.SchemaUrl())
 			scopeSpan.Scope().CopyTo(newScopeSpan.Scope())
 			for _, span := range scopeSpan.Spans().All() {
 				if !seen[span.SpanID()] {

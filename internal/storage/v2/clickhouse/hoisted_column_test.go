@@ -245,6 +245,13 @@ func TestNewHoistedColumns_SpansTableColumns(t *testing.T) {
 		"scope_int_attributes",
 		"scope_str_attributes",
 		"scope_complex_attributes",
+		"resource_schema_url",
+		"scope_schema_url",
+		"flags",
+		"dropped_attributes_count",
+		"dropped_events_count",
+		"dropped_links_count",
+		"scope_dropped_attributes_count",
 	}
 	for _, column := range spansColumns {
 		_, err := newHoistedColumns([]HoistedAttribute{

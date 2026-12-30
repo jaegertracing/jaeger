@@ -37,27 +37,30 @@ func TestMigrationSmoke(t *testing.T) {
 	if err != nil {
 		t.Skipf("skipping smoke test: %v", err)
 	}
-	db := clickhouse.OpenDB(opts)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		t.Skipf("skipping smoke test: ClickHouse is not available at 127.0.0.1:9000 (%v)", err)
-	}
-	_ = db.Close()
 
 	adminCfg := cfg
 	adminCfg.Database = "default"
 	adminOpts, err := Options(context.Background(), adminCfg)
-	require.NoError(t, err)
+	if err != nil {
+		t.Skipf("skipping smoke test: %v", err)
+	}
 	adminDB := clickhouse.OpenDB(adminOpts)
-	defer adminDB.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := adminDB.PingContext(ctx); err != nil {
+		_ = adminDB.Close()
+		t.Skipf("skipping smoke test: ClickHouse is not available at 127.0.0.1:9000 (%v)", err)
+	}
+	t.Cleanup(func() {
+		_ = adminDB.Close()
+	})
 
 	testCtx := context.Background()
 	_, err = adminDB.ExecContext(testCtx, "CREATE DATABASE IF NOT EXISTS jaeger_smoke_test")
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = adminDB.ExecContext(context.Background(), "DROP DATABASE IF EXISTS jaeger_smoke_test")
+		_, dropErr := adminDB.ExecContext(context.Background(), "DROP DATABASE IF EXISTS jaeger_smoke_test")
+		require.NoError(t, dropErr)
 	})
 
 	smokeDB := clickhouse.OpenDB(opts)

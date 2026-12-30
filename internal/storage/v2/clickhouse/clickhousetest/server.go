@@ -12,6 +12,8 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2"
 	chproto "github.com/ClickHouse/clickhouse-go/v2/lib/proto"
+
+	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 )
 
 var (
@@ -52,6 +54,22 @@ func NewServer(failures FailureConfig) *httptest.Server {
 		case CurrentDatabaseQuery:
 			block.AddColumn("currentDatabase()", "String")
 			block.Append("default")
+		case sql.SelectSpansColumns:
+			block.AddColumn("name", "String")
+			for _, col := range []string{
+				"resource_schema_url",
+				"scope_schema_url",
+				"flags",
+				"dropped_attributes_count",
+				"dropped_events_count",
+				"dropped_links_count",
+				"events.dropped_attributes_count",
+				"links.dropped_attributes_count",
+				"links.flags",
+				"scope_dropped_attributes_count",
+			} {
+				block.Append(col)
+			}
 		default:
 		}
 

@@ -418,13 +418,16 @@ func TestClickHouseMigrationSmoke(t *testing.T) {
 	adminOpts, err := ch.Options(context.Background(), adminCfg)
 	require.NoError(t, err)
 	adminDB := clickhouse.OpenDB(adminOpts)
-	defer adminDB.Close()
+	t.Cleanup(func() {
+		_ = adminDB.Close()
+	})
 
 	ctx := context.Background()
 	_, err = adminDB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS jaeger_smoke_test")
 	require.NoError(t, err)
 	t.Cleanup(func() {
-		_, _ = adminDB.ExecContext(context.Background(), "DROP DATABASE IF EXISTS jaeger_smoke_test")
+		_, dropErr := adminDB.ExecContext(context.Background(), "DROP DATABASE IF EXISTS jaeger_smoke_test")
+		require.NoError(t, dropErr)
 	})
 
 	smokeDB := clickhouse.OpenDB(opts)

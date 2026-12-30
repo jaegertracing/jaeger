@@ -547,6 +547,15 @@ SELECT name, engine
 FROM system.tables
 WHERE database = currentDatabase() AND name IN (?, ?)`
 
+// SelectSchemaMigrationsTable returns one row when the current database has a schema_migrations table.
+const SelectSchemaMigrationsTable = `SELECT 1 FROM system.tables WHERE database = currentDatabase() AND name = 'schema_migrations'`
+
+// SelectSchemaMigrationVersion returns the latest recorded migration version and dirty flag.
+const SelectSchemaMigrationVersion = `SELECT version, dirty FROM schema_migrations ORDER BY version DESC LIMIT 1`
+
+// SelectSpansColumns returns the column names of the spans table in the current database.
+const SelectSpansColumns = `SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'spans'`
+
 const (
 	TruncateSpans             = `TRUNCATE TABLE IF EXISTS spans`
 	TruncateServices          = `TRUNCATE TABLE IF EXISTS services`

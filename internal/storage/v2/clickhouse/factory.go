@@ -6,9 +6,12 @@ package clickhouse
 import (
 	"bytes"
 	"context"
+	dbsql "database/sql"
+	sqldriver "database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -148,12 +151,21 @@ func newMigrationBodyGate() *migrationBodyGate {
 	return g
 }
 
-func (g *migrationBodyGate) reset(activeVer uint) {
+func (g *migrationBodyGate) reset() {
 	g.mu.Lock()
-	g.activeVer = activeVer
+	g.activeVer = 0
 	g.failed = false
 	g.closed = false
 	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func (g *migrationBodyGate) allow(version uint) {
+	g.mu.Lock()
+	if version > g.activeVer {
+		g.activeVer = version
+		g.cond.Broadcast()
+	}
 	g.mu.Unlock()
 }
 
@@ -167,13 +179,6 @@ func (g *migrationBodyGate) waitTurn(version uint) error {
 		return io.EOF
 	}
 	return nil
-}
-
-func (g *migrationBodyGate) migrationSuccess() {
-	g.mu.Lock()
-	g.activeVer++
-	g.cond.Broadcast()
-	g.mu.Unlock()
 }
 
 func (g *migrationBodyGate) migrationFailed() {
@@ -233,6 +238,20 @@ type drainingDatabaseDriver struct {
 	gate *migrationBodyGate
 }
 
+func (d *drainingDatabaseDriver) SetVersion(version int, dirty bool) error {
+	err := d.Driver.SetVersion(version, dirty)
+	if err != nil {
+		if d.gate != nil {
+			d.gate.migrationFailed()
+		}
+		return err
+	}
+	if d.gate != nil && dirty && version >= 0 {
+		d.gate.allow(uint(version))
+	}
+	return nil
+}
+
 func (d *drainingDatabaseDriver) Run(r io.Reader) error {
 	err := d.Driver.Run(r)
 	if err != nil {
@@ -244,9 +263,6 @@ func (d *drainingDatabaseDriver) Run(r io.Reader) error {
 		}
 		_, _ = io.Copy(io.Discard, r)
 		return err
-	}
-	if d.gate != nil {
-		d.gate.migrationSuccess()
 	}
 	return nil
 }
@@ -271,11 +287,254 @@ func latestBinaryVersion(src source.Driver) (uint, error) {
 	}
 }
 
-func (b *schemaBuilder) build(ctx context.Context) error {
-	db := clickhouse.OpenDB(b.opts)
+type renderedMigrationFS struct {
+	base     fs.FS
+	rendered map[string][]byte
+}
+
+func (r renderedMigrationFS) Open(name string) (fs.File, error) {
+	if data, ok := r.rendered[name]; ok {
+		return &renderedMigrationFile{
+			name:   name,
+			data:   data,
+			reader: bytes.NewReader(data),
+		}, nil
+	}
+	return r.base.Open(name)
+}
+
+func (r renderedMigrationFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fs.ReadDir(r.base, name)
+}
+
+type renderedMigrationFile struct {
+	name   string
+	data   []byte
+	reader *bytes.Reader
+}
+
+func (f *renderedMigrationFile) Stat() (fs.FileInfo, error) {
+	return renderedMigrationFileInfo{name: f.name, size: int64(len(f.data))}, nil
+}
+
+func (f *renderedMigrationFile) Read(p []byte) (int, error) {
+	return f.reader.Read(p)
+}
+
+func (*renderedMigrationFile) Close() error {
+	return nil
+}
+
+type renderedMigrationFileInfo struct {
+	name string
+	size int64
+}
+
+func (fi renderedMigrationFileInfo) Name() string    { return fi.name }
+func (fi renderedMigrationFileInfo) Size() int64     { return fi.size }
+func (renderedMigrationFileInfo) Mode() fs.FileMode  { return 0o444 }
+func (renderedMigrationFileInfo) ModTime() time.Time { return time.Time{} }
+func (renderedMigrationFileInfo) IsDir() bool        { return false }
+func (renderedMigrationFileInfo) Sys() any           { return nil }
+
+func effectiveMigrationCtx(base, incoming context.Context) context.Context {
+	if base != nil && (incoming == nil || incoming == context.Background()) {
+		return base
+	}
+	return incoming
+}
+
+type contextConnector struct {
+	inner sqldriver.Connector
+	ctx   context.Context
+}
+
+func (c *contextConnector) Connect(ctx context.Context) (sqldriver.Conn, error) {
+	conn, err := c.inner.Connect(effectiveMigrationCtx(c.ctx, ctx))
+	if err != nil {
+		return nil, err
+	}
+	return &contextConn{Conn: conn, ctx: c.ctx}, nil
+}
+
+func (c *contextConnector) Driver() sqldriver.Driver {
+	return c.inner.Driver()
+}
+
+type contextConn struct {
+	sqldriver.Conn
+	ctx context.Context
+}
+
+func (c *contextConn) ExecContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Result, error) {
+	if execer, ok := c.Conn.(sqldriver.ExecerContext); ok {
+		return execer.ExecContext(effectiveMigrationCtx(c.ctx, ctx), query, args)
+	}
+	return nil, sqldriver.ErrSkip
+}
+
+func (c *contextConn) QueryContext(ctx context.Context, query string, args []sqldriver.NamedValue) (sqldriver.Rows, error) {
+	if queryer, ok := c.Conn.(sqldriver.QueryerContext); ok {
+		return queryer.QueryContext(effectiveMigrationCtx(c.ctx, ctx), query, args)
+	}
+	return nil, sqldriver.ErrSkip
+}
+
+func (b *schemaBuilder) migrationSourceFS() (fs.FS, error) {
+	mergeTree, err := b.cfg.TableEngine.engineClause(mergeTreeFamily)
+	if err != nil {
+		return nil, err
+	}
+	aggregatingMergeTree, err := b.cfg.TableEngine.engineClause(aggregatingMergeTreeFamily)
+	if err != nil {
+		return nil, err
+	}
+	hoistedColumns, err := newHoistedColumns(b.cfg.HoistedAttributes)
+	if err != nil {
+		return nil, err
+	}
+	params := schemaTemplateParams{
+		TTLSeconds:           int64(b.cfg.TTL / time.Second),
+		MergeTree:            mergeTree,
+		AggregatingMergeTree: aggregatingMergeTree,
+	}
+	for _, column := range hoistedColumns {
+		params.HoistedColumns = append(params.HoistedColumns, column.Definition())
+	}
+	raw, err := fs.ReadFile(chsql.MigrationFiles, "000001_initial_schema.up.sql")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read initial schema migration: %w", err)
+	}
+	rendered, err := loadTemplate("000001_initial_schema.up.sql", string(raw), params)
+	if err != nil {
+		return nil, err
+	}
+	return renderedMigrationFS{
+		base: chsql.MigrationFiles,
+		rendered: map[string][]byte{
+			"000001_initial_schema.up.sql": []byte(rendered),
+		},
+	}, nil
+}
+
+var requiredSpanColumns = []string{
+	"resource_schema_url",
+	"scope_schema_url",
+	"flags",
+	"dropped_attributes_count",
+	"dropped_events_count",
+	"dropped_links_count",
+	"events.dropped_attributes_count",
+	"links.dropped_attributes_count",
+	"links.flags",
+	"scope_dropped_attributes_count",
+}
+
+func checkSchemaReadOnly(ctx context.Context, conn driver.Conn, binaryVersion uint) error {
+	rows, err := conn.Query(ctx, chsql.SelectSchemaMigrationsTable)
+	if err != nil {
+		return fmt.Errorf("failed to check schema_migrations table: %w", err)
+	}
+	hasMigrationsTable := rows.Next()
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return fmt.Errorf("failed to check schema_migrations table: %w", rowsErr)
+	}
+	_ = rows.Close()
+
+	if hasMigrationsTable {
+		vRows, err := conn.Query(ctx, chsql.SelectSchemaMigrationVersion)
+		if err != nil {
+			return fmt.Errorf("failed to read database schema version: %w", err)
+		}
+		var dbVersion int64
+		var dirty uint8
+		hasVersion := vRows.Next()
+		if hasVersion {
+			if scanErr := vRows.Scan(&dbVersion, &dirty); scanErr != nil {
+				_ = vRows.Close()
+				return fmt.Errorf("failed to read database schema version: %w", scanErr)
+			}
+		}
+		if rowsErr := vRows.Err(); rowsErr != nil {
+			_ = vRows.Close()
+			return fmt.Errorf("failed to read database schema version: %w", rowsErr)
+		}
+		_ = vRows.Close()
+
+		if hasVersion {
+			if dirty != 0 {
+				return fmt.Errorf("database schema is dirty at version %d", dbVersion)
+			}
+			if dbVersion < 0 {
+				return fmt.Errorf("database schema version %d is invalid", dbVersion)
+			}
+			if uint64(dbVersion) > uint64(binaryVersion) {
+				return fmt.Errorf("database schema version %d is newer than binary version %d", dbVersion, binaryVersion)
+			}
+			if uint64(dbVersion) < uint64(binaryVersion) {
+				return fmt.Errorf("database schema version %d is older than binary version %d", dbVersion, binaryVersion)
+			}
+			return nil
+		}
+	}
+
+	return checkRequiredSpanColumns(ctx, conn)
+}
+
+func checkRequiredSpanColumns(ctx context.Context, conn driver.Conn) error {
+	rows, err := conn.Query(ctx, chsql.SelectSpansColumns)
+	if err != nil {
+		return fmt.Errorf("failed to read spans table columns: %w", err)
+	}
+	defer rows.Close()
+
+	present := make(map[string]bool)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return fmt.Errorf("failed to scan spans table column: %w", err)
+		}
+		present[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to read spans table columns: %w", err)
+	}
+
+	for _, col := range requiredSpanColumns {
+		if !present[col] {
+			return fmt.Errorf("spans table is missing required column %q; run schema migrations", col)
+		}
+	}
+	return nil
+}
+
+func (b *schemaBuilder) build(ctx context.Context, conn driver.Conn) error {
+	if !b.cfg.CreateSchema {
+		rawSource, err := newSourceDriver(chsql.MigrationFiles, ".")
+		if err != nil {
+			return fmt.Errorf("failed to create migration source driver: %w", err)
+		}
+		defer rawSource.Close()
+		binaryVersion, err := latestBinaryVersion(rawSource)
+		if err != nil {
+			return fmt.Errorf("failed to determine binary schema version: %w", err)
+		}
+		return checkSchemaReadOnly(ctx, conn, binaryVersion)
+	}
+
+	migrationFS, err := b.migrationSourceFS()
+	if err != nil {
+		return err
+	}
+
+	db := dbsql.OpenDB(&contextConnector{
+		inner: clickhouse.Connector(b.opts),
+		ctx:   ctx,
+	})
 	defer db.Close()
 
-	sourceDriver, err := newSourceDriver(chsql.MigrationFiles, ".")
+	sourceDriver, err := newSourceDriver(migrationFS, ".")
 	if err != nil {
 		return fmt.Errorf("failed to create migration source driver: %w", err)
 	}
@@ -315,26 +574,7 @@ func (b *schemaBuilder) build(ctx context.Context) error {
 	}
 	defer m.Close()
 
-	binaryVersion, err := latestBinaryVersion(sourceDriver)
-	if err != nil {
-		return fmt.Errorf("failed to determine binary schema version: %w", err)
-	}
-
-	if b.cfg.CreateSchema {
-		if err := b.applyMigrations(ctx, m, gate); err != nil {
-			return err
-		}
-	} else {
-		dbVersion, _, err := m.Version()
-		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
-			return fmt.Errorf("failed to read database schema version: %w", err)
-		}
-		if dbVersion > binaryVersion {
-			return fmt.Errorf("database schema version %d is newer than binary version %d", dbVersion, binaryVersion)
-		}
-	}
-
-	return nil
+	return b.applyMigrations(ctx, m, gate)
 }
 
 func (b *schemaBuilder) applyMigrations(ctx context.Context, m *migrate.Migrate, gate *migrationBodyGate) error {
@@ -345,15 +585,15 @@ func (b *schemaBuilder) applyMigrations(ctx context.Context, m *migrate.Migrate,
 	expBackoff.Reset()
 
 	for {
-		activeVer := uint(1)
-		if dbVer, _, verErr := m.Version(); verErr == nil {
-			activeVer = dbVer + 1
-		}
-		gate.reset(activeVer)
+		gate.reset()
 
 		err := m.Up()
 		if err == nil || errors.Is(err, migrate.ErrNoChange) {
 			return nil
+		}
+
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 
 		var dirtyErr migrate.ErrDirty
@@ -435,39 +675,50 @@ var DropSchemaObjectsStatements = []string{
 
 // BaselineSchemaStatements returns the 12 schema baseline DDL statements without TTL.
 func BaselineSchemaStatements() ([]string, error) {
-	createSpansTableQuery, err := loadTemplate(
-		"create_spans_table",
-		chsql.CreateSpansTable,
-		schemaTemplateParams{TTLSeconds: 0},
-	)
+	params := schemaTemplateParams{
+		TTLSeconds:           0,
+		MergeTree:            "MergeTree",
+		AggregatingMergeTree: "AggregatingMergeTree",
+	}
+	createSpansTableQuery, err := loadTemplate("create_spans_table", chsql.CreateSpansTable, params)
 	if err != nil {
 		return nil, err
 	}
-
-	createTraceIDTsTableQuery, err := loadTemplate(
-		"create_trace_id_timestamps_table",
-		chsql.CreateTraceIDTimestampsTable,
-		schemaTemplateParams{TTLSeconds: 0},
-	)
+	createServicesTableQuery, err := loadTemplate("create_services_table", chsql.CreateServicesTable, params)
+	if err != nil {
+		return nil, err
+	}
+	createOperationsTableQuery, err := loadTemplate("create_operations_table", chsql.CreateOperationsTable, params)
+	if err != nil {
+		return nil, err
+	}
+	createTraceIDTsTableQuery, err := loadTemplate("create_trace_id_timestamps_table", chsql.CreateTraceIDTimestampsTable, params)
+	if err != nil {
+		return nil, err
+	}
+	createAttrMetadataTableQuery, err := loadTemplate("create_attribute_metadata_table", chsql.CreateAttributeMetadataTable, params)
+	if err != nil {
+		return nil, err
+	}
+	createDepsTableQuery, err := loadTemplate("create_dependencies_table", chsql.CreateDependenciesTable, params)
 	if err != nil {
 		return nil, err
 	}
 
 	return []string{
 		createSpansTableQuery,
-		chsql.CreateServicesTable,
+		createServicesTableQuery,
 		chsql.CreateServicesMaterializedView,
-		chsql.CreateOperationsTable,
+		createOperationsTableQuery,
 		chsql.CreateOperationsMaterializedView,
 		createTraceIDTsTableQuery,
 		chsql.CreateTraceIDTimestampsMaterializedView,
-		chsql.CreateAttributeMetadataTable,
+		createAttrMetadataTableQuery,
 		chsql.CreateAttributeMetadataMaterializedView,
 		chsql.CreateEventAttributeMetadataMaterializedView,
 		chsql.CreateLinkAttributeMetadataMaterializedView,
-		chsql.CreateDependenciesTable,
+		createDepsTableQuery,
 	}, nil
->>>>>>> b8bf59a7f (feat(clickhouse): adopt golang-migrate framework (#9789))
 }
 
 type Factory struct {
@@ -530,7 +781,7 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 		return nil, err
 	}
 
-	if err := builder.build(ctx); err != nil {
+	if err := builder.build(ctx, conn); err != nil {
 		return nil, err
 	}
 
