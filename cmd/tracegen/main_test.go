@@ -136,3 +136,17 @@ func TestTracegenExitCodeOnExportResult(t *testing.T) {
 		t.Fatalf("unsupported sampler exit code = %d, want 0\n%s", code, out)
 	}
 }
+
+func TestExportFailuresKeepFirstErrorAndCount(t *testing.T) {
+	failures := &exportFailures{}
+	require.NoError(t, failures.Err())
+
+	first := errors.New("first export failure")
+	failures.record(first)
+	require.EqualError(t, failures.Err(), "first export failure")
+
+	failures.record(errors.New("second export failure"))
+	failures.record(errors.New("third export failure"))
+	require.EqualError(t, failures.Err(), "first export failure (3 failed exports)")
+	assert.ErrorIs(t, failures.Err(), first)
+}

@@ -86,17 +86,23 @@ func main() {
 
 // exportFailures records errors returned by the span exporters.
 type exportFailures struct {
-	mu   sync.Mutex
-	errs []error
+	mu    sync.Mutex
+	first error
+	count int
 }
 
 func (f *exportFailures) wrap(exporter sdktrace.SpanExporter) sdktrace.SpanExporter {
 	return &recordingExporter{SpanExporter: exporter, failures: f}
 }
 
+// record keeps only the first error and counts the failures, so a long run
+// against a receiver that keeps rejecting exports does not grow memory.
 func (f *exportFailures) record(err error) {
 	f.mu.Lock()
-	f.errs = append(f.errs, err)
+	if f.first == nil {
+		f.first = err
+	}
+	f.count++
 	f.mu.Unlock()
 }
 
@@ -117,7 +123,10 @@ func (e *recordingExporter) ExportSpans(ctx context.Context, spans []sdktrace.Re
 func (f *exportFailures) Err() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return errors.Join(f.errs...)
+	if f.count > 1 {
+		return fmt.Errorf("%w (%d failed exports)", f.first, f.count)
+	}
+	return f.first
 }
 
 func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, func(context.Context) error) {
