@@ -754,7 +754,7 @@ func TestCompileShapes(t *testing.T) {
 			}},
 		},
 		{
-			name: "traces with a parenthesized WHERE is FindTraces",
+			name: "traces with a parenthesized WHERE is FindTraceSummaries",
 			sql: `
 				SELECT *
 				FROM traces
@@ -764,10 +764,10 @@ func TestCompileShapes(t *testing.T) {
 					WHERE between(start_time, now() - '1h', now())
 						AND s.service = 'checkout'
 				))`,
-			want: Query{Kind: KindFindTraces, Filter: spanFilter},
+			want: Query{Kind: KindFindTraceSummaries, Filter: spanFilter},
 		},
 		{
-			name: "traces star is FindTraces",
+			name: "traces star is FindTraceSummaries",
 			sql: `
 				SELECT *
 				FROM traces
@@ -778,7 +778,7 @@ func TestCompileShapes(t *testing.T) {
 						AND s.service = 'checkout'
 				)
 				LIMIT 5`,
-			want: Query{Kind: KindFindTraces, Filter: spanFilter, Limit: 5},
+			want: Query{Kind: KindFindTraceSummaries, Filter: spanFilter, Limit: 5},
 		},
 		{
 			name: "spans qualified star is FindSpans",
@@ -813,7 +813,7 @@ func TestCompileShapes(t *testing.T) {
 			}},
 		},
 		{
-			name: "traces qualified star is FindTraces",
+			name: "traces qualified star is FindTraceSummaries",
 			sql: `
 				SELECT (t.*)
 				FROM traces t
@@ -823,7 +823,7 @@ func TestCompileShapes(t *testing.T) {
 					WHERE between(start_time, now() - '1h', now())
 						AND s.service = 'checkout'
 				)`,
-			want: Query{Kind: KindFindTraces, Filter: spanFilter},
+			want: Query{Kind: KindFindTraceSummaries, Filter: spanFilter},
 		},
 	}
 	for _, tt := range tests {

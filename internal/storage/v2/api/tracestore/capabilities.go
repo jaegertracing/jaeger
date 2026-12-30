@@ -28,7 +28,7 @@ import (
 //     the combination in https://github.com/jaegertracing/jaeger/issues/1047, which did
 //     not remove the storage limitation.
 type SearchCapabilities struct {
-	// WithoutServiceName is true when FindTraces, FindTraceIDs and FindTraceSummaries
+	// WithoutServiceName is true when FindTraceIDs and FindTraceSummaries
 	// accept a TraceQueryParams whose ServiceName is empty and read it as "any
 	// service", rather than as an error or an empty result.
 	WithoutServiceName bool

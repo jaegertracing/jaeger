@@ -51,31 +51,38 @@ func TestGetServicesUnexpectedServiceDiagnostic(t *testing.T) {
 	reader.EXPECT().GetServices(mock.Anything).
 		Return([]string{corpusService}, nil)
 
-	var queries []tracestore.TraceQueryParams
-	reader.EXPECT().FindTraces(mock.Anything, mock.Anything).RunAndReturn(
-		func(_ context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-			// Reading Attributes is the first thing the Cassandra and Elasticsearch readers do
-			// with a query, and a zero-value pcommon.Map panics there rather than reading as
-			// empty, so this stands in for them.
-			require.Equal(t, 0, query.Attributes.Len())
-			queries = append(queries, query)
-			return func(func([]ptrace.Traces, error) bool) {}
-		},
-	)
-
+	finder := &recordingTraceFinder{t: t}
 	s := &StorageIntegration{
 		TraceReader: reader,
+		TraceFinder: finder,
 		Corpus:      &Corpus{Example: trace},
 	}
 	s.testGetServices(t)
 
-	require.Len(t, queries, 2, "the diagnostic searches once per reported service")
-	for _, query := range queries {
+	require.Len(t, finder.queries, 2, "the diagnostic searches once per reported service")
+	reader.AssertExpectations(t)
+	for _, query := range finder.queries {
 		assert.Positive(t, query.SearchDepth, "the memory store rejects a non-positive search depth")
 		assert.LessOrEqual(t, query.SearchDepth, maxSearchDepth, "the search depth must stay under every backend's ceiling")
 	}
 	assert.Equal(t, []string{corpusService, unexpectedService},
-		[]string{queries[0].ServiceName, queries[1].ServiceName})
+		[]string{finder.queries[0].ServiceName, finder.queries[1].ServiceName})
+}
+
+// recordingTraceFinder is a hand-written TraceFinder that records each search and finds nothing.
+// The diagnostic only needs the searches it made, not their results.
+type recordingTraceFinder struct {
+	t       *testing.T
+	queries []tracestore.TraceQueryParams
+}
+
+func (f *recordingTraceFinder) FindTraces(_ context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
+	// Reading Attributes is the first thing the Cassandra and Elasticsearch readers do
+	// with a query, and a zero-value pcommon.Map panics there rather than reading as
+	// empty, so this stands in for them.
+	require.Equal(f.t, 0, query.Attributes.Len())
+	f.queries = append(f.queries, query)
+	return func(func([]ptrace.Traces, error) bool) {}
 }
 
 func TestQueryToTraceQueryParamsPreservesSearchDepth(t *testing.T) {

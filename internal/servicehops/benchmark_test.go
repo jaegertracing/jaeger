@@ -21,7 +21,7 @@ const benchmarkServiceCount = 20
 // benchmarkTrace builds a trace of spanCount spans in which every span has
 // three children at most, and a span is in the same service as its
 // parent two times out of three. A span without children is a CLIENT span, so
-// the trace has nodes with inner spans, hops and synthetic nodes.
+// the trace has service nodes with inner spans, hops and synthetic service nodes.
 func benchmarkTrace(spanCount int) ptrace.Traces {
 	spanID := func(i int) pcommon.SpanID {
 		var id pcommon.SpanID
@@ -59,38 +59,39 @@ func benchmarkTrace(spanCount int) ptrace.Traces {
 	return traces
 }
 
-// BenchmarkSplit shows how the time to split a trace grows with the number of
-// spans. The metric ns/span is flat when the time is in proportion to it.
-func BenchmarkSplit(b *testing.B) {
+// BenchmarkSplitIntoServiceNodes shows how the time to split a trace grows with
+// the number of spans. The metric ns/span is flat when the time is in
+// proportion to it.
+func BenchmarkSplitIntoServiceNodes(b *testing.B) {
 	for _, spanCount := range []int{10_000, 20_000, 40_000, 80_000} {
 		traces := benchmarkTrace(spanCount)
 		b.Run(fmt.Sprintf("spans=%d", spanCount), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				Split(traces)
+				SplitIntoServiceNodes(traces)
 			}
 			b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(spanCount), "ns/span")
 		})
 	}
 }
 
-// The benchmark measures the paths of Split only if its trace has nodes with
-// inner spans, hops and synthetic nodes.
+// The benchmark measures the paths of SplitIntoServiceNodes only if its trace
+// has service nodes with inner spans, hops and synthetic service nodes.
 func TestBenchmarkTrace(t *testing.T) {
-	nodes := Split(benchmarkTrace(1000))
-	var syntheticNodeCount, nodeWithInnerSpansCount, nodeWithParentCount int
-	for _, node := range nodes {
-		if node.Synthetic {
-			syntheticNodeCount++
+	serviceNodes := SplitIntoServiceNodes(benchmarkTrace(1000))
+	var syntheticServiceNodeCount, serviceNodeWithInnerSpansCount, serviceNodeWithParentCount int
+	for _, serviceNode := range serviceNodes {
+		if serviceNode.IsSynthetic {
+			syntheticServiceNodeCount++
 		}
-		if len(node.Spans) > 1 {
-			nodeWithInnerSpansCount++
+		if len(serviceNode.Spans) > 1 {
+			serviceNodeWithInnerSpansCount++
 		}
-		if node.Parent != NoParent {
-			nodeWithParentCount++
+		if serviceNode.ParentIndex != NoParent {
+			serviceNodeWithParentCount++
 		}
 	}
-	require.Positive(t, syntheticNodeCount)
-	require.Positive(t, nodeWithInnerSpansCount)
-	require.Positive(t, nodeWithParentCount)
+	require.Positive(t, syntheticServiceNodeCount)
+	require.Positive(t, serviceNodeWithInnerSpansCount)
+	require.Positive(t, serviceNodeWithParentCount)
 }

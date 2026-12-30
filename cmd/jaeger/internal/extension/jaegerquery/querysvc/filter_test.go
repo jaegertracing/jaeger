@@ -160,6 +160,7 @@ func TestPrepareFilteredQuery_RefusesWhatAReaderDidNotDeclare(t *testing.T) {
 // request is malformed whatever the backend can do, so the reader is asked for nothing — it has
 // no expectations set, and any call to it would fail the test.
 func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T) {
+	serveFindTraces(t)
 	filter := tag(expression.OpEq, "http.method", "GET")
 	tests := []struct {
 		name     string
@@ -187,7 +188,7 @@ func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T
 			reader := new(tracestoremocks.Reader)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 			assert.Contains(t, err.Error(), test.expected)
 			reader.AssertExpectations(t)
@@ -200,11 +201,12 @@ func TestPrepareSearchQuery_RefusesLegacyPredicatesAlongsideAFilter(t *testing.T
 // service is where a tree this build has no meaning for is refused — before the reader is asked
 // anything, since it has no expectations set here.
 func TestPrepareSearchQuery_RefusesAMalformedFilter(t *testing.T) {
+	serveFindTraces(t)
 	reader := new(tracestoremocks.Reader)
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
 	query := filterQuery(tag("matches", "a", "b"))
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	require.ErrorContains(t, err, `unknown filter operator "matches"`)
 	require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
@@ -216,6 +218,7 @@ func TestPrepareSearchQuery_RefusesAMalformedFilter(t *testing.T) {
 // nobody can read is answered at the query boundary rather than handed to a backend to
 // interpret. The reader has no expectations set, so a call to it would fail the test.
 func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name        string
 		filter      *expression.Call
@@ -237,7 +240,7 @@ func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T)
 			reader := new(tracestoremocks.Reader)
 			qs := NewQueryService(reader, nil, QueryServiceOptions{})
 
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(test.filter)))
+			_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, filterQuery(test.filter)))
 			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 			require.ErrorContains(t, err, test.expectedErr)
 			require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
@@ -250,6 +253,7 @@ func TestPrepareSearchQuery_RefusesAConstantThatDoesNotFitItsField(t *testing.T)
 // rewrite that depends on it: a caller writes a duration as a spelling, and the bound reaches a
 // reader that serves only the legacy fields as the length of time it names.
 func TestPrepareSearchQuery_ResolvesADurationBeforeDispatch(t *testing.T) {
+	serveFindTraces(t)
 	filter := p.Span().Duration.Gte("1m30s")
 
 	var dispatched tracestore.TraceQueryParams
@@ -258,7 +262,7 @@ func TestPrepareSearchQuery_ResolvesADurationBeforeDispatch(t *testing.T) {
 		Return(tracestore.SearchCapabilities{WithoutServiceName: true}, nil)
 
 	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(filter)))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, filterQuery(filter)))
 	require.NoError(t, err)
 	assert.Equal(t, 90*time.Second, dispatched.DurationMin)
 	reader.AssertExpectations(t)

@@ -108,12 +108,6 @@ func (r *TraceReader) GetOperations(ctx context.Context, query tracestore.Operat
 	return operations, nil
 }
 
-func (r *TraceReader) FindTraces(ctx context.Context, query tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		yieldConvertedBatches(r.spanReader.FindTraces(ctx, toDBTraceQueryParams(query)), yield)
-	}
-}
-
 // FindSpans returns one page of the spans matching query, in the effective order, with the
 // token that resumes the search (RFC 0016 §6). The core reader owns the cursor inside the
 // token; this layer binds it to the query's fingerprint so that a token returned for one query
@@ -190,14 +184,18 @@ func (r *TraceReader) FindTraceIDs(ctx context.Context, query tracestore.TraceQu
 			return
 		}
 		otelTraceIds := make([]tracestore.FoundTraceID, 0, len(traceIds))
-		for _, traceId := range traceIds {
-			dbTraceId, err := traceId.ToOTEL()
+		// The search window is the hint for each found ID, so a lookup by ID with it reads
+		// the same indices as the search.
+		for _, traceID := range traceIds {
+			dbTraceId, err := traceID.ToOTEL()
 			if err != nil {
 				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, err)
 				return
 			}
 			otelTraceIds = append(otelTraceIds, tracestore.FoundTraceID{
 				TraceID: dbTraceId,
+				Start:   query.StartTimeMin,
+				End:     query.StartTimeMax,
 			})
 		}
 		// The trace searches do not page yet (RFC 0014 M3), so the page is the last one.
