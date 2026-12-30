@@ -4,10 +4,13 @@
 package spanstore
 
 import (
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"time"
 
 	"github.com/dgraph-io/badger/v4"
 	"go.opentelemetry.io/collector/featuregate"
@@ -23,75 +26,133 @@ var operationIndexGate = featuregate.GlobalRegistry().MustRegister(
 
 const (
 	operationIndexVersion = 1
-	operationIndexLegacy  = 1
+	// unknownServiceLength marks a split rebuilt from a legacy nil value. The key cannot
+	// tell which service/operation split wrote those spans or which kinds they had.
+	unknownServiceLength = -1
+	splitHeaderSize      = 4 + 8 + 4
 )
 
-type operationKinds struct {
-	legacy bool
-	// serviceLength is the length of the service name in the key that wrote this value,
-	// or -1 for a legacy nil value. The key joins service and operation with no separator,
-	// so this tells "foo"+"barX" apart from "foobar"+"X".
+// operationSplit holds what one service/operation split wrote at an operation index key.
+// The key joins service and operation with no separator, so "foo"+"barX" and "foobar"+"X"
+// share a key. Each split keeps its own kinds and expiry, so both stay discoverable.
+type operationSplit struct {
 	serviceLength int
-	kinds         []string
+	// expiry is the latest Badger expiry of the spans in this split, zero meaning none.
+	expiry uint64
+	kinds  []string
 }
 
-// belongsTo reports whether the value was written for a service of this name length.
-// A legacy nil value cannot tell, so it is treated as a match.
-func (k operationKinds) belongsTo(serviceLength int) bool {
-	return k.serviceLength < 0 || k.serviceLength == serviceLength
+func (s operationSplit) unknown() bool {
+	return s.serviceLength == unknownServiceLength
 }
 
-func (k operationKinds) encode() []byte {
-	value := []byte{operationIndexVersion, 0}
-	if k.legacy {
-		value[1] = operationIndexLegacy
+// expired follows Badger, which treats an entry as gone once its expiry is reached.
+func (s operationSplit) expired(now uint64) bool {
+	return s.expiry != 0 && s.expiry <= now
+}
+
+// splitOrder sorts splits by service length, with the unknown split last.
+func splitOrder(serviceLength int) int {
+	if serviceLength == unknownServiceLength {
+		return math.MaxInt
 	}
-	// Badger's key-size limit is smaller than the uint32 length field.
-	//nolint:gosec // G115
-	value = binary.BigEndian.AppendUint32(value, uint32(k.serviceLength))
-	for _, kind := range k.kinds {
-		// Badger's value-size limit is smaller than the uint32 length field.
+	return serviceLength
+}
+
+func compareSplit(split operationSplit, serviceLength int) int {
+	return cmp.Compare(splitOrder(split.serviceLength), splitOrder(serviceLength))
+}
+
+func encodeOperationSplits(splits []operationSplit) []byte {
+	value := []byte{operationIndexVersion}
+	for _, split := range splits {
+		// unknownServiceLength is stored as MaxUint32, and Badger's key-size limit is smaller.
 		//nolint:gosec // G115
-		value = binary.BigEndian.AppendUint32(value, uint32(len(kind)))
-		value = append(value, kind...)
+		value = binary.BigEndian.AppendUint32(value, uint32(split.serviceLength))
+		value = binary.BigEndian.AppendUint64(value, split.expiry)
+		//nolint:gosec // G115
+		value = binary.BigEndian.AppendUint32(value, uint32(len(split.kinds)))
+		for _, kind := range split.kinds {
+			// Badger's value-size limit is smaller than the uint32 length field.
+			//nolint:gosec // G115
+			value = binary.BigEndian.AppendUint32(value, uint32(len(kind)))
+			value = append(value, kind...)
+		}
 	}
 	return value
 }
 
-func decodeOperationKinds(value []byte) (operationKinds, error) {
+// decodeOperationSplits reads an operation index value. A legacy nil value becomes one
+// unknown split that expires with the key.
+func decodeOperationSplits(value []byte, keyExpiry uint64) ([]operationSplit, error) {
 	if len(value) == 0 {
-		return operationKinds{legacy: true, serviceLength: -1}, nil
+		return []operationSplit{{serviceLength: unknownServiceLength, expiry: keyExpiry}}, nil
 	}
-	if len(value) < 2 || value[0] != operationIndexVersion || value[1]&^byte(operationIndexLegacy) != 0 {
-		return operationKinds{}, errors.New("invalid operation index header")
+	if value[0] != operationIndexVersion {
+		return nil, errors.New("invalid operation index version")
 	}
-	if len(value) < 6 {
-		return operationKinds{}, errors.New("truncated operation service length")
-	}
-	result := operationKinds{
-		legacy:        value[1]&operationIndexLegacy != 0,
-		serviceLength: int(binary.BigEndian.Uint32(value[2:])),
-	}
-	for remaining := value[6:]; len(remaining) > 0; {
-		if len(remaining) < 4 {
-			return operationKinds{}, errors.New("truncated operation kind length")
+	var splits []operationSplit
+	for remaining := value[1:]; len(remaining) > 0; {
+		if len(remaining) < splitHeaderSize {
+			return nil, errors.New("truncated operation split")
 		}
-		length := uint64(binary.BigEndian.Uint32(remaining))
-		remaining = remaining[4:]
-		if length > uint64(len(remaining)) {
-			return operationKinds{}, errors.New("truncated operation kind")
+		split := operationSplit{
+			serviceLength: int(binary.BigEndian.Uint32(remaining)),
+			expiry:        binary.BigEndian.Uint64(remaining[4:]),
 		}
-		kind := string(remaining[:length])
-		if len(result.kinds) > 0 && result.kinds[len(result.kinds)-1] >= kind {
-			return operationKinds{}, errors.New("operation kinds must be distinct and sorted")
+		if binary.BigEndian.Uint32(remaining) == math.MaxUint32 {
+			split.serviceLength = unknownServiceLength
 		}
-		result.kinds = append(result.kinds, kind)
-		remaining = remaining[length:]
+		count := binary.BigEndian.Uint32(remaining[12:])
+		remaining = remaining[splitHeaderSize:]
+		if len(splits) > 0 && compareSplit(splits[len(splits)-1], split.serviceLength) >= 0 {
+			return nil, errors.New("operation splits must be distinct and sorted")
+		}
+		if split.unknown() != (count == 0) {
+			return nil, errors.New("only the unknown operation split has no kinds")
+		}
+		for range count {
+			if len(remaining) < 4 {
+				return nil, errors.New("truncated operation kind length")
+			}
+			length := uint64(binary.BigEndian.Uint32(remaining))
+			remaining = remaining[4:]
+			if length > uint64(len(remaining)) {
+				return nil, errors.New("truncated operation kind")
+			}
+			kind := string(remaining[:length])
+			if len(split.kinds) > 0 && split.kinds[len(split.kinds)-1] >= kind {
+				return nil, errors.New("operation kinds must be distinct and sorted")
+			}
+			split.kinds = append(split.kinds, kind)
+			remaining = remaining[length:]
+		}
+		splits = append(splits, split)
 	}
-	if len(result.kinds) == 0 {
-		return operationKinds{}, errors.New("operation index has no kinds")
+	if len(splits) == 0 {
+		return nil, errors.New("operation index has no splits")
 	}
-	return result, nil
+	return splits, nil
+}
+
+// hasLiveUnknownSplit reports whether some spans at the key still have no stored kind.
+func hasLiveUnknownSplit(splits []operationSplit, now uint64) bool {
+	last := splits[len(splits)-1]
+	return last.unknown() && !last.expired(now)
+}
+
+// operationIndexExpiry keeps the key until its last split expires.
+func operationIndexExpiry(splits []operationSplit) uint64 {
+	expiry := splits[0].expiry
+	for _, split := range splits[1:] {
+		expiry = laterExpiry(expiry, split.expiry)
+	}
+	return expiry
+}
+
+func nowUnix() uint64 {
+	//nolint:gosec // G115
+	return uint64(time.Now().Unix())
 }
 
 func spanKind(span *model.Span) string {
@@ -111,32 +172,42 @@ func laterExpiry(a, b uint64) uint64 {
 	return max(a, b)
 }
 
-// mergeOperationIndex adds kind to the entry at key. An entry written for another
-// service/operation split of the same key is replaced, as it was before kinds were stored,
-// so its kinds and expiry do not leak into this operation.
-func mergeOperationIndex(txn *badger.Txn, key []byte, serviceLength int, kind string, expiry uint64) (operationKinds, uint64, error) {
-	kinds := operationKinds{serviceLength: serviceLength}
+// mergeOperationIndex adds kind to this split of the entry at key. Other splits of the same
+// key keep their own kinds and expiry, and expired splits are dropped. It returns all
+// splits to store and the updated split for this service.
+func mergeOperationIndex(txn *badger.Txn, key []byte, serviceLength int, kind string, expiry uint64) ([]operationSplit, operationSplit, error) {
+	var splits []operationSplit
 	item, err := txn.Get(key)
 	if err == nil {
 		value, err := item.ValueCopy(nil)
 		if err != nil {
-			return kinds, 0, err
+			return nil, operationSplit{}, err
 		}
-		existing, err := decodeOperationKinds(value)
+		existing, err := decodeOperationSplits(value, item.ExpiresAt())
 		if err != nil {
-			return kinds, 0, fmt.Errorf("decode operation index: %w", err)
+			return nil, operationSplit{}, fmt.Errorf("decode operation index: %w", err)
 		}
-		if existing.belongsTo(serviceLength) {
-			kinds.legacy, kinds.kinds = existing.legacy, existing.kinds
-			expiry = laterExpiry(expiry, item.ExpiresAt())
+		now := nowUnix()
+		for _, split := range existing {
+			if !split.expired(now) {
+				splits = append(splits, split)
+			}
 		}
 	} else if !errors.Is(err, badger.ErrKeyNotFound) {
-		return kinds, 0, err
+		return nil, operationSplit{}, err
 	}
-	if index, found := slices.BinarySearch(kinds.kinds, kind); !found {
-		kinds.kinds = slices.Insert(kinds.kinds, index, kind)
+	index, found := slices.BinarySearchFunc(splits, serviceLength, compareSplit)
+	if found {
+		expiry = laterExpiry(expiry, splits[index].expiry)
+	} else {
+		splits = slices.Insert(splits, index, operationSplit{serviceLength: serviceLength})
 	}
-	return kinds, expiry, nil
+	split := &splits[index]
+	split.expiry = expiry
+	if i, found := slices.BinarySearch(split.kinds, kind); !found {
+		split.kinds = slices.Insert(slices.Clone(split.kinds), i, kind)
+	}
+	return splits, *split, nil
 }
 
 func mergeServiceExpiry(txn *badger.Txn, key []byte, expiry uint64) (uint64, error) {

@@ -36,9 +36,9 @@ func TestWriterPersistsOperationKind(t *testing.T) {
 			value, err := item.ValueCopy(nil)
 			require.NoError(t, err)
 			require.NotEmpty(t, value, "operation index must retain kind for cache rebuilds")
-			kinds, err := decodeOperationKinds(value)
+			splits, err := decodeOperationSplits(value, item.ExpiresAt())
 			require.NoError(t, err)
-			assert.Equal(t, operationKinds{serviceLength: len(span.Process.ServiceName), kinds: []string{"server"}}, kinds)
+			assert.Equal(t, []operationSplit{{serviceLength: len(span.Process.ServiceName), expiry: item.ExpiresAt(), kinds: []string{"server"}}}, splits)
 			return nil
 		}))
 	})
@@ -53,32 +53,40 @@ func setOperationIndexGate(t *testing.T, enabled bool) {
 	})
 }
 
-func TestOperationKindsEncoding(t *testing.T) {
-	for _, kinds := range []operationKinds{
-		{kinds: []string{""}},
-		{serviceLength: 7, kinds: []string{"", "client", "server", "unknown\x00\xff"}},
-		{legacy: true, serviceLength: 3, kinds: []string{"server"}},
+func TestOperationSplitsEncoding(t *testing.T) {
+	for _, splits := range [][]operationSplit{
+		{{kinds: []string{""}}},
+		{{serviceLength: 7, expiry: 42, kinds: []string{"", "client", "server", "unknown\x00\xff"}}},
+		{
+			{serviceLength: 3, expiry: 10, kinds: []string{"client"}},
+			{serviceLength: 6, kinds: []string{"server"}},
+			{serviceLength: unknownServiceLength, expiry: 5},
+		},
 	} {
-		decoded, err := decodeOperationKinds(kinds.encode())
+		decoded, err := decodeOperationSplits(encodeOperationSplits(splits), 99)
 		require.NoError(t, err)
-		assert.Equal(t, kinds, decoded)
+		assert.Equal(t, splits, decoded)
 	}
-	legacy, err := decodeOperationKinds(nil)
+	legacy, err := decodeOperationSplits(nil, 99)
 	require.NoError(t, err)
-	assert.Equal(t, operationKinds{legacy: true, serviceLength: -1}, legacy)
+	assert.Equal(t, []operationSplit{{serviceLength: unknownServiceLength, expiry: 99}}, legacy)
+	known := operationSplit{serviceLength: 3, kinds: []string{"server"}}
+	unknown := operationSplit{serviceLength: unknownServiceLength}
 	for name, value := range map[string][]byte{
-		"short header":  {1},
-		"version":       {2, 0, 0, 0, 0, 0, 0, 0, 0, 0},
-		"flags":         {1, 2, 0, 0, 0, 0, 0, 0, 0, 0},
-		"short service": {1, 0, 0, 0, 0},
-		"no kinds":      {1, 0, 0, 0, 0, 0},
-		"short length":  {1, 0, 0, 0, 0, 0, 0},
-		"short kind":    {1, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff},
-		"duplicate":     (operationKinds{kinds: []string{"server", "server"}}).encode(),
-		"unsorted":      (operationKinds{kinds: []string{"server", "client"}}).encode(),
+		"version":         {2},
+		"no splits":       {1},
+		"short split":     {1, 0, 0, 0, 3, 0, 0, 0},
+		"no kinds":        encodeOperationSplits([]operationSplit{{serviceLength: 3}}),
+		"unknown kinds":   encodeOperationSplits([]operationSplit{{serviceLength: unknownServiceLength, kinds: []string{"server"}}}),
+		"short length":    {1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0},
+		"short kind":      {1, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff},
+		"duplicate":       encodeOperationSplits([]operationSplit{{serviceLength: 3, kinds: []string{"server", "server"}}}),
+		"unsorted":        encodeOperationSplits([]operationSplit{{serviceLength: 3, kinds: []string{"server", "client"}}}),
+		"duplicate split": encodeOperationSplits([]operationSplit{known, known}),
+		"unknown first":   encodeOperationSplits([]operationSplit{unknown, known}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := decodeOperationKinds(value)
+			_, err := decodeOperationSplits(value, 0)
 			require.Error(t, err)
 		})
 	}
@@ -250,18 +258,21 @@ func TestOperationIndexServiceNameCollision(t *testing.T) {
 		require.NoError(t, NewSpanWriter(db, cache, 2*time.Hour).WriteSpan(t.Context(), &long))
 		require.NoError(t, NewSpanWriter(db, cache, time.Hour).WriteSpan(t.Context(), &short))
 
-		//nolint:gosec // G115
 		limit := uint64(time.Now().Add(90 * time.Minute).Unix())
 		require.NoError(t, db.View(func(txn *badger.Txn) error {
 			item, err := txn.Get(key)
 			require.NoError(t, err)
 			value, err := item.ValueCopy(nil)
 			require.NoError(t, err)
-			kinds, err := decodeOperationKinds(value)
+			splits, err := decodeOperationSplits(value, item.ExpiresAt())
 			require.NoError(t, err)
-			assert.Equal(t, operationKinds{serviceLength: len("foo"), kinds: []string{"client"}}, kinds,
-				"kinds of foobar/X must not mix into foo/barX")
-			assert.Less(t, item.ExpiresAt(), limit, "foobar's expiry must not extend foo's entry")
+			require.Len(t, splits, 2, "both splits must stay in the entry")
+			assert.Equal(t, len("foo"), splits[0].serviceLength)
+			assert.Equal(t, []string{"client"}, splits[0].kinds, "kinds of foobar/X must not mix into foo/barX")
+			assert.Less(t, splits[0].expiry, limit, "foobar's expiry must not extend foo's split")
+			assert.Equal(t, len("foobar"), splits[1].serviceLength)
+			assert.Equal(t, []string{"server"}, splits[1].kinds)
+			assert.GreaterOrEqual(t, item.ExpiresAt(), limit, "the key must live until its longest split expires")
 			item, err = txn.Get(createIndexKey(serviceNameIndexKey, []byte("foo"), start, short.TraceID))
 			require.NoError(t, err)
 			assert.Less(t, item.ExpiresAt(), limit, "foobar's expiry must not extend foo's service entry")
@@ -269,13 +280,68 @@ func TestOperationIndexServiceNameCollision(t *testing.T) {
 		}))
 
 		fresh := NewTraceReader(db, NewCacheStore(db, time.Hour), true)
+		assert.True(t, fresh.OperationIndexReadiness().Ready)
 		for _, current := range []*TraceReader{reader, fresh} {
 			ops, err := current.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: "foo"})
 			require.NoError(t, err)
 			assert.Equal(t, []tracestore.Operation{{Name: "barX", SpanKind: "client"}}, ops)
+			ops, err = current.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: "foobar"})
+			require.NoError(t, err)
+			assert.Equal(t, []tracestore.Operation{{Name: "X", SpanKind: "server"}}, ops, "foobar/X must stay discoverable after a restart")
 		}
-		ops, err := fresh.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: "foobar"})
+		assert.Less(t, fresh.cache.services["foo"], limit, "prefill must not extend foo's expiry from foobar's split")
+	})
+}
+
+// TestOperationIndexLegacyCollision covers a legacy nil value at a key shared by "foo"+"barX"
+// and "foobar"+"X". The value cannot tell which split wrote it.
+func TestOperationIndexLegacyCollision(t *testing.T) {
+	setOperationIndexGate(t, true)
+	runWithBadger(t, func(db *badger.DB, t *testing.T) {
+		span := createDummySpan()
+		span.Process = &model.Process{ServiceName: "foobar"}
+		span.OperationName = "X"
+		span.Tags = []model.KeyValue{model.String(model.SpanKindKey, "server")}
+		start := model.TimeAsEpochMicroseconds(span.StartTime)
+		key := createIndexKey(operationNameIndexKey, []byte("foobarX"), start, span.TraceID)
+		short := uint64(time.Now().Add(time.Hour).Unix())
+		long := uint64(time.Now().Add(3 * time.Hour).Unix())
+		require.NoError(t, db.Update(func(txn *badger.Txn) error {
+			require.NoError(t, txn.SetEntry(&badger.Entry{Key: createIndexKey(serviceNameIndexKey, []byte("foo"), start, span.TraceID), ExpiresAt: short}))
+			return txn.SetEntry(&badger.Entry{Key: key, ExpiresAt: long})
+		}))
+
+		before := NewTraceReader(db, NewCacheStore(db, time.Hour), true)
+		assert.Equal(t, short, before.cache.services["foo"], "a legacy entry must not extend foo's expiry")
+		ops, err := before.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: "foo"})
 		require.NoError(t, err)
-		assert.Empty(t, ops, "the overwritten foobar/X entry must not be rebuilt with foo's kinds")
+		assert.Equal(t, []tracestore.Operation{{Name: "barX"}}, ops, "legacy names stay listed as before")
+
+		require.NoError(t, NewSpanWriter(db, NewCacheStore(db, time.Hour), 2*time.Hour).WriteSpan(t.Context(), &span))
+		require.NoError(t, db.View(func(txn *badger.Txn) error {
+			item, err := txn.Get(key)
+			require.NoError(t, err)
+			value, err := item.ValueCopy(nil)
+			require.NoError(t, err)
+			splits, err := decodeOperationSplits(value, item.ExpiresAt())
+			require.NoError(t, err)
+			require.Len(t, splits, 2)
+			assert.Equal(t, []string{"server"}, splits[0].kinds)
+			assert.Equal(t, operationSplit{serviceLength: unknownServiceLength, expiry: long}, splits[1],
+				"the legacy split keeps its own expiry and is not merged into foobar")
+			return nil
+		}))
+
+		after := NewTraceReader(db, NewCacheStore(db, time.Hour), true)
+		assert.Equal(t, 1, after.OperationIndexReadiness().PartialEntries)
+		assert.Equal(t, short, after.cache.services["foo"])
+		for service, want := range map[string][]tracestore.Operation{
+			"foo":    {{Name: "barX"}},
+			"foobar": {{Name: "X"}},
+		} {
+			ops, err := after.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: service})
+			require.NoError(t, err)
+			assert.Equal(t, want, ops, service)
+		}
 	})
 }

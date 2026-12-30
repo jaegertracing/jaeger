@@ -38,18 +38,19 @@ func (r *TraceReader) prefillOperationIndex() {
 		it := txn.NewIterator(badger.DefaultIteratorOptions)
 		defer it.Close()
 		prefix := []byte{operationNameIndexKey}
+		now := nowUnix()
 		for it.Seek(prefix); it.ValidForPrefix(prefix); it.Next() {
 			value, err := it.Item().ValueCopy(nil)
 			if err != nil {
 				return err
 			}
-			kinds, err := decodeOperationKinds(value)
+			splits, err := decodeOperationSplits(value, it.Item().ExpiresAt())
 			switch {
 			case err != nil:
 				status.InvalidEntries++
 			case len(value) == 0:
 				status.LegacyEntries++
-			case kinds.legacy:
+			case hasLiveUnknownSplit(splits, now):
 				status.PartialEntries++
 			default:
 				continue

@@ -651,6 +651,7 @@ func (r *TraceReader) preloadOperations(service string) error {
 		serviceKey := make([]byte, len(service)+1)
 		serviceKey[0] = operationNameIndexKey
 		copy(serviceKey[1:], service)
+		now := nowUnix()
 
 		// Seek all the services first
 		for it.Seek(serviceKey); it.ValidForPrefix(serviceKey); it.Next() {
@@ -664,16 +665,21 @@ func (r *TraceReader) preloadOperations(service string) error {
 			if err != nil {
 				return err
 			}
-			kinds, err := decodeOperationKinds(value)
-			if err == nil && !kinds.belongsTo(len(service)) {
-				// Written for a longer service name that starts with this one.
+			splits, err := decodeOperationSplits(value, keyTTL)
+			if err != nil {
+				r.cache.AddOperation(service, operationName, keyTTL)
 				continue
 			}
-			if err != nil || kinds.legacy {
-				r.cache.AddOperation(service, operationName, keyTTL)
-			}
-			if err == nil {
-				r.cache.updateOperations(service, operationName, kinds.kinds, keyTTL, keyTTL)
+			for _, split := range splits {
+				switch {
+				case split.expired(now):
+				case split.unknown():
+					// A legacy nil value cannot tell which split wrote it, so list the name
+					// as before, without kinds and without touching the service's expiry.
+					r.cache.AddOperation(service, operationName, split.expiry)
+				case split.serviceLength == len(service):
+					r.cache.updateOperations(service, operationName, split.kinds, split.expiry, split.expiry)
+				}
 			}
 		}
 		return nil

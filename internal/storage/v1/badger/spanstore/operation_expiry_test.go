@@ -65,7 +65,7 @@ func TestOperationIndexNoExpiry(t *testing.T) {
 		start := model.TimeAsEpochMicroseconds(span.StartTime)
 		key := createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), start, span.TraceID)
 		require.NoError(t, db.Update(func(txn *badger.Txn) error {
-			return txn.Set(key, (operationKinds{serviceLength: len(span.Process.ServiceName), kinds: []string{"client"}}).encode())
+			return txn.Set(key, encodeOperationSplits([]operationSplit{{serviceLength: len(span.Process.ServiceName), kinds: []string{"client"}}}))
 		}))
 		cache := NewCacheStore(db, time.Hour)
 		span.Tags = []model.KeyValue{model.String(model.SpanKindKey, "server")}

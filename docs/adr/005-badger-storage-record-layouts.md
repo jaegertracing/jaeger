@@ -99,19 +99,20 @@ An index entry is written for each span, keyed by the concatenation of service n
 
 - `serviceName + operationName` — the two strings concatenated directly, no separator
 
-**Value**: versioned span-kind set:
+**Value**: versioned list of splits, one per service/operation split of the key:
 ```
-[version: 1B = 0x01][flags: 1B][serviceLength: 4B big-endian]
-repeated: [kindLength: 4B big-endian][spanKind: kindLength bytes]
+[version: 1B = 0x01]
+repeated: [serviceLength: 4B][expiresAt: 8B][kindCount: 4B]
+          repeated kindCount: [kindLength: 4B][spanKind: kindLength bytes]
 ```
 
-Kinds are distinct and sorted by their raw string bytes. The first span-level `span.kind` tag supplies the kind; non-string values use `KeyValue.AsString()`. An absent or empty tag is encoded as a zero-length kind. Legacy entries with `nil` values mean the historical kinds are unknown. Flag `0x01` preserves this uncertainty when a new write merges with a legacy entry; other flag bits are reserved.
+All integers are big-endian. Splits are sorted by `serviceLength` and appear once. Kinds in a split are distinct and sorted by their raw string bytes. The first span-level `span.kind` tag supplies the kind; non-string values use `KeyValue.AsString()`. An absent or empty tag is encoded as a zero-length kind. Legacy entries with `nil` values mean the historical kinds are unknown. When a new write merges with a legacy entry, it is kept as the unknown split (`serviceLength = 0xFFFFFFFF`, no kinds, sorted last) with the old entry's expiry.
 
 **Purpose**: enables finding trace IDs for a specific service + operation pair within a time range and rebuilding operation/kind discovery after restart. Trace searches still read only the unchanged keys, so older readers can search entries with the new values.
 
-**Note**: because the service name and operation name are concatenated without a separator, a service named `"foo"` with operation `"bar"` produces the same prefix as a service named `"foobar"` with operation `""`. Exact-prefix checks reject longer concatenations but cannot distinguish two service/operation combinations with the same concatenation. `serviceLength` records which split wrote the value. A write for a different split replaces the entry instead of merging its kinds and expiry, as the old `nil` overwrite did, and prefill skips entries whose `serviceLength` does not match the service being loaded. Trace searches still match both splits; legacy `nil` values cannot be told apart.
+**Note**: because the service name and operation name are concatenated without a separator, a service named `"foo"` with operation `"bar"` produces the same prefix as a service named `"foobar"` with operation `""`. Exact-prefix checks reject longer concatenations but cannot distinguish two service/operation combinations with the same concatenation. `serviceLength` records which split wrote each part of the value. A write for one split keeps the other splits with their own kinds and expiry, so both operations stay discoverable. Prefill loads only the split whose `serviceLength` matches the service being loaded. The unknown split lists the operation name for every matching service prefix, as before, without kinds or changes to the service's expiry. Trace searches still match both splits.
 
-**TTL and collisions**: the key has no span ID, so a transaction merges all kinds at the same key and retains the later expiry, with zero meaning no expiry. It also extends the corresponding service entry when necessary. Conflicting transactions retry from a fresh read. Caches update only after a successful commit and never shorten an existing expiry. One expiry covers the entire kind set, so a kind may remain discoverable after its own spans expire.
+**TTL and collisions**: the key has no span ID, so a transaction merges all kinds of a split at the same key and retains the split's later expiry, with zero meaning no expiry. The key's Badger expiry is the latest split expiry, and expired splits are dropped on rewrite. The write also extends the corresponding service entry from its own split when necessary. Conflicting transactions retry from a fresh read. Caches update only after a successful commit and never shorten an existing expiry. One expiry covers a split's kind set, so a kind may remain discoverable after its own spans expire.
 
 ---
 
@@ -225,7 +226,7 @@ The cache is populated in two ways:
 1. **On write**: after a successful commit, all merged kinds and expiries update the cache. Older cache updates arriving later cannot shorten expiries.
 2. **On startup**: the factory completes service and operation prefill once before exposing writers. It scans all unexpired operation entries for legacy, partially known, and invalid values. Read failures or incomplete coverage prevent span-kind queries for that database until a later restart passes the check. The result and entry counts are logged per database; primary and archive stores are independent.
 
-The alpha feature gate `jaeger.badger.operationIndex` is disabled by default. With the gate enabled and startup coverage complete, operation discovery returns distinct name/kind pairs, sorted by name then kind, and applies an optional kind filter. Otherwise it returns distinct names with empty kinds and ignores the filter, preserving legacy behavior. Writers store kinds in both gate states. Readiness is never persisted or reused after rollback or backup restore; legacy entries must expire before a subsequent startup can pass, and rewriting a partial entry preserves its legacy flag.
+The alpha feature gate `jaeger.badger.operationIndex` is disabled by default. With the gate enabled and startup coverage complete, operation discovery returns distinct name/kind pairs, sorted by name then kind, and applies an optional kind filter. Otherwise it returns distinct names with empty kinds and ignores the filter, preserving legacy behavior. Writers store kinds in both gate states. Readiness is never persisted or reused after rollback or backup restore; legacy entries must expire before a subsequent startup can pass, and rewriting a partial entry keeps its unknown split with the old expiry.
 
 Expired entries are lazily removed from the cache when `GetServices` or `GetOperations` is called.
 
@@ -271,7 +272,7 @@ The record layouts described above were chosen to satisfy the following requirem
 ### Negative / Limitations
 
 - **Not distributed**: Badger is a single-node store. It is not suitable for high-throughput or multi-instance deployments.
-- **Legacy span-kind coverage**: older operation entries lack kinds. Without backfill, kind-aware discovery must wait until incomplete entries expire and a startup check passes. Repeated writes to a partial entry can extend this wait indefinitely. The shared expiry can retain kinds longer than their individual spans.
+- **Legacy span-kind coverage**: older operation entries lack kinds. Without backfill, kind-aware discovery must wait until incomplete entries expire and a startup check passes. New writes do not extend the unknown split. A split's shared expiry can retain kinds longer than their individual spans.
 - **String concatenation without separators**: different combinations of service name, operation name, tag key, and tag value can produce identical concatenations. Exact-prefix length checks do not resolve that ambiguity.
 - **No dependency index**: the dependency store computes dependency links via a full trace scan on every request rather than maintaining a dedicated index, which may be slow for large datasets.
 - **Sampling entries have no TTL**: throughput and probabilities records are not automatically expired and accumulate indefinitely unless explicitly pruned.

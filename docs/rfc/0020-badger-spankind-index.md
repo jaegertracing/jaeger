@@ -70,7 +70,7 @@ This RFC proposes keeping the existing `0x82` key and storing span kinds in its 
 
 ### 4.1 Record layout and encoding
 
-The key would remain unchanged. The value would start with a version byte and a flags byte, followed by one or more kinds:
+The key would remain unchanged. The value would start with a version byte, followed by one or more splits. A split holds what one service/operation split of the key wrote:
 
 ```text
 Key:
@@ -78,30 +78,32 @@ Key:
 [startTime:8B][traceID.High:8B][traceID.Low:8B]
 
 Value:
-[version:1B = 0x01][flags:1B][serviceLength:4B]
-repeated until the end of the value:
-    [kindLength:4B][spanKind:kindLength bytes]
+[version:1B = 0x01]
+repeated until the end of the value, one per split:
+    [serviceLength:4B][expiresAt:8B][kindCount:4B]
+    repeated kindCount times:
+        [kindLength:4B][spanKind:kindLength bytes]
 ```
 
-The key would use `25 + len(serviceName) + len(operationName)` bytes, and the value would use `6 + Σ(4 + kindLength)` bytes. `serviceLength` is the length of the service name in the key, so a value written for `foo`+`barX` is not merged with one for `foobar`+`X`. Integer fields shown above would use unsigned big-endian encoding. Start time would remain in Unix microseconds.
+The key would use `25 + len(serviceName) + len(operationName)` bytes, and the value would use `1 + Σ(16 + Σ(4 + kindLength))` bytes. `serviceLength` is the length of the service name in the key, so `foo`+`barX` and `foobar`+`X` keep separate splits at the same key and both stay discoverable. Splits would be sorted by `serviceLength` and appear once each. Integer fields shown above would use unsigned big-endian encoding. Start time would remain in Unix microseconds.
 
-The legacy bit, `0x01`, would mean that some older spans represented by the entry have no stored kind information. The writer would set this bit when merging with an existing `nil` value and keep it on later writes. All other flag bits would be reserved and set to zero.
+`serviceLength = 0xFFFFFFFF` would mark the unknown split: older spans whose `nil` value did not record which split wrote them or their kinds. It would sort last and have `kindCount = 0`. Every other split would have at least one kind. When the writer merges with an existing `nil` value, it would keep that value as the unknown split, with the old entry's expiry, and add the new span to its own split.
 
 Kind would come from the first span-level `span.kind` tag. Strings would be stored unchanged, including unrecognized kind strings. Other value types would be converted with `KeyValue.AsString()`, as they are in the existing tag index. An absent or empty tag would be stored as a zero-length kind and returned as `""`. Each kind would appear once, sorted by its encoded bytes.
 
-Expiry would stay in Badger’s `ExpiresAt` field, in Unix seconds, and apply to the entire entry. A merge would keep the later expiry. Zero would mean no expiry and take precedence over any finite expiry.
+Each split would store its own `expiresAt`, in Unix seconds, with the same meaning as Badger’s `ExpiresAt`. A merge would keep the later expiry within a split. Zero would mean no expiry and take precedence over any finite expiry. Badger’s `ExpiresAt` for the key would be the latest split expiry, so the key lives until its last split expires. Writers would drop expired splits when they rewrite an entry.
 
-A `nil` value would mean that kind information was not recorded, while an encoded empty kind would represent an absent or empty tag. During prefill, the database would be marked as not ready if an entry has a `nil` value, the legacy bit set, an unsupported version, unknown flag bits, or an invalid value.
+A `nil` value would mean that kind information was not recorded, while an encoded empty kind would represent an absent or empty tag. Prefill would load only the split whose `serviceLength` matches the service being loaded, with that split’s own expiry. For the unknown split it would list the operation name for every service whose name is a prefix of the key, as the current reader does, without kinds and without changing the service’s expiry. During prefill, the database would be marked as not ready if an entry has a `nil` value, an unexpired unknown split, an unsupported version, or an invalid value.
 
 ### 4.2 Collision handling
 
 The `0x82` key does not include span ID or kind. Two spans can therefore have the same index key but different kinds. As discussed in [#6376](https://github.com/jaegertracing/jaeger/pull/6376#discussion_r1900318241), storing only one kind would let a later write overwrite the earlier kind.
 
-The writer would read the existing `0x82` and `0x81` entries in the same transaction that writes the span. It would add the span’s kind to the operation entry without removing existing kinds, then keep the later of the service entry’s expiry and the merged operation entry’s expiry. A new service entry would use the operation entry’s expiry, with zero taking precedence as no expiry. This would keep the service available for prefill while the operation entry remains unexpired. On `ErrConflict`, the writer would start a new transaction, read both entries again, and retry. After a successful commit, it would update the caches with all kinds from the merged entry and the resulting expiries, without shortening any expiry already cached.
+The writer would read the existing `0x82` and `0x81` entries in the same transaction that writes the span. It would add the span’s kind to its own split without removing existing kinds or other splits, then keep the later of the service entry’s expiry and its split’s expiry. A new service entry would use the operation entry’s expiry, with zero taking precedence as no expiry. This would keep the service available for prefill while the operation entry remains unexpired. On `ErrConflict`, the writer would start a new transaction, read both entries again, and retry. After a successful commit, it would update the caches with all kinds from its split and the resulting expiries, without shortening any expiry already cached.
 
-TTL is counted from write time, so spans sharing a key may expire at different times. With one expiry for the whole set, `GetOperations` could still return a kind after all spans carrying it for that operation have expired.
+TTL is counted from write time, so spans sharing a key may expire at different times. With one expiry for each split, `GetOperations` could still return a kind after all spans carrying it for that operation have expired.
 
-Repeated writes to an entry with the legacy bit set could also keep extending its expiry, leaving the database unable to become ready. The readiness check would finish before writers start, as described in [Section 7.3](#73-database-warm-up-and-expiry).
+Because the unknown split keeps the old entry’s expiry, new writes to the key would not extend it, and the database could become ready once that expiry passes. The readiness check would finish before writers start, as described in [Section 7.3](#73-database-warm-up-and-expiry).
 
 ### 4.3 Rationale
 
@@ -192,7 +194,7 @@ Upgraded writers would write the value format described in [Section 4.1](#41-rec
 | On | Not ready | Distinct names, empty kinds, no kind filtering | Existing `0x82` key scan |
 | On | Ready | Distinct name/kind pairs with optional kind filtering | Existing `0x82` key scan |
 
-Backfill is outside the scope of this RFC, so entries with missing historical kind information must expire before the database can become ready. A write to an existing legacy `nil` entry would set the legacy bit, and later writes would preserve it. Adding new kinds would not recover the missing kind information for earlier spans.
+Backfill is outside the scope of this RFC, so entries with missing historical kind information must expire before the database can become ready. A write to an existing legacy `nil` entry would keep it as the unknown split with its old expiry. Adding new kinds would not recover the missing kind information for earlier spans.
 
 ### 7.2 Disabling the gate and rolling back
 
@@ -207,14 +209,14 @@ The implementation must verify rollback against a supported older binary, includ
 Each database would start with readiness set to false. Before accepting span writes, startup would:
 
 1. Complete the service and operation cache prefill.
-2. Scan all unexpired `0x82` entries and count `nil` values, entries with the legacy bit set, and entries whose values cannot be decoded under the rules in Section 4.1.
+2. Scan all unexpired `0x82` entries and count `nil` values, entries with an unexpired unknown split, and entries whose values cannot be decoded under the rules in Section 4.1.
 3. Make the completed cache available and mark the database ready only if prefill and the scan succeed and all three counts are zero.
 
 Startup logs would report the result and counts for each database. Read errors would be reported and would never count as a successful check.
 
 The check would finish before writers start, preventing an unfinished write from restoring an entry with incomplete kind information after the database is marked ready. If coverage is incomplete, that database would continue returning names only for the rest of the process lifetime. Upgraded writers would still record kinds for new spans, and the next restart would run the check again.
 
-The check would use the entries actually present in the database, rather than assuming that a release-stage duration or the current TTL is sufficient. Older entries may have longer expiry times. Repeated writes to an entry with the legacy bit set may also extend its expiry, as described in Section 4.2.
+The check would use the entries actually present in the database, rather than assuming that a release-stage duration or the current TTL is sufficient. Older entries may have longer expiry times.
 
 Readiness would not be saved and reused across restarts. After a binary rollback or backup restore, the database would have to pass a new check before serving results with kinds.
 
@@ -226,7 +228,7 @@ Storing kinds in the index and identifying cached operations by `(name, kind)` w
 
 Keeping the `0x82` key unchanged would preserve the existing operation trace-search path, including searches over legacy entries. The ambiguity between concatenated service and operation names would remain.
 
-Using one expiry for all kinds in an entry could keep a kind discoverable after all spans carrying it have expired. The same expiry would apply to the legacy bit, so repeated writes to an entry with that bit set could prevent the database from becoming ready indefinitely.
+Using one expiry for all kinds in a split could keep a kind discoverable after all spans carrying it have expired. Each split, including the unknown one, would keep its own expiry, so writes for one split would not extend another.
 
 Kinds missing from legacy entries could not be recovered from the operation index alone. Since backfill is outside the scope of this RFC, those entries would need to expire before the database could serve results with kinds. Until then, `GetOperations` would continue returning names only, without applying the kind filter.
 
@@ -242,7 +244,7 @@ A cross-revision storage test using separate binaries built from the pre-fix rev
 
 Native Windows Server 2022 AMD64 validation with Go 1.27.0 also passes the spanstore unit suite with the race detector, 50 repeated concurrent-write regressions, and shared trace-storage assertions including operation discovery. The broader Windows commands are not fully green: factory tests `TestInitializationErrors` and `TestForCodecov`, and sampling integration `TestBadgerStorage/GetThroughput`, fail identically on unchanged revision `e5274265`. No assertion was weakened to bypass them. Full-server release rollback was verified on macOS, not Windows.
 
-- ✅ **Implement the value format and collision handling.** The existing `0x82` key retains the encoding described in [Section 4.1](#41-record-layout-and-encoding), including legacy values, shared expiry, and retries on `ErrConflict`. Regression tests cover configured-TTL changes, commit order, restart behavior, and concurrent writes to the same `0x82` key.
+- ✅ **Implement the value format and collision handling.** The existing `0x82` key retains the encoding described in [Section 4.1](#41-record-layout-and-encoding), including legacy values, per-split expiry, and retries on `ErrConflict`. Regression tests cover configured-TTL changes, commit order, restart behavior, and concurrent writes to the same `0x82` key.
 
 - ✅ **Update the cache, prefill, and `GetOperations`.** Operations are stored by name and kind within each service. Cache updates and prefill preserve every kind and expiry from committed entries. Tests cover absent, empty, unknown, non-string, and control-byte kinds, multiple kinds, restarts, and decoding errors.
 

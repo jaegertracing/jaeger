@@ -94,23 +94,23 @@ func (w *SpanWriter) WriteSpan(ctx context.Context, span *model.Span) error {
 		}
 	}
 
-	var kinds operationKinds
-	var operationExpiry, serviceExpiry uint64
+	var split operationSplit
+	var serviceExpiry uint64
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		err = w.store.Update(func(txn *badger.Txn) error {
-			var err error
-			kinds, operationExpiry, err = mergeOperationIndex(txn, operationKey, len(span.Process.ServiceName), kind, expireTime)
+			splits, merged, err := mergeOperationIndex(txn, operationKey, len(span.Process.ServiceName), kind, expireTime)
 			if err != nil {
 				return err
 			}
-			serviceExpiry, err = mergeServiceExpiry(txn, serviceKey, operationExpiry)
+			split = merged
+			serviceExpiry, err = mergeServiceExpiry(txn, serviceKey, split.expiry)
 			if err != nil {
 				return err
 			}
-			if err := txn.SetEntry(w.createBadgerEntry(operationKey, kinds.encode(), operationExpiry)); err != nil {
+			if err := txn.SetEntry(w.createBadgerEntry(operationKey, encodeOperationSplits(splits), operationIndexExpiry(splits))); err != nil {
 				return err
 			}
 			if err := txn.SetEntry(w.createBadgerEntry(serviceKey, nil, serviceExpiry)); err != nil {
@@ -135,7 +135,7 @@ func (w *SpanWriter) WriteSpan(ctx context.Context, span *model.Span) error {
 	}
 
 	// Do cache refresh here to release the transaction earlier
-	w.cache.updateOperations(span.Process.ServiceName, span.OperationName, kinds.kinds, serviceExpiry, operationExpiry)
+	w.cache.updateOperations(span.Process.ServiceName, span.OperationName, split.kinds, serviceExpiry, split.expiry)
 
 	return nil
 }
