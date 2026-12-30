@@ -63,7 +63,7 @@ func TestExternalGRPCCapabilities(t *testing.T) {
 
 	server := StartNewRemoteMemoryStorage(t, port)
 	defer server.Close(t)
-	purger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	purger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer purger.Close()
