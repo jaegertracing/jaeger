@@ -5,6 +5,7 @@ package querysvc
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"iter"
@@ -1189,6 +1190,157 @@ func TestGetTraces_LimitsRawTracesOfTheArchive(t *testing.T) {
 	require.Len(t, chunks, 2)
 	assert.Equal(t, "a[3] truncated", describeChunk(chunks[1]))
 	assert.Equal(t, []string{"a[3] [too many spans, showing first 3 only]"}, truncationWarnings(chunks))
+}
+
+func TestGetTraces_MaxSpansPerTraceOfTheRequest(t *testing.T) {
+	tests := []struct {
+		name           string
+		operatorLimit  int
+		requestedLimit int
+		want           string
+		wantWarnings   []string
+		wantErr        string
+	}{
+		{
+			name:          "not set",
+			operatorLimit: 3,
+			want:          "a[1 2 3] truncated",
+			wantWarnings:  []string{"a[1] [too many spans, showing first 3 only]"},
+		},
+		{
+			name:           "below the limit of the operator",
+			operatorLimit:  3,
+			requestedLimit: 2,
+			want:           "a[1 2] truncated",
+			wantWarnings:   []string{"a[1] [too many spans, showing first 2 only]"},
+		},
+		{
+			name:           "equal to the limit of the operator",
+			operatorLimit:  3,
+			requestedLimit: 3,
+			want:           "a[1 2 3] truncated",
+			wantWarnings:   []string{"a[1] [too many spans, showing first 3 only]"},
+		},
+		{
+			name:           "one above the limit of the operator",
+			operatorLimit:  3,
+			requestedLimit: 4,
+			wantErr:        "max_spans_per_trace is above the limit of the server: requested 4, the limit is 3",
+		},
+		{
+			name:           "the operator set no limit",
+			requestedLimit: 2,
+			want:           "a[1 2] truncated",
+			wantWarnings:   []string{"a[1] [too many spans, showing first 2 only]"},
+		},
+		{
+			name: "neither is set",
+			want: "a[1 2 3 4]",
+		},
+	}
+	for _, storage := range []string{"primary", "archive"} {
+		for _, tt := range tests {
+			t.Run(storage+"/"+tt.name, func(t *testing.T) {
+				reader := &multiBatchReader{
+					fakeReader: &fakeReader{},
+					batches:    [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+				}
+				primaryReader := reader
+				options := QueryServiceOptions{MaxSpansPerTrace: tt.operatorLimit}
+				if storage == "archive" {
+					primaryReader = &multiBatchReader{fakeReader: &fakeReader{}}
+					options.ArchiveTraceReader = reader
+				}
+				chunks, err := jiter.FlattenWithErrors(NewQueryService(primaryReader, nil, options).GetTraces(t.Context(), GetTraceParams{
+					TraceIDs:         []tracestore.GetTraceParams{{TraceID: traceIDA}},
+					MaxSpansPerTrace: tt.requestedLimit,
+				}))
+				if tt.wantErr != "" {
+					require.ErrorIs(t, err, ErrMaxSpansPerTraceTooHigh)
+					require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+					require.EqualError(t, err, tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.Len(t, chunks, 1)
+				assert.Equal(t, tt.want, describeChunk(chunks[0]))
+				assert.Equal(t, tt.wantWarnings, truncationWarnings(chunks))
+			})
+		}
+	}
+}
+
+func TestGetTraces_ValidatesTraceIDs(t *testing.T) {
+	distinctTraceIDs := func(count int) []tracestore.GetTraceParams {
+		traceIDs := make([]tracestore.GetTraceParams, count)
+		for i := range traceIDs {
+			binary.BigEndian.PutUint64(traceIDs[i].TraceID[8:], uint64(i+1))
+		}
+		return traceIDs
+	}
+	tests := []struct {
+		name     string
+		limit    int
+		traceIDs []tracestore.GetTraceParams
+		wantErr  string
+	}{
+		{
+			name:    "no trace IDs",
+			limit:   3,
+			wantErr: "invalid query: the request contains no trace IDs",
+		},
+		{
+			name:     "at the limit",
+			limit:    3,
+			traceIDs: distinctTraceIDs(3),
+		},
+		{
+			name:     "one trace ID above the limit",
+			limit:    3,
+			traceIDs: distinctTraceIDs(4),
+			wantErr:  "invalid query: the request contains 4 trace IDs, and the limit is 3",
+		},
+		{
+			name:     "at the default limit",
+			traceIDs: distinctTraceIDs(DefaultMaxTraceIDsPerQuery),
+		},
+		{
+			name:     "one trace ID above the default limit",
+			traceIDs: distinctTraceIDs(DefaultMaxTraceIDsPerQuery + 1),
+			wantErr:  "invalid query: the request contains 10001 trace IDs, and the limit is 10000",
+		},
+		{
+			name:  "repeated trace ID with another time range",
+			limit: 3,
+			traceIDs: []tracestore.GetTraceParams{
+				{TraceID: pcommon.TraceID{15: 0xa}},
+				{TraceID: pcommon.TraceID{15: 2}},
+				{
+					TraceID: pcommon.TraceID{15: 0xa},
+					Start:   time.Unix(1, 0),
+				},
+			},
+			wantErr: "invalid query: the request contains the trace ID \"0000000000000000000000000000000a\" more than once",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := new(tracestoremocks.Reader)
+			if tt.wantErr == "" {
+				reader.On("GetTraces", mock.Anything, tt.traceIDs).Return(traceBatches()).Once()
+			}
+			qs := NewQueryService(reader, nil, QueryServiceOptions{MaxTraceIDsPerQuery: tt.limit})
+			_, err := jiter.FlattenWithErrors(qs.GetTraces(t.Context(), GetTraceParams{TraceIDs: tt.traceIDs}))
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+				require.EqualError(t, err, tt.wantErr)
+				reader.AssertNotCalled(t, "GetTraces", mock.Anything, mock.Anything)
+			}
+			reader.AssertExpectations(t)
+		})
+	}
 }
 
 // recordingWriter keeps what it is asked to write.

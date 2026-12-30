@@ -33,6 +33,10 @@ const DefaultSearchDepth uint32 = 100
 // a query without one. It is applied here for the same reason as DefaultSearchDepth.
 const DefaultPageSize uint32 = DefaultSearchDepth
 
+// DefaultMaxTraceIDsPerQuery is the limit on the trace IDs in one GetTraces request when
+// QueryServiceOptions does not set it.
+const DefaultMaxTraceIDsPerQuery = 10000
+
 // QueryServiceOptions holds the configuration options for the query service.
 type QueryServiceOptions struct {
 	// ArchiveTraceReader is used to read archived traces from the storage.
@@ -45,6 +49,9 @@ type QueryServiceOptions struct {
 	// A larger trace is truncated. The limit applies to every load of a trace by ID: a raw or an adjusted
 	// trace, a trace to be archived, and a trace whose summary the query service computes.
 	MaxSpansPerTrace int
+	// MaxTraceIDsPerQuery is the maximum number of trace IDs in one GetTraces request. A value of 0
+	// means DefaultMaxTraceIDsPerQuery. A request with more trace IDs is refused.
+	MaxTraceIDsPerQuery int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
@@ -61,11 +68,16 @@ type QueryService struct {
 
 // GetTraceParams defines the parameters for retrieving traces using the GetTraces function.
 type GetTraceParams struct {
-	// TraceIDs is a slice of trace identifiers to fetch.
+	// TraceIDs is a slice of trace identifiers to fetch. It must not be empty or contain a trace ID
+	// twice, and QueryServiceOptions.MaxTraceIDsPerQuery limits its length.
 	TraceIDs []tracestore.GetTraceParams
 	// RawTraces indicates whether to retrieve raw traces.
 	// If set to false, the traces will be adjusted using QueryServiceOptions.Adjuster.
 	RawTraces bool
+	// MaxSpansPerTrace lets a request ask for fewer spans per trace than
+	// QueryServiceOptions.MaxSpansPerTrace allows. Zero means the request sets no limit
+	// of its own, and a value above the operator's limit is refused.
+	MaxSpansPerTrace int
 }
 
 // Pagination asks for one page of a search result and, on continuation, says where the previous
@@ -143,6 +155,9 @@ func NewQueryService(
 		// that no trace reaches. An operator can set 0 only with a feature gate disabled.
 		options.MaxSpansPerTrace = math.MaxInt
 	}
+	if options.MaxTraceIDsPerQuery <= 0 {
+		options.MaxTraceIDsPerQuery = DefaultMaxTraceIDsPerQuery
+	}
 	qsvc := &QueryService{
 		traceReader:      traceReader,
 		dependencyReader: dependencyReader,
@@ -159,6 +174,9 @@ func NewQueryService(
 // and if any of them are not found it then queries the archive reader.
 // The iterator is single-use: once consumed, it cannot be used again.
 //
+// A request that breaks a rule of GetTraceParams is refused before the storage is read, with an
+// error that matches tracestore.ErrInvalidQuery.
+//
 // Returned iterator behavior:
 //   - A trace may be returned as several consecutive chunks, whether or not RawTraces is set. A
 //     consumer that needs the whole trace merges them.
@@ -167,15 +185,24 @@ func NewQueryService(
 //   - The traces are adjusted unless RawTraces is true.
 //   - Archive reader traces (if any) are processed the same way and yielded after
 //     all primary reader traces.
-//   - A trace above MaxSpansPerTrace has Truncated set on its last chunk and a warning on the first
-//     span of that chunk. There is no warning when an interceptor left that chunk without spans.
+//   - A trace above the limit on spans per trace has Truncated set on its last chunk and a warning
+//     on the first span of that chunk. There is no warning when an interceptor left that chunk
+//     without spans.
 func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]tracestore.TraceChunk, error] {
-	maxSpansPerTrace := qs.options.MaxSpansPerTrace
-	truncationWarning := fmt.Sprintf("too many spans, showing first %d only", maxSpansPerTrace)
 	return func(yield func([]tracestore.TraceChunk, error) bool) {
+		if err := qs.validateTraceIDs(params.TraceIDs); err != nil {
+			yield(nil, err)
+			return
+		}
+		maxSpansPerTrace, err := qs.effectiveMaxSpansPerTrace(params.MaxSpansPerTrace)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		truncationWarning := fmt.Sprintf("too many spans, showing first %d only", maxSpansPerTrace)
 		getTraces := func(
 			reader tracestore.Reader,
 			traceIDs []tracestore.GetTraceParams,
@@ -208,6 +235,38 @@ func (qs QueryService) GetTraces(
 			}
 		}
 	}
+}
+
+func (qs QueryService) validateTraceIDs(traceIDs []tracestore.GetTraceParams) error {
+	if len(traceIDs) == 0 {
+		return fmt.Errorf("%w: the request contains no trace IDs", tracestore.ErrInvalidQuery)
+	}
+	if len(traceIDs) > qs.options.MaxTraceIDsPerQuery {
+		return fmt.Errorf("%w: the request contains %d trace IDs, and the limit is %d",
+			tracestore.ErrInvalidQuery, len(traceIDs), qs.options.MaxTraceIDsPerQuery)
+	}
+	uniqueTraceIDs := make(map[pcommon.TraceID]struct{}, len(traceIDs))
+	for _, params := range traceIDs {
+		if _, isRepeated := uniqueTraceIDs[params.TraceID]; isRepeated {
+			return fmt.Errorf("%w: the request contains the trace ID %q more than once",
+				tracestore.ErrInvalidQuery, params.TraceID.String())
+		}
+		uniqueTraceIDs[params.TraceID] = struct{}{}
+	}
+	return nil
+}
+
+// effectiveMaxSpansPerTrace returns the limit to apply to a load whose caller asks for
+// requestedLimit.
+func (qs QueryService) effectiveMaxSpansPerTrace(requestedLimit int) (int, error) {
+	operatorLimit := qs.options.MaxSpansPerTrace
+	if requestedLimit <= 0 {
+		return operatorLimit, nil
+	}
+	if requestedLimit > operatorLimit {
+		return 0, fmt.Errorf("%w: requested %d, the limit is %d", ErrMaxSpansPerTraceTooHigh, requestedLimit, operatorLimit)
+	}
+	return requestedLimit, nil
 }
 
 func (qs QueryService) GetServices(ctx context.Context) ([]string, error) {

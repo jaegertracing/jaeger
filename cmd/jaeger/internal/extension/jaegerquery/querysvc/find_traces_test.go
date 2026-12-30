@@ -155,6 +155,66 @@ func TestFindTraces_LoadsTheTracesOfAllChunksInOneCall(t *testing.T) {
 	reader.AssertExpectations(t)
 }
 
+// TestFindTraces_LoadsARepeatedTraceOnce covers a storage that repeats a trace ID within a chunk
+// and in a later chunk: the trace is loaded once, within the time range of its first occurrence.
+func TestFindTraces_LoadsARepeatedTraceOnce(t *testing.T) {
+	serveFindTraces(t)
+	var (
+		traceA          = pcommon.TraceID([16]byte{0xa})
+		traceB          = pcommon.TraceID([16]byte{0xb})
+		firstOccurrence = tracestore.FoundTraceID{
+			TraceID: traceA,
+			Start:   time.Unix(100, 0),
+			End:     time.Unix(200, 0),
+		}
+		repetition = tracestore.FoundTraceID{
+			TraceID: traceA,
+			Start:   time.Unix(300, 0),
+			End:     time.Unix(400, 0),
+		}
+	)
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(foundTraceIDs(
+			[]tracestore.FoundTraceID{firstOccurrence, repetition, {TraceID: traceB}},
+			[]tracestore.FoundTraceID{repetition},
+		)).Once()
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{
+		{
+			TraceID: traceA,
+			Start:   firstOccurrence.Start,
+			End:     firstOccurrence.End,
+		},
+		{TraceID: traceB},
+	}).
+		Return(traceBatches([]ptrace.Traces{traceWithSpans(traceA, 1), traceWithSpans(traceB, 1)})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	got, err := jiter.FlattenWithErrors(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+	assert.Equal(t, traceA, got[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+	assert.Equal(t, traceB, got[1].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+	reader.AssertExpectations(t)
+}
+
+func TestFindTraces_RefusesMoreTracesThanMaxTraceIDsPerQuery(t *testing.T) {
+	serveFindTraces(t)
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(foundTraceIDs(
+			[]tracestore.FoundTraceID{{TraceID: pcommon.TraceID{1}}, {TraceID: pcommon.TraceID{2}}},
+			[]tracestore.FoundTraceID{{TraceID: pcommon.TraceID{3}}},
+		)).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{MaxTraceIDsPerQuery: 2})
+
+	got, err := jiter.FlattenWithErrors(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+	require.ErrorContains(t, err, "3 trace IDs, and the limit is 2")
+	assert.Empty(t, got)
+	reader.AssertNotCalled(t, "GetTraces", mock.Anything, mock.Anything)
+}
+
 // TestFindTraces_TruncatesOnlyTheOversizedTrace pins that max_trace_size applies to each
 // trace alone: the oversized trace is cut and gets the warning, and the trace that
 // follows it in the same chunk is returned whole.

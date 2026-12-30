@@ -446,10 +446,53 @@ func (s *StorageIntegration) testGetTrace(t *testing.T) {
 	}
 
 	t.Run("NotFound error", func(t *testing.T) {
-		fakeTraceID := s.Corpus.AbsentTraceID(t)
+		fakeTraceID := s.Corpus.AbsentTraceIDs(t, 1)[0]
 		iterTraces := s.TraceReader.GetTraces(context.Background(), tracestore.GetTraceParams{TraceID: fakeTraceID})
 		traces, err := jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
 		require.NoError(t, err) // v2 TraceReader no longer returns an error for not found
+		assert.Empty(t, traces)
+	})
+}
+
+// testGetSeveralTraces loads several traces with one call of GetTraces. No trace has the first
+// requested ID, so a reader that stops at a missing trace fails.
+func (s *StorageIntegration) testGetSeveralTraces(t *testing.T) {
+	s.skipIfNeeded(t)
+
+	absentTraceIDs := s.Corpus.AbsentTraceIDs(t, 2)
+	expected := append([]ptrace.Traces{s.Corpus.Bounded}, s.Corpus.SubSecondWindow...)
+	params := []tracestore.GetTraceParams{{TraceID: absentTraceIDs[0]}}
+	for _, trace := range expected {
+		params = append(params, tracestore.GetTraceParams{TraceID: jptrace.GetTraceID(trace)})
+	}
+
+	var actual []ptrace.Traces
+	s.waitForCondition(t, func(t *testing.T) bool {
+		var err error
+		actual, err = jiter.CollectWithErrors(
+			jptrace.AggregateTraces(
+				s.TraceReader.GetTraces(context.Background(), params...),
+			),
+		)
+		if err != nil {
+			t.Log(err)
+			return false
+		}
+		return len(actual) == len(expected) && spanCount(actual) == spanCount(expected)
+	})
+	CompareTraceSlices(t, expected, actual)
+
+	t.Run("NoneFound", func(t *testing.T) {
+		traces, err := jiter.CollectWithErrors(
+			jptrace.AggregateTraces(
+				s.TraceReader.GetTraces(
+					context.Background(),
+					tracestore.GetTraceParams{TraceID: absentTraceIDs[0]},
+					tracestore.GetTraceParams{TraceID: absentTraceIDs[1]},
+				),
+			),
+		)
+		require.NoError(t, err)
 		assert.Empty(t, traces)
 	})
 }
@@ -964,6 +1007,7 @@ func (s *StorageIntegration) AssertCorpus(t *testing.T) {
 	t.Run("GetOperations", s.testGetOperations)
 	t.Run("GetTrace", s.testGetTrace)
 	t.Run("GetTraceWithBounds", s.testGetTraceWithBounds)
+	t.Run("GetSeveralTraces", s.testGetSeveralTraces)
 	t.Run("GetLargeTrace", s.testGetLargeTrace)
 	t.Run("GetTraceWithDuplicateSpans", s.testGetTraceWithDuplicates)
 	t.Run("GetTraceWithNonFiniteDoubles", s.testGetTraceWithNonFiniteDoubles)

@@ -673,7 +673,8 @@ func TestQueryService(t *testing.T) {
 	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 	config := &Config{
 		QueryOptions: app.QueryOptions{
-			RequestTimeout: app.DefaultRequestTimeout,
+			MaxTraceIDsPerQuery: 1,
+			RequestTimeout:      app.DefaultRequestTimeout,
 			HTTP: confighttp.ServerConfig{
 				NetAddr: confignet.AddrConfig{
 					Endpoint:  "localhost:0",
@@ -707,6 +708,13 @@ func TestQueryService(t *testing.T) {
 
 	qs := server.QueryService()
 	require.NotNil(t, qs, "QueryService should not be nil")
+	_, err = jiter.FlattenWithErrors(qs.GetTraces(t.Context(), querysvc.GetTraceParams{
+		TraceIDs: []tracestore.GetTraceParams{
+			{TraceID: pcommon.TraceID{15: 1}},
+			{TraceID: pcommon.TraceID{15: 2}},
+		},
+	}))
+	require.ErrorContains(t, err, "the request contains 2 trace IDs, and the limit is 1")
 
 	tm := server.TenancyManager()
 	require.NotNil(t, tm, "TenancyManager should not be nil")

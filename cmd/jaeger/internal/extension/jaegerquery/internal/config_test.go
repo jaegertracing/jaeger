@@ -63,6 +63,12 @@ func TestResolvedMaxSpansPerTrace(t *testing.T) {
 	}
 }
 
+func TestValidateMaxTraceIDsPerQuery(t *testing.T) {
+	require.NoError(t, ValidateMaxTraceIDsPerQuery(&QueryOptions{MaxTraceIDsPerQuery: 1}))
+	require.EqualError(t, ValidateMaxTraceIDsPerQuery(&QueryOptions{}), "max_trace_ids_per_query must be above 0, got 0")
+	require.EqualError(t, ValidateMaxTraceIDsPerQuery(&QueryOptions{MaxTraceIDsPerQuery: -1}), "max_trace_ids_per_query must be above 0, got -1")
+}
+
 func TestValidateRequestTimeout(t *testing.T) {
 	require.NoError(t, ValidateRequestTimeout(&QueryOptions{RequestTimeout: time.Nanosecond}))
 	require.EqualError(t, ValidateRequestTimeout(&QueryOptions{}), "request_timeout must be above 0, got 0s")

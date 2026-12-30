@@ -10,7 +10,6 @@ import (
 	"io"
 	"iter"
 	"math"
-	"strings"
 
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
@@ -23,7 +22,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
-	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 	"github.com/jaegertracing/jaeger/ports"
@@ -128,19 +126,23 @@ func (r *traceReader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		// api_v3 does not support multi-get, so loop through IDs
-		for _, idParams := range traceIDs {
-			idStr := v1adapter.ToV1TraceID(idParams.TraceID).String()
-			r.logger.Info("Calling api_v3.GetTrace", zap.String("trace_id", idStr))
-			stream, err := r.client.GetTrace(ctx, &api_v3.GetTraceRequest{
-				TraceId:   idStr,
-				StartTime: idParams.Start,
-				EndTime:   idParams.End,
-			})
-			if !r.consumeTraces(yield, stream, err) {
-				return
+		request := &api_v3.GetTracesRequest{TraceIds: make([]*api_v3.GetTraceParams, len(traceIDs))}
+		for i, params := range traceIDs {
+			request.TraceIds[i] = &api_v3.GetTraceParams{
+				TraceId:       v1adapter.ToV1TraceID(params.TraceID).String(),
+				StartTimeHint: params.Start,
+				EndTimeHint:   params.End,
 			}
 		}
+		r.logger.Info("Calling api_v3.GetTraces", zap.Any("trace_ids", request.TraceIds))
+		stream, err := r.client.GetTraces(ctx, request)
+		consumeStream(r.logger, yield, stream, err, func(response *api_v3.GetTracesResponse) []ptrace.Traces {
+			traces := make([]ptrace.Traces, len(response.Chunks))
+			for i, chunk := range response.Chunks {
+				traces[i] = chunk.Spans.ToTraces()
+			}
+			return traces
+		})
 	}
 }
 
@@ -351,47 +353,44 @@ type traceStream interface {
 const apiV3ErrorInfoDomain = "jaeger.api_v3"
 
 // consumeTraces reads the stream and calls yield for each chunk.
-// It also handles NotFound errors by terminating the stream.
-// It returns false if the processing was terminated through error.
 func (r *traceReader) consumeTraces(
 	yield func([]ptrace.Traces, error) bool,
 	stream traceStream,
 	startErr error,
-) bool {
+) {
+	consumeStream(r.logger, yield, stream, startErr, func(chunk *jptrace.TracesData) []ptrace.Traces {
+		return []ptrace.Traces{chunk.ToTraces()}
+	})
+}
+
+// consumeStream reads the stream and calls yield with the traces of each message. An error ends
+// the stream and is passed to yield, except for NOT_FOUND, because a storage reader returns
+// nothing for a trace that it does not have.
+func consumeStream[M any](
+	logger *zap.Logger,
+	yield func([]ptrace.Traces, error) bool,
+	stream interface{ Recv() (M, error) },
+	startErr error,
+	toTraces func(message M) []ptrace.Traces,
+) {
 	handleError := func(err error) bool {
 		if err == nil {
 			return true
 		}
-		err = unwrapNotFoundErr(err)
-		// A refusal crosses the api_v3 hop as a status, so the shared suite can assert on the
-		// same error family a direct reader returns (ADR-013).
-		err = tracestore.ErrorFromStatus(err, apiV3ErrorInfoDomain)
-		r.logger.Info("Error received", zap.Error(err))
-		if !errors.Is(err, spanstore.ErrTraceNotFound) {
-			yield(nil, err)
+		logger.Info("Error received", zap.Error(err))
+		if status.Code(err) != codes.NotFound {
+			// A refusal crosses the api_v3 hop as a status, so the shared suite can assert on the
+			// same error family a direct reader returns (ADR-013).
+			yield(nil, tracestore.ErrorFromStatus(err, apiV3ErrorInfoDomain))
 		}
 		return false
 	}
 	if !handleError(startErr) {
-		return false
+		return
 	}
-	for chunk, err := stream.Recv(); !errors.Is(err, io.EOF); chunk, err = stream.Recv() {
-		if !handleError(err) {
-			return false
-		}
-		traces := chunk.ToTraces() // unwrap ptrace.Traces from chunk
-		if !yield([]ptrace.Traces{traces}, nil) {
-			return false
+	for message, err := stream.Recv(); !errors.Is(err, io.EOF); message, err = stream.Recv() {
+		if !handleError(err) || !yield(toTraces(message), nil) {
+			return
 		}
 	}
-	return true
-}
-
-func unwrapNotFoundErr(err error) error {
-	if s, _ := status.FromError(err); s != nil {
-		if strings.Contains(s.Message(), spanstore.ErrTraceNotFound.Error()) {
-			return spanstore.ErrTraceNotFound
-		}
-	}
-	return err
 }
