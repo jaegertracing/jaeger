@@ -702,3 +702,236 @@ func TestRandomTraceID(t *testing.T) {
 		assert.Len(t, traces, 1)
 	})
 }
+
+func TestErrorTagSearch(t *testing.T) {
+	t.Parallel()
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		base := time.Now().Truncate(time.Millisecond)
+		write := func(traceLow uint64, spanID uint64, op string, offset time.Duration, tags ...model.KeyValue) {
+			s := model.Span{
+				TraceID:       model.TraceID{High: 1, Low: traceLow},
+				SpanID:        model.SpanID(spanID),
+				OperationName: op,
+				Process:       &model.Process{ServiceName: "checkout"},
+				StartTime:     base.Add(offset),
+				Duration:      10 * time.Millisecond,
+				Tags:          tags,
+			}
+			require.NoError(t, sw.WriteSpan(context.Background(), &s))
+		}
+
+		// Older healthy traces (no error tag, like OTLP UNSET/OK)
+		write(1, 1, "validate", 1*time.Millisecond)
+		write(2, 2, "validate", 2*time.Millisecond)
+
+		// Mixed trace: one error span ("pay") and one non-error span ("validate")
+		write(3, 31, "pay", 3*time.Millisecond, model.Bool("error", true))
+		write(3, 32, "validate", 3*time.Millisecond)
+
+		// Newer pure-error traces (sit ahead of healthy traces in newest-first order)
+		write(4, 4, "pay", 4*time.Millisecond, model.Bool("error", true))
+		write(5, 5, "pay", 5*time.Millisecond, model.Bool("error", true))
+
+		// Trace with a non-boolean literal error tag
+		write(6, 6, "pay", 6*time.Millisecond, model.String("error", "oops"))
+
+		findIDs := func(op string, tags map[string]string, limit uint32) []uint64 {
+			ids, err := sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+				ServiceName:   "checkout",
+				OperationName: op,
+				StartTimeMin:  base,
+				StartTimeMax:  base.Add(10 * time.Millisecond),
+				Tags:          tags,
+				NumTraces:     limit,
+			})
+			require.NoError(t, err)
+			out := make([]uint64, len(ids))
+			for i, id := range ids {
+				out[i] = id.Low
+			}
+			return out
+		}
+
+		// error=false returns non-error and mixed traces, excluding pure-error traces (4, 5)
+		assert.Equal(t, []uint64{6, 3, 2, 1}, findIDs("", map[string]string{"error": "false"}, 10))
+
+		// limit applies AFTER excluding pure-error traces 5 and 4
+		assert.Equal(t, []uint64{6, 3}, findIDs("", map[string]string{"error": "false"}, 2))
+
+		// operation + error=false: mixed trace 3 matches "validate", not "pay"
+		assert.Equal(t, []uint64{3, 2, 1}, findIDs("validate", map[string]string{"error": "false"}, 10))
+		assert.Equal(t, []uint64{6}, findIDs("pay", map[string]string{"error": "false"}, 10))
+
+		// error=true returns traces that have an error=true span (5, 4, 3)
+		assert.Equal(t, []uint64{5, 4, 3}, findIDs("", map[string]string{"error": "true"}, 10))
+
+		// non-boolean error value keeps literal tag matching
+		assert.Equal(t, []uint64{6}, findIDs("", map[string]string{"error": "oops"}, 10))
+	})
+}
+
+func TestErrorFalseSpanFilteringEdgeCases(t *testing.T) {
+	t.Parallel()
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		base := time.Now().Truncate(time.Millisecond)
+		writeSpan := func(s model.Span) {
+			require.NoError(t, sw.WriteSpan(context.Background(), &s))
+		}
+
+		// Trace 1: mixed across services — checkout errored, billing succeeded.
+		// Must NOT match checkout + error=false.
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 1},
+			SpanID:        1,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(2 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.Bool("error", true)},
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 1},
+			SpanID:        2,
+			OperationName: "charge",
+			Process:       &model.Process{ServiceName: "billing"},
+			StartTime:     base.Add(2 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+		})
+
+		// Trace 2: checkout errored in window, non-error span is outside time window.
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 2},
+			SpanID:        3,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(3 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.Bool("error", true)},
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 2},
+			SpanID:        4,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(50 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+		})
+
+		// Trace 3: checkout errored with duration 20ms; non-error spans have 5ms (too short) and 50ms (too long).
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 3},
+			SpanID:        5,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(4 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.Bool("error", true)},
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 3},
+			SpanID:        6,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(4 * time.Millisecond),
+			Duration:      5 * time.Millisecond,
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 3},
+			SpanID:        7,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(4 * time.Millisecond),
+			Duration:      50 * time.Millisecond,
+		})
+
+		// Trace 4: checkout errored with env=prod; non-error span has env=staging (tag mismatch).
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 4},
+			SpanID:        8,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(5 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.Bool("error", true), model.String("env", "prod")},
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 4},
+			SpanID:        9,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(5 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.String("env", "staging")},
+		})
+
+		// Trace 5: mixed trace where matching tags live on Process.Tags and Logs.Fields.
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 5},
+			SpanID:        10,
+			OperationName: "pay",
+			Process:       &model.Process{ServiceName: "checkout"},
+			StartTime:     base.Add(6 * time.Millisecond),
+			Duration:      20 * time.Millisecond,
+			Tags:          model.KeyValues{model.Bool("error", true)},
+		})
+		writeSpan(model.Span{
+			TraceID:       model.TraceID{High: 2, Low: 5},
+			SpanID:        11,
+			OperationName: "pay",
+			Process: &model.Process{
+				ServiceName: "checkout",
+				Tags:        model.KeyValues{model.String("region", "us-east")},
+			},
+			StartTime: base.Add(6 * time.Millisecond),
+			Duration:  20 * time.Millisecond,
+			Logs: []model.Log{{
+				Timestamp: base.Add(6 * time.Millisecond),
+				Fields:    model.KeyValues{model.String("event", "settled")},
+			}},
+		})
+
+		// Empty candidates for an unknown service.
+		ids, err := sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:  "unknown-service",
+			StartTimeMin: base,
+			StartTimeMax: base.Add(10 * time.Millisecond),
+			Tags:         map[string]string{"error": "false"},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+
+		// Traces 1, 2, 3, 4 all excluded under time + duration + env=prod; none match env=prod without error.
+		ids, err = sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:  "checkout",
+			StartTimeMin: base,
+			StartTimeMax: base.Add(10 * time.Millisecond),
+			DurationMin:  10 * time.Millisecond,
+			DurationMax:  30 * time.Millisecond,
+			Tags:         map[string]string{"error": "false", "env": "prod"},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+
+		// Time + duration bounds exclude traces 1, 2, 3; only trace 4 (non-error staging) and trace 5 match.
+		ids, err = sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:  "checkout",
+			StartTimeMin: base,
+			StartTimeMax: base.Add(10 * time.Millisecond),
+			DurationMin:  10 * time.Millisecond,
+			DurationMax:  30 * time.Millisecond,
+			Tags:         map[string]string{"error": "false"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{{High: 2, Low: 5}, {High: 2, Low: 4}}, ids)
+
+		// Process.Tags + Logs.Fields match on trace 5's non-error span.
+		ids, err = sr.FindTraceIDs(context.Background(), &spanstore.TraceQueryParameters{
+			ServiceName:  "checkout",
+			StartTimeMin: base,
+			StartTimeMax: base.Add(10 * time.Millisecond),
+			Tags:         map[string]string{"error": "false", "region": "us-east", "event": "settled"},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{{High: 2, Low: 5}}, ids)
+	})
+}
