@@ -61,12 +61,12 @@ func (h *Handler) GetTraces(
 	req *storage.GetTracesRequest,
 	srv storage.TraceReader_GetTracesServer,
 ) error {
-	traceIDs := make([]tracestore.GetTraceParams, len(req.Query))
-	for i, query := range req.Query {
+	traceIDs := make([]tracestore.GetTraceParams, len(req.TraceIds))
+	for i, params := range req.TraceIds {
 		traceIDs[i] = tracestore.GetTraceParams{
-			TraceID: traceIDFromBytes(query.TraceId),
-			Start:   query.StartTime,
-			End:     query.EndTime,
+			TraceID: traceIDFromBytes(params.TraceId),
+			Start:   params.StartTimeHint,
+			End:     params.EndTimeHint,
 		}
 	}
 	return h.sendTraces(traceIDs, srv)

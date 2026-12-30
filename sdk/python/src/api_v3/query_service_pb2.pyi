@@ -24,6 +24,42 @@ class GetTraceRequest(_message.Message):
     raw_traces: bool
     def __init__(self, trace_id: _Optional[str] = ..., start_time: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., end_time: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., raw_traces: _Optional[bool] = ...) -> None: ...
 
+class GetTraceParams(_message.Message):
+    __slots__ = ("trace_id", "start_time_hint", "end_time_hint")
+    TRACE_ID_FIELD_NUMBER: _ClassVar[int]
+    START_TIME_HINT_FIELD_NUMBER: _ClassVar[int]
+    END_TIME_HINT_FIELD_NUMBER: _ClassVar[int]
+    trace_id: str
+    start_time_hint: _timestamp_pb2.Timestamp
+    end_time_hint: _timestamp_pb2.Timestamp
+    def __init__(self, trace_id: _Optional[str] = ..., start_time_hint: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., end_time_hint: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class GetTracesRequest(_message.Message):
+    __slots__ = ("trace_ids", "raw_traces", "max_spans_per_trace")
+    TRACE_IDS_FIELD_NUMBER: _ClassVar[int]
+    RAW_TRACES_FIELD_NUMBER: _ClassVar[int]
+    MAX_SPANS_PER_TRACE_FIELD_NUMBER: _ClassVar[int]
+    trace_ids: _containers.RepeatedCompositeFieldContainer[GetTraceParams]
+    raw_traces: bool
+    max_spans_per_trace: int
+    def __init__(self, trace_ids: _Optional[_Iterable[_Union[GetTraceParams, _Mapping]]] = ..., raw_traces: _Optional[bool] = ..., max_spans_per_trace: _Optional[int] = ...) -> None: ...
+
+class TraceChunk(_message.Message):
+    __slots__ = ("trace_id", "spans", "truncated")
+    TRACE_ID_FIELD_NUMBER: _ClassVar[int]
+    SPANS_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
+    trace_id: bytes
+    spans: _trace_pb2.TracesData
+    truncated: bool
+    def __init__(self, trace_id: _Optional[bytes] = ..., spans: _Optional[_Union[_trace_pb2.TracesData, _Mapping]] = ..., truncated: _Optional[bool] = ...) -> None: ...
+
+class GetTracesResponse(_message.Message):
+    __slots__ = ("chunks",)
+    CHUNKS_FIELD_NUMBER: _ClassVar[int]
+    chunks: _containers.RepeatedCompositeFieldContainer[TraceChunk]
+    def __init__(self, chunks: _Optional[_Iterable[_Union[TraceChunk, _Mapping]]] = ...) -> None: ...
+
 class SpanQueryParameters(_message.Message):
     __slots__ = ("start_time_min", "start_time_max", "filter", "pagination", "order_by")
     START_TIME_MIN_FIELD_NUMBER: _ClassVar[int]
@@ -174,7 +210,7 @@ class ServiceSummary(_message.Message):
     def __init__(self, name: _Optional[str] = ..., span_count: _Optional[int] = ..., error_span_count: _Optional[int] = ...) -> None: ...
 
 class TraceSummary(_message.Message):
-    __slots__ = ("trace_id", "root_service_name", "root_operation_name", "min_start_time_unix_nano", "max_end_time_unix_nano", "span_count", "error_span_count", "orphan_span_count", "services")
+    __slots__ = ("trace_id", "root_service_name", "root_operation_name", "min_start_time_unix_nano", "max_end_time_unix_nano", "span_count", "error_span_count", "orphan_span_count", "services", "truncated")
     TRACE_ID_FIELD_NUMBER: _ClassVar[int]
     ROOT_SERVICE_NAME_FIELD_NUMBER: _ClassVar[int]
     ROOT_OPERATION_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -184,6 +220,7 @@ class TraceSummary(_message.Message):
     ERROR_SPAN_COUNT_FIELD_NUMBER: _ClassVar[int]
     ORPHAN_SPAN_COUNT_FIELD_NUMBER: _ClassVar[int]
     SERVICES_FIELD_NUMBER: _ClassVar[int]
+    TRUNCATED_FIELD_NUMBER: _ClassVar[int]
     trace_id: str
     root_service_name: str
     root_operation_name: str
@@ -193,7 +230,8 @@ class TraceSummary(_message.Message):
     error_span_count: int
     orphan_span_count: int
     services: _containers.RepeatedCompositeFieldContainer[ServiceSummary]
-    def __init__(self, trace_id: _Optional[str] = ..., root_service_name: _Optional[str] = ..., root_operation_name: _Optional[str] = ..., min_start_time_unix_nano: _Optional[int] = ..., max_end_time_unix_nano: _Optional[int] = ..., span_count: _Optional[int] = ..., error_span_count: _Optional[int] = ..., orphan_span_count: _Optional[int] = ..., services: _Optional[_Iterable[_Union[ServiceSummary, _Mapping]]] = ...) -> None: ...
+    truncated: bool
+    def __init__(self, trace_id: _Optional[str] = ..., root_service_name: _Optional[str] = ..., root_operation_name: _Optional[str] = ..., min_start_time_unix_nano: _Optional[int] = ..., max_end_time_unix_nano: _Optional[int] = ..., span_count: _Optional[int] = ..., error_span_count: _Optional[int] = ..., orphan_span_count: _Optional[int] = ..., services: _Optional[_Iterable[_Union[ServiceSummary, _Mapping]]] = ..., truncated: _Optional[bool] = ...) -> None: ...
 
 class FindTraceSummariesRequest(_message.Message):
     __slots__ = ("query",)

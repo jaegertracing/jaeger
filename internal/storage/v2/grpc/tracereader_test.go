@@ -47,6 +47,7 @@ func flattenPageChunks[T any](seq iter.Seq2[tracestore.PageChunk[[]T], error]) (
 type testServer struct {
 	storage.UnimplementedTraceReaderServer
 
+	gotGetTraces  *storage.GetTracesRequest
 	traces        []*jptrace.TracesData
 	services      []string
 	operations    []*storage.Operation
@@ -56,7 +57,8 @@ type testServer struct {
 	err           error
 }
 
-func (ts *testServer) GetTraces(_ *storage.GetTracesRequest, s storage.TraceReader_GetTracesServer) error {
+func (ts *testServer) GetTraces(req *storage.GetTracesRequest, s storage.TraceReader_GetTracesServer) error {
+	ts.gotGetTraces = req
 	for _, trace := range ts.traces {
 		s.Send(trace)
 	}
@@ -218,6 +220,27 @@ func TestTraceReader_GetTraces(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTraceReader_GetTraces_SendsTheParamsOfEachTrace(t *testing.T) {
+	testServer := &testServer{}
+	reader := NewTraceReader(startTestServer(t, testServer))
+	start, end := time.Unix(1, 0).UTC(), time.Unix(2, 0).UTC()
+
+	_, err := jiter.FlattenWithErrors(reader.GetTraces(
+		context.Background(),
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{1}, Start: start, End: end},
+		tracestore.GetTraceParams{TraceID: pcommon.TraceID{2}},
+	))
+	require.NoError(t, err)
+
+	traceID1, traceID2 := pcommon.TraceID{1}, pcommon.TraceID{2}
+	assert.Equal(t, &storage.GetTracesRequest{
+		TraceIds: []*storage.GetTraceParams{
+			{TraceId: traceID1[:], StartTimeHint: start, EndTimeHint: end},
+			{TraceId: traceID2[:]},
+		},
+	}, testServer.gotGetTraces)
 }
 
 func TestTraceReader_GetTraces_YieldStopsIteration(t *testing.T) {

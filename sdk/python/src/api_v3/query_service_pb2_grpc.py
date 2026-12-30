@@ -40,6 +40,11 @@ class QueryServiceStub:
                 request_serializer=api__v3_dot_query__service__pb2.GetTraceRequest.SerializeToString,
                 response_deserializer=opentelemetry_dot_proto_dot_trace_dot_v1_dot_trace__pb2.TracesData.FromString,
                 _registered_method=True)
+        self.GetTraces = channel.unary_stream(
+                '/jaeger.api_v3.QueryService/GetTraces',
+                request_serializer=api__v3_dot_query__service__pb2.GetTracesRequest.SerializeToString,
+                response_deserializer=api__v3_dot_query__service__pb2.GetTracesResponse.FromString,
+                _registered_method=True)
         self.FindSpans = channel.unary_stream(
                 '/jaeger.api_v3.QueryService/FindSpans',
                 request_serializer=api__v3_dot_query__service__pb2.FindSpansRequest.SerializeToString,
@@ -81,6 +86,24 @@ class QueryServiceServicer:
         It means that the JSON response cannot be directly unmarshalled using JSONPb.
         This can be fixed by first parsing into user-defined envelope with standard JSON library
         or string manipulation to remove the envelope. Alternatively generate objects using OpenAPI.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetTraces(self, request, context):
+        """GetTraces returns the traces with the given IDs as a stream of chunks.
+        Unlike GetTrace, it accepts several trace IDs, and it tells the client when
+        a trace is truncated at the limit on spans per trace.
+
+        Rules of the stream:
+        - A chunk belongs to one trace, which trace_id names.
+        - The chunks of one trace are consecutive, within a message and from one
+        message to the next.
+        - A chunk with truncated set is the last chunk of its trace.
+        - A trace ID for which the server finds no spans is skipped. The request fails
+        with NOT_FOUND when the server finds none of the requested traces.
+        - There is no page token. One stream covers every requested trace ID.
         """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -138,6 +161,11 @@ def add_QueryServiceServicer_to_server(servicer, server):
                     servicer.GetTrace,
                     request_deserializer=api__v3_dot_query__service__pb2.GetTraceRequest.FromString,
                     response_serializer=opentelemetry_dot_proto_dot_trace_dot_v1_dot_trace__pb2.TracesData.SerializeToString,
+            ),
+            'GetTraces': grpc.unary_stream_rpc_method_handler(
+                    servicer.GetTraces,
+                    request_deserializer=api__v3_dot_query__service__pb2.GetTracesRequest.FromString,
+                    response_serializer=api__v3_dot_query__service__pb2.GetTracesResponse.SerializeToString,
             ),
             'FindSpans': grpc.unary_stream_rpc_method_handler(
                     servicer.FindSpans,
@@ -197,6 +225,33 @@ class QueryService:
             '/jaeger.api_v3.QueryService/GetTrace',
             api__v3_dot_query__service__pb2.GetTraceRequest.SerializeToString,
             opentelemetry_dot_proto_dot_trace_dot_v1_dot_trace__pb2.TracesData.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetTraces(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/jaeger.api_v3.QueryService/GetTraces',
+            api__v3_dot_query__service__pb2.GetTracesRequest.SerializeToString,
+            api__v3_dot_query__service__pb2.GetTracesResponse.FromString,
             options,
             channel_credentials,
             insecure,
