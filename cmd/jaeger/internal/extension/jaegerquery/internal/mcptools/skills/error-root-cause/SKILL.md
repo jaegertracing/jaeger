@@ -21,7 +21,15 @@ originating failure, not just the symptoms.
 
 1. Use `get_trace_errors` to list all error spans with their status messages.
 2. Use `get_trace_topology` to see the full span tree and identify
-   parent-child relationships among the error spans.
+   parent-child relationships among the error spans. Then check that the
+   request failed at all. Find the topmost failed calls: the error spans whose
+   parent has no error status. A topmost failed call is recovered if a later
+   call of the same operation under the same parent succeeded; the error spans
+   below it belong to that call and were recovered with it. If the root has no
+   error status and every topmost failed call was recovered, the request
+   succeeded. Report the errors as recovered: which calls failed, and that their
+   retries succeeded. There is no root cause to find, so stop here. Otherwise,
+   leave recovered calls and the spans below them out of the steps that follow.
 3. `get_trace_errors` prioritizes error spans without errored descendants, then deeper spans.
    If the result is truncated (`total_error_count > len(spans)`), treat the returned spans as
    candidates rather than a conclusion.

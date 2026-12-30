@@ -1,0 +1,384 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "agent-api"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "1a2b3c4d5e6f7081",
+              "name": "POST /chat",
+              "kind": "SPAN_KIND_SERVER",
+              "startTimeUnixNano": "1765000000000000000",
+              "endTimeUnixNano": "1765000000320000000",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "POST"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/chat"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                }
+              ]
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "2b3c4d5e6f708192",
+              "name": "invoke_agent triage-agent",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1765000000002000000",
+              "endTimeUnixNano": "1765000000318000000",
+              "parentSpanId": "1a2b3c4d5e6f7081",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.agent.name",
+                  "value": {
+                    "stringValue": "triage-agent"
+                  }
+                }
+              ]
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "3c4d5e6f708192a3",
+              "name": "chat gpt-4o-mini",
+              "kind": "SPAN_KIND_CLIENT",
+              "startTimeUnixNano": "1765000000005000000",
+              "endTimeUnixNano": "1765000000095000000",
+              "parentSpanId": "2b3c4d5e6f708192",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4o-mini"
+                  }
+                }
+              ]
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "5e6f708192a3b4c5",
+              "name": "execute_tool lookup_user_history",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1765000000100000000",
+              "endTimeUnixNano": "1765000000150000000",
+              "parentSpanId": "2b3c4d5e6f708192",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "lookup_user_history"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.id",
+                  "value": {
+                    "stringValue": "call_1"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "500"
+                  }
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_ERROR",
+                "message": "tool call failed: HTTP 500"
+              }
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "708192a3b4c5d6e7",
+              "name": "execute_tool lookup_user_history",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1765000000160000000",
+              "endTimeUnixNano": "1765000000210000000",
+              "parentSpanId": "2b3c4d5e6f708192",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "lookup_user_history"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.id",
+                  "value": {
+                    "stringValue": "call_2"
+                  }
+                }
+              ]
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "92a3b4c5d6e7f809",
+              "name": "chat gpt-4o-mini",
+              "kind": "SPAN_KIND_CLIENT",
+              "startTimeUnixNano": "1765000000220000000",
+              "endTimeUnixNano": "1765000000315000000",
+              "parentSpanId": "2b3c4d5e6f708192",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4o-mini"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "llm-gateway"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "4d5e6f708192a3b4",
+              "name": "chat gpt-4o-mini",
+              "kind": "SPAN_KIND_SERVER",
+              "startTimeUnixNano": "1765000000007000000",
+              "endTimeUnixNano": "1765000000093000000",
+              "parentSpanId": "3c4d5e6f708192a3",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4o-mini"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "812"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "41"
+                  }
+                }
+              ]
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "a3b4c5d6e7f8091a",
+              "name": "chat gpt-4o-mini",
+              "kind": "SPAN_KIND_SERVER",
+              "startTimeUnixNano": "1765000000222000000",
+              "endTimeUnixNano": "1765000000313000000",
+              "parentSpanId": "92a3b4c5d6e7f809",
+              "attributes": [
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "openai"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "gpt-4o-mini"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "1290"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "156"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "tool-runner"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "6f708192a3b4c5d6",
+              "name": "POST /tools/lookup_user_history",
+              "kind": "SPAN_KIND_SERVER",
+              "startTimeUnixNano": "1765000000102000000",
+              "endTimeUnixNano": "1765000000148000000",
+              "parentSpanId": "5e6f708192a3b4c5",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "POST"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/tools/lookup_user_history"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "500"
+                  }
+                },
+                {
+                  "key": "error.type",
+                  "value": {
+                    "stringValue": "500"
+                  }
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_ERROR"
+              }
+            },
+            {
+              "traceId": "5a9e3c1d7b2f48e6a0c4d8f1b3e5a7c9",
+              "spanId": "8192a3b4c5d6e7f8",
+              "name": "POST /tools/lookup_user_history",
+              "kind": "SPAN_KIND_SERVER",
+              "startTimeUnixNano": "1765000000162000000",
+              "endTimeUnixNano": "1765000000208000000",
+              "parentSpanId": "708192a3b4c5d6e7",
+              "attributes": [
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "POST"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/tools/lookup_user_history"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
