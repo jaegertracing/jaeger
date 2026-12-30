@@ -102,9 +102,9 @@ RFC 0026 applies its rules to each new method of a service and to each change in
 | --- | --- | --- | --- |
 | R1 (response size) | P6 | 3.6 | |
 | R2 (query) | P4, P9 | 3.1 | |
-| R4 (memory) | P2, P3 | 3.1, 3.4, 3.5 | Large spans (RFC 0026, entry 7.1.18); the spans that a reader loads above the limit (3.4) |
+| R4 (memory) | P2, P3 | 3.1, 3.4, 3.5 | Large spans (RFC 0026, entry 7.1.18); the spans that a reader loads above the limit (3.4); no limit on the size of a message (3.6) |
 | R5 (time) | P8 | 3.5, 3.7 | Work in the storage after the deadline (3.5) |
-| R6 (truncation) | P1 | 3.3 to 3.7 | The summaries of Elasticsearch/OpenSearch (3.5); the response of `ArchiveTrace`, which has no field that reports a cut |
+| R6 (truncation) | P1 | 3.3 to 3.7 | The summaries of Elasticsearch/OpenSearch (3.5); the response of `ArchiveTrace`, which has no field that reports a cut; a raw trace of `GetTrace` without the warning (3.5) |
 | R7 (partial results) | | 3.6 | The incomplete results of Elasticsearch/OpenSearch (RFC 0026, entry 7.1.17) |
 | R8 (error codes) | | 3.1, 3.5, 3.6, 3.7 | |
 | R12 (tenants) | | 3.6 | |
@@ -118,10 +118,10 @@ An operator will set each limit. "Rejected" means the error `INVALID_ARGUMENT`.
 
 | Setting | What it limits | Default | Applies to | A request above it |
 | --- | --- | --- | --- | --- |
-| `max_spans_per_trace` | Spans in one trace | 100,000 | Every request to the query service that loads traces by ID, raw or adjusted, archiving included, and the traces that the query service loads to compute trace summaries (3.5) | The trace is truncated (3.4). A `GetTraces` request of `api_v3` can set a lower limit, and is rejected when it sets a higher one. |
-| `max_page_size` | Spans in one page of a span search | 10,000 | `FindSpans` of the query service | The page size is reduced |
-| `max_trace_ids` | Trace IDs in one request | 10,000, the largest number of traces that one search returns | `GetTraces` of `api_v3` and of the remote storage server | Rejected |
-| `max_message_size` | Bytes in one message | 4 MiB less 1 KiB, which leaves room for the envelope below the default receive limit of a gRPC client | `GetTraces` of `api_v3` and of the remote storage server | The response is split (3.6) |
+| `max_spans_per_trace` | Spans in one trace | 100,000 | Every request to the query service that loads traces by ID, raw or adjusted, archiving included, and the traces that the query service loads to compute trace summaries (3.5) | The trace is truncated (3.4). A `GetTraces` request of `api_v3` can set a lower limit, and is rejected when it sets a higher one. When the operator's limit is 0 (no limit), a request can set any limit. |
+| `max_spans_per_page` | Spans in one page of a span search | 10,000 | Every span search of the query API and of the remote storage server | The page size is reduced |
+| `max_traces_per_page` | Traces in one page of a trace search, or in its whole result when the request sets `search_depth` | 10,000 | Every trace search of the query API and of the remote storage server | A larger `page_size` is reduced, and a larger `search_depth` is rejected |
+| `max_trace_ids_per_query` | Trace IDs in one request | 10,000 | `GetTraces` of `api_v3` and of the remote storage server | Rejected |
 | `request_timeout` | Duration of one request | 60 seconds | Every HTTP route of the query API, every call of the gRPC services `api_v3.QueryService`, `api_v3.Capabilities`, and `api_v2.QueryService`, and every call of the remote storage API, `Export` included; not the health and reflection services, the UI, the AI and MCP endpoints, the calls of MCP tools, or the OTLP proxy | Stopped at the deadline (3.5) |
 | `max_time_range` | Width of the time range of a search | 31 days | Every trace search and span search of the query API and of the remote storage server; a span search that needs no time range (RFC 0027, section 3.7) and sends none passes the check | Rejected |
 
@@ -233,7 +233,7 @@ A reader that does not stop at the limit (3.3) spends work and memory on spans t
 - **Archiving.** `ArchiveTrace` will load the trace from the primary reader with the operator's limit, and will write each chunk to the archive as it arrives. A request that fails partway, whatever the cause, must return an error and may leave a part of the trace in the archive. A repeated request can store a span twice, which R9 (idempotency) of RFC 0026 accepts. A storage can lose spans without reporting an error, which is a known gap (RFC 0026, entries 7.1.16 and 7.1.17).
 - **Interceptors.** `OnTraceResult` of a query interceptor will keep its signature and will work on the spans of the chunks, as `[]ptrace.Traces`. It will not receive `Truncated`. The query service will note the trace ID of each truncated chunk of a slice before it calls the interceptor, and after the call it will set the field on the last element of the result that holds spans of that trace. It will match by trace ID and not by position, because an interceptor may return fewer elements than it received. The query service must drop a chunk that an interceptor left without spans, because its trace ID would reveal a trace that the interceptor hid. One exception applies: when the chunk is the last one of a truncated trace and spans of that trace were already returned, the query service must return it with the trace ID, without spans and with `Truncated` set. The query service must apply the limit before it calls the interceptors, so that an interceptor sees the same number of spans whether the reader stops at the limit or not.
 
-**The warning attribute** (P1) will not be written by the query service. The handler of `GetTrace` of `api_v3` will write it from `Truncated`, on the first span of an adjusted trace. Open question 1 covers a raw trace. The clients of the existing calls will see no change in an adjusted trace, with one exception: when an interceptor removes spans of a trace above the limit, the trace will hold fewer spans than today, because the removed spans will count toward the limit.
+**The warning attribute** (P1) will be written by the query service, and not by an endpoint, on every truncated trace that its `GetTraces` returns, after the interceptors have run and in addition to `Truncated`. An adjusted trace will carry it on its first span. A raw trace will carry it on the last span of its last chunk, and will have no warning when an interceptor left that chunk without spans, which is a known gap. A trace that `ArchiveTrace` writes and a trace summary will not carry it. The clients of the existing calls will see no change in an adjusted trace, with one exception: when an interceptor removes spans of a trace above the limit, the trace will hold fewer spans than today, because the removed spans will count toward the limit.
 
 **The timeout of a request** will not be set in the query service, and a request will have no field for it. The HTTP server and the gRPC server of the query extension will set a deadline of `request_timeout` on the context of each request that 3.1 names. A deadline that the client set and that ends sooner will still apply. The query service will pass that context to every storage call that it makes for the request.
 
@@ -270,12 +270,12 @@ message TraceChunk {
 - A chunk will contain the ID of its trace, because an interceptor can leave a chunk without spans (3.5).
 - A request must contain at least one trace ID and must contain each trace ID once. The server will reject any other request with `INVALID_ARGUMENT`. It will compare the IDs after it parses them, so a 64-bit ID and the same ID padded to 128 bits are one ID. The response identifies traces and not entries of the request, so two entries for one trace with different time hints could not be answered separately.
 - One message will hold one or more chunks, so an endpoint will be able to send several small traces in one message.
-- An endpoint will bound the encoded size of a message (3.1). It will send a slice that it receives from the query service as one message when the encoded size of the slice is within the bound. Otherwise it will send the chunks of the slice, and the spans of a chunk that is itself above the bound, in as many messages as the bound requires. The remote storage server (3.7) will split a chunk above the bound in the same way. A single span above the bound will be sent alone in a message that exceeds it, until M8 cuts the attributes of such a span and records a warning on it. A request will have no field for the bound.
+- The encoded size of a message will have no limit until M8, and an endpoint will send each slice that it receives from the query service as one message. A client fails on a message above its own receive limit, and does not receive the traces that follow it in the stream.
 - A trace ID that the storage does not find will yield no chunks, and the other traces of the request will be returned. The request will fail with `NOT_FOUND` only when no trace of the request was found. A trace of another tenant will be answered in the same way as a trace that does not exist.
 - When a trace of the request fails to load, the stream will end with the error. The traces before the one that failed are whole, except for the known gap in R7 (section 2). The client will ask again for the trace IDs it did not receive a complete trace for.
-- The HTTP form of the call will be `POST /api/v3/traces` with the request as the body. `GET /api/v3/traces` stays the trace search. The IDL also declares a `POST` form of the trace search on this path, which Jaeger does not serve, and that form will be removed from the IDL. The call will always return the sequence of messages as a stream, with the protocol of RFC 0018, and will have no form that is built whole in memory. The JSON form of `trace_id` in a chunk will be a hex string, as in OTLP, and not the base64 string that Protocol Buffers use for bytes.
+- The HTTP form of the call will be `POST /api/v3/traces` with the request as the body. `GET /api/v3/traces` stays the trace search. The call will always return the sequence of messages as a stream, with the protocol of RFC 0018, and will have no form that is built whole in memory. The JSON form of `trace_id` in a chunk will be a hex string, as in OTLP, and not the base64 string that Protocol Buffers use for bytes.
 - `GetTrace` of `api_v3` will be deprecated behind a feature gate once the UI and the MCP tools use `GetTraces`.
-- The MCP tools that load one trace will call `GetTraces` and will report `truncated` in their result.
+- The MCP tools that load one trace will call `GetTraces` and will report `trace_truncated` in their result.
 - The UI will load a trace with `GetTraces` and will show that the trace is truncated at the level of the trace, not in the detail panel of one span.
 
 ### 3.7 Remote storage API
@@ -293,8 +293,8 @@ Jaeger does not control a third-party storage server, so the limits of such a se
 ### 3.8 Binding decisions
 
 1. The limit on the spans of a trace must apply to every request that loads traces, and no request must turn it off or raise it (3.1).
-2. A truncated trace and its summary must be reported in a `truncated` field, and a truncated trace in the remote storage API in an attribute that must not leave Jaeger's client (3.5, 3.6, 3.7). Only the handler of `GetTrace` must write the warning attribute (3.5).
-3. The limit on a trace must count spans (3.1), and neither the storage API nor the query service must bound a chunk (3.3). A bound on a message must be in bytes and must exist only in an endpoint (3.6). Neither that bound nor the timeout must be a field of a request (3.5, 3.6).
+2. A truncated trace and its summary must be reported in a `truncated` field, and a truncated trace in the remote storage API in an attribute that must not leave Jaeger's client (3.5, 3.6, 3.7). The query service, and not an endpoint, must write the warning attribute (3.5).
+3. The limit on a trace must count spans (3.1), and neither the storage API nor the query service must bound a chunk (3.3). The timeout must not be a field of a request (3.5).
 4. The query service must enforce the limit on the spans of a trace for every backend, whether the reader stops at the limit or not (3.4). A reader that leaves out spans because of a limit must report it (3.3).
 5. `GetTraces` must return one stream and must have no page token (3.3).
 6. The server that receives a request must set its deadline, and the query service must set none and must pass the context of the request to every storage call (3.5).
@@ -308,27 +308,21 @@ Each milestone will be one or more PRs and will leave `main` working. A mileston
 | Milestone | Content | Depends on |
 | --- | --- | --- |
 | M1 | The new signature of `GetTraces` of the storage API in every reader (3.3). The query service will pass its limit to the reader (3.5) and will honor `Truncated` of a chunk (3.4). No reader will stop at the limit yet, so no response will change. | M2 |
-| M2 | The limit on the spans of a trace in the query service (3.4, 3.5), on what `GetTraces` of the storage API returns today, with `TraceChunk` in Go and `truncated` of a trace summary in Go and in `api_v3`. M2 will deliver entry 6.5.12 of RFC 0027, and will close entry 7.1.8 of RFC 0026 and the part of entry 7.1.4 that concerns `raw_traces`. It will add to the inventory of RFC 0026 the readers that load spans above the limit, the summaries of Elasticsearch/OpenSearch, and the response of `ArchiveTrace`. Breaking (3.1). | — |
-| M3 | `GetTraces` of `api_v3` over gRPC, with the limit on trace IDs and the bound on a message, and the MCP tools (3.6). | M2 |
+| M2 | The limit on the spans of a trace in the query service (3.4, 3.5), on what `GetTraces` of the storage API returns today, with `TraceChunk` in Go and `truncated` of a trace summary in Go and in `api_v3`. M2 will deliver entry 6.5.12 of RFC 0027, and will close entry 7.1.8 of RFC 0026 and the part of entry 7.1.4 that concerns `raw_traces`. It will add to the inventory of RFC 0026 the readers that load spans above the limit, the summaries of Elasticsearch/OpenSearch, the response of `ArchiveTrace`, and a raw trace of `GetTrace` without the warning. Breaking (3.1). | — |
+| M3 | `GetTraces` of `api_v3` over gRPC, with the limit on trace IDs, and the MCP tools (3.6). M3 will add the missing limit on the size of a message to the inventory of RFC 0026. | M2 |
 | M4 | The UI (3.6), which can reach `GetTraces` only over HTTP. | M3 and M11 |
 | M5 | Readers that stop at the limit (3.3), one PR for each backend: ClickHouse first, then Elasticsearch/OpenSearch. No other backend is planned. Each PR will remove its reader from the inventory of RFC 0026. | M1 |
-| M6 | The limit, the report of a truncated trace or summary, and the bound on a message in the remote storage API, in Jaeger's client and in the remote storage server (3.7). | M1 and M2 |
+| M6 | The limit and the report of a truncated trace or summary in the remote storage API, in Jaeger's client and in the remote storage server (3.7). | M1 and M2 |
 | M7 | The deprecation of `GetTrace` of `api_v3` (3.6). | M4 |
-| M8 | The cutting of a span that is above the bound on a message (3.6). | M3 |
+| M8 | The design and the implementation of the limits in bytes, in the query extension and in the remote storage server: a limit on the encoded size of a message (`max_message_size`), and the cutting of oversized attributes. M8 will fix [#10543](https://github.com/jaegertracing/jaeger/issues/10543), and will address entry 7.3.6 of RFC 0026 and the entry that M3 adds. | M3 and M6 |
 | ✅ M9 | Implemented in [#10705](https://github.com/jaegertracing/jaeger/pull/10705): the timeout of a request in the query extension (P8, 3.5). Breaking for a deployment whose slowest query runs longer than the default. | — |
-| M10 | The limit on a page of a span search (3.1), in place of the constant `tracestore.MaxPageSize` in the Elasticsearch/OpenSearch and ClickHouse readers. M10 will close that half of entry 7.1.2 of RFC 0026. | — |
+| M10 | The limits on a page of a span search and of a trace search (3.1), one PR for the query extension and one for the remote storage server, in place of the constants `tracestore.MaxPageSize` and `tracestore.MaxSearchDepth`, in the storage readers too. M10 will close entries 7.1.2 and 7.3.3 of RFC 0026. | — |
 | M11 | The HTTP form of `GetTraces` (3.6). | M3 and RFC 0018 |
 | M12 | The timeout of a request (P8) and the limit on trace IDs in the remote storage server (3.1, 3.7), which will share the code of the timeout with the query extension. M12 will close entry 7.3.7 of RFC 0026 and the part of entry 7.3.2 that concerns the number of trace IDs. Breaking for a deployment with a request above either default. | — |
 | M13 | The design and the implementation of a limit on the number of requests in progress (P10), in the query extension and in the remote storage server. M13 will address entries 7.1.15 and 7.3.11 of RFC 0026. | — |
 | M14 | The limit on the time range of a search in the query extension and in the remote storage server (3.1, 3.5). M14 will close the parts of entries 7.1.5 and 7.3.2 of RFC 0026 that concern the time range. Breaking for a deployment with a search above the default. | — |
 
-## 5. Open questions
-
-Each question states the choice that this RFC recommends. A question is removed from this list when it is decided, and the decision moves into section 3.
-
-1. **Where the warning of a truncated raw trace goes.** The query service will learn that a raw trace is cut only with the last chunk, after earlier chunks have been sent. Recommended: the handler of `GetTrace` will put the warning on the last span that it sends for that trace. When an interceptor removes every span that the trace would still send, no span will be left to carry the warning, and the client will see no sign of the cut.
-
-## 6. Out of scope
+## 5. Out of scope
 
 **`FindTraces`.** The call is disabled by default and is being removed from the query APIs.
 
