@@ -148,12 +148,17 @@ func TestLogOnServerError(t *testing.T) {
 	qs := querysvc.NewQueryService(traceReader, dependencyStorage, querysvc.QueryServiceOptions{})
 	h := NewAPIHandler(qs, HandlerOptions.Logger(logger))
 	e := errors.New("test error")
-	h.handleError(&httptest.ResponseRecorder{}, e, http.StatusInternalServerError)
-	require.Len(t, logs.All(), 1)
-	log := logs.All()[0]
-	assert.Equal(t, "HTTP handler, Internal Server Error", log.Message)
-	require.Len(t, log.Context, 1)
-	assert.Equal(t, e, log.Context[0].Interface)
+	for statusCode, message := range map[int]string{
+		http.StatusInternalServerError: "HTTP handler, Internal Server Error",
+		http.StatusGatewayTimeout:      "HTTP handler, Gateway Timeout",
+	} {
+		h.handleError(&httptest.ResponseRecorder{}, e, statusCode)
+		entries := logs.TakeAll()
+		require.Len(t, entries, 1)
+		assert.Equal(t, message, entries[0].Message)
+		require.Len(t, entries[0].Context, 1)
+		assert.Equal(t, e, entries[0].Context[0].Interface)
+	}
 }
 
 // httpResponseErrWriter implements the http.ResponseWriter interface that returns an error on Write.

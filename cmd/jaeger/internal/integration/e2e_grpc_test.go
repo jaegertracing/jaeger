@@ -44,12 +44,12 @@ func TestGRPCStorage(t *testing.T) {
 	}
 
 	collector := &E2EStorageIntegration{
-		FeatureGates:       paginationGates,
+		FeatureGates:       queryGates,
 		ConfigFile:         "../../config-remote-storage.yaml",
 		SkipStorageCleaner: true,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.Capabilities{}.WithoutSpanAttributeOrdering(),
+			Capabilities: capabilities.Memory(),
 		},
 		PropagateEnvVars: []string{
 			"REMOTE_STORAGE_ENDPOINT",

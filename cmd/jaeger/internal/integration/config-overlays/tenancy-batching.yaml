@@ -1,7 +1,7 @@
 # Copyright (c) 2026 The Jaeger Authors.
 # SPDX-License-Identifier: Apache-2.0
 
-# The jaeger binary merges this file over overlay-tenancy.yaml. It turns the
+# The jaeger binary merges this file over tenancy.yaml. It turns the
 # queue of the exporter back on, with the batching of the main configuration.
 
 exporters:

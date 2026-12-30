@@ -55,7 +55,9 @@ func (s *GRPCStorageIntegrationTestSuite) initialize(t *testing.T) {
 	s.DependencyReader, err = f.CreateDependencyReader()
 	require.NoError(t, err)
 
-	s.Capabilities = capabilities.GRPC()
+	s.Capabilities = capabilities.
+		GRPC().
+		WithoutTraceSummaries()
 	s.CleanUp = s.cleanUp
 }
 

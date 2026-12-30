@@ -52,8 +52,9 @@ type Configuration struct {
 	// This is the maximum number of trace IDs that will be returned when searching for traces
 	// if a limit is not specified in the query.
 	DefaultSearchDepth uint32 `mapstructure:"default_search_depth"`
-	// MaxSearchDepth is the maximum allowed search depth for queries.
-	// This limits the number of trace IDs that can be returned when searching for traces.
+	// MaxSearchDepth is the largest number of traces that one search returns. A search depth
+	// above it is an error. A page of a paginated summary search holds at most this many
+	// traces: a larger page size is reduced to it.
 	MaxSearchDepth uint32 `mapstructure:"max_search_depth"`
 	// AttributeMetadataCacheTTL is the time-to-live for cached attribute metadata entries.
 	// Attribute metadata maps attribute keys to their stored types and levels,
@@ -77,8 +78,8 @@ type Configuration struct {
 	// does not start on a table in the other layout.
 	AttributeLayout string `mapstructure:"attribute_layout"`
 	// OptimizeSkipUnusedShards, when true, sends the ClickHouse setting
-	// optimize_skip_unused_shards = 1 with the statements that filter by trace ID: reading one
-	// trace, reading the traces a search found, and looking up their time bounds. On a sharded
+	// optimize_skip_unused_shards = 1 with the statements that look traces up by ID: reading one
+	// trace, and looking up the time bounds of the traces a search found. On a sharded
 	// cluster, ClickHouse then sends each of those queries only to the shards whose
 	// cityHash64(trace_id) matches a trace ID in the condition, instead of to every shard.
 	// The default is false.

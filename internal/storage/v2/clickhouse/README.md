@@ -62,9 +62,9 @@ By default a query on a `Distributed` table goes to every shard, including a que
 filters by trace ID, although `spans` and `trace_id_timestamps` shard by
 `cityHash64(trace_id)` and so keep every row of one trace on one shard. The top-level
 option `optimize_skip_unused_shards: true` (default `false`) sends the ClickHouse setting
-`optimize_skip_unused_shards = 1` with the three statements that filter by trace ID: reading
-one trace, reading the traces a search found, and looking up the time bounds of those
-traces. ClickHouse then sends each of them only to the shards that can hold the requested
+`optimize_skip_unused_shards = 1` with the two statements that look traces up by ID: reading
+one trace, and looking up the time bounds of the traces a search found. ClickHouse then sends
+each of them only to the shards that can hold the requested
 trace IDs. Other statements still go to every shard. The option is top-level rather than
 inside `table_engine.cluster`, so it also applies with `create_schema: false`.
 

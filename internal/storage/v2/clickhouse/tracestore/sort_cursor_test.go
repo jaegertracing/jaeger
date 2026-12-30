@@ -19,25 +19,25 @@ func defaultSpanSort(t *testing.T) []sortTerm {
 	return sort
 }
 
-func TestSpanCursor_Encoding(t *testing.T) {
+func TestSortCursor_Encoding(t *testing.T) {
 	row := spanSearchRow("a", "0000000000000001", now)
-	cursor := newSpanCursor(row, defaultSpanSort(t))
-	assert.Equal(t, spanCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}, cursor)
-	decoded, err := decodeSpanCursor(cursor.encode(), defaultSpanSort(t))
+	cursor := spanSortCursor(row, defaultSpanSort(t))
+	assert.Equal(t, sortCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}, cursor)
+	decoded, err := decodeSortCursor(cursor.encode(), defaultSpanSort(t))
 	require.NoError(t, err)
 	assert.Equal(t, cursor, decoded)
 
 	// A cursor of a one-term order carries one value.
-	cursor = spanCursor{int64(5)}
-	decoded, err = decodeSpanCursor(cursor.encode(), []sortTerm{{column: columnDuration}})
+	cursor = sortCursor{int64(5)}
+	decoded, err = decodeSortCursor(cursor.encode(), []sortTerm{{column: columnDuration}})
 	require.NoError(t, err)
 	assert.Equal(t, cursor, decoded)
 }
 
-// TestSpanCursor_Refusal shows the cursor is decoded against the types of its terms: a value
+// TestSortCursor_Refusal shows the cursor is decoded against the types of its terms: a value
 // that is not an integer is refused for a numeric column.
-func TestSpanCursor_Refusal(t *testing.T) {
-	_, err := decodeSpanCursor([]byte(`[1.5]`), []sortTerm{{column: columnDuration}})
+func TestSortCursor_Refusal(t *testing.T) {
+	_, err := decodeSortCursor([]byte(`[1.5]`), []sortTerm{{column: columnDuration}})
 	require.ErrorIs(t, err, tracestore.ErrPaginationInvalid)
 	require.ErrorContains(t, err, "value 0 is not of type integer")
 }

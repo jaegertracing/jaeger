@@ -155,7 +155,7 @@ func (g *GRPCHandler) FindTraces(r *api_v2.FindTracesRequest, stream api_v2.Quer
 		SearchDepth:   uint32(query.SearchDepth),
 		RawTraces:     query.RawTraces,
 	}
-	findTracesIter := g.queryService.FindTraces(stream.Context(), queryParams)
+	findTracesIter := querysvc.FindTraces(stream.Context(), g.queryService, queryParams)
 	traces, err := v1adapter.V1TracesFromSeq2(findTracesIter)
 	if err != nil {
 		if tracestore.IsRefusal(err) {

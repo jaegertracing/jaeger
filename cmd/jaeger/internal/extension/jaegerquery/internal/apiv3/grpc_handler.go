@@ -30,7 +30,7 @@ const errorInfoDomain = "jaeger.api_v3"
 // Handler implements api_v3.QueryServiceServer
 type Handler struct {
 	api_v3.UnimplementedQueryServiceServer
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 }
 
 // remove me
@@ -84,7 +84,7 @@ func (h *Handler) internalFindTraces(
 		return asStatusError(err)
 	}
 	queryParams.RawTraces = request.GetQuery().GetRawTraces()
-	findTracesIter := h.QueryService.FindTraces(ctx, queryParams)
+	findTracesIter := querysvc.FindTraces(ctx, h.QueryService, queryParams)
 	return receiveTraces(findTracesIter, streamSend)
 }
 

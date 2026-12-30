@@ -34,7 +34,7 @@ type recordedQuery struct {
 
 // recordingServer is a ClickHouse HTTP mock that records every statement except the
 // handshake and the ping. It answers the candidate trace ID search with one trace ID, so
-// that FindTraces and FindTraceIDs go on to the statements that look traces up by ID, and
+// that FindTraceIDs goes on to the statements that look traces up by ID, and
 // every other statement with no rows.
 type recordingServer struct {
 	mu      sync.Mutex
@@ -102,13 +102,6 @@ func TestOptimizeSkipUnusedShards_PerStatement(t *testing.T) {
 			},
 		},
 		{
-			name: "FindTraces",
-			call: func(t *testing.T, r tracestore.Reader) {
-				_, err := jiter.FlattenWithErrors(r.FindTraces(context.Background(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}))
-				require.NoError(t, err)
-			},
-		},
-		{
 			name: "FindTraceIDs",
 			call: func(t *testing.T, r tracestore.Reader) {
 				for _, err := range r.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}) {
@@ -170,7 +163,7 @@ func TestOptimizeSkipUnusedShards_PerStatement(t *testing.T) {
 						}
 						sawTraceIDLookup = sawTraceIDLookup || byTraceID
 					}
-					if c.name == "GetTraces" || c.name == "FindTraces" || c.name == "FindTraceIDs" {
+					if c.name == "GetTraces" || c.name == "FindTraceIDs" {
 						assert.True(t, sawTraceIDLookup, "expected a statement that filters by trace ID")
 					} else {
 						assert.False(t, sawTraceIDLookup)

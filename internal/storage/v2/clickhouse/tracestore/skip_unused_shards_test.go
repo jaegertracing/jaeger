@@ -32,8 +32,9 @@ func TestSkipUnusedShardsContext(t *testing.T) {
 	assert.NotEqual(t, ctx, on.skipUnusedShardsContext(ctx))
 }
 
-// TestSkipUnusedShardsEnabled_ReadsTraces runs the three statements that filter by trace ID
-// with skipping unused shards on, and checks that they still return the stored spans.
+// TestSkipUnusedShardsEnabled_ReadsTraces runs the two statements that look traces up by ID
+// with skipping unused shards on, and checks that they still return the stored spans and the
+// found trace IDs with their bounds.
 func TestSkipUnusedShardsEnabled_ReadsTraces(t *testing.T) {
 	conn := &clickhousetest.Driver{
 		QueryResponses: map[string]*clickhousetest.QueryResponse{
@@ -54,11 +55,9 @@ func TestSkipUnusedShardsEnabled_ReadsTraces(t *testing.T) {
 	require.NoError(t, err)
 	requireTracesEqual(t, singleSpan, traces)
 
-	// The rows of the first read are exhausted, so rewind them for the second.
-	conn.QueryResponses[nestedSelectSpans].Reset()
-	traces, err = jiter.FlattenWithErrors(reader.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	ids, err := flattenPageChunks(reader.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{
 		Attributes: pcommon.NewMap(),
 	}))
 	require.NoError(t, err)
-	requireTracesEqual(t, singleSpan, traces)
+	require.Len(t, ids, 1)
 }
