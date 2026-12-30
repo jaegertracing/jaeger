@@ -201,7 +201,7 @@ linters:
       - linters:
           - revive
         text: "package-naming"
-        path: (examples/hotrod/pkg/log|internal/sampling/http|cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types|internal/storage/v2/api)/[^/]+\.go$
+        path: ^(examples/hotrod/pkg/log|internal/sampling/http|cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types|internal/storage/v2/api)/[^/]+\.go$
     paths:
       - .*.pb.go$
       - mocks
