@@ -4,6 +4,8 @@
 package criticalpath
 
 import (
+	"sort"
+
 	"go.opentelemetry.io/collector/pdata/pcommon"
 )
 
@@ -12,11 +14,10 @@ import (
 // The function adjusts the start time and duration of overflowing child spans
 // to ensure they fit within the time range of their parent span.
 func removeOverflowingChildren(spanMap map[pcommon.SpanID]CPSpan) map[pcommon.SpanID]CPSpan {
-	// Get all span IDs
-	spanIDs := make([]pcommon.SpanID, 0, len(spanMap))
-	for spanID := range spanMap {
-		spanIDs = append(spanIDs, spanID)
-	}
+	// Get all span IDs, ordered so that a span follows its parent: a span
+	// is sanitized against its parent's bounds, so the parent must already
+	// have its final bounds when the child is processed.
+	spanIDs := spanIDsInParentFirstOrder(spanMap)
 
 	for _, spanID := range spanIDs {
 		span, ok := spanMap[spanID]
@@ -101,4 +102,62 @@ func removeOverflowingChildren(spanMap map[pcommon.SpanID]CPSpan) map[pcommon.Sp
 	}
 
 	return spanMap
+}
+
+// spanIDsInParentFirstOrder returns the span IDs of spanMap ordered so
+// that a span follows its parent: a span is sanitized against its
+// parent's bounds, so the parent must already have its final bounds
+// when the child is processed.
+func spanIDsInParentFirstOrder(spanMap map[pcommon.SpanID]CPSpan) []pcommon.SpanID {
+	spanIDs := make([]pcommon.SpanID, 0, len(spanMap))
+	depth := spanDepths(spanMap)
+	for spanID := range spanMap {
+		spanIDs = append(spanIDs, spanID)
+	}
+	sort.Slice(spanIDs, func(i, j int) bool {
+		return depth[spanIDs[i]] < depth[spanIDs[j]]
+	})
+	return spanIDs
+}
+
+// spanDepths returns the depth of every span of spanMap: a root, a span
+// whose parent is missing from spanMap, or a span of a cycle has depth 0.
+// The depths are computed breadth-first over the child links, so the cost
+// is linear in the number of spans.
+func spanDepths(spanMap map[pcommon.SpanID]CPSpan) map[pcommon.SpanID]int {
+	depth := make(map[pcommon.SpanID]int, len(spanMap))
+	queue := make([]pcommon.SpanID, 0, len(spanMap))
+	for spanID, span := range spanMap {
+		if span.ParentSpanID.IsEmpty() {
+			depth[spanID] = 0
+			queue = append(queue, spanID)
+		}
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		span, ok := spanMap[cur]
+		if !ok {
+			continue
+		}
+		for _, childID := range span.ChildSpanIDs {
+			if _, ok := spanMap[childID]; !ok {
+				continue
+			}
+			if _, ok := depth[childID]; ok {
+				continue
+			}
+			depth[childID] = depth[cur] + 1
+			queue = append(queue, childID)
+		}
+	}
+	// A span whose parent is missing from spanMap is ordered as if it had
+	// no parent; the loop above reaches it only if some other span lists
+	// it as a child.
+	for spanID := range spanMap {
+		if _, ok := depth[spanID]; !ok {
+			depth[spanID] = 0
+		}
+	}
+	return depth
 }

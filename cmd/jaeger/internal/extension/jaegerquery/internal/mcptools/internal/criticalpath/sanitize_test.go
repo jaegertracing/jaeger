@@ -225,6 +225,51 @@ func TestSanitizeOverFlowingChildren(t *testing.T) {
 			input:    map[pcommon.SpanID]CPSpan{},
 			expected: map[pcommon.SpanID]CPSpan{},
 		},
+		{
+			name: "grandchild is truncated against the parent's truncated bounds",
+			input: map[pcommon.SpanID]CPSpan{
+				[8]byte{1}: {
+					SpanID:       [8]byte{1},
+					StartTime:    0,
+					Duration:     100,
+					ChildSpanIDs: []pcommon.SpanID{[8]byte{2}},
+				},
+				[8]byte{2}: {
+					SpanID:       [8]byte{2},
+					ParentSpanID: [8]byte{1},
+					StartTime:    50,
+					Duration:     100, // ends at 150, beyond the parent's end at 100
+					ChildSpanIDs: []pcommon.SpanID{[8]byte{3}},
+				},
+				[8]byte{3}: {
+					SpanID:       [8]byte{3},
+					ParentSpanID: [8]byte{2},
+					StartTime:    80,
+					Duration:     100, // ends at 180, beyond the parent's end at 100
+				},
+			},
+			expected: map[pcommon.SpanID]CPSpan{
+				[8]byte{1}: {
+					SpanID:       [8]byte{1},
+					StartTime:    0,
+					Duration:     100,
+					ChildSpanIDs: []pcommon.SpanID{[8]byte{2}},
+				},
+				[8]byte{2}: {
+					SpanID:       [8]byte{2},
+					ParentSpanID: [8]byte{1},
+					StartTime:    50,
+					Duration:     50, // truncated to end at 100
+					ChildSpanIDs: []pcommon.SpanID{[8]byte{3}},
+				},
+				[8]byte{3}: {
+					SpanID:       [8]byte{3},
+					ParentSpanID: [8]byte{2},
+					StartTime:    80,
+					Duration:     20, // truncated to end at 100
+				},
+			},
+		},
 	}
 
 	for _, tt := range tests {
