@@ -7,7 +7,7 @@
  * List Open PRs Grouped by Author
  *
  * This utility script lists all open PRs in a repository grouped by author.
- * Useful for identifying which users need quota processing or backfilling.
+ * Useful for seeing how many open PRs each author has.
  *
  * Usage:
  *   GITHUB_TOKEN=<token> node list-open-prs-by-author.js [owner] [repo]
