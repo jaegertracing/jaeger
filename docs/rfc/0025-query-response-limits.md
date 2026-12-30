@@ -188,7 +188,7 @@ This RFC recommends **option A, `GetTraces` at every layer**. With option C, a l
 `GetTraces` of `tracestore.Reader` will receive the limit and will return a chunk type that Jaeger defines. A parameter struct will replace the variadic list of trace IDs, because the limit belongs to the request and not to one trace ID:
 
 ```go
-type GetTracesParams struct {
+type GetTracesRequest struct {
     TraceIDs         []GetTraceParams // trace ID and the optional Start and End, as today
     MaxSpansPerTrace int              // 0 means that the backend applies its own default
 }
@@ -199,7 +199,7 @@ type TraceChunk struct {
     Truncated bool
 }
 
-GetTraces(ctx context.Context, params GetTracesParams) iter.Seq2[[]TraceChunk, error]
+GetTraces(ctx context.Context, request GetTracesRequest) iter.Seq2[[]TraceChunk, error]
 ```
 
 The setting `max_spans_per_trace` will configure `MaxSpansPerTrace`, the limit that the storage API and the query service share. The query service will always pass a limit (3.5). With the value 0, a reader applies a default of its own, if it has one. The storage backends of Jaeger have none and do not limit the number of spans. A third-party storage server may have one.
@@ -326,7 +326,7 @@ Each milestone will be one or more PRs and will leave `main` working. M1 to M3 w
 
 | Milestone | Content | Depends on |
 | --- | --- | --- |
-| M1 | M1 will add `GetTracesParams` and `TraceChunk` to the storage API, and will adapt every reader to the new signature. Every caller will pass 0, so no response will change. The PR will add each reader that loads a whole trace before its first chunk to the inventory of RFC 0026. | — |
+| M1 | M1 will add `GetTracesRequest` and `TraceChunk` to the storage API, and will adapt every reader to the new signature. Every caller will pass 0, so no response will change. The PR will add each reader that loads a whole trace before its first chunk to the inventory of RFC 0026. | — |
 | M2 | M2 will make the query service's `GetTraces` return chunks, will apply the limit to raw traces, to the traces that are loaded for trace summaries and to a trace that is archived, which will then be archived up to the limit, and will add the `truncated` field to a trace summary. The milestone will deliver entry 6.5.12 of RFC 0027, so that a client can page through a trace that it truncates while `jaeger.query.pagination` is enabled. The PR will add the summaries of Elasticsearch/OpenSearch (3.5) and the response of `ArchiveTrace` (section 2, R6) to the inventory of RFC 0026. The existing API calls will keep their responses for an adjusted trace. The milestone will be breaking for a deployment, as 3.1 describes. | M1 |
 | M3 | M3 will add `GetTraces` in `api_v3` over gRPC, with `max_trace_ids`, `max_spans_per_trace` in the request and the bound on the size of a message. The MCP tools will call `GetTraces` and will report `truncated`. | M2 |
 | M4 | M4 will make the UI load traces with `GetTraces` and show a truncated trace as such. The UI is a browser client, so it will reach `GetTraces` only through the HTTP form (M11), and M4 will therefore wait for RFC 0018 too. Until M4 it will keep `GetTrace`, so `main` will work at every step. | M3 and M11 |
@@ -346,7 +346,6 @@ Each milestone will be one or more PRs and will leave `main` working. M1 to M3 w
 Each question states the choice that this RFC recommends. A question is removed from this list when it is decided, and the decision moves into section 3.
 
 1. **Where the warning of a truncated raw trace goes.** `GetTrace` of `api_v3` returns OTLP `TracesData` and reports a cut only through the warning attribute that an adjusted trace carries today. A raw trace will reach the client chunk by chunk, so the query service will learn that it is cut only with the last chunk, after earlier chunks have been sent (3.5). Recommended: for a raw trace, the handler will put the warning on the last span that it sends, which will need no buffering of the stream. An adjusted trace will keep the first span, as section 3.5 states. When an interceptor removes every span that the trace would still send, no span will be left to carry the warning, and the client will see no sign of the cut until `GetTraces` of `api_v3` (M3) will carry `truncated`.
-2. **`GetTracesParams` beside `GetTraceParams`.** The request type and the existing type for one trace ID differ by one letter. Recommended: M1 will rename the existing type to `TraceIDParams`, which will touch about 50 files.
 
 ## 6. Out of scope
 
