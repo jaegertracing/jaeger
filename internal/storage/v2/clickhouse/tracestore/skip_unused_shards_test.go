@@ -25,14 +25,18 @@ func TestSkipUnusedShardsContext(t *testing.T) {
 	ctx := context.Background()
 	off := NewReader(&clickhousetest.Driver{}, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
 	assert.Equal(t, ctx, off.skipUnusedShardsContext(ctx))
+	assert.False(t, SkipUnusedShardsRequested(ctx))
+	assert.False(t, SkipUnusedShardsRequested(off.skipUnusedShardsContext(ctx)))
 
 	cfg := testReaderConfig
 	cfg.OptimizeSkipUnusedShards = true
 	on := NewReader(&clickhousetest.Driver{}, NestedLayout{}, cfg, telemetry.NoopSettings())
-	assert.NotEqual(t, ctx, on.skipUnusedShardsContext(ctx))
+	onCtx := on.skipUnusedShardsContext(ctx)
+	assert.NotEqual(t, ctx, onCtx)
+	assert.True(t, SkipUnusedShardsRequested(onCtx))
 }
 
-// TestSkipUnusedShardsEnabled_ReadsTraces runs the two statements that look traces up by ID
+// TestSkipUnusedShardsEnabled_ReadsTraces runs the statements that look traces up by ID
 // with skipping unused shards on, and checks that they still return the stored spans and the
 // found trace IDs with their bounds.
 func TestSkipUnusedShardsEnabled_ReadsTraces(t *testing.T) {

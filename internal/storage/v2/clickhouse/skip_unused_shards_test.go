@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -34,7 +35,7 @@ type recordedQuery struct {
 
 // recordingServer is a ClickHouse HTTP mock that records every statement except the
 // handshake and the ping. It answers the candidate trace ID search with one trace ID, so
-// that FindTraceIDs goes on to the statements that look traces up by ID, and
+// that FindTraceIDs and FindTraceSummaries go on to the statements that look traces up by ID, and
 // every other statement with no rows.
 type recordingServer struct {
 	mu      sync.Mutex
@@ -63,9 +64,15 @@ func (s *recordingServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		s.queries = append(s.queries, recordedQuery{sql: strings.Join(strings.Fields(query), " "), settings: settings})
 		s.mu.Unlock()
-		if strings.Contains(query, "SELECT DISTINCT") {
+		switch {
+		case strings.Contains(query, "SELECT DISTINCT"):
 			block.AddColumn("trace_id", "String")
 			block.Append("c81e728d9d4c2f636f067f89cc14862c")
+		case strings.Contains(query, "max(s.start_time)"):
+			block.AddColumn("max(s.start_time)", "DateTime")
+			block.AddColumn("trace_id", "String")
+			block.Append(time.Unix(1700000000, 0).UTC(), "c81e728d9d4c2f636f067f89cc14862c")
+		default:
 		}
 	}
 	var buf proto.Buffer
@@ -99,6 +106,14 @@ func TestOptimizeSkipUnusedShards_PerStatement(t *testing.T) {
 			call: func(t *testing.T, r tracestore.Reader) {
 				_, err := jiter.FlattenWithErrors(r.GetTraces(context.Background(), tracestore.GetTraceParams{TraceID: traceID}))
 				require.NoError(t, err)
+			},
+		},
+		{
+			name: "FindTraceSummaries",
+			call: func(t *testing.T, r tracestore.Reader) {
+				for _, err := range r.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{Attributes: pcommon.NewMap()}) {
+					require.NoError(t, err)
+				}
 			},
 		},
 		{
@@ -163,7 +178,7 @@ func TestOptimizeSkipUnusedShards_PerStatement(t *testing.T) {
 						}
 						sawTraceIDLookup = sawTraceIDLookup || byTraceID
 					}
-					if c.name == "GetTraces" || c.name == "FindTraceIDs" {
+					if c.name == "GetTraces" || c.name == "FindTraceIDs" || c.name == "FindTraceSummaries" {
 						assert.True(t, sawTraceIDLookup, "expected a statement that filters by trace ID")
 					} else {
 						assert.False(t, sawTraceIDLookup)

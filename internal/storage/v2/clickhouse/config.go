@@ -79,7 +79,8 @@ type Configuration struct {
 	AttributeLayout string `mapstructure:"attribute_layout"`
 	// OptimizeSkipUnusedShards, when true, sends the ClickHouse setting
 	// optimize_skip_unused_shards = 1 with the statements that look traces up by ID: reading one
-	// trace, and looking up the time bounds of the traces a search found. On a sharded
+	// trace, computing the summaries of the traces a search found, and looking up their time
+	// bounds. On a sharded
 	// cluster, ClickHouse then sends each of those queries only to the shards whose
 	// cityHash64(trace_id) matches a trace ID in the condition, instead of to every shard.
 	// The default is false.
