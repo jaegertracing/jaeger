@@ -100,9 +100,10 @@ Adding a closing keyword for a qualifying issue to the description removes
 the `missing-issue` or `unapproved-issue` label.
 The pull request is checked again when its description is edited, and once a
 day while it carries one of the two labels. Edit the description after you link
-an issue through the sidebar to have it checked sooner. A pull request that carries
-`missing-issue` or `unapproved-issue` and has no activity by a person for 14 days gets the
-`stale` label. A pull request that stays `stale` with no activity by a person for 7 more days is
+an issue through the sidebar to have it checked sooner. A pull request gets the
+`stale` label when it has had no activity by a person for 14 days, its `waiting-for-author`
+label has been set for 14 days, and its author still owes an issue, a reply or a push. The author
+owes an issue only while no maintainer has taken part in the pull request. A pull request that stays `stale` with no activity by a person for 7 more days is
 closed automatically. Activity by a person, such as a comment, a review or a push, starts both
 counts again. A closed pull request
 can be reopened once its description links a qualifying issue. Pull requests from maintainers and from
