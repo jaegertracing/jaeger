@@ -145,6 +145,20 @@ def test_a_time_range_is_required():
         Query().time_range(END, START).to_dict()
 
 
+def test_rfc3339_nanosecond_bounds_survive_utc_conversion():
+    query = Query().time_range("2026-08-11T14:00:00.123456789+02:00", "2026-08-11T12:00:01.000000001Z")
+    assert query.to_url_params() == {
+        "query.startTimeMin": "2026-08-11T12:00:00.123456789Z",
+        "query.startTimeMax": "2026-08-11T12:00:01.000000001Z",
+    }
+
+
+def test_a_search_window_can_be_shorter_than_a_microsecond():
+    start = "2026-08-11T12:00:00.123456100Z"
+    end = "2026-08-11T12:00:00.123456900Z"
+    assert Query().time_range(start, end).to_dict() == {"startTimeMin": start, "startTimeMax": end}
+
+
 def test_last_ends_the_window_at_the_current_time():
     query = Query().last(minutes=15)
     rendered = query.to_dict()

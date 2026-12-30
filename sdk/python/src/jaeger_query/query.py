@@ -25,7 +25,7 @@ import json
 from collections.abc import Mapping
 from urllib.parse import urlencode
 
-from ._time import to_duration, to_rfc3339, to_utc
+from ._time import to_duration, to_rfc3339, to_timestamp
 from .expression import Call, and_
 
 __all__ = ["Query"]
@@ -152,11 +152,12 @@ class Query:
 
     def to_dict(self) -> dict:
         """Render as the proto3 JSON of ``TraceQueryParameters``."""
-        start = to_utc(self._require_time("_start_time_min", "start_time_min"))
-        end = to_utc(self._require_time("_start_time_max", "start_time_max"))
+        start = to_timestamp(self._require_time("_start_time_min", "start_time_min"))
+        end = to_timestamp(self._require_time("_start_time_max", "start_time_max"))
+        start_text, end_text = to_rfc3339(*start), to_rfc3339(*end)
         if start >= end:
-            raise ValueError(f"start_time_min ({start}) must be before start_time_max ({end})")
-        params: dict = {"startTimeMin": to_rfc3339(start), "startTimeMax": to_rfc3339(end)}
+            raise ValueError(f"start_time_min ({start_text}) must be before start_time_max ({end_text})")
+        params: dict = {"startTimeMin": start_text, "startTimeMax": end_text}
         if self._service_name:
             params["serviceName"] = self._service_name
         if self._operation_name:
