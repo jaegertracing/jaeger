@@ -44,10 +44,11 @@ func setupHTTPGatewayNoServer(
 	}
 
 	hgw := &HTTPGateway{
-		QueryService: gw.qs,
-		Logger:       zap.NewNop(),
-		Tracer:       nooptrace.NewTracerProvider(),
-		BasePath:     basePath,
+		DependencyQuery: DefaultDependencyQueryConfig(),
+		QueryService:    gw.qs,
+		Logger:          zap.NewNop(),
+		Tracer:          nooptrace.NewTracerProvider(),
+		BasePath:        basePath,
 	}
 
 	gw.router = http.NewServeMux()
@@ -588,6 +589,12 @@ func TestHTTPGatewayGetDependenciesErrors(t *testing.T) {
 			requestUrl:     "/api/v3/dependencies?startTime=" + validEnd + "&endTime=" + validStart,
 			expectedStatus: http.StatusBadRequest,
 			expectedError:  "parameter endTime must be after startTime",
+		},
+		{
+			name:           "range exceeds time.Duration",
+			requestUrl:     "/api/v3/dependencies?startTime=1600-01-01T00:00:00Z&endTime=" + validEnd,
+			expectedStatus: http.StatusBadRequest,
+			expectedError:  "max_lookback",
 		},
 		{
 			name:           "storage error",

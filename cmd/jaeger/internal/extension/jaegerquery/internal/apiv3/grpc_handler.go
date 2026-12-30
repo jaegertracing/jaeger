@@ -286,6 +286,10 @@ func (h *Handler) GetDependencies(ctx context.Context, request *api_v3.GetDepend
 	if err != nil {
 		return nil, err
 	}
+	return dependenciesResponse(deps), nil
+}
+
+func dependenciesResponse(deps []model.DependencyLink) *api_v3.DependenciesResponse {
 	links := make([]*api_v3.Dependency, len(deps))
 	for i, dep := range deps {
 		links[i] = &api_v3.Dependency{
@@ -294,7 +298,7 @@ func (h *Handler) GetDependencies(ctx context.Context, request *api_v3.GetDepend
 			CallCount: dep.CallCount,
 		}
 	}
-	return &api_v3.DependenciesResponse{Dependencies: links}, nil
+	return &api_v3.DependenciesResponse{Dependencies: links}
 }
 
 // asStatusError maps a query-service error to a gRPC status code. A malformed query is

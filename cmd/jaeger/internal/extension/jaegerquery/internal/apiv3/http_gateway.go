@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/gogo/protobuf/proto"
@@ -42,12 +43,36 @@ const (
 	routeGetDependencies = "/api/v3/dependencies"
 )
 
+// DependencyQueryConfig bounds requests to GET /api/v3/dependencies.
+type DependencyQueryConfig struct {
+	MaxLookback time.Duration `mapstructure:"max_lookback"`
+	MaxResults  int           `mapstructure:"max_results"`
+}
+
+func DefaultDependencyQueryConfig() DependencyQueryConfig {
+	return DependencyQueryConfig{
+		MaxLookback: 30 * 24 * time.Hour,
+		MaxResults:  10_000,
+	}
+}
+
+func (c DependencyQueryConfig) Validate() error {
+	if c.MaxLookback <= 0 {
+		return errors.New("max_lookback must be positive")
+	}
+	if c.MaxResults <= 0 {
+		return errors.New("max_results must be positive")
+	}
+	return nil
+}
+
 // HTTPGateway exposes APIv3 HTTP endpoints.
 type HTTPGateway struct {
-	QueryService QueryService
-	Logger       *zap.Logger
-	Tracer       trace.TracerProvider
-	BasePath     string
+	QueryService    QueryService
+	Logger          *zap.Logger
+	Tracer          trace.TracerProvider
+	BasePath        string
+	DependencyQuery DependencyQueryConfig
 }
 
 // httpRouter is an interface and not *http.ServeMux because the server registers these routes
@@ -410,18 +435,21 @@ func (h *HTTPGateway) getDependencies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deps, err := h.QueryService.GetDependencies(r.Context(), endTime, endTime.Sub(startTime))
-	if h.tryHandleError(w, err, http.StatusInternalServerError) {
+	// Compare timestamps before subtracting: Time.Sub saturates for ranges
+	// that cannot be represented by a time.Duration.
+	if startTime.Before(endTime.Add(-h.DependencyQuery.MaxLookback)) {
+		h.tryHandleError(w, fmt.Errorf("time range exceeds max_lookback of %s", h.DependencyQuery.MaxLookback), http.StatusBadRequest)
 		return
 	}
 
-	links := make([]*api_v3.Dependency, len(deps))
-	for i, dep := range deps {
-		links[i] = &api_v3.Dependency{
-			Parent:    dep.Parent,
-			Child:     dep.Child,
-			CallCount: dep.CallCount,
-		}
+	deps, err := h.QueryService.GetDependencies(r.Context(), endTime, endTime.Sub(startTime))
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
+		return
 	}
-	h.marshalResponse(&api_v3.DependenciesResponse{Dependencies: links}, w, r)
+	if len(deps) > h.DependencyQuery.MaxResults {
+		h.tryHandleError(w, fmt.Errorf("dependency count exceeds max_results of %d; narrow the time range", h.DependencyQuery.MaxResults), http.StatusBadRequest)
+		return
+	}
+
+	h.marshalResponse(dependenciesResponse(deps), w, r)
 }

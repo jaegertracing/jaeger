@@ -199,6 +199,34 @@ func TestValidateRecursesIntoMCPConfig(t *testing.T) {
 	require.NoError(t, cfg.Validate())
 }
 
+func TestDependencyQueryConfig(t *testing.T) {
+	cfg := createDefaultConfig().(*Config)
+	cfg.Storage.TracesPrimary = "some-storage"
+	require.NoError(t, confmap.Validate(cfg))
+	assert.Equal(t, 30*24*time.Hour, cfg.DependencyQuery.MaxLookback)
+	assert.Equal(t, 10_000, cfg.DependencyQuery.MaxResults)
+
+	conf := confmap.NewFromStringMap(map[string]any{
+		"dependency_query": map[string]any{"max_lookback": "48h", "max_results": 50},
+	})
+	require.NoError(t, conf.Unmarshal(cfg))
+	require.NoError(t, confmap.Validate(cfg))
+	assert.Equal(t, 48*time.Hour, cfg.DependencyQuery.MaxLookback)
+	assert.Equal(t, 50, cfg.DependencyQuery.MaxResults)
+
+	for key, value := range map[string]any{"max_lookback": "0s", "max_results": -1} {
+		t.Run(key, func(t *testing.T) {
+			invalid := createDefaultConfig().(*Config)
+			invalid.Storage.TracesPrimary = "some-storage"
+			conf := confmap.NewFromStringMap(map[string]any{
+				"dependency_query": map[string]any{key: value},
+			})
+			require.NoError(t, conf.Unmarshal(invalid))
+			require.ErrorContains(t, confmap.Validate(invalid), key+" must be positive")
+		})
+	}
+}
+
 func TestConfigUnmarshalsJaegerStorage(t *testing.T) {
 	cfg := createDefaultConfig().(*Config)
 	require.Zero(t, cfg.StorageExtensionID)
