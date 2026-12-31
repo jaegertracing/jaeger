@@ -42,16 +42,12 @@ This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its sc
 
 ## 2. Principles
 
-Each principle names the rule of RFC 0026 that it follows from. Section 5 applies them to the design.
-
-1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. This is "the rule on the size of a result item". (R1, R4)
-2. **The response must be a message that Jaeger defines.** It must hold the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two. (R1, R6)
-3. **The limits must be on the work, not only on the response.** A page size limits what a response holds. An aggregate reads every matching span of its time range to return ten rows, so the width of the time range must have a maximum and the request must have a time limit. (R2, R5)
-4. **The RPC must decide the type of the response.** A field of the request can select which values an item holds. It must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both for this reason.
-5. **A kind of entity is a key and a set of aggregates.** A new kind of entity must be a new key and new aggregates in a request, and not a new method or a new message. It must need no new capability of a reader either, except of a reader that computes rows when spans are written (Appendix A).
-6. **Generic building blocks come before specific methods.** The API must serve a need with clauses that a caller combines in a request, and not with a method that fixes the columns of one use, as `FindTraceSummaries` does. The request must state the key and the aggregates as expressions.
-7. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. Where the query service computes a row, it must compute the row from at most a configured number of spans, and the incomplete-aggregates mark of section 5.3 applies to the row. (R4, R6)
-8. **A request message must fit its result.** `FindSpans` returns spans and `Query` will return rows, so each will have a request of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. One function must enforce the maxima of R2 on those parts.
+1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. This is "the rule on the size of a result item".
+2. **The response must be a message that Jaeger defines.** It must hold the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two.
+3. **Each search method must have one type of result, and a request that fits it.** `FindSpans` returns spans and `Query` will return rows, so each will have a request message of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. A field of a request can select which values an item holds, but it must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both so that the method alone decides the type of the response.
+4. **A kind of entity is defined by a key and a set of aggregates.** A new kind of entity must be a new key and new aggregates in a request, and not a new method or a new message. It must need no new capability of a reader either, except of a reader that computes rows when spans are written (Appendix A).
+5. **Generic building blocks come before specific methods.** The API must serve a need with clauses that a caller combines in a request, and not with a method that fixes the columns of one use, as `FindTraceSummaries` does. The request must state the key and the aggregates as expressions.
+6. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. The query service will compute a row only for a backend that cannot.
 
 ---
 
@@ -90,12 +86,12 @@ The search API can take four shapes.
 
 | Criterion | A: method per entity and level | B: typed method per entity, with a view | C: `FindSpans` and `Query` | D: one `Search` method |
 |---|:-:|:-:|:-:|:-:|
-| The RPC decides the type of the response (principle 4) | 🟢 | 🟢 | 🟢 | ❌ |
+| The RPC decides the type of the response (principle 3) | 🟢 | 🟢 | 🟢 | ❌ |
 | Trace IDs need no method of their own (O2) | ❌ | 🟢 | 🟢 | 🟢 |
 | A new entity needs no new RPC, storage method, route, and MCP tool (O3) | ❌ | ❌ | 🟢 | 🟢 |
 | An entity can have aggregates that differ by deployment¹ | ❌ | ❌ | 🟢 | 🟢 |
 | Serves `SELECT` with aggregates (O4) | 🟨² | 🟨² | 🟢 | 🟢 |
-| The maxima of R2 are stated in few places (principle 8) | ❌ | 🟨³ | 🟢 | 🟢 |
+| The maxima of R2 are stated in few places | ❌ | 🟨³ | 🟢 | 🟢 |
 | The existing clients need no new decoder | 🟢 | 🟢 | 🟨⁴ | ❌ |
 | Little work before the first use | 🟢 | 🟢 | ❌⁵ | ❌⁵ |
 
@@ -284,7 +280,7 @@ A search for "the 20 spans with the most input tokens, with all their attributes
 - `OnRowQuery` runs before every `Query` request. It sees the whole request, including `select`, `filter`, and `having`, so it can reject a request that lacks a condition that a policy requires. It can also narrow the `filter`.
 - `OnRowResult` runs on each chunk of rows, with the columns of the request. It can drop a row and can mask a value.
 
-The request and row types of the two methods must be public, next to the interface in `components/extension/jaegerquery/queryinterceptor`. An implementation with no policy for rows will embed a type whose two methods refuse `Query`, as `UnsupportedSpanSearch` does for span searches, so that no policy is bypassed. `FindTraceSummaries`, and `FindTraces` while it exists, will keep `OnTraceQuery` and `OnTraceResult` and will run neither of the two methods, also when the query service serves them through `Query`. Appendix A states what changes when the query service computes the rows itself.
+The request and row types of the two methods must be public, next to the interface in `components/extension/jaegerquery/queryinterceptor`. An implementation with no policy for rows will embed a type whose two methods refuse `Query`, as `UnsupportedSpanSearch` does for span searches, so that no policy is bypassed. `FindTraceSummaries`, and `FindTraces` until its planned removal, will keep `OnTraceQuery` and `OnTraceResult` and will run neither of the two methods, also when the query service serves them through `Query`. Appendix A states what changes when the query service computes the rows itself.
 
 The following requests show what `Query` will serve. Each expression is written as in SQL for brevity, and `expression AS alias` is one `Column`.
 
@@ -350,7 +346,7 @@ In a request with no `group_by` and no aggregate, a row is a span, and the reade
 The query service and the remote storage server must run the same request checks for `FindSpans` and for `Query`, each through one function that the two services share, so that a direct client of the remote storage server is held to the same maxima (R2).
 
 - **Time range.** The receiving service must reject a request that has no time range. The one exception is the search by trace ID of RFC 0027 §3.7: a request of `FindSpans`, or of `Query` with no `group_by` and no aggregate, whose `filter` can match only spans of the trace IDs that it names. The query service must refuse it for a reader that does not declare that it serves it (section 5.5.1), so that a storage plugin never receives an empty range that it would read as a range with no spans.
-- **Limits of [RFC 0025](./0025-query-response-limits.md) §3.1.** The time range of a `Query` request must not be wider than `max_time_range`, and the request must end at `request_timeout`, as for `FindSpans` (R2, R5). Only `request_timeout` bounds the spans that `AGGREGATE_OVER_ALL_KEY_SPANS` reads outside the range.
+- **Limits of [RFC 0025](./0025-query-response-limits.md) §3.1.** The time range of a `Query` request must not be wider than `max_time_range`, and the request must end at `request_timeout`, as for `FindSpans` (R2, R5). When a reader computes the rows, only `request_timeout` bounds the spans that `AGGREGATE_OVER_ALL_KEY_SPANS` reads outside the range.
 - **Maxima.** The receiving service must reject a request whose `select`, `group_by`, `order_by`, or a list inside a filter is longer than a maximum (R2). The operator will configure each maximum, and the documentation will state it. A service must not start with a maximum on a list in a filter that is below the maximum page size of `Query`, so that the trace IDs of one page fit in one request. The maxima on `order_by` and on a list in a filter will apply to `FindSpans` too.
 - **Page size.** The receiving service must reduce a `page_size` of `Query` above its maximum to the maximum (R2). The operator will configure this maximum. A service must not start with one below its `max_traces_per_page` (RFC 0025 §3.1), so that a trace search that is served through `Query` keeps its page size (section 5.6). A `Query` request with no `pagination` must get the maximum as its page size.
 - **Tenant.** The receiving service must authenticate the client and check the tenant before it runs any other check of the request (R12). The reader must take the tenant from the context of the request, and must not compute a row over the spans of another tenant (R11, R12).
@@ -452,7 +448,7 @@ The dialect will differ from SQL on a span that has no value for a key column: t
 
 ### 5.8 What the design leaves out
 
-Each item below is a shorthand for a `Query` request that a client can write without it. Each can be added later in the query service, which would replace the shorthand with the expressions before it calls the reader, with no change to `Query`. This RFC adds none of them, because the primitive has to be right first (principle 6), and whether they are needed is not known.
+Each item below is a shorthand for a `Query` request that a client can write without it. Each can be added later in the query service, which would replace the shorthand with the expressions before it calls the reader, with no change to `Query`. This RFC adds none of them, because the primitive has to be right first (principle 5), and whether they are needed is not known.
 
 - **A view**, which is a preset list of values such as "IDs" or "summary". The list of columns in `select` answers the same question for any list.
 - **A named kind of entity**, such as a relation `sessions` or `turns` in the SQL dialect, whose key the configuration of the query service would define.
