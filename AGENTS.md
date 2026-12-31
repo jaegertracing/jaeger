@@ -28,6 +28,7 @@ Before you open an issue, read [Bug reports](./CONTRIBUTING_GUIDELINES.md#bug-re
 - **One issue, one PR:** Do not bundle multiple issues into a single PR.
 - **No PR for chores already handled by automation:** Dependency bumps managed by Dependabot and similar housekeeping are handled automatically. Do not open PRs that duplicate that work.
 - **State the operational risk:** When a change matches an item under [Operational risk](./REVIEW.md#operational-risk), the PR description says what fails when the new code misbehaves and for whom, how an operator turns the change off or rolls it back, and whether data written by the new version survives the rollback.
+- **Name the service rules that apply:** When a change matches [Service behavior](./REVIEW.md#service-behavior), read the rules of [RFC 0026](./docs/rfc/0026-service-behavior-rules.md) before you write it. The PR description names the rules that apply and says how the change satisfies each.
 
 ## Required Workflow
 
@@ -99,11 +100,11 @@ Storage behavior belongs in the shared `internal/storage/integration` corpus and
 
 ## RFC / ADR Documents
 
-RFCs (`docs/rfc/`) are proposals; ADRs (`docs/adr/`) are decision records.
+RFCs (`docs/rfc/`) are proposals; ADRs (`docs/adr/`) are decision records. Before writing either, read [ADR-000](./docs/adr/000-writing-rfcs-and-adrs.md).
 
 - When a PR implements a milestone described in an RFC or ADR, update that document in the same PR: mark the milestone ✅ and link the delivering PR. Keep the milestone/status tracking current.
-- Before editing an RFC or an ADR beyond that, read the [RFC lifecycle](./docs/rfc/README.md#lifecycle) and the [ADR lifecycle](./docs/adr/README.md#lifecycle). They say when the prose of a document is rewritten, when it is left alone, and when a new document replaces it.
-- Files in a directory next to an RFC (`docs/rfc/NNNN-short-slug/`) are evidence for the RFC's claims and not product code. Review them for whether each test backs the claim that cites it, not against the coding standards of this file. See [Evidence for claims about other systems](./docs/rfc/README.md#evidence-for-claims-about-other-systems).
+- Before editing an RFC or an ADR beyond that, read [Editing after merge](./docs/adr/000-writing-rfcs-and-adrs.md#editing-after-merge).
+- Files in a directory next to an RFC (`docs/rfc/NNNN-short-slug/`) are evidence for the RFC's claims and not product code. Review them for whether each test backs the claim that cites it, not against the coding standards of this file. See [Evidence for claims about other systems](./docs/adr/000-writing-rfcs-and-adrs.md#evidence-for-claims-about-other-systems).
 
 ## When in Doubt
 

@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-10-23
-- **Last Updated:** 2026-11-07
+- **Last Updated:** 2026-12-29
 - **Related:** [RFC 0005 (structured query filters)](0005-structured-query-filters.md) · [RFC 0016 (span search)](0016-span-search.md) · [RFC 0014 (search result pagination)](0014-search-result-pagination.md) · [RFC 0011 (trace summary API)](0011-trace-summary-api.md) · [ADR-002 (MCP server)](../adr/002-mcp-server.md) · [ADR-013 (storage capability declaration)](../adr/013-storage-capability-declaration.md)
 
 ---
@@ -66,7 +66,7 @@ Three facts about the code shape the design.
 
 **The filter is already an expression tree with a closed vocabulary.** `jaeger-idl/query/expression/v1` defines sixteen operators (`and`, `or`, `not`, `eq`, `ne`, `gt`, `lt`, `gte`, `lte`, `regex`, `exists`, `in`, `not_in`, `some`, `phrase`, `fulltext`), five levels, and a per-level list of built-in fields (`traceID`, `spanID`, `parentSpanID`, `name`, `kind`, `startTime`, `endTime`, `duration`, `status`, `statusMessage` on the span; `service` and `schemaURL` on the resource; and so on). A constant travels as text with an optional type hint, and `tracestore.ResolveFilterConstants` reads it as the type of the field beside it, so `duration > "2s"` is already a valid and typed comparison ([RFC 0005 §5.4](0005-structured-query-filters.md#54-typed-values)). A SQL `WHERE` clause over these names is a one-to-one rewrite.
 
-**The result shape is settled per query service method.** `FindTraces` returns whole traces, `FindTraceIDs` identities, `FindTraceSummaries` per-trace statistics (RFC 0011), and `FindSpans` (RFC 0016) the matching spans with ordering and a keyset cursor (RFC 0014). RFC 0016 reserved `projection`, `group_by` and `having` fields and concluded that aggregation needs a separate row-returning method. The SQL compiler's job is to pick the method from the statement's shape (§4.4), not to invent a result type.
+**The result shape is settled per query service method.** `FindTraceIDs` returns identities, `FindTraceSummaries` per-trace statistics (RFC 0011), and `FindSpans` (RFC 0016) the matching spans with ordering and a keyset cursor (RFC 0014). RFC 0016 reserved `projection`, `group_by` and `having` fields and concluded that aggregation needs a separate row-returning method. The SQL compiler's job is to pick the method from the statement's shape (§4.4), not to invent a result type.
 
 **Capabilities are declared.** Each backend declares the levels and operators it evaluates (`FilterCapabilities`), and the query service refuses a filter the backend did not declare. A SQL statement compiles to the same filter, so the same check applies to it with no new mechanism.
 
@@ -110,7 +110,7 @@ The `WHERE` clause is a boolean expression over the columns above and compiles t
 
 **Literals.** Strings are single-quoted. Numbers are integers or decimals. Booleans are `true`/`false`. A duration is written as a string with a unit, `'2s'`, `'250ms'`, which is the form the RFC 0005 `DurationValue` already takes, or as the standard `INTERVAL '2' SECOND`, which the compiler normalizes to the former. A timestamp is an RFC 3339 string, `'2026-10-23T12:00:00Z'`, typed by the `start_time` beside it exactly as RFC 0005 types it, or `now()` with a duration subtracted or added, `now() - '1h'`, the only arithmetic the dialect allows; `now()` is evaluated once per request by the query service. The offset is written the way every other duration is, so a model that has written `duration > '2s'` writes the window the same way, and the standard `INTERVAL '1' HOUR` is accepted too. The SQL-92 `TIMESTAMP '…'` literal is not in the parser's grammar and is a parse error. A constant carries no type on the wire; it is typed by the field beside it, as RFC 0005 §5.4 specifies, so `duration > 2000` is refused with the message that a duration needs a unit, and `attributes['retries'] > 3` is passed through for storage to compare numerically.
 
-**Time window.** Jaeger requires a start-time window on every search. The compiler extracts it from the top-level conjuncts of `WHERE` that bound `start_time` on the primary `spans` alias, both bounds required, and puts them in `start_time_min` and `start_time_max` of the request, which are inclusive; a strict bound moves its instant by one nanosecond, the resolution of a span's start time. A statement without both bounds is refused with a message that shows the `between(start_time, …)` conjunct to add; either spelling of `BETWEEN` supplies both bounds in one conjunct. The window is taken out of the compiled filter so that the backends' time handling is unchanged. A second `start_time` predicate deeper in the tree stays in the filter.
+**Time window.** Jaeger requires a start-time window on every search. RFC 0027 §3.7 proposes one exception: a span search whose conditions can match only spans of the trace IDs that it names must be accepted without a window. Until that is built, the compiler refuses such a statement too. The compiler extracts it from the top-level conjuncts of `WHERE` that bound `start_time` on the primary `spans` alias, both bounds required, and puts them in `start_time_min` and `start_time_max` of the request. The window of the request is half-open, `[start_time_min, start_time_max)`: it contains its lower bound and does not contain its upper bound ([RFC 0027](./0027-time-range-semantics.md) §3.2). The compiler must therefore pass the instants of `start_time >= a`, of the lower end of `BETWEEN a AND b` and of `start_time < b` unchanged. It must add one nanosecond, the resolution of a span's start time, to the instant of `start_time > a`, of `start_time <= b` and of the upper end of `BETWEEN` (RFC 0027 §3.9). The compiler in `internal/sqlquery` follows this mapping from milestone M4 of RFC 0027. Until then it treats both bounds of the request as inclusive and subtracts one nanosecond from the instant of `start_time < b`. A statement without both bounds must be refused with a message that shows the `between(start_time, …)` conjunct to add, unless it is such a span search and has neither bound; either spelling of `BETWEEN` supplies both bounds in one conjunct. The window is taken out of the compiled filter so that the backends' time handling is unchanged. A second `start_time` predicate deeper in the tree stays in the filter.
 
 ### 4.3 Events and links
 
@@ -138,7 +138,7 @@ The compiler picks the query service method from the `SELECT` list and the `FROM
 | `SELECT DISTINCT trace_id FROM spans WHERE …` | `FindTraceIDs` | filter, window, limit, cursor |
 | `SELECT * FROM spans WHERE …` | `FindSpans` (RFC 0016) | filter, window, order, limit, cursor |
 | `SELECT span_id, duration, … FROM spans WHERE …` | `FindSpans` | the above plus a reference-only `projection`, which the query service refuses until it has a result the projection can shape (RFC 0016 §5, M2 of §9) |
-| `SELECT * FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE …)` | `FindTraces` | the inner filter and window; `LIMIT` on the outer query is `search_depth` |
+| `SELECT * FROM traces WHERE trace_id IN (SELECT trace_id FROM spans WHERE …)` | `FindTraceSummaries` (RFC 0011) | the inner filter and window; `LIMIT` on the outer query is `search_depth` |
 | `SELECT trace_id, root_service, span_count, … FROM traces WHERE trace_id IN (…)` | refused | the expression tree has no trace level (RFC 0005 §5.1) to carry a summary column as a reference, so the compiler cannot keep the list and `FindTraceSummaries` (RFC 0011) has no field to shape its result by it; reserved until both exist |
 | `SELECT … FROM spans … GROUP BY …`, any aggregate function | refused | reserved for the method of RFC 0016 §5 |
 
@@ -165,7 +165,7 @@ flowchart LR
     shape --> compile[["compile"]]
     compile --> expr["RFC 0005 Expression<br/>+ window, order,<br/>limit, projection"]
     expr --> caps[["capability check<br/>(ADR-013)"]]
-    caps --> rpc["FindTraceIDs / FindSpans /<br/>FindTraces"]
+    caps --> rpc["FindTraceIDs / FindSpans /<br/>FindTraceSummaries"]
 ```
 
 **Parse** is the library's job. Its output is the library's AST for the whole statement, including constructs the dialect will refuse; a full-dialect parser is an asset here, because a model that writes `GROUP BY` gets "aggregation is not supported yet" instead of a tokenizer error at the first unexpected keyword.
@@ -313,7 +313,7 @@ Each milestone is independently shippable, except where its entry names what it 
 ## 10. Open questions
 
 - **A SQL spelling for the structural tier, when it is built.** If a later RFC delivers RFC 0005's L5, the natural SQL for "a `frontend` span with a failing `db` span below it" is a self-join or a correlated `EXISTS` over `spans`, and both are shapes this RFC refuses today. That RFC should decide the spelling; the only constraint this one leaves is that the refusal message for a self-join is where it would be lifted.
-- **Should the time window be allowed out of band?** §4.2 requires it in the statement. A request that carries `start_time_min`/`max` as fields and a statement without them is a plausible convenience for a UI with a time picker; the compiler could accept either source and refuse both.
+- **Should the time window be allowed out of band?** §4.2 requires it in the statement, except for a span search by trace ID. A request that carries `start_time_min`/`max` as fields and a statement without them is a plausible convenience for a UI with a time picker; the compiler could accept either source and refuse both.
 - **Trace-level predicates on `traces`.** `WHERE traces.duration > '5s'` compiles to nothing today. If a backend indexes RFC 0011's summary fields, this becomes a summary-level filter and the `IN (SELECT …)` shape stops being mandatory.
 
 ---

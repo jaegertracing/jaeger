@@ -172,6 +172,9 @@ func createGRPCServer(
 		streamInterceptors = append(streamInterceptors, headerforwarding.NewStreamServerInterceptor(options.HeaderForwarding))
 	}
 
+	unaryInterceptors = append(unaryInterceptors, newTimeoutUnaryInterceptor(options.RequestTimeout))
+	streamInterceptors = append(streamInterceptors, newTimeoutStreamInterceptor(options.RequestTimeout)) //nolint:contextcheck // The context is handled by the interceptors.
+
 	grpcOpts = append(
 		grpcOpts,
 		configgrpc.WithGrpcServerOption(grpc.ChainUnaryInterceptor(unaryInterceptors...)),
@@ -229,14 +232,18 @@ func initRouter(
 	r := http.NewServeMux()
 	var cs closers.Closers
 
+	queryRoutes := &timeoutRouteRegistrar{
+		mux:     r,
+		timeout: queryOpts.RequestTimeout,
+	}
 	(&apiv3.HTTPGateway{
 		QueryService: querySvc,
 		Logger:       telset.Logger,
 		Tracer:       telset.TracerProvider,
 		BasePath:     queryOpts.BasePath,
-	}).RegisterRoutes(r)
+	}).RegisterRoutes(queryRoutes)
 
-	apiHandler.RegisterRoutes(r)
+	apiHandler.RegisterRoutes(queryRoutes)
 
 	// Register a 404 handler for unmatched /api routes before the static catch-all handler.
 	// This prevents the static handler from serving index.html for non-existent API endpoints.
