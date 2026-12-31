@@ -476,6 +476,34 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 	}
 }
 
+func TestDependencyQueryConfigValidate(t *testing.T) {
+	cfg := DefaultDependencyQueryConfig()
+	require.NoError(t, cfg.Validate())
+
+	cfg.MaxLookback = -time.Second
+	require.ErrorContains(t, cfg.Validate(), "max_lookback")
+
+	cfg.MaxLookback = time.Second
+	cfg.MaxResults = 0
+	require.ErrorContains(t, cfg.Validate(), "max_results")
+}
+
+func TestHTTPGatewayGetDependenciesOverLimit(t *testing.T) {
+	qs := newQueryServiceMock(t)
+	cfg := DefaultDependencyQueryConfig()
+	cfg.MaxResults = 1
+	gw := HTTPGateway{QueryService: qs, DependencyQuery: cfg}
+	qs.On("GetDependencies", matchContext, mock.Anything, 24*time.Hour).
+		Return([]model.DependencyLink{{Parent: "a", Child: "b"}, {Parent: "b", Child: "a"}}, nil).Once()
+
+	r := httptest.NewRequest(http.MethodGet,
+		"/api/v3/dependencies?startTime=2026-10-26T00:00:00Z&endTime=2026-10-27T00:00:00Z", http.NoBody)
+	w := httptest.NewRecorder()
+	gw.getDependencies(w, r)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), "max_results of 1")
+}
+
 func TestHTTPGatewayGetDependencies(t *testing.T) {
 	startTime := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
 	endTime := startTime.Add(24 * time.Hour)
