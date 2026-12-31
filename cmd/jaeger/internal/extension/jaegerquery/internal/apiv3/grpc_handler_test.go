@@ -817,23 +817,19 @@ func TestGetDependencies(t *testing.T) {
 	endTime := time.Now().UTC()
 	lookback := 24 * time.Hour
 
-	expectedDeps := []model.DependencyLink{
-		{
-			Parent:    "frontend",
-			Child:     "backend",
-			CallCount: 100,
-			Source:    "traces",
-		},
+	snapshots := []model.DependencyLink{
+		{Parent: "frontend", Child: "backend", CallCount: 60, Source: "traces"},
+		{Parent: "frontend", Child: "backend", CallCount: 40, Source: "traces"},
 	}
 
-	tsc.qs.On("GetDependencies", matchContext, endTime, lookback).Return(expectedDeps, nil).Once()
+	tsc.qs.On("GetDependencies", matchContext, endTime, lookback).Return(snapshots, nil).Once()
 
 	response, err := tsc.client.GetDependencies(context.Background(), &api_v3.GetDependenciesRequest{
 		StartTime: endTime.Add(-lookback),
 		EndTime:   endTime,
 	})
 	require.NoError(t, err)
-	assert.Len(t, response.GetDependencies(), 1)
+	require.Len(t, response.GetDependencies(), 1)
 	assert.Equal(t, "frontend", response.GetDependencies()[0].Parent)
 	assert.Equal(t, "backend", response.GetDependencies()[0].Child)
 	assert.Equal(t, uint64(100), response.GetDependencies()[0].CallCount)

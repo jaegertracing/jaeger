@@ -524,6 +524,24 @@ func TestHTTPGatewayGetDependencies(t *testing.T) {
 			},
 		},
 		{
+			name: "merge snapshots in first-seen order and preserve direction",
+			deps: []model.DependencyLink{
+				{Parent: "frontend", Child: "backend", CallCount: 10},
+				{Parent: "backend", Child: "frontend", CallCount: 2},
+				{Parent: "frontend", Child: "backend", CallCount: 5},
+			},
+			expectedJSON: `{"dependencies":[
+				{"parent":"frontend","child":"backend","callCount":"15"},
+				{"parent":"backend","child":"frontend","callCount":"2"}
+			]}`,
+			expected: &api_v3.DependenciesResponse{
+				Dependencies: []*api_v3.Dependency{
+					{Parent: "frontend", Child: "backend", CallCount: 15},
+					{Parent: "backend", Child: "frontend", CallCount: 2},
+				},
+			},
+		},
+		{
 			name:         "empty",
 			deps:         []model.DependencyLink{},
 			expectedJSON: `{"dependencies":[]}`,

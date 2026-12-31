@@ -20,10 +20,17 @@ The `request_timeout` setting limits the duration of one request to the query AP
 
 ### HTTP dependency queries
 
-`GET /api/v3/dependencies` accepts two required RFC3339 timestamps, `startTime`
-and `endTime`. The start is inclusive and the end is exclusive. The end must
-be later than the start. For example, to query one day, use
+`GET /api/v3/dependencies` requires two RFC3339 timestamps, `startTime` and
+`endTime`. The end must be later than the start. To query one day, use
 `/api/v3/dependencies?startTime=2026-10-26T00:00:00Z&endTime=2026-10-27T00:00:00Z`.
+
+The storage backend determines whether records exactly at either boundary
+are included. Adjacent queries can count a record twice or miss it.
+See [RFC 0027](../../../../../docs/rfc/0027-time-range-semantics.md) for backend differences.
+
+Both this endpoint and the v3 `GetDependencies` gRPC method sum call counts
+across snapshots for each parent-child pair. Calls in the opposite direction
+count as a separate pair.
 
 The following defaults apply only to this HTTP endpoint. Each setting must be positive.
 
@@ -36,10 +43,10 @@ jaeger_query:
 
 - `max_lookback` limits the width of the requested time range. A wider request
   returns HTTP 400 before Jaeger queries storage.
-- `max_results` limits the number of dependency links in a response. If storage
-  returns more links, Jaeger returns HTTP 400 with no partial results. Retry with
-  a narrower time range. The storage reader still loads the matching links before
-  Jaeger checks their count.
+- `max_results` limits the number of distinct parent-child pairs in a response.
+  If the pair count exceeds the limit, Jaeger returns HTTP 400 with no partial
+  results. Retry with a narrower time range.
+  The storage reader still loads the matching links before Jaeger counts pairs.
 
 ## Authentication and data policy
 

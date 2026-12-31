@@ -732,6 +732,25 @@ func TestGetDependencies(t *testing.T) {
 	assert.Equal(t, expected, actualDependencies)
 }
 
+func TestMergeDependencies(t *testing.T) {
+	snapshots := []model.DependencyLink{
+		{Parent: "frontend", Child: "backend", CallCount: 10},
+		{Parent: "frontend", Child: "cache", CallCount: 3},
+		{Parent: "frontend", Child: "backend", CallCount: 5},
+	}
+	links, ok := MergeDependencies(snapshots, 2)
+	require.True(t, ok)
+	assert.Equal(t, []model.DependencyLink{
+		{Parent: "frontend", Child: "backend", CallCount: 15},
+		{Parent: "frontend", Child: "cache", CallCount: 3},
+	}, links)
+	assert.Equal(t, uint64(10), snapshots[0].CallCount)
+
+	links, ok = MergeDependencies(snapshots, 1)
+	assert.False(t, ok)
+	assert.Nil(t, links)
+}
+
 func TestGetDependenciesForwardsTheReaderError(t *testing.T) {
 	tqs := initializeTestService()
 	endTs := time.Unix(0, 1476374248550*millisToNanosMultiplier)

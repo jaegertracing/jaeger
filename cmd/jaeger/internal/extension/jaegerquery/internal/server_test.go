@@ -1304,17 +1304,23 @@ func TestInitRouter_DependencyQueryLimits(t *testing.T) {
 	})
 
 	const end = "2026-10-26T01:00:00Z"
-	t.Run("accept exact limits", func(t *testing.T) {
+	t.Run("count repeated snapshots as one pair at the exact limits", func(t *testing.T) {
 		svc.dependencyReader.On("GetDependencies", mock.Anything, mock.Anything).
-			Return([]model.DependencyLink{{Parent: "frontend", Child: "backend"}}, nil).Once()
+			Return([]model.DependencyLink{
+				{Parent: "frontend", Child: "backend", CallCount: 10},
+				{Parent: "frontend", Child: "backend", CallCount: 5},
+			}, nil).Once()
 		rec := query(end)
 		require.Equal(t, http.StatusOK, rec.Code)
-		assert.Contains(t, rec.Body.String(), "backend")
+		assert.JSONEq(t, `{"dependencies":[{"parent":"frontend","child":"backend","callCount":"15"}]}`, rec.Body.String())
 	})
 
 	t.Run("reject excess results without returning partial data", func(t *testing.T) {
 		svc.dependencyReader.On("GetDependencies", mock.Anything, mock.Anything).
-			Return([]model.DependencyLink{{Parent: "frontend"}, {Parent: "backend"}}, nil).Once()
+			Return([]model.DependencyLink{
+				{Parent: "frontend", Child: "backend", CallCount: 10},
+				{Parent: "backend", Child: "frontend", CallCount: 5},
+			}, nil).Once()
 		rec := query(end)
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		assert.Contains(t, rec.Body.String(), "max_results")

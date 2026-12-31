@@ -286,10 +286,14 @@ func (h *Handler) GetDependencies(ctx context.Context, request *api_v3.GetDepend
 	if err != nil {
 		return nil, err
 	}
-	return dependenciesResponse(deps), nil
+	return dependenciesResponse(deps, 0)
 }
 
-func dependenciesResponse(deps []model.DependencyLink) *api_v3.DependenciesResponse {
+func dependenciesResponse(deps []model.DependencyLink, maxResults int) (*api_v3.DependenciesResponse, error) {
+	deps, ok := querysvc.MergeDependencies(deps, maxResults)
+	if !ok {
+		return nil, fmt.Errorf("dependency count exceeds max_results of %d; narrow the time range", maxResults)
+	}
 	links := make([]*api_v3.Dependency, len(deps))
 	for i, dep := range deps {
 		links[i] = &api_v3.Dependency{
@@ -298,7 +302,7 @@ func dependenciesResponse(deps []model.DependencyLink) *api_v3.DependenciesRespo
 			CallCount: dep.CallCount,
 		}
 	}
-	return &api_v3.DependenciesResponse{Dependencies: links}
+	return &api_v3.DependenciesResponse{Dependencies: links}, nil
 }
 
 // asStatusError maps a query-service error to a gRPC status code. A malformed query is

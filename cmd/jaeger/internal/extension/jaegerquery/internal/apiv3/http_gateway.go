@@ -446,10 +446,10 @@ func (h *HTTPGateway) getDependencies(w http.ResponseWriter, r *http.Request) {
 	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
-	if len(deps) > h.DependencyQuery.MaxResults {
-		h.tryHandleError(w, fmt.Errorf("dependency count exceeds max_results of %d; narrow the time range", h.DependencyQuery.MaxResults), http.StatusBadRequest)
+	resp, err := dependenciesResponse(deps, h.DependencyQuery.MaxResults)
+	if h.tryHandleError(w, err, http.StatusBadRequest) {
 		return
 	}
 
-	h.marshalResponse(dependenciesResponse(deps), w, r)
+	h.marshalResponse(resp, w, r)
 }
