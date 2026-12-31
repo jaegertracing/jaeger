@@ -196,7 +196,6 @@ func TestOperationIndexFailedWriteDoesNotUpdateCache(t *testing.T) {
 		require.ErrorIs(t, writer.WriteSpan(ctx, &span), context.Canceled)
 		assert.Empty(t, cache.services)
 		assert.Empty(t, cache.operations)
-		key := createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), model.TimeAsEpochMicroseconds(span.StartTime), span.TraceID)
 	})
 }
 
