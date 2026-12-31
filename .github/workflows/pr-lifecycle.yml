@@ -3,8 +3,8 @@
 
 # Applies the contribution policy to the open pull requests: their labels,
 # the notice comment and the closing of an abandoned one. Every run of the
-# `reconcile` job reports the changes it plans in its job summary, and its log
-# says how many it made.
+# `pr-lifecycle-run` job reports the changes it plans in its job summary, and
+# its log says how many it made.
 
 name: 'PR Lifecycle'
 
@@ -36,27 +36,23 @@ on:
     # The daily run covers what no event reports, such as a deadline that
     # expires.
     - cron: '23 5 * * *'
-  # The `dispatch-reconcile-job` job starts the `reconcile` job through this
-  # event.
+  # The `pr-lifecycle-dispatch` job starts the `pr-lifecycle-run` job through
+  # this event.
   # A manual run of a branch runs the workflow file of that branch.
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
-  # The `reconcile` job runs under a concurrency group for the whole
-  # repository, and GitHub cancels a pending job of a group when a newer one
-  # arrives. This job keeps that cancellation off the pull request or the
-  # issue of the event: it only dispatches the workflow, so the cancelled run
-  # belongs to the default branch, and the check of the pull request reports
-  # only whether the dispatch succeeded.
-  dispatch-reconcile-job:
+  # This job only starts a run on the default branch. It does not do the work
+  # itself, so the check on the pull request says only whether the start worked.
+  pr-lifecycle-dispatch:
     if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     permissions:
       actions: write
     steps:
-      - name: Dispatch the reconcile job
+      - name: Dispatch the reconciler
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -64,14 +60,17 @@ jobs:
         # The file name is the name of this file.
         run: gh workflow run pr-lifecycle.yml --ref "$DEFAULT_BRANCH"
 
-  reconcile:
-    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
-    # One run at a time for the whole repository. Every run covers all open
-    # pull requests, so a pending run that a newer one replaces loses
-    # nothing. A skipped job does not enter the group, so a run that only
-    # dispatches cancels no pending run.
+  # On a pull request or issue event this job does nothing and passes. Only a
+  # scheduled or manual run does the work.
+  pr-lifecycle-run:
+    # GitHub runs one job per group at a time and holds one waiting job. A new
+    # waiting job replaces the old one. Scheduled and manual runs share the
+    # group `pr-lifecycle`, so they take turns. Every run covers all open pull
+    # requests, so a waiting run that a newer one replaces loses nothing. Event
+    # runs use their own run number as the group, so they never wait or replace
+    # anything.
     concurrency:
-      group: pr-lifecycle
+      group: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && 'pr-lifecycle' || github.run_id }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
@@ -82,7 +81,18 @@ jobs:
       pull-requests: write
       statuses: read
     steps:
+      # Only a scheduled or manual run sets the output, so the step below runs
+      # only for those events.
+      - name: Decide whether this run does the work
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          case "$EVENT" in
+            workflow_dispatch|schedule) echo "reconcile=true" >> "$GITHUB_OUTPUT" ;;
+          esac
       - uses: jaegertracing/maintainer-tools/pr-lifecycle@118095302a3336c7a08a1d1890c4aef81444c88b # v0.1.0
+        if: steps.gate.outputs.reconcile == 'true'
         with:
           write: true
           # A pull request gets `stale` after this many days without
