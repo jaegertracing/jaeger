@@ -20,7 +20,7 @@ The proposed API will search with `FindSpans`, which returns spans, and with `Qu
 
 "The storage API" in this RFC is the Go interface `tracestore.Reader` together with the remote storage API (`jaeger.storage.v2`), which serves that interface over gRPC. A "backend" is a database that stores spans, such as ClickHouse. A "reader" is the implementation of `tracestore.Reader` for one backend.
 
-A search in API v3 returns one summary per trace (`FindTraceSummaries`) or spans (`FindSpans`). The storage API has these two methods and a third, `FindTraceIDs`, which returns the IDs of the matching traces. The trace searches share most request checks, and each method of API v3 has its own HTTP route. API v3 also has `FindTraces`, which returns whole traces. The call is disabled by default and is being removed, so this RFC does not cover it.
+A search in API v3 returns one summary per trace (`FindTraceSummaries`) or spans (`FindSpans`). The storage API has these two methods and a third, `FindTraceIDs`, which returns the IDs of the matching traces. The trace searches share most request checks, and each method of API v3 has its own HTTP route.
 
 Two requirements do not fit this set:
 
