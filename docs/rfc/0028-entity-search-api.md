@@ -33,7 +33,7 @@ Two requirements do not fit this set:
 - **O2.** One method will serve a trace search at each level of detail. The caller will list the values that it wants for each trace, and a list of trace IDs will be the request whose response will hold only the trace ID.
 - **O3.** A search for a new kind of entity will need no new RPC, no new method of the storage API, no new HTTP route, and no new MCP tool.
 - **O4.** A SQL statement of RFC 0019 will compile to the same methods, aggregates and `GROUP BY` included.
-- **O5.** The primary search methods will follow the rule on the size of a result item (principle 1).
+- **O5.** A search for entities will not return the spans of those entities (principle 1).
 - **O6.** The API will have a small set of primary search methods. Every other search method will be deprecated and served on top of the primary ones.
 
 This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its scope and belongs to [RFC 0025](./0025-query-response-limits.md).
@@ -42,11 +42,11 @@ This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its sc
 
 ## 2. Principles
 
-1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. This is "the rule on the size of a result item".
-2. **Each search method must have one type of result, and a request that fits it.** `FindSpans` returns spans and `Query` will return rows, so each will have a request message of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. A field of a request can select which values an item holds, but it must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both so that the method alone decides the type of the response.
-3. **A kind of entity is defined by a key and a set of aggregates.** A new kind of entity must be a new key and new aggregates in a request, and not a new method or a new message. It must need no new capability of a reader either, except of a reader that computes rows when spans are written (Appendix A).
-4. **Generic building blocks come before specific methods.** The API must serve a need with clauses that a caller combines in a request, and not with a method that fixes the columns of one use, as `FindTraceSummaries` does. The request must state the key and the aggregates as expressions.
-5. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. The query service will compute a row only for a backend that cannot.
+1. **A search for traces or sessions must not return their spans.** It must return one row of computed values for each trace or session, and the same holds for any other entity that consists of many spans. A trace can have any number of spans, and a session can have any number of traces, so the spans of one entity can be too many for one response. A caller that needs them must load them with a separate request, which returns them in pages or as a stream.
+2. **Each search method must return one type of result.** `FindSpans` returns spans, and `Query` will return rows. A request can choose which values a row holds, but it must not choose between spans and rows. For the same reason, [RFC 0011](./0011-trace-summary-api.md) rejected a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 rejected a method that returns spans or rows depending on the request. The two methods will have separate request messages, which will share the time range, the filter, and the pagination.
+3. **A kind of entity is defined by a key and a set of aggregates.** To search for a new kind of entity, a client must only have to send a different key and different aggregates. The API must not need a new method or a new message. A reader must not need a new capability either, unless it computes rows when spans are written (Appendix A).
+4. **General methods come before specialized ones.** `FindTraceSummaries` is specialized, because it returns a fixed set of columns. `Query` must be general: the caller states the key and the aggregates as expressions. A shorthand for a common request can be added later, on top of `Query`.
+5. **The backend must compute the rows if it can.** It can compute them when the query runs, or in advance, when the spans are written. For a backend that cannot, the query service must compute the rows only when a limited number of spans is enough, and must refuse the request otherwise.
 
 ---
 
