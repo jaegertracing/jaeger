@@ -106,7 +106,7 @@ repeated: [serviceLength: 4B][expiresAt: 8B][kindCount: 4B]
           repeated kindCount: [kindLength: 4B][spanKind: kindLength bytes]
 ```
 
-All integers are big-endian. Splits are sorted by `serviceLength` and appear once. Kinds in a split are distinct and sorted by their raw string bytes. The first span-level `span.kind` tag supplies the kind; non-string values use `KeyValue.AsString()`. An absent or empty tag is encoded as a zero-length kind. Legacy entries with `nil` values mean the historical kinds are unknown. When a new write merges with a legacy entry, it is kept as the unknown split (`serviceLength = 0xFFFFFFFF`, no kinds, sorted last) with the old entry's expiry.
+All integers are big-endian. Splits are sorted by `serviceLength` and appear once. Kinds in a split are distinct and sorted by their raw string bytes. The first span-level `span.kind` tag supplies the kind; non-string values use `KeyValue.AsString()`. An absent or empty tag is encoded as a zero-length kind. Legacy entries with `nil` values mean the historical kinds are unknown. When a new write merges with a legacy entry, it is kept as the unknown split (`serviceLength = 0xFFFFFFFF`, no kinds, sorted last) with the old entry's expiry. A value that cannot be decoded is replaced the same way, so the write never drops the span.
 
 **Purpose**: enables finding trace IDs for a specific service + operation pair within a time range and rebuilding operation/kind discovery after restart. Trace searches still read only the unchanged keys, so older readers can search entries with the new values.
 

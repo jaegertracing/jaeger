@@ -197,9 +197,37 @@ func TestOperationIndexFailedWriteDoesNotUpdateCache(t *testing.T) {
 		assert.Empty(t, cache.services)
 		assert.Empty(t, cache.operations)
 		key := createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), model.TimeAsEpochMicroseconds(span.StartTime), span.TraceID)
-		require.NoError(t, db.Update(func(txn *badger.Txn) error { return txn.Set(key, []byte{0xff}) }))
-		require.ErrorContains(t, writer.WriteSpan(t.Context(), &span), "decode operation index")
-		assert.Empty(t, cache.operations)
+	})
+}
+
+func TestOperationIndexWriteOverInvalidValue(t *testing.T) {
+	setOperationIndexGate(t, true)
+	runWithBadger(t, func(db *badger.DB, t *testing.T) {
+		span := createDummySpan()
+		span.Tags = []model.KeyValue{model.String(model.SpanKindKey, "server")}
+		key := createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), model.TimeAsEpochMicroseconds(span.StartTime), span.TraceID)
+		expiry := uint64(time.Now().Add(3 * time.Hour).Unix())
+		require.NoError(t, db.Update(func(txn *badger.Txn) error {
+			return txn.SetEntry(&badger.Entry{Key: key, Value: []byte{0xff}, ExpiresAt: expiry})
+		}))
+		require.NoError(t, NewSpanWriter(db, NewCacheStore(db, time.Hour), time.Hour).WriteSpan(t.Context(), &span))
+		require.NoError(t, db.View(func(txn *badger.Txn) error {
+			item, err := txn.Get(key)
+			require.NoError(t, err)
+			value, err := item.ValueCopy(nil)
+			require.NoError(t, err)
+			splits, err := decodeOperationSplits(value, item.ExpiresAt())
+			require.NoError(t, err)
+			require.Len(t, splits, 2)
+			assert.Equal(t, []string{"server"}, splits[0].kinds)
+			assert.Equal(t, operationSplit{serviceLength: unknownServiceLength, expiry: expiry}, splits[1])
+			return nil
+		}))
+		reader := NewTraceReader(db, NewCacheStore(db, time.Hour), true)
+		assert.Equal(t, 1, reader.OperationIndexReadiness().PartialEntries)
+		ops, err := reader.GetOperations(t.Context(), tracestore.OperationQueryParams{ServiceName: span.Process.ServiceName})
+		require.NoError(t, err)
+		assert.Equal(t, []tracestore.Operation{{Name: span.OperationName}}, ops)
 	})
 }
 

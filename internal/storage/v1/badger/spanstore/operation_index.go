@@ -7,7 +7,6 @@ import (
 	"cmp"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -185,7 +184,8 @@ func mergeOperationIndex(txn *badger.Txn, key []byte, serviceLength int, kind st
 		}
 		existing, err := decodeOperationSplits(value, item.ExpiresAt())
 		if err != nil {
-			return nil, operationSplit{}, fmt.Errorf("decode operation index: %w", err)
+			// Keep the span. The old value's kinds are lost, so it becomes the unknown split.
+			existing = []operationSplit{{serviceLength: unknownServiceLength, expiry: item.ExpiresAt()}}
 		}
 		now := nowUnix()
 		for _, split := range existing {
