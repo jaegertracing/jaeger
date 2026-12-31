@@ -18,6 +18,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
 
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/integration"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -110,7 +111,10 @@ service:
 	} {
 		if !t.Run(phase.name, func(t *testing.T) {
 			args := []string{phase.binary, "--config=" + configFile}
-			if phase.gate != "" {
+			if phase.binary == newBinary {
+				// The checks below search through FindTraces, which the new binary disables by default.
+				args = append(args, "--feature-gates="+phase.gate+",-"+querysvc.DisableFindTracesGate.ID())
+			} else if phase.gate != "" {
 				args = append(args, "--feature-gates="+phase.gate)
 			}
 			binary := &Binary{Name: phase.name, Cmd: exec.Cmd{Path: phase.binary, Args: args}}
