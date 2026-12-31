@@ -43,11 +43,10 @@ This RFC covers search. Loading traces by ID, with `GetTraces`, is out of its sc
 ## 2. Principles
 
 1. **A result item must not grow with the number of spans of an entity.** A search must return spans or rows. It must not return the spans of an entity: a trace has no maximum number of spans, and a session has no maximum number of traces. A caller that needs the spans must ask for them in a second request, in pages or in a stream of bounded messages. This is "the rule on the size of a result item".
-2. **The response must be a message that Jaeger defines.** It must hold the items, the next page token, and a statement that a result was cut. A stream of OTLP `TracesData` has no field for the last two.
-3. **Each search method must have one type of result, and a request that fits it.** `FindSpans` returns spans and `Query` will return rows, so each will have a request message of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. A field of a request can select which values an item holds, but it must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both so that the method alone decides the type of the response.
-4. **A kind of entity is defined by a key and a set of aggregates.** A new kind of entity must be a new key and new aggregates in a request, and not a new method or a new message. It must need no new capability of a reader either, except of a reader that computes rows when spans are written (Appendix A).
-5. **Generic building blocks come before specific methods.** The API must serve a need with clauses that a caller combines in a request, and not with a method that fixes the columns of one use, as `FindTraceSummaries` does. The request must state the key and the aggregates as expressions.
-6. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. The query service will compute a row only for a backend that cannot.
+2. **Each search method must have one type of result, and a request that fits it.** `FindSpans` returns spans and `Query` will return rows, so each will have a request message of its own. The two will share the parts that describe the spans to read: the time range, the filter, and the pagination. A field of a request can select which values an item holds, but it must not select a different message. [RFC 0011](./0011-trace-summary-api.md) decided against a `summary=true` flag on `FindTraces` (its alternative A), and [RFC 0016](./0016-span-search.md) §4.4 decided against a `oneof` result that the request chooses, both so that the method alone decides the type of the response.
+3. **A kind of entity is defined by a key and a set of aggregates.** A new kind of entity must be a new key and new aggregates in a request, and not a new method or a new message. It must need no new capability of a reader either, except of a reader that computes rows when spans are written (Appendix A).
+4. **Generic building blocks come before specific methods.** The API must serve a need with clauses that a caller combines in a request, and not with a method that fixes the columns of one use, as `FindTraceSummaries` does. The request must state the key and the aggregates as expressions.
+5. **The backend will compute a row where it can.** It will compute the row when the query runs or when the spans are written. The query service will compute a row only for a backend that cannot.
 
 ---
 
@@ -86,7 +85,7 @@ The search API can take four shapes.
 
 | Criterion | A: method per entity and level | B: typed method per entity, with a view | C: `FindSpans` and `Query` | D: one `Search` method |
 |---|:-:|:-:|:-:|:-:|
-| The RPC decides the type of the response (principle 3) | 🟢 | 🟢 | 🟢 | ❌ |
+| The RPC decides the type of the response (principle 2) | 🟢 | 🟢 | 🟢 | ❌ |
 | Trace IDs need no method of their own (O2) | ❌ | 🟢 | 🟢 | 🟢 |
 | A new entity needs no new RPC, storage method, route, and MCP tool (O3) | ❌ | ❌ | 🟢 | 🟢 |
 | An entity can have aggregates that differ by deployment¹ | ❌ | ❌ | 🟢 | 🟢 |
@@ -448,7 +447,7 @@ The dialect will differ from SQL on a span that has no value for a key column: t
 
 ### 5.8 What the design leaves out
 
-Each item below is a shorthand for a `Query` request that a client can write without it. Each can be added later in the query service, which would replace the shorthand with the expressions before it calls the reader, with no change to `Query`. This RFC adds none of them, because the primitive has to be right first (principle 5), and whether they are needed is not known.
+Each item below is a shorthand for a `Query` request that a client can write without it. Each can be added later in the query service, which would replace the shorthand with the expressions before it calls the reader, with no change to `Query`. This RFC adds none of them, because the primitive has to be right first (principle 4), and whether they are needed is not known.
 
 - **A view**, which is a preset list of values such as "IDs" or "summary". The list of columns in `select` answers the same question for any list.
 - **A named kind of entity**, such as a relation `sessions` or `turns` in the SQL dialect, whose key the configuration of the query service would define.
