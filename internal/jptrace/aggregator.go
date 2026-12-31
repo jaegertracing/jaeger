@@ -41,66 +41,89 @@ func aggregateWithLimit(
 	stopWhenTruncated bool,
 ) iter.Seq2[ptrace.Traces, error] {
 	return func(yield func(trace ptrace.Traces, err error) bool) {
-		currentTrace := ptrace.NewTraces()
-		currentTraceID := pcommon.NewTraceIDEmpty()
-		currentSpanCount := 0
-		currentTruncated := false
-		canYield := true
-
-		tracesSeq(func(traces []ptrace.Traces, err error) bool {
-			if err != nil {
-				canYield = yield(ptrace.NewTraces(), err)
-				return false
-			}
-			for _, trace := range traces {
-				incomingSpanCount := trace.SpanCount()
-				if incomingSpanCount == 0 {
-					continue
-				}
-				traceID := GetTraceID(trace)
-				if currentTraceID == traceID {
-					// same trace as current, merge it into the current trace, respecting the maxSize limit
-					var truncated bool
-					currentSpanCount, truncated = mergeTracesWithLimit(currentTrace, currentSpanCount, trace, incomingSpanCount, maxSize)
-					if truncated && !currentTruncated {
-						markTraceTruncated(currentTrace, maxSize)
-						currentTruncated = true
-					}
-				} else {
-					if currentSpanCount > 0 {
-						if !yield(currentTrace, nil) {
-							canYield = false
-							return false
-						}
-					}
-					currentTraceID = traceID
-					currentTruncated = false
-					if maxSize > 0 && incomingSpanCount > maxSize {
-						currentTrace = ptrace.NewTraces()
-						copySpansUpToLimit(currentTrace, trace, maxSize)
-						currentSpanCount = maxSize
-						markTraceTruncated(currentTrace, maxSize)
-						currentTruncated = true
-					} else {
-						// Optimization: when incoming trace fits within the limit (or there is no limit),
-						// we can skip the copy and use it directly as the current trace.
-						currentTrace = trace
-						currentSpanCount = incomingSpanCount
-					}
-				}
-				if stopWhenTruncated && currentTruncated {
-					// canYield stays true, so the truncated trace is still emitted below.
-					return false
-				}
-			}
-			return true
-		})
+		agg := &traceAggregator{
+			maxSize:           maxSize,
+			stopWhenTruncated: stopWhenTruncated,
+			yield:             yield,
+			currentTrace:      ptrace.NewTraces(),
+			currentTraceID:    pcommon.NewTraceIDEmpty(),
+			canYield:          true,
+		}
+		tracesSeq(agg.processBatch)
 		// Emit the last accumulated trace if non-empty.
 		// `canYield` guards against calling yield after consumer already returned false.
-		if canYield && currentSpanCount > 0 {
-			yield(currentTrace, nil)
+		if agg.canYield && agg.currentSpanCount > 0 {
+			yield(agg.currentTrace, nil)
 		}
 	}
+}
+
+type traceAggregator struct {
+	maxSize           int
+	stopWhenTruncated bool
+	yield             func(trace ptrace.Traces, err error) bool
+
+	currentTrace     ptrace.Traces
+	currentTraceID   pcommon.TraceID
+	currentSpanCount int
+	currentTruncated bool
+	canYield         bool
+}
+
+func (a *traceAggregator) processBatch(traces []ptrace.Traces, err error) bool {
+	if err != nil {
+		a.canYield = a.yield(ptrace.NewTraces(), err)
+		return false
+	}
+	for _, trace := range traces {
+		if !a.processTrace(trace) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *traceAggregator) processTrace(trace ptrace.Traces) bool {
+	incomingSpanCount := trace.SpanCount()
+	if incomingSpanCount == 0 {
+		return true
+	}
+	traceID := GetTraceID(trace)
+	if a.currentTraceID == traceID {
+		// same trace as current, merge it into the current trace, respecting the maxSize limit
+		var truncated bool
+		a.currentSpanCount, truncated = mergeTracesWithLimit(a.currentTrace, a.currentSpanCount, trace, incomingSpanCount, a.maxSize)
+		if truncated && !a.currentTruncated {
+			markTraceTruncated(a.currentTrace, a.maxSize)
+			a.currentTruncated = true
+		}
+	} else if !a.startNextTrace(trace, traceID, incomingSpanCount) {
+		return false
+	}
+	// canYield stays true, so the truncated trace is still emitted after the loop.
+	return !a.stopWhenTruncated || !a.currentTruncated
+}
+
+func (a *traceAggregator) startNextTrace(trace ptrace.Traces, traceID pcommon.TraceID, incomingSpanCount int) bool {
+	if a.currentSpanCount > 0 && !a.yield(a.currentTrace, nil) {
+		a.canYield = false
+		return false
+	}
+	a.currentTraceID = traceID
+	a.currentTruncated = false
+	if a.maxSize > 0 && incomingSpanCount > a.maxSize {
+		a.currentTrace = ptrace.NewTraces()
+		copySpansUpToLimit(a.currentTrace, trace, a.maxSize)
+		a.currentSpanCount = a.maxSize
+		markTraceTruncated(a.currentTrace, a.maxSize)
+		a.currentTruncated = true
+		return true
+	}
+	// Optimization: when incoming trace fits within the limit (or there is no limit),
+	// we can skip the copy and use it directly as the current trace.
+	a.currentTrace = trace
+	a.currentSpanCount = incomingSpanCount
+	return true
 }
 
 // mergeTracesWithLimit merges src into dest, respecting the maxSize span limit.

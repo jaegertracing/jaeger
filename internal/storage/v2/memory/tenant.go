@@ -87,34 +87,7 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for traceId, sameTraceIDResourceSpan := range tracesById {
-		var startTime time.Time
-		var endTime time.Time
-		for _, resourceSpan := range sameTraceIDResourceSpan.All() {
-			serviceName := getServiceNameFromResource(resourceSpan.Resource())
-			if serviceName != "" {
-				t.services[serviceName] = struct{}{}
-			}
-			for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
-				for _, span := range scopeSpan.Spans().All() {
-					if serviceName != "" {
-						operation := tracestore.Operation{
-							Name:     span.Name(),
-							SpanKind: fromOTELSpanKind(span.Kind()),
-						}
-						if _, ok := t.operations[serviceName]; !ok {
-							t.operations[serviceName] = make(map[tracestore.Operation]struct{})
-						}
-						t.operations[serviceName][operation] = struct{}{}
-					}
-					if startTime.IsZero() || span.StartTimestamp().AsTime().Before(startTime) {
-						startTime = span.StartTimestamp().AsTime()
-					}
-					if endTime.IsZero() || span.EndTimestamp().AsTime().After(endTime) {
-						endTime = span.EndTimestamp().AsTime()
-					}
-				}
-			}
-		}
+		startTime, endTime := t.collectTraceMetadata(sameTraceIDResourceSpan)
 		if index, ok := t.ids[traceId]; ok {
 			sameTraceIDResourceSpan.MoveAndAppendTo(t.traces[index].trace.ResourceSpans())
 			if startTime.Before(t.traces[index].startTime) {
@@ -125,21 +98,70 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 			}
 			continue
 		}
-		traces := ptrace.NewTraces()
-		sameTraceIDResourceSpan.MoveAndAppendTo(traces.ResourceSpans())
-		t.mostRecent = (t.mostRecent + 1) % len(t.traces)
-		// if there is already a trace in lastEvicted position, remove its ID from ids map
-		if !t.traces[t.mostRecent].id.IsEmpty() {
-			delete(t.ids, t.traces[t.mostRecent].id)
+		t.appendNewTrace(traceId, sameTraceIDResourceSpan, startTime, endTime)
+	}
+}
+
+func (t *Tenant) collectTraceMetadata(spans ptrace.ResourceSpansSlice) (startTime, endTime time.Time) {
+	for _, resourceSpan := range spans.All() {
+		serviceName := getServiceNameFromResource(resourceSpan.Resource())
+		if serviceName != "" {
+			t.services[serviceName] = struct{}{}
 		}
-		// update the ring with the trace id
-		t.ids[traceId] = t.mostRecent
-		t.traces[t.mostRecent] = traceAndId{
-			id:        traceId,
-			trace:     traces,
-			startTime: startTime,
-			endTime:   endTime,
+		for _, scopeSpan := range resourceSpan.ScopeSpans().All() {
+			for _, span := range scopeSpan.Spans().All() {
+				if serviceName != "" {
+					t.recordOperation(serviceName, span)
+				}
+				startTime, endTime = expandTimeBounds(startTime, endTime, span)
+			}
 		}
+	}
+	return startTime, endTime
+}
+
+func (t *Tenant) recordOperation(serviceName string, span ptrace.Span) {
+	operation := tracestore.Operation{
+		Name:     span.Name(),
+		SpanKind: fromOTELSpanKind(span.Kind()),
+	}
+	if _, ok := t.operations[serviceName]; !ok {
+		t.operations[serviceName] = make(map[tracestore.Operation]struct{})
+	}
+	t.operations[serviceName][operation] = struct{}{}
+}
+
+func expandTimeBounds(startTime, endTime time.Time, span ptrace.Span) (minStart, maxEnd time.Time) {
+	spanStart := span.StartTimestamp().AsTime()
+	spanEnd := span.EndTimestamp().AsTime()
+	if startTime.IsZero() || spanStart.Before(startTime) {
+		startTime = spanStart
+	}
+	if endTime.IsZero() || spanEnd.After(endTime) {
+		endTime = spanEnd
+	}
+	return startTime, endTime
+}
+
+func (t *Tenant) appendNewTrace(
+	traceID pcommon.TraceID,
+	resourceSpans ptrace.ResourceSpansSlice,
+	startTime, endTime time.Time,
+) {
+	traces := ptrace.NewTraces()
+	resourceSpans.MoveAndAppendTo(traces.ResourceSpans())
+	t.mostRecent = (t.mostRecent + 1) % len(t.traces)
+	// if there is already a trace in lastEvicted position, remove its ID from ids map
+	if !t.traces[t.mostRecent].id.IsEmpty() {
+		delete(t.ids, t.traces[t.mostRecent].id)
+	}
+	// update the ring with the trace id
+	t.ids[traceID] = t.mostRecent
+	t.traces[t.mostRecent] = traceAndId{
+		id:        traceID,
+		trace:     traces,
+		startTime: startTime,
+		endTime:   endTime,
 	}
 }
 
@@ -477,11 +499,19 @@ func validSpan(
 			matchesFilter(filter, resource, scope, span, resourceSchemaURL, scopeSchemaURL)
 	}
 
-	resourceAttributes := resource.Attributes()
+	if !matchSpanOperationAndBounds(span, query) {
+		return false
+	}
+	if !matchBuiltInSpanAttributes(scope, span, query.Attributes) {
+		return false
+	}
+	return matchQueryAttributes(resource.Attributes(), scope.Attributes(), span, query.Attributes)
+}
+
+func matchSpanOperationAndBounds(span ptrace.Span, query tracestore.TraceQueryParams) bool {
 	if query.OperationName != "" && query.OperationName != span.Name() {
 		return false
 	}
-
 	if !spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) {
 		return false
 	}
@@ -489,75 +519,79 @@ func validSpan(
 	if query.DurationMin != 0 && duration < query.DurationMin {
 		return false
 	}
-	if query.DurationMax != 0 && duration > query.DurationMax {
-		return false
-	}
+	return query.DurationMax == 0 || duration <= query.DurationMax
+}
 
-	if errAttribute, ok := query.Attributes.Get(errorAttribute); ok {
-		errorVal, valid := errorQueryValue(errAttribute)
-		if !valid {
-			return false
-		}
-		// error=true matches only Error spans; error=false is its complement — every
-		// span that is not an error, i.e. Ok *and* the default Unset status. Requiring
-		// Ok here would drop Unset spans, which are the common case, so error=false
-		// would return almost nothing.
-		if errorVal && span.Status().Code() != ptrace.StatusCodeError {
-			return false
-		}
-		if !errorVal && span.Status().Code() == ptrace.StatusCodeError {
+func matchBuiltInSpanAttributes(scope pcommon.InstrumentationScope, span ptrace.Span, attrs pcommon.Map) bool {
+	if errAttribute, ok := attrs.Get(errorAttribute); ok {
+		if !matchErrorAttribute(errAttribute, span) {
 			return false
 		}
 	}
-
-	if statusAttr, ok := query.Attributes.Get("span.status"); ok {
-		expectedStatus := spanStatusFromString(statusAttr.AsString())
-		if expectedStatus != span.Status().Code() {
+	if statusAttr, ok := attrs.Get("span.status"); ok {
+		if spanStatusFromString(statusAttr.AsString()) != span.Status().Code() {
 			return false
 		}
 	}
-
-	if kindAttr, ok := query.Attributes.Get("span.kind"); ok {
-		expectedKind := spanKindFromString(kindAttr.AsString())
-		if expectedKind != span.Kind() {
+	if kindAttr, ok := attrs.Get("span.kind"); ok {
+		if spanKindFromString(kindAttr.AsString()) != span.Kind() {
 			return false
 		}
 	}
-
-	if scopeNameAttr, ok := query.Attributes.Get("scope.name"); ok {
+	if scopeNameAttr, ok := attrs.Get("scope.name"); ok {
 		if scopeNameAttr.AsString() != scope.Name() {
 			return false
 		}
 	}
-
-	if scopeVersionAttr, ok := query.Attributes.Get("scope.version"); ok {
+	if scopeVersionAttr, ok := attrs.Get("scope.version"); ok {
 		if scopeVersionAttr.AsString() != scope.Version() {
 			return false
 		}
 	}
+	return true
+}
 
-	for key, val := range query.Attributes.All() {
-		if key == errorAttribute ||
-			key == "span.status" ||
-			key == "span.kind" ||
-			key == "scope.name" ||
-			key == "scope.version" {
+func matchErrorAttribute(attr pcommon.Value, span ptrace.Span) bool {
+	errorVal, valid := errorQueryValue(attr)
+	if !valid {
+		return false
+	}
+	// error=true matches only Error spans; error=false is its complement — every
+	// span that is not an error, i.e. Ok *and* the default Unset status. Requiring
+	// Ok here would drop Unset spans, which are the common case, so error=false
+	// would return almost nothing.
+	return errorVal == (span.Status().Code() == ptrace.StatusCodeError)
+}
+
+func matchQueryAttributes(
+	resourceAttributes pcommon.Map,
+	scopeAttributes pcommon.Map,
+	span ptrace.Span,
+	attrs pcommon.Map,
+) bool {
+	for key, val := range attrs.All() {
+		if isBuiltInSpanAttribute(key) {
 			continue
 		}
-
 		if resourceKey, ok := strings.CutPrefix(key, "resource."); ok {
 			if !matchAttributes(resourceKey, val, resourceAttributes) {
 				return false
 			}
 			continue
 		}
-
-		if !findKeyValInTrace(key, val, resourceAttributes, scope.Attributes(), span) {
+		if !findKeyValInTrace(key, val, resourceAttributes, scopeAttributes, span) {
 			return false
 		}
 	}
-
 	return true
+}
+
+func isBuiltInSpanAttribute(key string) bool {
+	return key == errorAttribute ||
+		key == "span.status" ||
+		key == "span.kind" ||
+		key == "scope.name" ||
+		key == "scope.version"
 }
 
 func matchAttributes(key string, val pcommon.Value, attrs pcommon.Map) bool {

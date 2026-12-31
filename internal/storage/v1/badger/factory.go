@@ -223,29 +223,32 @@ func (f *Factory) metricsCopier() {
 		case <-f.maintenanceDone:
 			return
 		case <-metricsTicker.C:
-			expvar.Do(func(kv expvar.KeyValue) {
-				if strings.HasPrefix(kv.Key, "badger") {
-					switch val := kv.Value.(type) {
-					case *expvar.Int:
-						if g, found := f.metrics.badgerMetrics[kv.Key]; found {
-							g.Update(val.Value())
-						}
-					case *expvar.Map:
-						val.Do(func(innerKv expvar.KeyValue) {
-							// The metrics we're interested in have only a single inner key (dynamic name)
-							// and we're only interested in its value
-							if intVal, ok := innerKv.Value.(*expvar.Int); ok {
-								if g, found := f.metrics.badgerMetrics[kv.Key]; found {
-									g.Update(intVal.Value())
-								}
-							}
-						})
-					default:
-						f.logger.Debug("skipping non-numeric badger expvar metric", zap.String("key", kv.Key))
-					}
-				}
-			})
+			expvar.Do(f.updateBadgerMetric)
 		}
+	}
+}
+
+func (f *Factory) updateBadgerMetric(kv expvar.KeyValue) {
+	if !strings.HasPrefix(kv.Key, "badger") {
+		return
+	}
+	switch val := kv.Value.(type) {
+	case *expvar.Int:
+		if g, found := f.metrics.badgerMetrics[kv.Key]; found {
+			g.Update(val.Value())
+		}
+	case *expvar.Map:
+		val.Do(func(innerKv expvar.KeyValue) {
+			// The metrics we're interested in have only a single inner key (dynamic name)
+			// and we're only interested in its value
+			if intVal, ok := innerKv.Value.(*expvar.Int); ok {
+				if g, found := f.metrics.badgerMetrics[kv.Key]; found {
+					g.Update(intVal.Value())
+				}
+			}
+		})
+	default:
+		f.logger.Debug("skipping non-numeric badger expvar metric", zap.String("key", kv.Key))
 	}
 }
 
