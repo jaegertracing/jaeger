@@ -253,8 +253,7 @@ message ColumnInfo {
 
 message Row {
   repeated opentelemetry.proto.common.v1.AnyValue values = 1; // in the order of columns
-  // True when a limit left something out of the aggregates of the row: spans
-  // that aggregate_over asks for, or values of a count_by (section 5.3).
+  // True when a limit made the aggregates of the row incomplete (section 5.3).
   bool aggregates_incomplete = 2;
 }
 
@@ -336,7 +335,7 @@ With `AGGREGATE_OVER_KEY_SPANS_IN_RANGE` and `AGGREGATE_OVER_ALL_KEY_SPANS`, the
 
 In a request with no `group_by` and no aggregate, a row is a span, and the reader must return `total_rows` and no row `totals`. The receiving service must reject `totals` in a request with an aggregate and no `group_by`, because that request returns one row. The rules on `total_rows` also apply to `FindSpans`.
 
-**Cut results.** A reader that cannot page a result must return its first page with no page token, and must set `truncated` in the last message of the stream when it left rows out (R6). The query service or a reader must set `Row.aggregates_incomplete` on a row that it computed from fewer spans than `aggregate_over` asks for. The query service will do so when a trace has more spans than `max_spans_per_trace`, the limit on the spans of a loaded trace (RFC 0025 §3.1). The query service or a reader must also set it on a row in which a `count_by` left out values (section 5.4). This is "the incomplete-aggregates mark". A reader must set `truncated` when `having` drops a row that was computed from fewer spans.
+**Cut results.** A reader that cannot page a result must return its first page with no page token, and must set `truncated` in the last message of the stream when it left rows out (R6). The query service or a reader must set `Row.aggregates_incomplete` on a row when a limit made its aggregates incomplete. For example, a trace can have more spans than `max_spans_per_trace`, the limit on the spans of a loaded trace (RFC 0025 §3.1). This is "the incomplete-aggregates mark". A reader that drops such a row by `having` must set `truncated`.
 
 **Empty pages.** A page can hold no rows and still have `truncated` set or a next page, for example when the one trace of the page has no row and later pages have rows. The reader must then send one message with no rows that carries both fields. Only an empty `next_page_token` says that there are no more pages. `FindSpans` follows the same rule for `next_page_token`: a page with no spans that has a next page is one message with the token alone.
 
@@ -555,7 +554,7 @@ Aggregates:
 
 - A client will get the number of traces of a session with `count_distinct`.
 - The keys of a `count_by` map are strings, because the map of an `AnyValue` has no other keys. A value that is not a string must be written as its text, and values with the same text must be counted together.
-- The value of a `count_by` is a map and not a single value, so the receiving service must reject one in `order_by`, in `having`, in arithmetic, and in a column with a `totals_function`.
+- The value of a `count_by` is a map and not a single value, so the receiving service must reject one wherever a request needs a single value, such as in `order_by`, in `having`, or in arithmetic.
 - `quantile` will take the value and a constant from 0 to 1, as in `quantile(duration, 0.95)`.
 - A span on which an operand of an aggregate argument has no value must add nothing to that aggregate. `first` is the exception (section 5.2).
 - `count` must return 0 when it reads no span or no value. Every other aggregate function must then return no value.
@@ -583,7 +582,7 @@ Values of attributes, in `select`, `order_by`, a key column, and the reference i
 - A condition of `filter` does not need one value per span (RFC 0005 §5.1).
 - The receiving service must reject an attribute of an event or of a link there, because a span can hold several.
 - One key can hold a number on one span and text on another (RFC 0005 §5.4). An ascending order must put numbers first, by value, then booleans, then text, and a descending order must reverse the three.
-- In a key column, in `count_distinct`, in `count_by`, and in an order, a double whose value is a whole number that an int can hold must be treated as that int, and a key column must return it as an int. The int 1 and the double 1.0 are therefore one group, while 1.5 and the string `"1"` are two others.
+- Wherever a request groups values, counts distinct values, or orders values, a double whose value is a whole number that an int can hold must be treated as that int, and a key column must return it as an int. The int 1 and the double 1.0 are therefore one group, while 1.5 and the string `"1"` are two others.
 
 ### The response (section 5.3)
 
