@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-22
-- **Last Updated:** 2026-12-30
+- **Last Updated:** 2026-12-31
 - **Related:** [RFC 0005 (Structured Query Filters)](./0005-structured-query-filters.md), [RFC 0011 (Trace Summary API)](./0011-trace-summary-api.md), [RFC 0014 (Search Result Pagination)](./0014-search-result-pagination.md), [RFC 0016 (Span Search)](./0016-span-search.md), [RFC 0019 (SQL Query Surface)](./0019-sql-query-surface.md), [RFC 0024 (Multi-Tenancy)](./0024-multi-tenancy.md), [RFC 0025 (Limits on Queries)](./0025-query-response-limits.md), [RFC 0026 (Behavioral Rules for Jaeger Services)](./0026-service-behavior-rules.md), [RFC 0027 (The Meaning of a Time Range in a Query)](./0027-time-range-semantics.md)
 
 ---
@@ -253,8 +253,8 @@ message ColumnInfo {
 
 message Row {
   repeated opentelemetry.proto.common.v1.AnyValue values = 1; // in the order of columns
-  // True when a limit stopped the reading of spans, so that the aggregates of
-  // the row cover fewer spans than aggregate_over asks for (section 5.3).
+  // True when a limit left something out of the aggregates of the row: spans
+  // that aggregate_over asks for, or values of a count_by (section 5.3).
   bool aggregates_incomplete = 2;
 }
 
@@ -287,7 +287,7 @@ The following requests show what `Query` will serve. Each expression is written 
 |---|---|
 | The name and the duration of each span of service `checkout` with an error, as a table | `select`: `name AS name`, `duration AS duration`<br>`filter`: service is `checkout` and status is error |
 | The IDs of the traces that have a span of service `checkout` with an error, the latest first | `select`: `trace_id AS trace_id`, and `max(start_time) AS latest` as a hidden column<br>`group_by`: `trace_id`<br>`filter`: service is `checkout` and status is error<br>`order_by`: `latest`, `desc` |
-| A summary of each of those traces | `select`: `trace_id AS trace_id`, `min(start_time) AS start`, `max(end_time) AS end`, `count() AS spans`, and `count() AS errors` with the column `filter` "status is error"<br>`group_by`: `trace_id`<br>`filter`: the same as above<br>`aggregate_over`: `AGGREGATE_OVER_ALL_KEY_SPANS` |
+| A summary of each of those traces | `select`: `trace_id AS trace_id`, `min(start_time) AS start`, `max(end_time) AS end`, `count() AS spans`, `count_by(service) AS services`, and `count() AS errors` with the column `filter` "status is error"<br>`group_by`: `trace_id`<br>`filter`: the same as above<br>`aggregate_over`: `AGGREGATE_OVER_ALL_KEY_SPANS` |
 | The sessions that called the model `m1`, with their tokens, the largest first | `select`: `attributes['gen_ai.conversation.id'] AS session`, `min(start_time) AS start`, `sum(attributes['gen_ai.usage.input_tokens']) AS input`<br>`group_by`: `session`<br>`filter`: `attributes['gen_ai.request.model']` is `m1`<br>`order_by`: `input`, `desc`<br>`aggregate_over`: `AGGREGATE_OVER_ALL_KEY_SPANS` |
 | The number of spans with an error, by service | `select`: `service AS service`, `count() AS errors`<br>`group_by`: `service`<br>`filter`: status is error<br>`aggregate_over`: `AGGREGATE_OVER_MATCHING_SPANS` |
 
@@ -301,7 +301,7 @@ The following requests show what `Query` will serve. Each expression is written 
 
 **Columns.** `group_by`, `having`, and `order_by` must refer to a column by its alias and by nothing else, so that a service never has to decide whether two expressions of a request are equivalent. For "the ten sessions with the most tokens, IDs only", the sum of tokens is a hidden column that `order_by` names.
 
-**Aggregates.** The functions will be the `op` values that RFC 0016 §5.1 names, `count_distinct`, and `first`. `count_distinct` counts the distinct values of an expression. `first` returns the value of an expression on the earliest span that the aggregate reads, by start time, then by the lowest trace ID, then by the lowest span ID. When spans tie on all three, the `first` columns of a row that have the same column `filter` must pick the same span. An argument can be arithmetic over values of one span, such as `sum(add(input_tokens, output_tokens))`.
+**Aggregates.** The functions will be the `op` values that RFC 0016 §5.1 names, `count_distinct`, `count_by`, and `first`. `count_distinct` counts the distinct values of an expression. `count_by` returns each distinct value of an expression with the number of spans that have it, as one map. For a trace with 24 spans of `frontend` and 14 of `redis`, `count_by(service)` is `{"frontend": 24, "redis": 14}`. `first` returns the value of an expression on the earliest span that the aggregate reads, by start time, then by the lowest trace ID, then by the lowest span ID. When spans tie on all three, the `first` columns of a row that have the same column `filter` must pick the same span. An argument can be arithmetic over values of one span, such as `sum(add(input_tokens, output_tokens))`.
 
 **A condition on one aggregate.** The `filter` of a column narrows the spans that its aggregates read. In a trace summary, the number of spans with an error is a `count` with the column `filter` "status is error". The service and the name of the root span are `first` of each, with the column `filter` "the span has no parent". `first` picks the span before it evaluates the expression, and returns no value when that span has none, so both values come from one span.
 
@@ -336,7 +336,7 @@ With `AGGREGATE_OVER_KEY_SPANS_IN_RANGE` and `AGGREGATE_OVER_ALL_KEY_SPANS`, the
 
 In a request with no `group_by` and no aggregate, a row is a span, and the reader must return `total_rows` and no row `totals`. The receiving service must reject `totals` in a request with an aggregate and no `group_by`, because that request returns one row. The rules on `total_rows` also apply to `FindSpans`.
 
-**Cut results.** A reader that cannot page a result must return its first page with no page token, and must set `truncated` in the last message of the stream when it left rows out (R6). The query service or a reader must set `Row.aggregates_incomplete` on a row that it computed from fewer spans than `aggregate_over` asks for. The query service will do so when a trace has more spans than `max_spans_per_trace`, the limit on the spans of a loaded trace (RFC 0025 §3.1). This is "the incomplete-aggregates mark". A reader that drops such a row by `having` must set `truncated`.
+**Cut results.** A reader that cannot page a result must return its first page with no page token, and must set `truncated` in the last message of the stream when it left rows out (R6). The query service or a reader must set `Row.aggregates_incomplete` on a row that it computed from fewer spans than `aggregate_over` asks for. The query service will do so when a trace has more spans than `max_spans_per_trace`, the limit on the spans of a loaded trace (RFC 0025 §3.1). The query service or a reader must also set it on a row in which a `count_by` left out values (section 5.4). This is "the incomplete-aggregates mark". A reader must set `truncated` when `having` drops a row that was computed from fewer spans.
 
 **Empty pages.** A page can hold no rows and still have `truncated` set or a next page, for example when the one trace of the page has no row and later pages have rows. The reader must then send one message with no rows that carries both fields. Only an empty `next_page_token` says that there are no more pages. `FindSpans` follows the same rule for `next_page_token`: a page with no spans that has a next page is one message with the token alone.
 
@@ -346,7 +346,8 @@ The query service and the remote storage server must run the same request checks
 
 - **Time range.** The receiving service must reject a request that has no time range. The one exception is the search by trace ID of RFC 0027 §3.7: a request of `FindSpans`, or of `Query` with no `group_by` and no aggregate, whose `filter` can match only spans of the trace IDs that it names. The query service must refuse it for a reader that does not declare that it serves it (section 5.5.1), so that a storage plugin never receives an empty range that it would read as a range with no spans.
 - **Limits of [RFC 0025](./0025-query-response-limits.md) §3.1.** The time range of a `Query` request must not be wider than `max_time_range`, and the request must end at `request_timeout`, as for `FindSpans` (R2, R5). When a reader computes the rows, only `request_timeout` bounds the spans that `AGGREGATE_OVER_ALL_KEY_SPANS` reads outside the range.
-- **Maxima.** The receiving service must reject a request whose `select`, `group_by`, `order_by`, or a list inside a filter is longer than a maximum (R2). The operator will configure each maximum, and the documentation will state it. A service must not start with a maximum on a list in a filter that is below the maximum page size of `Query`, so that the trace IDs of one page fit in one request, and that page size is the default of the maximum on a list. The maxima on `order_by` and on a list in a filter will apply to `FindSpans` too.
+- **Maxima.** The receiving service must reject a request whose `select`, `group_by`, `order_by`, or a list inside a filter is longer than a maximum (R2). The operator will configure each maximum, and the documentation will state it. The maxima on `order_by` and on a list in a filter will apply to `FindSpans` too.
+- **Values of a `count_by`.** A `count_by` must return at most 1,000 values in one row, and must leave out the others. Without this limit, `count_by(span_id)` would return every span ID of a trace in one row.
 - **Page size.** The receiving service must reduce a `page_size` of `Query` above its maximum to the maximum (R2). The operator can configure this maximum, and its default is the value of `max_traces_per_page` (RFC 0025 §3.1). A service must not start with a lower value, so that a trace search that is served through `Query` keeps its page size (section 5.6). A `Query` request with no `pagination` must get the maximum as its page size.
 - **Tenant.** The receiving service must authenticate the client and check the tenant before it runs any other check of the request (R12). The reader must take the tenant from the context of the request, and must not compute a row over the spans of another tenant (R11, R12).
 
@@ -385,7 +386,7 @@ A reader must refuse a request that has a column `filter`, `having`, arithmetic,
 The three levels are:
 
 - **Trace IDs.** The "trace-ID search" is the request whose key and only column in the response is the trace ID, whose `aggregate_over` is `AGGREGATE_OVER_MATCHING_SPANS`, and whose `order_by` is the order of RFC 0014 §3.3, on a hidden column of `max(start_time)`. Every reader must serve it, with the code that backs its `FindTraceIDs`. A reader that returns a page token for this search must return the rows in that order, because the token is a position in it. A reader that returns one page will return them in the order of its `FindTraceIDs`, which is the one exception to the rule on order of section 5.2.
-- **Aggregate trace rows.** The first column of the key is the trace ID. A reader of this level must serve `AGGREGATE_OVER_ALL_KEY_SPANS`, and can refuse `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`. It must serve the columns of a trace summary, those with a column `filter` included, whether or not it declares a column `filter` in general. It must also serve the request for the services of each trace (section 5.6). It can refuse any other column, and `AGGREGATE_OVER_MATCHING_SPANS` in every request but the trace-ID search. When the database cannot compute a column of a summary, for example because Elasticsearch has Painless scripting turned off, the reader must answer `Unimplemented`. In that case, and when the reader refuses `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`, the query service must compute the rows as for the level "trace IDs" (section 5.5.3).
+- **Aggregate trace rows.** The key is the trace ID alone. A reader of this level must serve `AGGREGATE_OVER_ALL_KEY_SPANS`, and can refuse `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`. It must serve the columns of a trace summary, those with a column `filter` included, whether or not it declares a column `filter` in general. It can refuse any other column, and `AGGREGATE_OVER_MATCHING_SPANS` in every request but the trace-ID search. When the database cannot compute a column of a summary, for example because Elasticsearch has Painless scripting turned off, the reader must answer `Unimplemented`. In that case, and when the reader refuses `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`, the query service must compute the rows as for the level "trace IDs" (section 5.5.3).
 - **Any aggregates.** The reader must serve every key, every aggregate, and every value of `aggregate_over`, and the request with no `group_by` and no aggregate, with an `order_by` on any column of `select`. M3 will implement this level in the ClickHouse reader.
 
 The "columns of a trace summary" are exactly the expressions below, each with the column `filter` that the table gives. A service recognizes such a column when its expression and its `filter` are these trees. It treats every other tree as another column, even one that has the same value.
@@ -400,7 +401,8 @@ The "columns of a trace summary" are exactly the expressions below, each with th
 | Service of the root span | `first(resource.service)` | `not(exists(span.parentSpanID))` |
 | Name of the root span | `first(span.name)` | `not(exists(span.parentSpanID))` |
 | Latest start time (hidden, for the order of the trace-ID search) | `max(span.startTime)` | |
-| Service (the second key of the request for services) | `resource.service` | |
+| Number of spans of each service | `count_by(resource.service)` | |
+| Number of spans of each service with an error | `count_by(resource.service)` | `eq(span.status, "error")` |
 
 #### 5.5.2 Rows of spans from a reader below the level "any aggregates"
 
@@ -408,7 +410,7 @@ For a request with no `group_by` and no aggregate, the query service must comput
 
 #### 5.5.3 Aggregate trace rows from a reader that returns only trace IDs
 
-A reader at the lowest level, "trace IDs", cannot aggregate. For such a reader, the query service will compute the aggregate trace rows itself, with the columns of a trace summary only, so that it does not become a second evaluator of the expression language, and will serve the second request that returns the services of each of those traces (section 5.6). It will ask the reader for a page of trace IDs, will load those traces with `GetTraces`, and will compute the columns from the loaded spans. It must compute the rows of a trace from at most `max_spans_per_trace` spans, and must apply the incomplete-aggregates mark to them when the trace has more or when the reader reports the trace as truncated (RFC 0025 §3.4). It must refuse every other request that groups spans, because the reader cannot aggregate and the query service must not load every matching span. It must refuse `AGGREGATE_OVER_MATCHING_SPANS` in every request but the trace-ID search, because it does not evaluate the `filter`. It must also refuse `having`, `totals`, and any `order_by` but that of the trace-ID search. It computes one page of traces at a time, so it can neither drop rows by a condition, nor order rows across pages, nor compute a value over all pages.
+A reader at the lowest level, "trace IDs", cannot aggregate. For such a reader, the query service will compute the aggregate trace rows itself, with the columns of a trace summary only, so that it does not become a second evaluator of the expression language. It will ask the reader for a page of trace IDs, will load those traces with `GetTraces`, and will compute the columns from the loaded spans. It must compute the row of a trace from at most `max_spans_per_trace` spans, and must apply the incomplete-aggregates mark to it when the trace has more or when the reader reports the trace as truncated (RFC 0025 §3.4). It must refuse every other request that groups spans, because the reader cannot aggregate and the query service must not load every matching span. It must refuse `AGGREGATE_OVER_MATCHING_SPANS` in every request but the trace-ID search, because it does not evaluate the `filter`. It must also refuse `having`, `totals`, and any `order_by` but that of the trace-ID search. It computes one page of traces at a time, so it can neither drop rows by a condition, nor order rows across pages, nor compute a value over all pages.
 
 ### 5.6 The existing search methods
 
@@ -417,11 +419,11 @@ Each existing search method will be deprecated. The query service will serve it 
 | Method | API v3 | Storage API | Served by |
 |---|---|---|---|
 | `FindTraceIDs` | Does not exist. | Will be deprecated in the remote storage API, then removed from `tracestore.Reader`. | `Query` with the trace ID as the key and the only column, in the order of RFC 0014 §3.3. |
-| `FindTraceSummaries` | Will be deprecated. | Will be deprecated in the remote storage API, then removed from `tracestore.Reader`. | `Query` with the trace ID as the key, the columns of a trace summary, and `AGGREGATE_OVER_ALL_KEY_SPANS`, and a second `Query` for the services. |
+| `FindTraceSummaries` | Will be deprecated. | Will be deprecated in the remote storage API, then removed from `tracestore.Reader`. | `Query` with the trace ID as the key, the columns of a trace summary, and `AGGREGATE_OVER_ALL_KEY_SPANS`. |
 
 - **The request.** `FindTraceSummaries` takes `TraceQueryParameters`. The query service will convert it into a `QueryRequest`: the fields for the service, the operation, the attributes, and the duration will become a `filter` by the conversion of RFC 0005 §7, and `search_depth` will become the page size. The query service must apply `max_traces_per_page` before the conversion, so that it still rejects a larger `search_depth` and reduces a larger `page_size` (RFC 0025 §3.1). An attribute becomes an equality with no level, which a reader that evaluates a filter matches against span and resource attributes only (RFC 0005 §5.1). The legacy search of such a reader also matches events today, and in some readers links and the scope, so these searches will return fewer traces. A reader with no filter support gets the legacy fields back and does not change.
 - **A summary covers the whole trace, and so does its row.** RFC 0027 §3.4 requires a trace summary to cover every span of the matched trace, which a row with `AGGREGATE_OVER_ALL_KEY_SPANS` does. The query service must not fill a `TraceSummary` from a row with another value of `aggregate_over`.
-- **The columns of a summary take two requests.** The first has the trace ID as the key and `AGGREGATE_OVER_ALL_KEY_SPANS`. The `services` of a summary is a list of counts per service, so the second request has the trace ID and the service as the key, its filter names the trace IDs of the page, and it uses `AGGREGATE_OVER_ALL_KEY_SPANS`. Only a span in the time range selects a key, so the time range of the second request must run from the earliest start to just after the latest end of the rows of the first, up to the maximum on its width.
+- **The services of a summary come from two columns.** The query service must fill the list `services` from the two `count_by` columns of section 5.5.1, one entry per service. A service that is missing from the column for errors gets the count 0. When that column left out values (section 5.4), the 0 can be wrong, and the summary has `truncated` set.
 - **Removal.** M7 (section 6) states when each method leaves the storage API. Until `Query` of a reader serves aggregate trace rows, the query service will keep calling `FindTraceSummaries` of that reader if it has one. A method will be removed from API v3 when its last client is gone.
 
 ### 5.7 SQL
@@ -486,7 +488,7 @@ Each milestone will be one or more PRs and will leave `main` working.
 - **Only the ClickHouse reader serves arithmetic and totals itself.** Each is a capability (section 5.5). The query service evaluates neither for another reader, so a column such as the total tokens of a trace needs a reader that aggregates. On a reader that serves neither arithmetic nor totals, a request cannot order traces by their duration and gets no totals, and `FindSpans` orders by the four fields of RFC 0016 §6.3 only. Ordering spans by an attribute or a value inside JSON has no index, so the database reads that value from every matching span. The SQL dialect of RFC 0019 gains no clause for totals in this RFC.
 - **Totals read every span that the result covers.** A request with `totals` and a page size of 20 costs the reader the aggregation of all the rows. RFC 0016 §5.3 keeps time-bucketed metrics out of the span query, and RFC 0027 (§3.5, binding decision 8) states how a grouping by a rounded `start_time` must round.
 - **`filter` and `having` are joined by "and".** "The sessions that called the model `m1`, or that used more than a million tokens" has no `filter`: both conditions go into `having`, the first as a count with a column `filter`.
-- **`filter` selects by the whole key.** When the aggregates cover the spans of a key, a request cannot select traces by a condition and return one row per trace and service. A client asks for the services of each trace in a second request for this reason (section 5.6).
+- **`filter` selects by the whole key.** When the aggregates cover the spans of a key, a request cannot select traces by a condition and return one row per trace and service. `count_by` gives the number of spans of each service of a trace, but no other aggregate per service, such as the latest end time.
 - **An aggregate of aggregates is limited to the totals row.** The request has no subquery, so it cannot give, for example, the average number of spans per trace for each service.
 - **A value inside JSON is parsed when the query runs.** `json_extract` reads the whole document of every span that the request covers, and no index narrows that work. A backend that cannot parse a value when a query runs cannot filter or order by it.
 - **Two fields of one element cannot be tied together.** "A choice whose role is `assistant` and whose finish reason is `length`" needs the `some` quantifier of RFC 0005 §5.5 over an array of the document. The request can state each condition, and each may then hold for a different element. A request also cannot turn each element of an array into a row, or ask for the length of an array.
@@ -552,6 +554,8 @@ Keys, order, and pages:
 Aggregates:
 
 - A client will get the number of traces of a session with `count_distinct`.
+- The keys of a `count_by` map are strings, because the map of an `AnyValue` has no other keys. A value that is not a string must be written as its text, and values with the same text must be counted together.
+- The value of a `count_by` is a map and not a single value, so the receiving service must reject one in `order_by`, in `having`, in arithmetic, and in a column with a `totals_function`.
 - `quantile` will take the value and a constant from 0 to 1, as in `quantile(duration, 0.95)`.
 - A span on which an operand of an aggregate argument has no value must add nothing to that aggregate. `first` is the exception (section 5.2).
 - `count` must return 0 when it reads no span or no value. Every other aggregate function must then return no value.
@@ -579,7 +583,7 @@ Values of attributes, in `select`, `order_by`, a key column, and the reference i
 - A condition of `filter` does not need one value per span (RFC 0005 §5.1).
 - The receiving service must reject an attribute of an event or of a link there, because a span can hold several.
 - One key can hold a number on one span and text on another (RFC 0005 §5.4). An ascending order must put numbers first, by value, then booleans, then text, and a descending order must reverse the three.
-- In a key column, in `count_distinct`, and in an order, a double whose value is a whole number that an int can hold must be treated as that int, and a key column must return it as an int. The int 1 and the double 1.0 are therefore one group, while 1.5 and the string `"1"` are two others.
+- In a key column, in `count_distinct`, in `count_by`, and in an order, a double whose value is a whole number that an int can hold must be treated as that int, and a key column must return it as an int. The int 1 and the double 1.0 are therefore one group, while 1.5 and the string `"1"` are two others.
 
 ### The response (section 5.3)
 
@@ -627,11 +631,9 @@ Rows of spans that the query service computes from `FindSpans`:
 Aggregate trace rows that the query service computes from `GetTraces`:
 
 - It will pass `max_spans_per_trace` to the reader as `MaxSpansPerTrace`, and must enforce the limit itself for a reader that does not stop at it (RFC 0025 §3.3 and §3.4).
-- With `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`, it must leave out of the aggregates a loaded span that started outside the time range of the request.
-- With either value, when the limit stopped the loading of a trace, a row can be missing: the row of a service whose spans were not loaded, or the row of a trace with no loaded span in the time range. In both cases the query service must set `truncated` (R6): for every trace that the limit stopped in the request for services, and for a trace that gets no row in the other requests.
+- With `AGGREGATE_OVER_KEY_SPANS_IN_RANGE`, it must leave out of the aggregates a loaded span that started outside the time range of the request. When the limit stopped the loading of a trace before any span in that range, the trace gets no row, and the query service must set `truncated` (R6).
 - It must fail the request when it cannot load a trace of the page, and must not return the page without the row of that trace. The error must name the trace, which is how R7 has a missing part named. A trace that `GetTraces` does not find must get no row and must not fail the request.
 - The rows must come in the order of the reader's page of trace IDs.
-- It must serve the request whose key is the trace ID and the service and whose `filter` is a list of trace IDs and no other condition (section 5.6). It will load those traces and count the services from the loaded spans. It must return the rows ordered by trace ID and then by service, and its page token must hold the trace ID and the service of the last row and a fingerprint of the request, `pagination` excepted, so that a page can end between two services of one trace.
 - It must add a fingerprint of the request, `pagination` excepted, to the page token of the reader, and must reject a token whose fingerprint differs, because the reader sees only the search for trace IDs (R11).
 
 ### Rows computed when spans are written (section 5.5)
@@ -649,10 +651,7 @@ No milestone builds this. A later RFC can add it for each backend that needs it,
 ### The existing search methods (section 5.6)
 
 - RFC 0027 §3.4 is met today by `FindTraceSummaries` in the query service, and in the Elasticsearch/OpenSearch reader within `max_trace_duration` of the time range.
-- RFC 0025 §3.5 adds a `truncated` field to a trace summary. The query service must set it in each of these cases:
-  - The query service filled the summary from a row with the incomplete-aggregates mark.
-  - The response to the second request has `truncated` set. The query service cannot tell which traces lack a service, so it must set the field on every summary of the page.
-  - The trace has a span outside the time range of the second request, because the maximum on the width cut that range. A service whose spans all start outside the range is then missing from `services`.
+- RFC 0025 §3.5 adds a `truncated` field to a trace summary. The query service must set it on a summary that it filled from a row with the incomplete-aggregates mark.
 
 ### SQL (section 5.7)
 
