@@ -99,18 +99,22 @@ for i in $(seq 1 40); do for c in 123 392 731 567; do
   echo "http://localhost:8080/dispatch?customer=$c&nonse=$i$RANDOM"
 done; done | xargs -P 6 -n 1 curl -s -o /dev/null
 
-# 3. pull the traces as OTLP JSON
+# 3. search for the trace IDs, then pull each trace as one line of OTLP JSON
 MIN=$(date -u -d '2 hours ago' +%Y-%m-%dT%H:%M:%S.000000Z)
 MAX=$(date -u -d '+5 minutes' +%Y-%m-%dT%H:%M:%S.000000Z)
-curl -s "http://localhost:16686/api/v3/traces?query.service_name=frontend\
-&query.start_time_min=$MIN&query.start_time_max=$MAX&query.num_traces=200" -o traces.json
+curl -s "http://localhost:16686/api/v3/trace-summaries?query.serviceName=frontend\
+&query.startTimeMin=$MIN&query.startTimeMax=$MAX&query.searchDepth=200" |
+  jq -r '.summaries[].traceId' |
+  while read -r id; do
+    curl -s -w '\n' "http://localhost:16686/api/v3/traces/$id"
+  done > traces.json
 
 # 4. trim to fixtures
 python3 regenerate.py traces.json .
 ```
 
-Both time bounds are **required** by the v3 API, and `start_time_max` must be slightly in the
-future — passing exactly *now* returns `404 No traces found`.
+Both time bounds of the search are **required** by the v3 API, and `query.startTimeMax` must be
+slightly in the future — passing exactly *now* can leave out the traces that were just produced.
 
 ## What these fixtures do and do not cover
 

@@ -20,8 +20,9 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
-	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/adjuster"
+	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
 	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
@@ -377,6 +378,14 @@ func TestGetServices(t *testing.T) {
 	assert.Equal(t, expected, actualServices)
 }
 
+func TestGetServicesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	tqs.traceReader.On("GetServices", mock.Anything).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetServices(context.Background())
+	require.ErrorIs(t, err, assert.AnError)
+}
+
 func TestGetOperations(t *testing.T) {
 	tqs := initializeTestService()
 	expected := []tracestore.Operation{{Name: "", SpanKind: ""}, {Name: "get", SpanKind: ""}}
@@ -390,6 +399,15 @@ func TestGetOperations(t *testing.T) {
 	actualOperations, err := tqs.queryService.GetOperations(context.Background(), operationQuery)
 	require.NoError(t, err)
 	assert.Equal(t, expected, actualOperations)
+}
+
+func TestGetOperationsForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	operationQuery := tracestore.OperationQueryParams{ServiceName: "abc/trifle"}
+	tqs.traceReader.On("GetOperations", mock.Anything, operationQuery).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetOperations(context.Background(), operationQuery)
+	require.ErrorIs(t, err, assert.AnError)
 }
 
 func TestFindSpans_Success(t *testing.T) {
@@ -415,6 +433,29 @@ func TestFindSpans_Success(t *testing.T) {
 	require.Len(t, result, 1)
 	require.Equal(t, expectedSpans, result[0].Results)
 	tqs.traceReader.AssertExpectations(t)
+}
+
+// TestFindSpans_RejectsMissingTimeRange pins that a span search is refused when either end of its time range is absent,
+// before the reader is ever asked anything.
+func TestFindSpans_RejectsMissingTimeRange(t *testing.T) {
+	tests := []struct {
+		name  string
+		query SpanQueryParams
+	}{
+		{name: "no time range", query: SpanQueryParams{}},
+		{name: "no start_time_min", query: SpanQueryParams{StartTimeMax: testWindowEnd}},
+		{name: "no start_time_max", query: SpanQueryParams{StartTimeMin: testWindowStart}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			tqs := initializeBareTestQueryService()
+
+			seq := tqs.queryService.FindSpans(context.Background(), test.query)
+			_, err := jiter.CollectWithErrors(seq)
+			require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+			require.ErrorContains(t, err, "start_time_min and start_time_max are required")
+		})
+	}
 }
 
 // TestFindSpans_RejectsInvertedTimeRange pins the other half of the envelope check
@@ -474,6 +515,7 @@ func TestFindSpans_Pagination(t *testing.T) {
 		tqs := initializeBareTestQueryService()
 		err := findSpans(tqs, spanQuery(tracestore.Pagination{PageSize: 10, PageToken: "opaque-cursor"}))
 		require.ErrorIs(t, err, ErrPaginationDisabled)
+		require.ErrorContains(t, err, PaginationGate.ID())
 	})
 
 	t.Run("token from the reader withheld while the gate is disabled", func(t *testing.T) {
@@ -568,260 +610,6 @@ func TestFindSpans_ProjectionUnsupported(t *testing.T) {
 	require.ErrorIs(t, err, ErrProjectionUnsupported)
 	require.ErrorIs(t, err, errors.ErrUnsupported)
 	tqs.traceReader.AssertNotCalled(t, "SearchCapabilities", mock.Anything)
-}
-
-func TestFindTraces_Success(t *testing.T) {
-	tqs := initializeTestService()
-	responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-		yield([]ptrace.Traces{makeTestTrace()}, nil)
-	})
-
-	duration := 20 * time.Millisecond
-	now := time.Now()
-	queryParams := tracestore.TraceQueryParams{
-		ServiceName:   "service",
-		OperationName: "operation",
-		StartTimeMin:  now.Add(-time.Hour),
-		StartTimeMax:  now,
-		DurationMin:   duration,
-		SearchDepth:   200,
-	}
-	tqs.traceReader.On("FindTraces", mock.Anything, queryParams).Return(responseIter).Once()
-
-	query := TraceQueryParams{
-		ServiceName:   "service",
-		OperationName: "operation",
-		StartTimeMin:  now.Add(-time.Hour),
-		StartTimeMax:  now,
-		DurationMin:   duration,
-		SearchDepth:   200,
-	}
-	getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
-	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
-	require.NoError(t, err)
-	require.Len(t, gotTraces, 1)
-
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
-	require.Equal(t, 2, gotSpans.Len())
-	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
-	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
-	require.Equal(t, testTraceID, gotSpans.At(1).TraceID())
-	require.EqualValues(t, [8]byte{2}, gotSpans.At(1).SpanID())
-}
-
-func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
-	tests := []struct {
-		rawTraces  bool
-		attributes pcommon.Map
-		expected   pcommon.Map
-	}{
-		{
-			// tags should not get sorted by SortTagsAndLogFields adjuster
-			rawTraces: true,
-			attributes: func() pcommon.Map {
-				m := pcommon.NewMap()
-				m.PutStr("z", "key")
-				m.PutStr("a", "key")
-				return m
-			}(),
-			expected: func() pcommon.Map {
-				m := pcommon.NewMap()
-				m.PutStr("z", "key")
-				m.PutStr("a", "key")
-				return m
-			}(),
-		},
-		{
-			// tags should get sorted by SortTagsAndLogFields adjuster
-			rawTraces: false,
-			attributes: func() pcommon.Map {
-				m := pcommon.NewMap()
-				m.PutStr("z", "key")
-				m.PutStr("a", "key")
-				return m
-			}(),
-			expected: func() pcommon.Map {
-				m := pcommon.NewMap()
-				m.PutStr("a", "key")
-				m.PutStr("z", "key")
-				return m
-			}(),
-		},
-	}
-	for _, test := range tests {
-		t.Run(fmt.Sprintf("rawTraces=%v", test.rawTraces), func(t *testing.T) {
-			trace := makeTestTrace()
-			test.attributes.CopyTo(trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes())
-			responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{trace}, nil)
-			})
-
-			tqs := initializeTestService()
-			duration, err := time.ParseDuration("20ms")
-			require.NoError(t, err)
-			now := time.Now()
-			tqs.traceReader.On("FindTraces", mock.Anything, tracestore.TraceQueryParams{
-				ServiceName:   "service",
-				OperationName: "operation",
-				StartTimeMin:  now.Add(-time.Hour),
-				StartTimeMax:  now,
-				DurationMin:   duration,
-				SearchDepth:   200,
-			}).
-				Return(responseIter).Once()
-
-			query := TraceQueryParams{
-				ServiceName:   "service",
-				OperationName: "operation",
-				StartTimeMin:  now.Add(-time.Hour),
-				StartTimeMax:  now,
-				DurationMin:   duration,
-				SearchDepth:   200,
-				RawTraces:     test.rawTraces,
-			}
-			getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
-			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
-			require.NoError(t, err)
-
-			require.Len(t, gotTraces, 1)
-			gotAttributes := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
-			require.Equal(t, test.expected, gotAttributes)
-		})
-	}
-}
-
-func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
-	tests := []struct {
-		rawTraces           bool
-		traces              []ptrace.Traces
-		expected            []ptrace.Traces
-		expectedAdjustCalls int
-	}{
-		{
-			rawTraces: true,
-			traces: func() []ptrace.Traces {
-				traceA := ptrace.NewTraces()
-				resourcesA := traceA.ResourceSpans().AppendEmpty()
-				scopesA := resourcesA.ScopeSpans().AppendEmpty()
-				spanA := scopesA.Spans().AppendEmpty()
-				spanA.SetTraceID(testTraceID)
-				spanA.SetName("spanA")
-				spanA.SetSpanID(pcommon.SpanID([8]byte{1}))
-
-				traceB := ptrace.NewTraces()
-				resourcesB := traceB.ResourceSpans().AppendEmpty()
-				scopesB := resourcesB.ScopeSpans().AppendEmpty()
-				spanB := scopesB.Spans().AppendEmpty()
-				spanB.SetTraceID(testTraceID)
-				spanB.SetName("spanB")
-				spanB.SetSpanID(pcommon.SpanID([8]byte{2}))
-
-				return []ptrace.Traces{traceA, traceB}
-			}(),
-			expected: func() []ptrace.Traces {
-				traceA := ptrace.NewTraces()
-				resourcesA := traceA.ResourceSpans().AppendEmpty()
-				scopesA := resourcesA.ScopeSpans().AppendEmpty()
-				spanA := scopesA.Spans().AppendEmpty()
-				spanA.SetTraceID(testTraceID)
-				spanA.SetName("spanA")
-				spanA.SetSpanID(pcommon.SpanID([8]byte{1}))
-
-				traceB := ptrace.NewTraces()
-				resourcesB := traceB.ResourceSpans().AppendEmpty()
-				scopesB := resourcesB.ScopeSpans().AppendEmpty()
-				spanB := scopesB.Spans().AppendEmpty()
-				spanB.SetTraceID(testTraceID)
-				spanB.SetName("spanB")
-				spanB.SetSpanID(pcommon.SpanID([8]byte{2}))
-
-				return []ptrace.Traces{traceA, traceB}
-			}(),
-			expectedAdjustCalls: 0,
-		},
-		{
-			rawTraces: false,
-			traces: func() []ptrace.Traces {
-				traceA := ptrace.NewTraces()
-				resourcesA := traceA.ResourceSpans().AppendEmpty()
-				scopesA := resourcesA.ScopeSpans().AppendEmpty()
-				spanA := scopesA.Spans().AppendEmpty()
-				spanA.SetTraceID(testTraceID)
-				spanA.SetSpanID(pcommon.SpanID([8]byte{1}))
-
-				traceB := ptrace.NewTraces()
-				resourcesB := traceB.ResourceSpans().AppendEmpty()
-				scopesB := resourcesB.ScopeSpans().AppendEmpty()
-				spanB := scopesB.Spans().AppendEmpty()
-				spanB.SetTraceID(testTraceID)
-				spanB.SetSpanID(pcommon.SpanID([8]byte{2}))
-
-				return []ptrace.Traces{traceA, traceB}
-			}(),
-			expected: func() []ptrace.Traces {
-				traceA := ptrace.NewTraces()
-				resourcesA := traceA.ResourceSpans().AppendEmpty()
-				scopesA := resourcesA.ScopeSpans().AppendEmpty()
-				spanA := scopesA.Spans().AppendEmpty()
-				spanA.SetTraceID(testTraceID)
-				spanA.SetSpanID(pcommon.SpanID([8]byte{1}))
-
-				resourcesB := ptrace.NewResourceSpans()
-				scopesB := resourcesB.ScopeSpans().AppendEmpty()
-				spanB := scopesB.Spans().AppendEmpty()
-				spanB.SetTraceID(testTraceID)
-				spanB.SetSpanID(pcommon.SpanID([8]byte{2}))
-
-				resourcesB.CopyTo(traceA.ResourceSpans().AppendEmpty())
-
-				return []ptrace.Traces{traceA}
-			}(),
-			// even though there are 2 input chunks, they are for the same trace,
-			// so we expect only 1 call to Adjuster.
-			expectedAdjustCalls: 1,
-		},
-	}
-	for _, test := range tests {
-		t.Run(fmt.Sprintf("rawTraces=%v", test.rawTraces), func(t *testing.T) {
-			responseIter := iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield(test.traces, nil)
-			})
-			adjustCalls := 0
-			adj := adjuster.Func(func(_ ptrace.Traces) {
-				adjustCalls++
-			})
-
-			tqs := initializeTestService()
-			tqs.queryService.adjuster = adj
-			duration, err := time.ParseDuration("20ms")
-			require.NoError(t, err)
-			now := time.Now()
-			tqs.traceReader.On("FindTraces", mock.Anything, tracestore.TraceQueryParams{
-				ServiceName:   "service",
-				OperationName: "operation",
-				StartTimeMin:  now.Add(-time.Hour),
-				StartTimeMax:  now,
-				DurationMin:   duration,
-				SearchDepth:   200,
-			}).
-				Return(responseIter).Once()
-
-			query := TraceQueryParams{
-				ServiceName:   "service",
-				OperationName: "operation",
-				StartTimeMin:  now.Add(-time.Hour),
-				StartTimeMax:  now,
-				DurationMin:   duration,
-				SearchDepth:   200,
-				RawTraces:     test.rawTraces,
-			}
-			getTracesIter := tqs.queryService.FindTraces(context.Background(), query)
-			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
-			require.NoError(t, err)
-			assert.Equal(t, test.expected, gotTraces)
-			assert.Equal(t, test.expectedAdjustCalls, adjustCalls)
-		})
-	}
 }
 
 func TestArchiveTrace(t *testing.T) {
@@ -944,8 +732,20 @@ func TestGetDependencies(t *testing.T) {
 	assert.Equal(t, expected, actualDependencies)
 }
 
+func TestGetDependenciesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeTestService()
+	endTs := time.Unix(0, 1476374248550*millisToNanosMultiplier)
+	tqs.depsReader.On("GetDependencies", mock.Anything, depstore.QueryParameters{
+		StartTime: endTs.Add(-defaultDependencyLookbackDuration),
+		EndTime:   endTs,
+	}).Return(nil, assert.AnError).Once()
+
+	_, err := tqs.queryService.GetDependencies(context.Background(), endTs, defaultDependencyLookbackDuration)
+	require.ErrorIs(t, err, assert.AnError)
+}
+
 // Consolidate Underlimit, Overlimit and Exactly at limit tests
-func TestMaxTraceSize(t *testing.T) {
+func TestMaxSpansPerTrace(t *testing.T) {
 	tests := []struct {
 		name           string
 		maxTraceSize   int
@@ -1031,7 +831,7 @@ func TestMaxTraceSize(t *testing.T) {
 			traceReader := &tracestoremocks.Reader{}
 			dependencyStorage := &depstoremocks.Reader{}
 			options := QueryServiceOptions{
-				MaxTraceSize: tt.maxTraceSize,
+				MaxSpansPerTrace: tt.maxTraceSize,
 			}
 			tqs := &testQueryService{}
 			tqs.queryService = NewQueryService(traceReader, dependencyStorage, options)
@@ -1068,6 +868,167 @@ func TestMaxTraceSize(t *testing.T) {
 	}
 }
 
+// chunksOfTrace returns a storage iterator that yields the trace in single-span chunks,
+// and a counter of the chunks that the consumer pulled from it.
+func chunksOfTrace(traceID pcommon.TraceID, chunkCount int) (iter.Seq2[[]ptrace.Traces, error], *int) {
+	pulledChunks := 0
+	return func(yield func([]ptrace.Traces, error) bool) {
+		for i := range chunkCount {
+			trace := ptrace.NewTraces()
+			span := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID(traceID)
+			span.SetSpanID(pcommon.SpanID([8]byte{byte(i + 1)}))
+			pulledChunks++
+			if !yield([]ptrace.Traces{trace}, nil) {
+				return
+			}
+		}
+	}, &pulledChunks
+}
+
+func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
+	const (
+		chunkCount   = 10
+		maxTraceSize = 3
+	)
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	const interceptedAttribute = "intercepted"
+	markSpansIntercepted := fakeInterceptor{
+		onResult: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+			for _, trace := range traces {
+				for _, span := range jptrace.SpanIter(trace) {
+					span.Attributes().PutBool(interceptedAttribute, true)
+				}
+			}
+			return traces, nil
+		},
+	}
+	tests := []struct {
+		name                     string
+		maxTraceSize             int
+		traceIDs                 []tracestore.GetTraceParams
+		rawTraces                bool
+		interceptors             []queryinterceptor.Interceptor
+		expectedPulledChunks     int
+		expectedSpans            int
+		expectedInterceptedSpans int
+		expectedTruncated        bool
+	}{
+		{
+			name:                 "single trace over the limit stops the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: maxTraceSize + 1,
+			expectedSpans:        maxTraceSize,
+			expectedTruncated:    true,
+		},
+		{
+			name:                 "single trace at the limit is loaded whole",
+			maxTraceSize:         chunkCount,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "several trace IDs drain the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}, {TraceID: otherTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        maxTraceSize,
+			expectedTruncated:    true,
+		},
+		{
+			name:                 "raw traces drain the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			rawTraces:            true,
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "no limit drains the reader",
+			maxTraceSize:         0,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			expectedPulledChunks: chunkCount,
+			expectedSpans:        chunkCount,
+		},
+		{
+			name:                 "single trace with a query interceptor stops the reader",
+			maxTraceSize:         maxTraceSize,
+			traceIDs:             []tracestore.GetTraceParams{{TraceID: testTraceID}},
+			interceptors:         []queryinterceptor.Interceptor{markSpansIntercepted},
+			expectedPulledChunks: maxTraceSize + 1,
+			expectedSpans:        maxTraceSize,
+			// Every returned span has passed through the interceptor.
+			expectedInterceptedSpans: maxTraceSize,
+			expectedTruncated:        true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chunks, pulledChunks := chunksOfTrace(testTraceID, chunkCount)
+			traceReader := &tracestoremocks.Reader{}
+			traceReader.On("GetTraces", mock.Anything, tt.traceIDs).
+				Return(chunks).Once()
+			queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+				MaxSpansPerTrace: tt.maxTraceSize,
+				Interceptors:     tt.interceptors,
+			})
+
+			gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+				TraceIDs:  tt.traceIDs,
+				RawTraces: tt.rawTraces,
+			}))
+			require.NoError(t, err)
+
+			spanCount := 0
+			interceptedSpanCount := 0
+			for _, trace := range gotTraces {
+				spanCount += trace.SpanCount()
+				for _, span := range jptrace.SpanIter(trace) {
+					if _, isIntercepted := span.Attributes().Get(interceptedAttribute); isIntercepted {
+						interceptedSpanCount++
+					}
+				}
+			}
+			assert.Equal(t, tt.expectedSpans, spanCount)
+			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
+			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
+			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
+			assert.Equal(t, tt.expectedTruncated, hasWarning)
+		})
+	}
+}
+
+func TestGetTraces_StopsArchiveReaderAtMaxSpansPerTrace(t *testing.T) {
+	const maxTraceSize = 3
+	otherTraceID := pcommon.TraceID([16]byte{2})
+	traceIDs := []tracestore.GetTraceParams{{TraceID: otherTraceID}, {TraceID: testTraceID}}
+
+	primaryChunks, _ := chunksOfTrace(otherTraceID, 1)
+	traceReader := &tracestoremocks.Reader{}
+	traceReader.On("GetTraces", mock.Anything, traceIDs).
+		Return(primaryChunks).Once()
+
+	archiveChunks, pulledArchiveChunks := chunksOfTrace(testTraceID, 10)
+	archiveTraceReader := &tracestoremocks.Reader{}
+	archiveTraceReader.On("GetTraces", mock.Anything, traceIDs[1:]).
+		Return(archiveChunks).Once()
+
+	queryService := NewQueryService(traceReader, &depstoremocks.Reader{}, QueryServiceOptions{
+		MaxSpansPerTrace:   maxTraceSize,
+		ArchiveTraceReader: archiveTraceReader,
+	})
+	gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+		TraceIDs: traceIDs,
+	}))
+	require.NoError(t, err)
+	require.Len(t, gotTraces, 2)
+	assert.Equal(t, maxTraceSize, gotTraces[1].SpanCount())
+	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
+}
+
 func TestQueryServiceGetServicesReturnsEmptySlice(t *testing.T) {
 	reader := new(tracestoremocks.Reader)
 	reader.
@@ -1092,91 +1053,9 @@ var (
 	testWindowStart = testWindowEnd.Add(-time.Hour)
 )
 
-// TestFindTraces_EnvelopeIsSettledOnce covers the checks every trace search shares regardless
-// of which API it arrived on. A refused query never reaches the reader: FindTraces has no
-// expectation, so a call to it would fail the test. The same rules apply to FindTraceSummaries,
-// which shares prepareSearchQuery, so one method stands for both.
-func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
-	// window fills in what a case left unset, so a case about the time range sets its own.
-	window := func(q TraceQueryParams) TraceQueryParams {
-		q.Attributes = pcommon.NewMap()
-		q.ServiceName = "svc"
-		if q.StartTimeMin.IsZero() && q.StartTimeMax.IsZero() {
-			q.StartTimeMin, q.StartTimeMax = testWindowStart, testWindowEnd
-		}
-		return q
-	}
-	refused := map[string]struct {
-		query   TraceQueryParams
-		wantErr string
-	}{
-		"no time range": {
-			query:   TraceQueryParams{Attributes: pcommon.NewMap(), ServiceName: "svc"},
-			wantErr: "min and max start time are required",
-		},
-		"no start_time_max": {
-			query:   TraceQueryParams{Attributes: pcommon.NewMap(), ServiceName: "svc", StartTimeMin: testWindowStart},
-			wantErr: "min and max start time are required",
-		},
-		"inverted time range": {
-			query:   window(TraceQueryParams{StartTimeMin: testWindowEnd, StartTimeMax: testWindowStart}),
-			wantErr: "min start time must be before max start time",
-		},
-		"empty time range": {
-			query:   window(TraceQueryParams{StartTimeMin: testWindowEnd, StartTimeMax: testWindowEnd}),
-			wantErr: "min start time must be before max start time",
-		},
-		"negative duration_min": {
-			query:   window(TraceQueryParams{DurationMin: -time.Second}),
-			wantErr: "cannot be negative",
-		},
-		"negative duration_max": {
-			query:   window(TraceQueryParams{DurationMax: -time.Second}),
-			wantErr: "cannot be negative",
-		},
-		"inverted duration bounds": {
-			query:   window(TraceQueryParams{DurationMin: 10 * time.Second, DurationMax: 5 * time.Second}),
-			wantErr: "max duration cannot be less than min duration",
-		},
-
-		"search depth above the maximum": {
-			query:   window(TraceQueryParams{SearchDepth: tracestore.MaxSearchDepth + 1}),
-			wantErr: "search depth must be in [0, 10000]",
-		},
-	}
-	for name, test := range refused {
-		t.Run(name, func(t *testing.T) {
-			qs := NewQueryService(new(tracestoremocks.Reader), nil, QueryServiceOptions{})
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), test.query))
-			require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the caller has to change the query")
-			require.ErrorContains(t, err, test.wantErr)
-		})
-	}
-
-	dispatched := map[string]struct {
-		depth uint32
-		want  uint32
-	}{
-		"an unset search depth gets the default": {depth: 0, want: DefaultSearchDepth},
-		"an explicit search depth is kept":       {depth: 42, want: 42},
-		"the maximum search depth is allowed":    {depth: tracestore.MaxSearchDepth, want: tracestore.MaxSearchDepth},
-	}
-	for name, test := range dispatched {
-		t.Run(name, func(t *testing.T) {
-			var got tracestore.TraceQueryParams
-			reader := forwardsOneTrace(new(tracestoremocks.Reader), &got)
-			qs := NewQueryService(reader, nil, QueryServiceOptions{})
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), window(TraceQueryParams{SearchDepth: test.depth})))
-			require.NoError(t, err)
-			assert.Equal(t, test.want, got.SearchDepth)
-			// A zero duration bound is "no bound", not a negative one.
-			assert.Zero(t, got.DurationMin)
-		})
-	}
-}
-
-// TestFindTraceSummaries_PaginatedRequestLeavesSearchDepthUnset covers the other half of
-// the search-depth default: FindTraceSummaries shares prepareSearchQuery with FindTraces
+// TestFindTraceSummaries_PaginatedRequestLeavesSearchDepthUnset covers the half of the
+// search-depth default that TestFindTraces_EnvelopeIsSettledOnce leaves out:
+// FindTraceSummaries shares prepareSearchQuery with FindTraces
 // but does admit Pagination (RFC 0014 §4), so a paginated request must not also get
 // DefaultSearchDepth — the two bounds are mutually exclusive, and the caller sent only one.
 func TestFindTraceSummaries_PaginatedRequestLeavesSearchDepthUnset(t *testing.T) {
@@ -1226,15 +1105,95 @@ func (m *mockSummaryReader) FindTraceSummaries(_ context.Context, _ tracestore.T
 	}
 }
 
+// flattenPageChunks returns the results that seq yields before its first error, together
+// with that error.
 func flattenPageChunks[T any](seq iter.Seq2[PageChunk[[]T], error]) ([]T, error) {
 	var results []T
 	for chunk, err := range seq {
 		if err != nil {
-			return nil, err
+			return results, err
 		}
 		results = append(results, chunk.Results...)
 	}
 	return results, nil
+}
+
+func TestFindTraceIDs_ReturnsEveryChunk(t *testing.T) {
+	var (
+		firstChunk  = []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xa})}}
+		secondChunk = []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xb}), Start: time.Unix(100, 0), End: time.Unix(200, 0)}}
+	)
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			_ = yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: firstChunk}, nil) &&
+				yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: secondChunk, NextPageToken: "next-page"}, nil)
+		})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	chunks, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.NoError(t, err)
+	assert.Equal(t, []PageChunk[[]tracestore.FoundTraceID]{
+		{Results: firstChunk},
+		{Results: secondChunk, NextPageToken: "next-page"},
+	}, chunks)
+}
+
+func TestFindTraceIDs_RefusedQuerySkipsStorage(t *testing.T) {
+	reader := declaresSearchWithoutServiceName(new(tracestoremocks.Reader), false)
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	_, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{})))
+	require.ErrorIs(t, err, ErrServiceNameRequired)
+	reader.AssertNotCalled(t, "FindTraceIDs")
+}
+
+func TestFindTraceIDs_ReaderError(t *testing.T) {
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, assert.AnError)
+		})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	_, err := jiter.CollectWithErrors(qs.FindTraceIDs(t.Context(), searchQuery(TraceQueryParams{ServiceName: "svc"})))
+	require.ErrorIs(t, err, assert.AnError)
+}
+
+// TestFindTraceIDs_StoresTheContextOfTheQueryHooks pins what FindTraces relies on to give
+// the result hooks the context that the query hooks returned.
+func TestFindTraceIDs_StoresTheContextOfTheQueryHooks(t *testing.T) {
+	tests := []struct {
+		name       string
+		onQueryCtx func(context.Context) context.Context
+	}{
+		{
+			name: "a query hook derives its context from the one it received",
+			onQueryCtx: func(ctx context.Context) context.Context {
+				return context.WithValue(ctx, ctxKey{}, "from-onquery")
+			},
+		},
+		{
+			// The context of the query hook does not carry the holder, so the holder is
+			// found only in the context that FindTraceIDs received.
+			name: "a query hook returns a context that it did not derive",
+			onQueryCtx: func(context.Context) context.Context {
+				return context.WithValue(context.Background(), ctxKey{}, "from-onquery")
+			},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			next := &fakeReader{}
+			qs := interceptedService(next, fakeInterceptor{onQueryCtx: test.onQueryCtx})
+			ctx := queryContextHolderKey{}.withHolder(t.Context())
+
+			_, err := jiter.CollectWithErrors(qs.FindTraceIDs(ctx, searchQuery(TraceQueryParams{})))
+			require.NoError(t, err)
+			assert.Equal(t, "from-onquery", queryContextHolderKey{}.load(ctx).Value(ctxKey{}))
+			assert.Equal(t, "from-onquery", next.gotFindTraceIDsCtx.Value(ctxKey{}))
+		})
+	}
 }
 
 func TestFindTraceSummaries_NativePath(t *testing.T) {
@@ -1250,12 +1209,12 @@ func TestFindTraceSummaries_NativePath(t *testing.T) {
 	require.Len(t, chunks, 1)
 	assert.Equal(t, want, chunks[0].Results)
 	assert.Equal(t, "next-page", chunks[0].NextPageToken)
-	// FindTraces should NOT have been called on the native reader.
-	nativeReader.AssertNotCalled(t, "FindTraces")
+	// The fallback should NOT have searched for trace IDs on the native reader.
+	nativeReader.AssertNotCalled(t, "FindTraceIDs")
 }
 
 // TestFindTraceSummaries_NativeError verifies that a non-ErrUnsupported error
-// yielded by FindTraceSummaries is propagated to the caller without falling back to FindTraces.
+// yielded by FindTraceSummaries is propagated to the caller without the fallback.
 func TestFindTraceSummaries_NativeError(t *testing.T) {
 	errReader := &mockSummaryReader{
 		err: assert.AnError,
@@ -1266,12 +1225,12 @@ func TestFindTraceSummaries_NativeError(t *testing.T) {
 
 	_, err := flattenPageChunks(qs.FindTraceSummaries(context.Background(), filterQuery(nil)))
 	require.ErrorIs(t, err, assert.AnError)
-	errReader.AssertNotCalled(t, "FindTraces")
+	errReader.AssertNotCalled(t, "FindTraceIDs")
 }
 
 // TestFindTraceSummaries_CapabilityRefusalIsNotAFallback pins that a reader refusing the
 // query for a capability it lacks, which also matches errors.ErrUnsupported, reaches the
-// caller rather than triggering the FindTraces fallback that would only be refused again.
+// caller rather than triggering the fallback that would only be refused again.
 func TestFindTraceSummaries_CapabilityRefusalIsNotAFallback(t *testing.T) {
 	enablePagination(t)
 	for name, query := range map[string]TraceQueryParams{
@@ -1289,22 +1248,34 @@ func TestFindTraceSummaries_CapabilityRefusalIsNotAFallback(t *testing.T) {
 
 			_, err := flattenPageChunks(qs.FindTraceSummaries(context.Background(), query))
 			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-			refusingReader.AssertNotCalled(t, "FindTraces")
 			refusingReader.AssertNotCalled(t, "FindTraceIDs")
 		})
 	}
 }
 
 // TestFindTraceSummaries_ErrUnsupported verifies that when FindTraceSummaries yields
-// errors.ErrUnsupported as the first error, QueryService transparently falls back
-// to FindTraces + computeSummaries rather than propagating the error to the caller.
+// errors.ErrUnsupported as the first error, QueryService returns the summaries of the
+// matching traces rather than the error. The search keeps the depth of the query, and each
+// trace is loaded within the time range that the search returned for it.
 func TestFindTraceSummaries_ErrUnsupported(t *testing.T) {
 	unsupportedReader := &mockSummaryReader{
 		err: fmt.Errorf("remote storage does not support FindTraceSummaries: %w", errors.ErrUnsupported),
 	}
 	declaresSearchWithoutServiceName(&unsupportedReader.Reader, true)
 	trace := makeTestTrace()
-	unsupportedReader.On("FindTraces", mock.Anything, mock.Anything).
+	start := time.Unix(100, 0)
+	end := time.Unix(200, 0)
+	var searchedQuery tracestore.TraceQueryParams
+	unsupportedReader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Run(func(args mock.Arguments) {
+			searchedQuery = args.Get(1).(tracestore.TraceQueryParams)
+		}).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+				Results: []tracestore.FoundTraceID{{TraceID: testTraceID, Start: start, End: end}},
+			}, nil)
+		})).Once()
+	unsupportedReader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{{TraceID: testTraceID, Start: start, End: end}}).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 			yield([]ptrace.Traces{trace}, nil)
 		})).Once()
@@ -1319,6 +1290,9 @@ func TestFindTraceSummaries_ErrUnsupported(t *testing.T) {
 	require.Len(t, chunks[0].Results, 1, "expected one summary from fallback aggregation")
 	// Verify the fallback produced a real summary from the trace data.
 	assert.Equal(t, trace.SpanCount(), chunks[0].Results[0].SpanCount)
+	assert.Equal(t, DefaultSearchDepth, searchedQuery.SearchDepth)
+	assert.Nil(t, searchedQuery.Pagination)
+	unsupportedReader.AssertExpectations(t)
 }
 
 // paginatedUnsupportedReader is a reader that paginates but cannot compute summaries, which is
@@ -1345,9 +1319,8 @@ func paginatedQuery(pageSize uint32) TraceQueryParams {
 }
 
 // TestFindTraceSummaries_ErrUnsupported_Paginated pins that a paginated query against a reader
-// that paginates but cannot compute summaries still gets a page token: the fallback pages
-// through FindTraceIDs and loads the page's traces with GetTraces, because FindTraces cannot
-// carry a token.
+// that paginates but cannot compute summaries still gets a page token: the fallback
+// passes on the token that the reader returned with the page of trace IDs.
 func TestFindTraceSummaries_ErrUnsupported_Paginated(t *testing.T) {
 	enablePagination(t)
 	trace := makeTestTrace()
@@ -1427,8 +1400,7 @@ func TestFindTraceSummaries_ErrUnsupported_PaginatedRelaysEveryChunk(t *testing.
 }
 
 // TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace pins that a page of several
-// traces comes back one summary per chunk, as the unpaginated fallback streams them, with the
-// page token on the last chunk only.
+// traces comes back one summary per chunk, with the page token on the last chunk only.
 func TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace(t *testing.T) {
 	enablePagination(t)
 	first := makeTestTrace()
@@ -1462,7 +1434,7 @@ func TestFindTraceSummaries_ErrUnsupported_PaginatedStreamsEachTrace(t *testing.
 }
 
 // TestFindTraceSummaries_ErrUnsupported_PaginatedAppliesResultHook pins that the traces the
-// paginated fallback loads pass through the result interceptors, as the unpaginated fallback's do.
+// fallback loads for a paginated query pass through the result interceptors.
 func TestFindTraceSummaries_ErrUnsupported_PaginatedAppliesResultHook(t *testing.T) {
 	enablePagination(t)
 	reader := paginatedUnsupportedReader(t, []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{1})}}, "")
@@ -1590,7 +1562,15 @@ func TestFindTraceSummaries_ErrUnsupported_YieldStopsIteration(t *testing.T) {
 	}
 	declaresSearchWithoutServiceName(&unsupportedReader.Reader, true)
 	trace := makeTestTrace()
-	unsupportedReader.On("FindTraces", mock.Anything, mock.Anything).
+	unsupportedReader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			for range 2 {
+				if !yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: testTraceID}}}, nil) {
+					return
+				}
+			}
+		})).Once()
+	unsupportedReader.On("GetTraces", mock.Anything, mock.Anything).
 		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
 			yield([]ptrace.Traces{trace}, nil)
 		})).Once()
@@ -1605,220 +1585,7 @@ func TestFindTraceSummaries_ErrUnsupported_YieldStopsIteration(t *testing.T) {
 		break
 	}
 	assert.Equal(t, 1, count)
-}
-
-// TestFindTraces_ServiceNameRequired covers the boundary RFC 0013 §3.3 puts here: a search
-// that omits the service name is rejected unless the reader declares it can serve one, and
-// the rejection happens before storage is touched — FindTraces has no expectation set in
-// the rejecting cases, so a call to it would fail the test.
-func TestFindTraces_ServiceNameRequired(t *testing.T) {
-	serviceless := filterQuery(nil)
-	forwards := func(reader *tracestoremocks.Reader) *tracestoremocks.Reader {
-		reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield([]ptrace.Traces{makeTestTrace()}, nil)
-			})).Once()
-		return reader
-	}
-
-	// A reader that declares nothing, one that cannot say, and one whose backend is
-	// unreachable are all treated the same: the least capable backend.
-	for name, answer := range map[string]struct {
-		caps tracestore.SearchCapabilities
-		err  error
-	}{
-		"the backend requires a service name": {},
-		"the reader cannot say":               {err: errors.ErrUnsupported},
-		"the backend is unreachable":          {err: assert.AnError},
-	} {
-		t.Run("rejected when "+name, func(t *testing.T) {
-			reader := new(tracestoremocks.Reader)
-			reader.On("SearchCapabilities", mock.Anything).Return(answer.caps, answer.err)
-			qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
-			require.ErrorIs(t, err, ErrServiceNameRequired)
-
-			_, err = flattenPageChunks(qs.FindTraceSummaries(context.Background(), serviceless))
-			require.ErrorIs(t, err, ErrServiceNameRequired)
-		})
-	}
-
-	t.Run("forwarded when the backend accepts it", func(t *testing.T) {
-		reader := declaresSearchWithoutServiceName(forwards(new(tracestoremocks.Reader)), true)
-		qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-		got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
-		require.NoError(t, err)
-		assert.NotEmpty(t, got)
-		reader.AssertExpectations(t)
-	})
-
-	// No expectation for SearchCapabilities: a named service must not provoke the check.
-	t.Run("a named service is accepted without asking", func(t *testing.T) {
-		reader := forwards(new(tracestoremocks.Reader))
-		qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-		named := serviceless
-		named.ServiceName = "svc"
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), named))
-		require.NoError(t, err)
-		reader.AssertExpectations(t)
-	})
-}
-
-// TestFindTraces_ServiceNameCapabilityAskedEveryTime pins that the query service keeps no
-// copy of the answer: every service-less search asks the reader again, so a backend that was
-// unreachable at startup is not written off for the life of the process.
-func TestFindTraces_ServiceNameCapabilityAskedEveryTime(t *testing.T) {
-	serviceless := filterQuery(nil)
-	reader := new(tracestoremocks.Reader)
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Maybe()
-	// The backend is unreachable, then comes up and declares the capability.
-	unreachable := reader.On("SearchCapabilities", mock.Anything).
-		Return(tracestore.SearchCapabilities{}, assert.AnError).Once()
-	reader.On("SearchCapabilities", mock.Anything).
-		Return(tracestore.SearchCapabilities{WithoutServiceName: true}, nil).
-		Times(3).NotBefore(unreachable)
-
-	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
-	require.ErrorIs(t, err, ErrServiceNameRequired, "nothing has vouched for the query yet")
-
-	for range 3 {
-		got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), serviceless))
-		require.NoError(t, err)
-		assert.NotEmpty(t, got)
-	}
-	// Four expectations consumed: the reader was asked once per search, never cached here.
-	reader.AssertExpectations(t)
-}
-
-// forwardsOneTrace sets the reader up to answer a search with a single trace, recording the
-// query it was dispatched with.
-func forwardsOneTrace(reader *tracestoremocks.Reader, dispatched *tracestore.TraceQueryParams) *tracestoremocks.Reader {
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Run(func(args mock.Arguments) {
-			*dispatched = args.Get(1).(tracestore.TraceQueryParams)
-		}).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
-	return reader
-}
-
-// TestFindTraces_FilterReachesStorageAsLegacyFields covers the end of the plumbing for the
-// backends that do not evaluate a filter yet: the reader receives the predicate fields it
-// already understands and no filter at all.
-func TestFindTraces_FilterReachesStorageAsLegacyFields(t *testing.T) {
-	query := filterQuery(p.And(
-		p.Resource().Service.Eq("cart"),
-		tag(expression.OpEq, "http.status_code", "500")))
-
-	var dispatched tracestore.TraceQueryParams
-	reader := forwardsOneTrace(new(tracestoremocks.Reader), &dispatched)
-	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{}, nil).Maybe()
-
-	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	got, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
-	require.NoError(t, err)
-	assert.NotEmpty(t, got)
-
-	assert.Equal(t, "cart", dispatched.ServiceName)
-	assert.Nil(t, dispatched.Filter)
-	value, ok := dispatched.Attributes.Get("http.status_code")
-	require.True(t, ok)
-	assert.Equal(t, "500", value.Str())
-	reader.AssertExpectations(t)
-}
-
-// TestFindTraces_FilterReachesADeclaringReader covers the other branch: a reader that
-// declares filter support gets the filter itself.
-func TestFindTraces_FilterReachesADeclaringReader(t *testing.T) {
-	filter := p.Span().Attr("http.route").Matches("/cart/.*")
-	query := filterQuery(filter)
-
-	var dispatched tracestore.TraceQueryParams
-	reader := forwardsOneTrace(new(tracestoremocks.Reader), &dispatched)
-	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{
-		WithoutServiceName: true,
-		Filter: &tracestore.FilterCapabilities{
-			Levels:    []expression.Level{expression.LevelSpan},
-			Operators: []expression.Operator{expression.OpRegex},
-		},
-	}, nil)
-
-	qs := NewQueryService(reader, nil, QueryServiceOptions{})
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
-	require.NoError(t, err)
-	assert.Equal(t, filter, dispatched.Filter)
-	reader.AssertExpectations(t)
-}
-
-// TestFindTraces_FilterCanNameTheServiceForABackendThatRequiresOne pins the ordering: the
-// filter is rewritten before the service name is checked, so a backend that cannot search
-// every service is satisfied by a filter that names one — and still refuses a filter that
-// does not.
-func TestFindTraces_FilterCanNameTheServiceForABackendThatRequiresOne(t *testing.T) {
-	filterOn := func(level expression.Level, name, value string) *expression.Call {
-		return p.RefOf(&expression.FieldRef{Level: level, Name: name}).Eq(value)
-	}
-
-	t.Run("the filter names the service", func(t *testing.T) {
-		var dispatched tracestore.TraceQueryParams
-		reader := forwardsOneTrace(new(tracestoremocks.Reader), &dispatched)
-		declaresSearchWithoutServiceName(reader, false)
-		qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(),
-			filterQuery(filterOn(expression.LevelResource, expression.ResourceFieldService, "cart"))))
-		require.NoError(t, err)
-		assert.Equal(t, "cart", dispatched.ServiceName)
-		reader.AssertExpectations(t)
-	})
-
-	// No expectation for FindTraces: a call to it would fail the test.
-	t.Run("the filter does not name the service", func(t *testing.T) {
-		reader := declaresSearchWithoutServiceName(new(tracestoremocks.Reader), false)
-		qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-		attrFilter := tag(expression.OpEq, "http.method", "GET")
-		_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), filterQuery(attrFilter)))
-		require.ErrorIs(t, err, ErrServiceNameRequired)
-	})
-}
-
-// TestFindTraces_UnservableFilterIsRefusedBeforeStorage pins that a refused filter never
-// reaches the reader: FindTraces has no expectation, so a call to it would fail the test. A
-// reader that cannot report its capabilities reads as the least capable one, which is why an
-// unreachable backend refuses the same filter.
-func TestFindTraces_UnservableFilterIsRefusedBeforeStorage(t *testing.T) {
-	query := filterQuery(p.Or(
-		tag(expression.OpEq, "a", "1"),
-		tag(expression.OpEq, "b", "2")))
-	for name, answer := range map[string]struct {
-		caps tracestore.SearchCapabilities
-		err  error
-	}{
-		"the backend declares no filter support": {},
-		"the backend is unreachable":             {err: assert.AnError},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reader := new(tracestoremocks.Reader)
-			reader.On("SearchCapabilities", mock.Anything).Return(answer.caps, answer.err)
-			qs := NewQueryService(reader, nil, QueryServiceOptions{})
-
-			_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
-			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-
-			_, err = flattenPageChunks(qs.FindTraceSummaries(context.Background(), query))
-			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-		})
-	}
+	unsupportedReader.AssertNumberOfCalls(t, "GetTraces", 1)
 }
 
 func TestFindSpansOrdering(t *testing.T) {
@@ -1865,6 +1632,15 @@ func TestSearchCapabilitiesForwardsTheReaderDeclaration(t *testing.T) {
 	assert.Equal(t, want, got)
 }
 
+func TestSearchCapabilitiesForwardsTheReaderError(t *testing.T) {
+	tqs := initializeBareTestQueryService()
+	readerErr := fmt.Errorf("cannot ask: %w", errors.ErrUnsupported)
+	tqs.traceReader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{}, readerErr).Once()
+
+	_, err := tqs.queryService.SearchCapabilities(context.Background())
+	require.ErrorIs(t, err, readerErr)
+}
+
 func TestSearchCapabilities_PaginatedFollowsTheGate(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1884,6 +1660,506 @@ func TestSearchCapabilities_PaginatedFollowsTheGate(t *testing.T) {
 			got, err := tqs.queryService.SearchCapabilities(context.Background())
 			require.NoError(t, err)
 			assert.Equal(t, tracestore.SearchCapabilities{SpanSearch: true, Paginated: tt.paginated}, got)
+		})
+	}
+}
+
+// itemsWithCancelBetween is the answer of a reader that ignores the cancellation of the request:
+// it yields first, cancel is called, and it yields second all the same.
+func itemsWithCancelBetween[T any](cancel context.CancelFunc, first, second T) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		if !yield(first, nil) {
+			return
+		}
+		cancel()
+		yield(second, nil)
+	}
+}
+
+// itemsThenCancel is the answer of a reader that stops when the request is canceled and
+// reports no error: it yields items, cancel is called, and the sequence ends.
+func itemsThenCancel[T any](cancel context.CancelFunc, items ...T) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		for _, item := range items {
+			if !yield(item, nil) {
+				return
+			}
+		}
+		cancel()
+	}
+}
+
+// resultCountingInterceptor is an interceptor that counts the batches given to its OnTraceResult hook.
+func resultCountingInterceptor(calls *int) fakeInterceptor {
+	return fakeInterceptor{
+		onResult: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+			*calls++
+			return traces, nil
+		},
+	}
+}
+
+func TestGetTraces_StopsReaderWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstBatch, secondBatch := tracesWith("k", "1"), tracesWith("k", "2")
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, firstBatch, secondBatch)).Once()
+	resultHookCalls := 0
+	qs := interceptedService(reader, resultCountingInterceptor(&resultHookCalls))
+
+	batches, err := collectTraces(qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: testTraceID}},
+		RawTraces: true,
+	}))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.Equal(t, 1, resultHookCalls)
+}
+
+func TestGetTraces_StopsArchiveReaderWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstBatch, secondBatch := tracesWith("k", "1"), tracesWith("k", "2")
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).Return(traceBatches()).Once()
+	archiveReader := new(tracestoremocks.Reader)
+	archiveReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, firstBatch, secondBatch)).Once()
+	resultHookCalls := 0
+	qs := NewQueryService(reader, nil, QueryServiceOptions{
+		ArchiveTraceReader: archiveReader,
+		Interceptors:       []queryinterceptor.Interceptor{resultCountingInterceptor(&resultHookCalls)},
+	})
+
+	batches, err := collectTraces(qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: testTraceID}},
+		RawTraces: true,
+	}))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.Equal(t, 1, resultHookCalls)
+}
+
+// TestGetTraces_DoesNotStartArchiveReaderWhenContextIsDone covers a primary reader that
+// stops without an error when the request is canceled, and a consumer that keeps ranging
+// after an error.
+func TestGetTraces_DoesNotStartArchiveReaderWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsThenCancel[[]ptrace.Traces](cancel)).Once()
+	archiveStarted := false
+	archiveReader := new(tracestoremocks.Reader)
+	archiveReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			archiveStarted = true
+			yield(tracesWith("k", "1"), nil)
+		})).Maybe()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{ArchiveTraceReader: archiveReader})
+
+	var errs []error
+	batches := 0
+	for _, err := range qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: testTraceID}},
+		RawTraces: true,
+	}) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		batches++
+	}
+	assert.Equal(t, []error{context.Canceled}, errs)
+	assert.Zero(t, batches)
+	assert.False(t, archiveStarted)
+}
+
+// TestGetTraces_EndsAfterContextErrorWithoutPartialTrace covers an aggregated primary read
+// that is canceled mid-trace while the consumer keeps ranging. The buffered partial trace
+// must not be yielded after the context error, and the archive must not be read.
+func TestGetTraces_EndsAfterContextErrorWithoutPartialTrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, tracesWith("k", "1"), tracesWith("k", "2"))).Once()
+	archiveStarted := false
+	archiveReader := new(tracestoremocks.Reader)
+	archiveReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			archiveStarted = true
+			yield(tracesWith("k", "3"), nil)
+		})).Maybe()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{ArchiveTraceReader: archiveReader})
+
+	var errs []error
+	batches := 0
+	for _, err := range qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs: []tracestore.GetTraceParams{{TraceID: testTraceID}},
+	}) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		batches++
+	}
+	assert.Equal(t, []error{context.Canceled}, errs)
+	assert.Zero(t, batches)
+	assert.False(t, archiveStarted)
+}
+
+// TestGetTraces_EndsAfterContextErrorInArchiveWithoutPartialTrace is the archive branch of
+// TestGetTraces_EndsAfterContextErrorWithoutPartialTrace.
+func TestGetTraces_EndsAfterContextErrorInArchiveWithoutPartialTrace(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).Return(traceBatches()).Once()
+	archiveReader := new(tracestoremocks.Reader)
+	archiveReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, tracesWith("k", "1"), tracesWith("k", "2"))).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{ArchiveTraceReader: archiveReader})
+
+	var errs []error
+	batches := 0
+	for _, err := range qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs: []tracestore.GetTraceParams{{TraceID: testTraceID}},
+	}) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		batches++
+	}
+	assert.Equal(t, []error{context.Canceled}, errs)
+	assert.Zero(t, batches)
+}
+
+// TestGetTraces_SkipsArchiveAfterPrimaryContextError covers a raw primary read that fails
+// with a context error while the consumer keeps ranging. The archive must not run, so the
+// stream must not end with a second context error.
+func TestGetTraces_SkipsArchiveAfterPrimaryContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstBatch := tracesWith("k", "1")
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, firstBatch, tracesWith("k", "2"))).Once()
+	archiveStarted := false
+	archiveReader := new(tracestoremocks.Reader)
+	archiveReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			archiveStarted = true
+			yield(tracesWith("k", "3"), nil)
+		})).Maybe()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{ArchiveTraceReader: archiveReader})
+
+	var errs []error
+	var batches [][]ptrace.Traces
+	for batch, err := range qs.GetTraces(ctx, GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: testTraceID}},
+		RawTraces: true,
+	}) {
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		batches = append(batches, batch)
+	}
+	assert.Equal(t, []error{context.Canceled}, errs)
+	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.False(t, archiveStarted)
+}
+
+func TestFindSpans_StopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstChunk := tracestore.PageChunk[ptrace.Traces]{Results: tracesWith("k", "1")[0]}
+	secondChunk := tracestore.PageChunk[ptrace.Traces]{Results: tracesWith("k", "2")[0]}
+	reader := new(tracestoremocks.Reader)
+	reader.On("SearchCapabilities", mock.Anything).Return(tracestore.SearchCapabilities{SpanSearch: true}, nil)
+	reader.On("FindSpans", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, firstChunk, secondChunk)).Once()
+	resultHookCalls := 0
+	qs := interceptedService(reader, fakeInterceptor{
+		onSpanResult: func(spans ptrace.Traces) (ptrace.Traces, error) {
+			resultHookCalls++
+			return spans, nil
+		},
+	})
+
+	chunks, err := collectSpans(qs.FindSpans(ctx, searchSpansQuery(SpanQueryParams{})))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []tracestore.PageChunk[ptrace.Traces]{firstChunk}, chunks)
+	assert.Equal(t, 1, resultHookCalls)
+}
+
+func TestFindTraceIDs_StopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstChunk := []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xa})}}
+	secondChunk := []tracestore.FoundTraceID{{TraceID: pcommon.TraceID([16]byte{0xb})}}
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(
+			cancel,
+			tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: firstChunk},
+			tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: secondChunk},
+		)).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	var chunks []PageChunk[[]tracestore.FoundTraceID]
+	var err error
+	for chunk, chunkErr := range qs.FindTraceIDs(ctx, searchQuery(TraceQueryParams{ServiceName: "svc"})) {
+		if chunkErr != nil {
+			err = chunkErr
+			break
+		}
+		chunks = append(chunks, chunk)
+	}
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []PageChunk[[]tracestore.FoundTraceID]{{Results: firstChunk}}, chunks)
+}
+
+func TestFindTraceSummaries_NativePath_StopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstChunk := []tracestore.TraceSummary{{RootServiceName: "first"}}
+	secondChunk := []tracestore.TraceSummary{{RootServiceName: "second"}}
+	reader := declaresSearchWithoutServiceName(new(tracestoremocks.Reader), true)
+	reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(
+			cancel,
+			tracestore.PageChunk[[]tracestore.TraceSummary]{Results: firstChunk},
+			tracestore.PageChunk[[]tracestore.TraceSummary]{Results: secondChunk},
+		)).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+	summaries, err := flattenPageChunks(qs.FindTraceSummaries(ctx, filterQuery(nil)))
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, firstChunk, summaries)
+}
+
+func TestFindTraceSummaries_ErrUnsupported_StopsWhenContextIsDone(t *testing.T) {
+	var (
+		traceA = pcommon.TraceID([16]byte{0xa})
+		traceB = pcommon.TraceID([16]byte{0xb})
+		idsOfA = tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceA}}}
+		idsOfB = tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: []tracestore.FoundTraceID{{TraceID: traceB}}}
+	)
+	tests := []struct {
+		name string
+		// mockReader sets what the reader returns; one of the returned sequences calls cancel.
+		mockReader    func(reader *mockSummaryReader, cancel context.CancelFunc)
+		wantSummaries int
+	}{
+		{
+			name: "during the search for trace IDs",
+			mockReader: func(reader *mockSummaryReader, cancel context.CancelFunc) {
+				reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+					Return(itemsWithCancelBetween(cancel, idsOfA, idsOfB)).Once()
+				reader.On("GetTraces", mock.Anything, mock.Anything).
+					Return(traceBatches([]ptrace.Traces{traceWithSpans(traceA, 1)})).Once()
+			},
+			wantSummaries: 1,
+		},
+		{
+			// The summary of the first trace is not computed, because a trace is emitted only
+			// when the next trace or the end of the sequence arrives, and the error arrives first.
+			name: "while the traces are loaded",
+			mockReader: func(reader *mockSummaryReader, cancel context.CancelFunc) {
+				reader.On("FindTraceIDs", mock.Anything, mock.Anything).
+					Return(foundTraceIDs([]tracestore.FoundTraceID{{TraceID: traceA}, {TraceID: traceB}})).Once()
+				reader.On("GetTraces", mock.Anything, mock.Anything).
+					Return(itemsWithCancelBetween(
+						cancel,
+						[]ptrace.Traces{traceWithSpans(traceA, 1)},
+						[]ptrace.Traces{traceWithSpans(traceB, 1)},
+					)).Once()
+			},
+			wantSummaries: 0,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			reader := &mockSummaryReader{err: fmt.Errorf("not supported: %w", errors.ErrUnsupported)}
+			declaresSearchWithoutServiceName(&reader.Reader, true)
+			tt.mockReader(reader, cancel)
+			resultHookCalls := 0
+			qs := interceptedService(reader, resultCountingInterceptor(&resultHookCalls))
+
+			summaries, err := flattenPageChunks(qs.FindTraceSummaries(ctx, filterQuery(nil)))
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Len(t, summaries, tt.wantSummaries)
+			assert.Equal(t, 1, resultHookCalls)
+			reader.AssertExpectations(t)
+		})
+	}
+}
+
+func TestArchiveTrace_StopsWhenContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	firstTrace, secondTrace := makeTestTrace(), makeTestTrace()
+	tqs := initializeTestService(withArchiveTraceWriter())
+	tqs.traceReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(itemsWithCancelBetween(cancel, []ptrace.Traces{firstTrace}, []ptrace.Traces{secondTrace})).Once()
+	tqs.archiveTraceWriter.On("WriteTraces", mock.Anything, mock.Anything).Return(nil)
+
+	err := tqs.queryService.ArchiveTrace(ctx, tracestore.GetTraceParams{TraceID: testTraceID})
+	require.ErrorIs(t, err, context.Canceled)
+	tqs.archiveTraceWriter.AssertNumberOfCalls(t, "WriteTraces", 1)
+}
+
+func TestStopWhenDone(t *testing.T) {
+	// items yields 1, an error and 2, and counts the pairs that the consumer took.
+	items := func(taken *int) iter.Seq2[int, error] {
+		return func(yield func(int, error) bool) {
+			for _, item := range []struct {
+				value int
+				err   error
+			}{{value: 1}, {err: assert.AnError}, {value: 2}} {
+				*taken++
+				if !yield(item.value, item.err) {
+					return
+				}
+			}
+		}
+	}
+
+	t.Run("a live context passes values and errors through", func(t *testing.T) {
+		var (
+			taken  int
+			values []int
+			errs   []error
+		)
+		for value, err := range stopWhenDone(t.Context(), items(&taken)) {
+			values = append(values, value)
+			errs = append(errs, err)
+		}
+		assert.Equal(t, []int{1, 0, 2}, values)
+		assert.Equal(t, []error{nil, assert.AnError, nil}, errs)
+	})
+
+	t.Run("a done context ends the sequence with its error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var (
+			taken  int
+			values []int
+			errs   []error
+		)
+		for value, err := range stopWhenDone(ctx, items(&taken)) {
+			values = append(values, value)
+			errs = append(errs, err)
+			cancel()
+		}
+		assert.Equal(t, []int{1, 0}, values)
+		assert.Equal(t, []error{nil, context.Canceled}, errs)
+		assert.Equal(t, 1, taken, "the sequence is not asked for more after the context is done")
+	})
+
+	t.Run("a sequence that ends by itself is not given the context's error", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var (
+			values []int
+			errs   []error
+		)
+		for value, err := range stopWhenDone(ctx, itemsThenCancel(cancel, 1)) {
+			values = append(values, value)
+			errs = append(errs, err)
+		}
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		assert.Equal(t, []int{1}, values)
+		assert.Equal(t, []error{nil}, errs)
+	})
+
+	t.Run("a context that is done before the call does not start the sequence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		var (
+			taken int
+			errs  []error
+		)
+		for _, err := range stopWhenDone(ctx, items(&taken)) {
+			errs = append(errs, err)
+		}
+		assert.Equal(t, []error{context.Canceled}, errs)
+		assert.Zero(t, taken)
+	})
+
+	t.Run("a consumer that stops early stops the sequence", func(t *testing.T) {
+		taken := 0
+		for range stopWhenDone(t.Context(), items(&taken)) {
+			break
+		}
+		assert.Equal(t, 1, taken)
+	})
+}
+
+// TestSearch_ContextDoneWhileReadingCapabilities covers a storage that does not report its
+// capabilities before the request ends. The error must say that and not that the storage lacks
+// a capability.
+func TestSearch_ContextDoneWhileReadingCapabilities(t *testing.T) {
+	serveFindTraces(t)
+	withoutServiceName := filterQuery(nil)
+	withFilter := filterQuery(p.Or(
+		tag(expression.OpEq, "a", "1"),
+		tag(expression.OpEq, "b", "2"),
+	))
+	searches := []struct {
+		name string
+		run  func(ctx context.Context, qs *QueryService) error
+	}{
+		{
+			name: "FindSpans",
+			run: func(ctx context.Context, qs *QueryService) error {
+				var searchErr error
+				for _, err := range qs.FindSpans(ctx, SpanQueryParams{
+					StartTimeMin: time.Unix(0, 0),
+					StartTimeMax: time.Unix(1, 0),
+				}) {
+					searchErr = err
+				}
+				return searchErr
+			},
+		},
+		{
+			name: "FindTraceSummaries without a service name",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := flattenPageChunks(qs.FindTraceSummaries(ctx, withoutServiceName))
+				return err
+			},
+		},
+		{
+			name: "FindTraceSummaries with a filter",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := flattenPageChunks(qs.FindTraceSummaries(ctx, withFilter))
+				return err
+			},
+		},
+		{
+			name: "FindTraces without a service name",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := jiter.FlattenWithErrors(FindTraces(ctx, qs, withoutServiceName))
+				return err
+			},
+		},
+		{
+			name: "FindTraces with a filter",
+			run: func(ctx context.Context, qs *QueryService) error {
+				_, err := jiter.FlattenWithErrors(FindTraces(ctx, qs, withFilter))
+				return err
+			},
+		},
+	}
+	for _, search := range searches {
+		t.Run(search.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+			defer cancel()
+			reader := new(tracestoremocks.Reader)
+			reader.On("SearchCapabilities", mock.Anything).
+				Run(func(mock.Arguments) { <-ctx.Done() }).
+				Return(tracestore.SearchCapabilities{}, errors.New("storage client: no answer"))
+			qs := NewQueryService(reader, nil, QueryServiceOptions{})
+
+			err := search.run(ctx, qs)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.NotErrorIs(t, err, errors.ErrUnsupported)
 		})
 	}
 }

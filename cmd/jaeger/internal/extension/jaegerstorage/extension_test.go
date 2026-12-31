@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -80,189 +79,209 @@ func getVersionResponse(t *testing.T) []byte {
 	return versionResponse
 }
 
-func TestStorageFactoryBadHostError(t *testing.T) {
-	_, err := getStorageFactory("something", componenttest.NewNopHost())
-	require.ErrorContains(t, err, "cannot find extension")
+func TestGetExtension(t *testing.T) {
+	idA := component.NewIDWithName(componentType, "a")
+	idB := component.NewIDWithName(componentType, "b")
+	otherTypeID := component.MustNewIDWithName("other_type", "a")
+	unnamedExt := newStorageExt(ID, &Config{}, noopTelemetrySettings())
+	extA := newStorageExt(idA, &Config{}, noopTelemetrySettings())
+	extB := newStorageExt(idB, &Config{}, noopTelemetrySettings())
+
+	tests := []struct {
+		name        string
+		extensions  map[component.ID]component.Component
+		id          component.ID
+		expected    Extension
+		expectedErr string
+	}{
+		{
+			name:       "no ID and one unnamed extension",
+			extensions: map[component.ID]component.Component{ID: unnamedExt},
+			expected:   unnamedExt,
+		},
+		{
+			name:       "no ID and one named extension",
+			extensions: map[component.ID]component.Component{idA: extA},
+			expected:   extA,
+		},
+		{
+			name: "no ID and an extension of another type",
+			extensions: map[component.ID]component.Component{
+				idA:         extA,
+				otherTypeID: &mockNonHTTPExtension{},
+			},
+			expected: extA,
+		},
+		{
+			name:       "no ID and two extensions",
+			extensions: map[component.ID]component.Component{idA: extA, idB: extB},
+			expectedErr: "multiple 'jaeger_storage' extensions are configured; " +
+				"set storage_extension on each component that uses storage, " +
+				"or declare all backends in one extension",
+		},
+		{
+			name:        "no ID and no extension",
+			extensions:  map[component.ID]component.Component{otherTypeID: &mockNonHTTPExtension{}},
+			expectedErr: "cannot find extension 'jaeger_storage' (make sure it's defined earlier in the config)",
+		},
+		{
+			name:        "no ID and a component that is not a storage extension",
+			extensions:  map[component.ID]component.Component{ID: &mockNonHTTPExtension{}},
+			expectedErr: "extension 'jaeger_storage' is not of expected type 'jaeger_storage'",
+		},
+		{
+			name:       "ID of one of two extensions",
+			extensions: map[component.ID]component.Component{idA: extA, idB: extB},
+			id:         idB,
+			expected:   extB,
+		},
+		{
+			name:       "ID of the unnamed extension beside a named one",
+			extensions: map[component.ID]component.Component{ID: unnamedExt, idA: extA},
+			id:         ID,
+			expected:   unnamedExt,
+		},
+		{
+			name:       "ID that no extension has",
+			extensions: map[component.ID]component.Component{ID: unnamedExt, idA: extA},
+			id:         idB,
+			expectedErr: "cannot find extension 'jaeger_storage/b' named by storage_extension " +
+				"(make sure it's defined in the config)",
+		},
+		{
+			name: "ID of another type",
+			extensions: map[component.ID]component.Component{
+				ID:          unnamedExt,
+				otherTypeID: &mockNonHTTPExtension{},
+			},
+			id:          otherTypeID,
+			expectedErr: "extension 'other_type/a' named by storage_extension is not a jaeger_storage extension",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			host := storagetest.NewStorageHost()
+			for id, ext := range test.extensions {
+				host.WithExtension(id, ext)
+			}
+			got, err := GetExtension(test.id, host)
+			if test.expectedErr != "" {
+				require.EqualError(t, err, test.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Same(t, test.expected, got)
+		})
+	}
 }
 
-func TestStorageFactoryBadNameError(t *testing.T) {
-	host := storagetest.NewStorageHost().WithExtension(ID, startStorageExtension(t, "foo", ""))
-	_, err := getStorageFactory("bar", host)
-	require.ErrorContains(t, err, "not declared")
+func TestDependencyID(t *testing.T) {
+	idA := component.NewIDWithName(componentType, "a")
+	require.Equal(t, ID, DependencyID(component.ID{}))
+	require.Equal(t, idA, DependencyID(idA))
 }
 
-func TestMetricsFactoryBadHostError(t *testing.T) {
-	_, err := GetMetricStorageFactory("something", componenttest.NewNopHost())
-	require.ErrorContains(t, err, "cannot find extension")
+func TestFactoryErrorNamesTheExtension(t *testing.T) {
+	cfg := &Config{
+		Config: storageconfig.Config{
+			TraceBackends: map[string]storageconfig.TraceBackend{
+				"no-servers": {Cassandra: &cassandra.Options{}},
+			},
+			MetricBackends: map[string]storageconfig.MetricBackend{
+				"no-servers": {Prometheus: &storageconfig.PrometheusConfiguration{}},
+			},
+		},
+	}
+	ext := newStorageExt(component.NewIDWithName(componentType, "a"), cfg, noopTelemetrySettings())
+	require.NoError(t, ext.Start(t.Context(), componenttest.NewNopHost()))
+
+	_, err := ext.TraceStorageFactory("foo")
+	require.EqualError(t, err, "storage 'foo' not declared in 'jaeger_storage/a' extension configuration")
+
+	_, err = ext.MetricStorageFactory("bar")
+	require.EqualError(t, err, "metric storage 'bar' not declared in 'jaeger_storage/a' extension configuration")
+
+	_, err = ext.TraceStorageFactory("no-servers")
+	require.EqualError(t, err, "'jaeger_storage/a' extension: failed to initialize storage 'no-servers': Connection.Servers: non zero value required")
+
+	_, err = ext.MetricStorageFactory("no-servers")
+	require.ErrorContains(t, err, "failed to initialize metrics storage 'no-servers' in 'jaeger_storage/a' extension: ")
 }
 
-func TestMetricsFactoryBadNameError(t *testing.T) {
-	host := storagetest.NewStorageHost().WithExtension(ID, startStorageExtension(t, "", "foo"))
-	_, err := GetMetricStorageFactory("bar", host)
-	require.ErrorContains(t, err, "not declared")
-}
-
-func TestStorageExtensionType(t *testing.T) {
-	host := storagetest.NewStorageHost().WithExtension(ID, startStorageExtension(t, "", "foo"))
-	_, err := findExtension(host)
-	require.NoError(t, err)
-}
-
-func TestStorageTenancyOptions(t *testing.T) {
-	t.Run("matching lists are order independent", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a", "b"}}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
+func TestStorageExtensionTenancyBlock(t *testing.T) {
+	newExtension := func(t *testing.T, options tenancy.Options) Extension {
+		ext, err := NewFactory().Create(
+			t.Context(),
+			extension.Settings{
+				ID:                ID,
+				TelemetrySettings: noopTelemetrySettings(),
+				BuildInfo:         component.NewDefaultBuildInfo(),
+			},
+			&Config{
+				Config: storageconfig.Config{
+					TraceBackends: map[string]storageconfig.TraceBackend{
+						"memory": {
+							Memory: &memory.Configuration{
+								MaxTraces: 10000,
+							},
+						},
+					},
+				},
+				Tenancy: options,
+			},
+		)
 		require.NoError(t, err)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"b", "a"}}, "memory"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "memory"))
-	})
-
-	t.Run("different lists fail after initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
 		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a"}}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
+		require.NoError(t, ext.Start(t.Context(), host))
+		t.Cleanup(func() {
+			require.NoError(t, ext.Shutdown(context.Background()))
+		})
+		storageExt, err := GetExtension(component.ID{}, host)
 		require.NoError(t, err)
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"b"}}, "memory"), "conflicting multi_tenancy tenant lists")
-	})
-
-	t.Run("enabled list conflicts with unrestricted tenancy on shared memory", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"a"}}, "memory"))
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"), "conflicting multi_tenancy tenant lists for storage \"memory\"")
-	})
-
-	t.Run("empty list fails before initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"))
-		_, err := GetTraceStoreFactory("memory", host)
-		require.ErrorContains(t, err, "multi-tenancy is enabled with an empty tenant list")
-	})
-
-	t.Run("empty list fails after initialization", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		_, err := GetTraceStoreFactory("memory", host)
+		return storageExt
+	}
+	writeAs := func(t *testing.T, ext Extension, tenant string) error {
+		factory, err := ext.TraceStorageFactory("memory")
 		require.NoError(t, err)
-		require.ErrorContains(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "memory"), "multi-tenancy is enabled with an empty tenant list")
-	})
-
-	t.Run("list set after initialization is enforced", func(t *testing.T) {
-		ext := startStorageExtension(t, "memory", "").(*storageExt)
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		factory, err := GetTraceStoreFactory("memory", host)
-		require.NoError(t, err)
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"allowed"}}, "memory"))
-
 		writer, err := factory.CreateTraceWriter()
 		require.NoError(t, err)
 		traces := ptrace.NewTraces()
 		traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
-		require.ErrorContains(t,
-			writer.WriteTraces(tenancy.WithTenant(t.Context(), "outside"), traces),
-			"tenant is not in the configured tenant list")
-		require.NoError(t, writer.WriteTraces(tenancy.WithTenant(t.Context(), "allowed"), traces))
-	})
-
-	t.Run("unknown storage extension", func(t *testing.T) {
-		require.ErrorContains(t, ConfigureTenancy(componenttest.NewNopHost(), tenancy.Options{}), "cannot find extension")
-	})
-}
-
-func TestStorageTenancyOptionsAreScopedToConfiguredBackends(t *testing.T) {
-	newHost := func(t *testing.T, backends map[string]storageconfig.TraceBackend) component.Host {
-		ext := makeStorageExtension(t, storageconfig.Config{TraceBackends: backends})
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ext.Start(t.Context(), host))
-		t.Cleanup(func() {
-			require.NoError(t, ext.Shutdown(t.Context()))
-		})
-		return host
+		return writer.WriteTraces(tenancy.WithTenant(t.Context(), tenant), traces)
 	}
 
-	elasticsearch := storageconfig.TraceBackend{
-		Elasticsearch: &escfg.Configuration{Servers: []string{"http://localhost:9200"}},
-	}
-	memoryBackend := storageconfig.TraceBackend{
-		Memory: &memory.Configuration{MaxTraces: 10000},
-	}
-
-	t.Run("separate Elasticsearch and memory backends", func(t *testing.T) {
-		for _, remoteFirst := range []bool{false, true} {
-			t.Run(fmt.Sprintf("remote starts first=%t", remoteFirst), func(t *testing.T) {
-				host := newHost(t, map[string]storageconfig.TraceBackend{
-					"query":  elasticsearch,
-					"remote": memoryBackend,
-				})
-				configureQuery := func() {
-					require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "query"))
-				}
-				configureRemote := func() {
-					require.NoError(t, ConfigureTenancy(host, tenancy.Options{}, "remote"))
-					_, err := GetTraceStoreFactory("remote", host)
-					require.NoError(t, err)
-				}
-
-				if remoteFirst {
-					configureRemote()
-					configureQuery()
-				} else {
-					configureQuery()
-					configureRemote()
-				}
-			})
+	t.Run("TenancyOptions returns the block", func(t *testing.T) {
+		options := tenancy.Options{
+			Enabled: true,
+			Header:  "x-scope",
+			Tenants: []string{"acme", "globex"},
 		}
+		require.Equal(t, options, newExtension(t, options).TenancyOptions())
 	})
 
-	t.Run("different lists on Elasticsearch backends", func(t *testing.T) {
-		host := newHost(t, map[string]storageconfig.TraceBackend{
-			"query":  elasticsearch,
-			"remote": elasticsearch,
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true}, "query"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "remote"))
+	t.Run("memory backend rejects an unknown non-empty tenant", func(t *testing.T) {
+		ext := newExtension(t, tenancy.Options{Enabled: true, Tenants: []string{"acme"}})
+		require.NoError(t, writeAs(t, ext, "acme"))
+		require.ErrorContains(t, writeAs(t, ext, "globex"), "tenant is not in the configured tenant list")
 	})
 
-	t.Run("failure on a later name leaves earlier names unchanged", func(t *testing.T) {
-		ext := makeStorageExtension(t, storageconfig.Config{TraceBackends: map[string]storageconfig.TraceBackend{
-			"first":  memoryBackend,
-			"second": memoryBackend,
-		}})
-		host := storagetest.NewStorageHost().WithExtension(ID, ext)
-		require.NoError(t, ext.Start(t.Context(), host))
-		t.Cleanup(func() {
-			require.NoError(t, ext.Shutdown(t.Context()))
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "second"))
-
-		err := ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-b"}}, "first", "second")
-		require.ErrorContains(t, err, "conflicting multi_tenancy tenant lists for storage \"second\"")
-		storage := ext.(*storageExt)
-		require.NotContains(t, storage.tenancyOptions, "first")
-		require.Equal(t, []string{"team-a"}, storage.tenancyOptions["second"].Tenants)
+	t.Run("memory backend fails to initialize with an empty tenant list", func(t *testing.T) {
+		ext := newExtension(t, tenancy.Options{Enabled: true})
+		_, err := ext.TraceStorageFactory("memory")
+		require.ErrorContains(t, err, "multi-tenancy is enabled with an empty tenant list")
 	})
 
-	t.Run("different lists on distinct memory backends", func(t *testing.T) {
-		host := newHost(t, map[string]storageconfig.TraceBackend{
-			"query":  memoryBackend,
-			"remote": memoryBackend,
-		})
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-a"}}, "query"))
-		require.NoError(t, ConfigureTenancy(host, tenancy.Options{Enabled: true, Tenants: []string{"team-b"}}, "remote"))
+	t.Run("memory backend rejects the tenant of a legacy block", func(t *testing.T) {
+		ext := newExtension(t, tenancy.Options{})
+		legacyOptions := tenancy.Options{Enabled: true, Tenants: []string{"acme"}}
+		resolvedOptions := tenancy.ResolvedOptions(ext.TenancyOptions(), legacyOptions, "jaeger_query", zap.NewNop())
+		require.True(t, tenancy.NewManager(&resolvedOptions).Valid("acme"))
+
+		require.EqualError(t, writeAs(t, ext, "acme"),
+			`tenant "acme" received, but multi_tenancy is not enabled in jaeger_storage; `+
+				"move the multi_tenancy block there")
+		require.NoError(t, writeAs(t, ext, ""))
 	})
-}
-
-func TestStorageExtensionRejectsMultipleInstances(t *testing.T) {
-	host := storagetest.NewStorageHost().
-		WithExtension(ID, startStorageExtension(t, "foo", "")).
-		WithExtension(component.NewIDWithName(componentType, "secondary"), startStorageExtension(t, "foo", ""))
-
-	_, err := GetTraceStoreFactory("foo", host)
-	require.ErrorContains(t, err, "multiple 'jaeger_storage' extensions are configured")
 }
 
 func TestStorageFactoryBadShutdownError(t *testing.T) {
@@ -276,167 +295,20 @@ func TestStorageFactoryBadShutdownError(t *testing.T) {
 	require.ErrorIs(t, err, shutdownError)
 }
 
-func TestGetFactoryV2Error(t *testing.T) {
-	host := componenttest.NewNopHost()
-	_, err := GetTraceStoreFactory("something", host)
-	require.ErrorContains(t, err, "cannot find extension")
-}
-
 func TestGetFactory(t *testing.T) {
 	const name = "foo"
 	const metricname = "bar"
 	host := storagetest.NewStorageHost().WithExtension(ID, startStorageExtension(t, name, metricname))
-	f, err := getStorageFactory(name, host)
+	ext, err := GetExtension(component.ID{}, host)
+	require.NoError(t, err)
+
+	f, err := ext.TraceStorageFactory(name)
 	require.NoError(t, err)
 	require.NotNil(t, f)
 
-	f2, err := GetTraceStoreFactory(name, host)
+	mf, err := ext.MetricStorageFactory(metricname)
 	require.NoError(t, err)
-	require.NotNil(t, f2)
-
-	f3, err := GetMetricStorageFactory(metricname, host)
-	require.NoError(t, err)
-	require.NotNil(t, f3)
-}
-
-func TestGetSamplingStoreFactory(t *testing.T) {
-	tests := []struct {
-		name          string
-		storageName   string
-		expectedError string
-		setupFunc     func(t *testing.T) component.Component
-	}{
-		{
-			name:        "Supported",
-			storageName: "foo",
-			setupFunc: func(t *testing.T) component.Component {
-				traceStoreFactory := "foo"
-				return startStorageExtension(t, traceStoreFactory, "bar")
-			},
-		},
-		{
-			name:          "NotFound",
-			storageName:   "nonexistingstorage",
-			expectedError: "not declared",
-			setupFunc: func(t *testing.T) component.Component {
-				traceStoreFactory := "foo"
-				return startStorageExtension(t, traceStoreFactory, "bar")
-			},
-		},
-		{
-			name:          "NotSupported",
-			storageName:   "foo",
-			expectedError: "storage 'foo' does not support sampling store",
-			setupFunc: func(t *testing.T) component.Component {
-				versionResponse, err := json.Marshal(map[string]any{
-					"version": map[string]any{
-						"number": "7",
-					},
-				})
-				require.NoError(t, err)
-				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-					w.Write(versionResponse)
-				}))
-				t.Cleanup(func() { server.Close() })
-
-				ext := makeStorageExtension(t, storageconfig.Config{
-					TraceBackends: map[string]storageconfig.TraceBackend{
-						"foo": {
-							Elasticsearch: &escfg.Configuration{
-								Servers:  []string{server.URL},
-								LogLevel: "error",
-							},
-						},
-					},
-				})
-				require.NoError(t, ext.Start(t.Context(), componenttest.NewNopHost()))
-				t.Cleanup(func() {
-					require.NoError(t, ext.Shutdown(context.Background()))
-				})
-				return ext
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			ext := test.setupFunc(t)
-			host := storagetest.NewStorageHost().WithExtension(ID, ext)
-
-			ssf, err := GetSamplingStoreFactory(test.storageName, host)
-			if test.expectedError != "" {
-				require.ErrorContains(t, err, test.expectedError)
-				require.Nil(t, ssf)
-			} else {
-				require.NotNil(t, ssf)
-			}
-		})
-	}
-}
-
-func TestGetPurger(t *testing.T) {
-	tests := []struct {
-		name          string
-		storageName   string
-		expectedError string
-		setupFunc     func(t *testing.T) component.Component
-	}{
-		{
-			name:        "Supported",
-			storageName: "foo",
-			setupFunc: func(t *testing.T) component.Component {
-				traceStoreFactory := "foo"
-				return startStorageExtension(t, traceStoreFactory, "bar")
-			},
-		},
-		{
-			name:          "NotFound",
-			storageName:   "nonexistingstorage",
-			expectedError: "not declared",
-			setupFunc: func(t *testing.T) component.Component {
-				traceStoreFactory := "foo"
-				return startStorageExtension(t, traceStoreFactory, "bar")
-			},
-		},
-		{
-			name:          "NotSupported",
-			storageName:   "foo",
-			expectedError: "storage 'foo' does not support purging",
-			setupFunc: func(t *testing.T) component.Component {
-				ext := makeStorageExtension(t, storageconfig.Config{
-					TraceBackends: map[string]storageconfig.TraceBackend{
-						"foo": {
-							GRPC: &grpc.Config{
-								ClientConfig: configgrpc.ClientConfig{
-									Endpoint: "localhost:12345",
-								},
-							},
-						},
-					},
-				})
-				require.NoError(t, ext.Start(t.Context(), componenttest.NewNopHost()))
-				t.Cleanup(func() {
-					require.NoError(t, ext.Shutdown(context.Background()))
-				})
-				return ext
-			},
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			ext := test.setupFunc(t)
-			host := storagetest.NewStorageHost().WithExtension(ID, ext)
-
-			purger, err := GetPurger(test.storageName, host)
-			if test.expectedError != "" {
-				require.ErrorContains(t, err, test.expectedError)
-				require.Nil(t, purger)
-			} else {
-				require.NotNil(t, purger)
-			}
-		})
-	}
+	require.NotNil(t, mf)
 }
 
 func TestBadger(t *testing.T) {
@@ -809,7 +681,7 @@ func TestGetAuthenticator_Success(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mockAuth := &mockHTTPAuthenticator{}
 			host := storagetest.NewStorageHost().WithExtension(tt.id, mockAuth)
-			ext := newStorageExt(&Config{}, noopTelemetrySettings())
+			ext := newStorageExt(ID, &Config{}, noopTelemetrySettings())
 
 			auth, err := ext.getAuthenticator(host, tt.id)
 			require.NoError(t, err)
@@ -823,7 +695,7 @@ func TestGetAuthenticator_NotFound(t *testing.T) {
 	host := componenttest.NewNopHost()
 
 	cfg := &Config{}
-	ext := newStorageExt(cfg, noopTelemetrySettings())
+	ext := newStorageExt(ID, cfg, noopTelemetrySettings())
 
 	auth, err := ext.getAuthenticator(host, component.MustNewID("nonexistent"))
 	require.Error(t, err)
@@ -839,7 +711,7 @@ func TestGetAuthenticator_WrongType(t *testing.T) {
 		WithExtension(component.MustNewID("wrongtype"), mockExt)
 
 	cfg := &Config{}
-	ext := newStorageExt(cfg, noopTelemetrySettings())
+	ext := newStorageExt(ID, cfg, noopTelemetrySettings())
 
 	auth, err := ext.getAuthenticator(host, component.MustNewID("wrongtype"))
 	require.Nil(t, auth)
@@ -853,7 +725,7 @@ func TestGetAuthenticator_SelectsExactIDOverSameName(t *testing.T) {
 		WithExtension(component.MustNewID("basicauth"), exact).
 		WithExtension(component.MustNewIDWithName("basicauth", "basicauth"), sameName)
 
-	ext := newStorageExt(&Config{}, noopTelemetrySettings())
+	ext := newStorageExt(ID, &Config{}, noopTelemetrySettings())
 
 	// Repeat so that a lookup which depends on map iteration order gets caught.
 	for range 100 {
@@ -888,7 +760,7 @@ func TestGetAuthenticator_RejectsNamePartOrTypeOnly(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			host := storagetest.NewStorageHost().
 				WithExtension(tt.extensionID, &mockHTTPAuthenticator{})
-			ext := newStorageExt(&Config{}, noopTelemetrySettings())
+			ext := newStorageExt(ID, &Config{}, noopTelemetrySettings())
 
 			auth, err := ext.getAuthenticator(host, tt.authenticatorID)
 			require.Nil(t, auth)
@@ -924,7 +796,7 @@ func TestMetricBackendWithAuthenticator(t *testing.T) {
 	ext := host.GetExtensions()[ID]
 	require.NoError(t, ext.Start(t.Context(), host))
 
-	factory, err := GetMetricStorageFactory("prometheus", host)
+	factory, err := ext.(Extension).MetricStorageFactory("prometheus")
 	require.NoError(t, err)
 	require.NotNil(t, factory)
 
@@ -1086,7 +958,7 @@ func TestResolveAuthenticator(t *testing.T) {
 // Test getAuthenticator with empty authenticator name
 func TestGetAuthenticatorEmptyName(t *testing.T) {
 	cfg := &Config{}
-	ext := newStorageExt(cfg, noopTelemetrySettings())
+	ext := newStorageExt(ID, cfg, noopTelemetrySettings())
 
 	host := componenttest.NewNopHost()
 

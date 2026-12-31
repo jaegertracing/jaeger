@@ -13,6 +13,7 @@ import (
 	"go.opentelemetry.io/collector/confmap"
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 var _ confmap.Validator = (*Config)(nil)
@@ -22,6 +23,9 @@ type Config struct {
 	queryapp.QueryOptions `mapstructure:",squash"`
 	// Storage holds configuration related to the various data stores that are to be queried.
 	Storage Storage `mapstructure:"storage"`
+	// StorageExtensionID is the ID of the jaeger_storage extension that declares
+	// the storages named in Storage (see jaegerstorage.GetExtension).
+	StorageExtensionID component.ID `mapstructure:"storage_extension"`
 	// QueryInterceptors lists extension IDs that implement
 	// queryinterceptor.Interceptor. jaeger-query resolves them from the
 	// collector host and applies them, in order, around every trace query:
@@ -61,6 +65,14 @@ func (cfg *Config) Validate() error {
 		}
 		cfg.BasePath = clean
 	}
-	_, err := govalidator.ValidateStruct(cfg)
-	return err
+	if err := tenancy.ValidateLegacyOptions(cfg.TenancyLegacy); err != nil {
+		return err
+	}
+	if _, err := govalidator.ValidateStruct(cfg); err != nil {
+		return err
+	}
+	if err := queryapp.ValidateRequestTimeout(&cfg.QueryOptions); err != nil {
+		return err
+	}
+	return queryapp.ValidateMaxSpansPerTrace(&cfg.QueryOptions)
 }

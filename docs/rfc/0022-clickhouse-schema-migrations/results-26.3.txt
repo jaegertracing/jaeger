@@ -213,6 +213,14 @@
     ALTER TABLE events_local DROP PARTITION '2026-01-01':
     rows on every node after it: ch3 496; ch4 496
 
+[S17] TRUNCATE TABLE, sent to ch1
+    rows in events_local on ch1 to ch4, after 1000 more are inserted through the Distributed table: 504; 504; 992; 992
+    TRUNCATE TABLE events, the Distributed table: shard1 replica1 OK 3 3; shard1 replica2 OK 2 0; shard2 replica1 OK 1 0; shard2 replica2 OK 0 0
+    rows in events_local on ch1 to ch4 after it: 504; 504; 992; 992
+    TRUNCATE TABLE events_local ON CLUSTER two_by_two: Code: 80. DB::Exception: It\'s not initial query. ON CLUSTER is not allowed for Replicated database. (INCORRECT_QUERY) (version 26.3.57.12 (official build))	3	0
+    TRUNCATE TABLE events_local: shard1 replica2 OK 3 2; shard1 replica1 OK 2 2; shard2 replica1 OK 1 0; shard2 replica2 OK 0 0
+    rows in events_local on ch1 to ch4 after it: 0; 0; 0; 0
+
 # Part U: setup 3b, four shards of one node, no macros
 
 [U1] A node that is stopped

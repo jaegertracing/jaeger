@@ -54,18 +54,21 @@ func (MapLayout) valueSQL(group AttributeGroup, key string) string {
 // The subscript returns the first value of a key that a span carries more than once, so a
 // search for a later value does not match, unlike in the nested layout.
 func (MapLayout) appendComparison(q *sqlBuilder, args []any, level expression.Level, op expression.Operator, tav typedAttributeValue) []any {
-	comparison := "[?] " + sqlComparisonOperators[op] + " ?"
 	group := attributeGroup(level, tav.valueType)
-	if arrayColumn := group.arrayColumn(); arrayColumn != "" {
-		// Events and links are arrays inside the span row, so the condition searches the
-		// attributes of every event or link.
-		column := "x." + group.field()
-		q.WriteString("arrayExists(x -> mapContains(" + column + ", ?) AND " + column + comparison + ", s." + arrayColumn + ")")
-	} else {
-		column := "s." + group.column()
-		q.WriteString("(mapContains(" + column + ", ?) AND " + column + comparison + ")")
+	column := group.operandSQL()
+	conditionSQL := "mapContains(" + column + ", ?) AND " + attributeComparisonSQL(op, column+"[?]")
+	if group.arrayColumn() == "" {
+		// No lambda encloses the condition on a span, a resource or a scope, so the
+		// parentheses keep its two tests together.
+		conditionSQL = "(" + conditionSQL + ")"
 	}
+	q.WriteString(conditionSQL)
 	return append(args, tav.key, tav.key, tav.value)
+}
+
+func (MapLayout) appendHasKey(q *sqlBuilder, args []any, group AttributeGroup, key string) []any {
+	q.WriteString("mapContains(" + group.operandSQL() + ", ?)")
+	return append(args, key)
 }
 
 func (MapLayout) bindAttributes(values []any, attributes dbmodel.Attributes) []any {

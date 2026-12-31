@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func TestBindFlags(t *testing.T) {
@@ -31,4 +33,16 @@ func TestBindFlags(t *testing.T) {
 	c.InitFromViper(v)
 	assert.Equal(t, "days", c.Unit)
 	assert.Equal(t, 16, c.UnitCount)
+}
+
+func TestFeatureGatesFlag(t *testing.T) {
+	testutils.SetFeatureGate(t, relativeTimeLookbackGate, true)
+	c := &Config{}
+	command := cobra.Command{}
+	flags := &flag.FlagSet{}
+	c.AddFlags(flags)
+	command.PersistentFlags().AddGoFlagSet(flags)
+
+	require.NoError(t, command.ParseFlags([]string{"--feature-gates=-" + relativeTimeLookbackGate.ID()}))
+	assert.False(t, relativeTimeLookbackGate.IsEnabled())
 }

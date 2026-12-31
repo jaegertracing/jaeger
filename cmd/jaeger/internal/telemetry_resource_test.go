@@ -24,7 +24,6 @@ func TestShippedConfigsUseTelemetryResourceAttributes(t *testing.T) {
 	require.NoError(t, err)
 	configs = append(configs,
 		"all-in-one.yaml",
-		filepath.Join("..", "..", "..", "examples", "oci", "config.yaml"),
 		filepath.Join("..", "..", "..", "docker-compose", "kafka", "jaeger-ingester-remote-storage.yaml"),
 	)
 

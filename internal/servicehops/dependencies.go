@@ -32,8 +32,8 @@ var DependencyGraphGate = featuregate.GlobalRegistry().MustRegister(
 
 // DependencyGraph counts the calls between each pair of services over the
 // traces that AddTrace has received: one call for each hop, including a hop
-// inside one service and a hop to a synthetic node (RFC 0023, section 4.3).
-// Its zero value is an empty graph.
+// inside one service and a hop to a synthetic service node (RFC 0023, section
+// 4.3). Its zero value is an empty graph.
 type DependencyGraph struct {
 	callCountOf map[servicePair]uint64
 }
@@ -45,13 +45,13 @@ type servicePair struct {
 }
 
 // AddTrace counts one call for each hop of the trace, from the service of the
-// caller node to the service of the callee node. trace holds the spans of one
-// trace.
+// caller service node to the service of the callee service node. trace holds
+// the spans of one trace.
 func (g *DependencyGraph) AddTrace(trace ptrace.Traces) {
 	if g.callCountOf == nil {
 		g.callCountOf = make(map[servicePair]uint64)
 	}
-	for _, link := range Links(Split(trace), DerivationByName(LinksByService)) {
+	for _, link := range Links(SplitIntoServiceNodes(trace), DerivationByName(LinksByService)) {
 		pair := servicePair{
 			caller: link.Caller[0],
 			callee: link.Callee[0],
@@ -61,7 +61,7 @@ func (g *DependencyGraph) AddTrace(trace ptrace.Traces) {
 }
 
 // DependencyLinks returns one link for each pair of services with a hop between their
-// nodes, sorted by parent and then by child.
+// service nodes, sorted by parent and then by child.
 func (g *DependencyGraph) DependencyLinks() []model.DependencyLink {
 	dependencyLinks := make([]model.DependencyLink, 0, len(g.callCountOf))
 	for pair, callCount := range g.callCountOf {
