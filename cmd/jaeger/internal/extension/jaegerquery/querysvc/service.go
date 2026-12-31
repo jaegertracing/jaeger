@@ -40,9 +40,9 @@ type QueryServiceOptions struct {
 	ArchiveTraceWriter tracestore.Writer
 	// MaxClockSkewAdjust is the maximum duration by which to adjust a span.
 	MaxClockSkewAdjust time.Duration
-	// MaxTraceSize is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
+	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
-	MaxTraceSize int
+	MaxSpansPerTrace int
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
@@ -166,13 +166,13 @@ func (qs QueryService) GetTraces(
 	ctx context.Context,
 	params GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
-	getTracesIter := qs.interceptTraceResults(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...))
+	getTracesIter := qs.interceptTraceResults(ctx, stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, params.TraceIDs...)))
 	return func(yield func([]ptrace.Traces, error) bool) {
 		foundTraceIDs, proceed := qs.receiveTraces(
 			getTracesIter, yield, params.RawTraces,
-			canStopReaderAtMaxTraceSize(params.TraceIDs),
+			canStopReaderAtMaxSpansPerTrace(params.TraceIDs),
 		)
-		if proceed && qs.options.ArchiveTraceReader != nil {
+		if proceed && qs.options.ArchiveTraceReader != nil && !(skipArchiveLookupKey{}).isSet(ctx) {
 			var missingTraceIDs []tracestore.GetTraceParams
 			for _, id := range params.TraceIDs {
 				if _, found := foundTraceIDs[id.TraceID]; !found {
@@ -181,21 +181,21 @@ func (qs QueryService) GetTraces(
 			}
 			if len(missingTraceIDs) > 0 {
 				getArchiveTracesIter := qs.interceptTraceResults(
-					ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...),
+					ctx, stopWhenDone(ctx, qs.options.ArchiveTraceReader.GetTraces(ctx, missingTraceIDs...)),
 				)
 				qs.receiveTraces(
 					getArchiveTracesIter, yield, params.RawTraces,
-					canStopReaderAtMaxTraceSize(missingTraceIDs),
+					canStopReaderAtMaxSpansPerTrace(missingTraceIDs),
 				)
 			}
 		}
 	}
 }
 
-// canStopReaderAtMaxTraceSize reports whether a reader that was asked for traceIDs can be
-// stopped as soon as a trace exceeds MaxTraceSize. A reader that was asked for several
+// canStopReaderAtMaxSpansPerTrace reports whether a reader that was asked for traceIDs can be
+// stopped as soon as a trace exceeds MaxSpansPerTrace. A reader that was asked for several
 // trace IDs cannot, because stopping it drops the traces after the truncated one.
-func canStopReaderAtMaxTraceSize(traceIDs []tracestore.GetTraceParams) bool {
+func canStopReaderAtMaxSpansPerTrace(traceIDs []tracestore.GetTraceParams) bool {
 	return len(traceIDs) == 1
 }
 
@@ -226,7 +226,7 @@ func (qs QueryService) FindSpans(
 			yield(tracestore.PageChunk[ptrace.Traces]{}, err)
 			return
 		}
-		spans := qs.traceReader.FindSpans(ctx, readerQuery)
+		spans := stopWhenDone(ctx, qs.traceReader.FindSpans(ctx, readerQuery))
 		spansIter := qs.interceptSpanResults(ctx, spans)
 		if PaginationGate.IsEnabled() {
 			spansIter(yield)
@@ -239,37 +239,6 @@ func (qs QueryService) FindSpans(
 				return
 			}
 		}
-	}
-}
-
-// FindTraces searches for traces matching the query parameters.
-// The iterator is single-use: once consumed, it cannot be used again.
-//
-// Returned iterator behavior:
-//   - When RawTraces is false (default), each returned ptrace.Traces object contains
-//     a complete, aggregated trace. If the underlying storage returns a trace split
-//     across multiple consecutive ptrace.Traces chunks (per tracestore.Reader contract),
-//     they will be aggregated into a single ptrace.Traces object.
-//   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
-//     without aggregation or adjustment. A single trace may be split across multiple
-//     consecutive ptrace.Traces objects.
-func (qs QueryService) FindTraces(
-	ctx context.Context,
-	query TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		// The FindTraces response has no field for a continuation token (RFC 0014 §4).
-		if query.Pagination != nil {
-			yield(nil, tracestore.ErrPaginationUnsupportedByFindTraces)
-			return
-		}
-		ctx, readerQuery, err := qs.prepareSearchQuery(ctx, query)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		tracesIter := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-		qs.receiveTraces(tracesIter, yield, query.RawTraces, false)
 	}
 }
 
@@ -290,16 +259,6 @@ func (qs QueryService) SearchCapabilities(ctx context.Context) (tracestore.Searc
 		caps.Paginated = false
 	}
 	return caps, err
-}
-
-// SearchWithoutServiceName reports whether the trace reader accepts a search that omits the
-// service name and reads it as "any service" (RFC 0013 §3.3).
-func (qs QueryService) SearchWithoutServiceName(ctx context.Context) (bool, error) {
-	caps, err := qs.SearchCapabilities(ctx)
-	if err != nil {
-		return false, err
-	}
-	return caps.WithoutServiceName, nil
 }
 
 // prepareSearchQuery settles a search before it is dispatched: it refuses a request this
@@ -344,7 +303,10 @@ func (qs QueryService) prepareSearchQuery(
 	if query.Filter == nil && query.Pagination == nil {
 		return ctx, query, qs.checkServiceName(ctx, query)
 	}
-	caps := qs.readerSearchCapabilitiesOrDefault(ctx)
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return ctx, query, err
+	}
 	// The filter is settled before the service name is checked, because a filter can name the
 	// service itself and rewriting it is what moves that into ServiceName.
 	query, err = queryToReaderCapabilities(query, caps)
@@ -389,7 +351,10 @@ func (qs QueryService) prepareSpanSearchQuery(
 		}
 		query.Filter = finalized
 	}
-	caps := qs.readerSearchCapabilitiesOrDefault(ctx)
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return ctx, query, err
+	}
 	if !caps.SpanSearch {
 		return ctx, query, ErrSpanSearchUnsupported
 	}
@@ -425,13 +390,17 @@ func ensureSpanPaginationSupported(caps tracestore.SearchCapabilities, paginatio
 
 // readerSearchCapabilitiesOrDefault reads what the reader declares. A reader that cannot report
 // its capabilities reads as the least capable one, which serves only the legacy predicate fields
-// and no span search.
-func (qs QueryService) readerSearchCapabilitiesOrDefault(ctx context.Context) tracestore.SearchCapabilities {
+// and no span search. When the request ended before the reader answered, the error of ctx is
+// returned instead, because the default would refuse a query that the backend may support.
+func (qs QueryService) readerSearchCapabilitiesOrDefault(ctx context.Context) (tracestore.SearchCapabilities, error) {
 	caps, err := qs.SearchCapabilities(ctx)
 	if err != nil {
-		caps = tracestore.SearchCapabilities{}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return tracestore.SearchCapabilities{}, ctxErr
+		}
+		return tracestore.SearchCapabilities{}, nil
 	}
-	return caps
+	return caps, nil
 }
 
 // ensureSpanFilterSupported refuses a filter the reader did not declare it can evaluate. A span
@@ -451,7 +420,11 @@ func (qs QueryService) checkServiceName(ctx context.Context, query tracestore.Tr
 	if query.ServiceName != "" {
 		return nil
 	}
-	if withoutServiceName, err := qs.SearchWithoutServiceName(ctx); err != nil || !withoutServiceName {
+	caps, err := qs.readerSearchCapabilitiesOrDefault(ctx)
+	if err != nil {
+		return err
+	}
+	if !caps.WithoutServiceName {
 		return ErrServiceNameRequired
 	}
 	return nil
@@ -461,7 +434,7 @@ func (qs QueryService) checkServiceName(ctx context.Context, query tracestore.Tr
 // of lightweight summary information. It calls the trace reader's FindTraceSummaries;
 // readers that cannot compute summaries natively yield errors.ErrUnsupported (wrapped
 // with %w) as the first error, in which case FindTraceSummaries transparently falls
-// back to FindTraces and computes summaries from the full trace data. A refusal that
+// back to loading whole traces and computing summaries from them. A refusal that
 // carries a tracestore.ErrorReason also matches errors.ErrUnsupported when the backend
 // lacks a capability the query needs, but it names a problem with the query, which the
 // fallback would only hit again, so it is returned to the caller instead.
@@ -477,28 +450,10 @@ func (qs QueryService) FindTraceSummaries(
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
 		}
-		for chunk, err := range qs.traceReader.FindTraceSummaries(ctx, readerQuery) {
+		for chunk, err := range stopWhenDone(ctx, qs.traceReader.FindTraceSummaries(ctx, readerQuery)) {
 			if err != nil {
 				if errors.Is(err, errors.ErrUnsupported) && tracestore.ErrorReason(err) == "" {
-					if readerQuery.Pagination != nil {
-						qs.summarizeTraceIDPages(ctx, readerQuery, yield)
-						return
-					}
-					// Fall back to FindTraces + aggregation. The fallback loads whole traces, so
-					// the interceptors get the same say over them as on a FindTraces search; the
-					// summaries computed from them carry no spans and have no hook of their own.
-					traces := qs.interceptTraceResults(ctx, qs.traceReader.FindTraces(ctx, readerQuery))
-					for b, e := range computeSummaries(traces, qs.adjuster) {
-						// FindTraces does not return pagination metadata, so fallback results cannot
-						// supply a next-page token.
-						result := PageChunk[[]tracestore.TraceSummary]{
-							Results:       b,
-							NextPageToken: "",
-						}
-						if !yield(result, e) {
-							return
-						}
-					}
+					qs.computeSummariesFromFullTraces(ctx, readerQuery, yield)
 					return
 				}
 				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
@@ -515,53 +470,90 @@ func (qs QueryService) FindTraceSummaries(
 	}
 }
 
-// summarizeTraceIDPages is the FindTraceSummaries fallback for a paginated query. A reader's
-// FindTraces has no field for a page token and the query service refuses to paginate it, so the
-// fallback pages through FindTraceIDs instead, loads each page's traces with GetTraces, and
-// passes the page token through unchanged. The loaded traces go through the interceptors as
-// they do on the unpaginated fallback, with one interceptor chain for the whole stream so that
-// the context OnTraceResult returns carries from one chunk of trace IDs to the next.
-func (qs QueryService) summarizeTraceIDPages(
+// FindTraceIDs searches for traces matching the query and returns their IDs.
+// The iterator is single-use: once consumed, it cannot be used again.
+func (qs QueryService) FindTraceIDs(
+	ctx context.Context,
+	query TraceQueryParams,
+) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
+	return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		preparedCtx, readerQuery, err := qs.prepareSearchQuery(ctx, query)
+		if err != nil {
+			yield(PageChunk[[]tracestore.FoundTraceID]{}, err)
+			return
+		}
+		queryContextHolderKey{}.store(ctx, preparedCtx)
+		qs.dispatchTraceIDSearch(preparedCtx, readerQuery)(yield)
+	}
+}
+
+// dispatchTraceIDSearch is the one place that searches the reader for trace IDs, so that
+// FindTraceIDs and the fallback of FindTraceSummaries return the same pages.
+func (qs QueryService) dispatchTraceIDSearch(
+	ctx context.Context,
+	query tracestore.TraceQueryParams,
+) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error] {
+	return func(yield func(PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		for chunk, err := range stopWhenDone(ctx, qs.traceReader.FindTraceIDs(ctx, query)) {
+			result := PageChunk[[]tracestore.FoundTraceID]{
+				Results:       chunk.Results,
+				NextPageToken: string(chunk.NextPageToken),
+			}
+			if !yield(result, err) {
+				return
+			}
+		}
+	}
+}
+
+func (qs QueryService) computeSummariesFromFullTraces(
 	ctx context.Context,
 	query tracestore.TraceQueryParams,
 	yield func(PageChunk[[]tracestore.TraceSummary], error) bool,
 ) {
-	var intercept func([]ptrace.Traces) ([]ptrace.Traces, error)
-	if len(qs.options.Interceptors) > 0 {
-		intercept = qs.traceResultInterceptor(ctx)
-	}
-	for ids, err := range qs.traceReader.FindTraceIDs(ctx, query) {
+	intercept := qs.traceResultInterceptor(ctx)
+	for ids, err := range qs.dispatchTraceIDSearch(ctx, query) {
 		if err != nil {
 			yield(PageChunk[[]tracestore.TraceSummary]{}, err)
 			return
 		}
-		// Each batch computeSummaries yields is its own chunk, as on the unpaginated fallback,
-		// so a page of summaries never travels as one message; the token rides on the last.
-		page := PageChunk[[]tracestore.TraceSummary]{NextPageToken: string(ids.NextPageToken)}
-		if len(ids.Results) > 0 {
-			params := make([]tracestore.GetTraceParams, len(ids.Results))
-			for i, id := range ids.Results {
-				params[i] = tracestore.GetTraceParams(id)
+		// Each batch of summaries is its own chunk, so that a page of summaries never travels
+		// as one message, and the page token goes on the last chunk.
+		page := PageChunk[[]tracestore.TraceSummary]{NextPageToken: ids.NextPageToken}
+		traces := qs.loadTracesByIDs(ctx, ids.Results, intercept)
+		for batch, err := range computeSummaries(traces, qs.adjuster) {
+			if err != nil {
+				yield(PageChunk[[]tracestore.TraceSummary]{}, err)
+				return
 			}
-			traces := qs.traceReader.GetTraces(ctx, params...)
-			if intercept != nil {
-				traces = interceptBatches(traces, intercept)
+			if page.Results != nil && !yield(PageChunk[[]tracestore.TraceSummary]{Results: page.Results}, nil) {
+				return
 			}
-			for batch, err := range computeSummaries(traces, qs.adjuster) {
-				if err != nil {
-					yield(PageChunk[[]tracestore.TraceSummary]{}, err)
-					return
-				}
-				if page.Results != nil && !yield(PageChunk[[]tracestore.TraceSummary]{Results: page.Results}, nil) {
-					return
-				}
-				page.Results = batch
-			}
+			page.Results = batch
 		}
 		if !yield(page, nil) {
 			return
 		}
 	}
+}
+
+func (qs QueryService) loadTracesByIDs(
+	ctx context.Context,
+	ids []tracestore.FoundTraceID,
+	intercept func([]ptrace.Traces) ([]ptrace.Traces, error),
+) iter.Seq2[[]ptrace.Traces, error] {
+	if len(ids) == 0 {
+		return func(func([]ptrace.Traces, error) bool) {}
+	}
+	return interceptBatches(stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, getTraceParamsFromIDs(ids)...)), intercept)
+}
+
+func getTraceParamsFromIDs(ids []tracestore.FoundTraceID) []tracestore.GetTraceParams {
+	params := make([]tracestore.GetTraceParams, len(ids))
+	for i, id := range ids {
+		params[i] = tracestore.GetTraceParams(id)
+	}
+	return params
 }
 
 // ArchiveTrace archives a trace specified by the given query parameters.
@@ -572,7 +564,7 @@ func (qs QueryService) ArchiveTrace(ctx context.Context, query tracestore.GetTra
 		return errNoArchiveSpanStorage
 	}
 	// use primary reader only to avoid readArchive->archive cycle
-	getTracesIter := qs.traceReader.GetTraces(ctx, query)
+	getTracesIter := stopWhenDone(ctx, qs.traceReader.GetTraces(ctx, query))
 	var (
 		found      bool
 		archiveErr error
@@ -616,6 +608,11 @@ func (qs QueryService) receiveTraces(
 	processTraces := func(traces []ptrace.Traces, err error) bool {
 		if err != nil {
 			proceed = yield(nil, err)
+			// A context error ends the stream: the archive is not read, and returning false
+			// stops the aggregator from flushing the trace it has buffered.
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				proceed = false
+			}
 			return proceed
 		}
 		for _, trace := range traces {
@@ -638,10 +635,38 @@ func (qs QueryService) receiveTraces(
 		if stopWhenTruncated {
 			aggregate = jptrace.AggregateSingleTraceWithLimit
 		}
-		aggregate(seq, qs.options.MaxTraceSize)(func(trace ptrace.Traces, err error) bool {
+		aggregate(seq, qs.options.MaxSpansPerTrace)(func(trace ptrace.Traces, err error) bool {
 			return processTraces([]ptrace.Traces{trace}, err)
 		})
 	}
 
 	return foundTraceIDs, proceed
+}
+
+// stopWhenDone exists so that the query service stops processing the results of a reader
+// that ignores the context: once ctx is done, seq is not started or is not asked for more,
+// and the returned sequence ends with the context's error. A reader that blocks without
+// yielding is not interrupted. A sequence that ends by itself is not checked, because an
+// error there would only replace a complete response.
+func stopWhenDone[T any](ctx context.Context, seq iter.Seq2[T, error]) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		ctxErr := ctx.Err()
+		if ctxErr == nil {
+			for v, err := range seq {
+				if ctxErr = ctx.Err(); ctxErr != nil {
+					break
+				}
+				if !yield(v, err) {
+					return
+				}
+				if ctxErr = ctx.Err(); ctxErr != nil {
+					break
+				}
+			}
+		}
+		if ctxErr != nil {
+			var zero T
+			yield(zero, ctxErr)
+		}
+	}
 }

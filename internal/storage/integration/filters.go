@@ -454,6 +454,7 @@ func filterTestCases(p builder.Predicate) []filterCase {
 // rather than one case — but a conjunction that fails everywhere at once is easy to read, and it
 // is what lets these cases run against a corpus the suite wrote for every other assertion too.
 func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
+	s.requireTraceFinder(t)
 	s.skipIfNeeded(t)
 
 	corpus := s.Corpus.Filter
@@ -486,7 +487,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			query := filterQuery(t, p.And(scope, testCase.filter), start, end)
 			if declared.EnsureSupported(testCase.filter) != nil {
 				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-					s.TraceReader.FindTraces(context.Background(), *query),
+					s.TraceFinder.FindTraces(context.Background(), *query),
 				))
 				requireRefusal(t, err)
 				return
@@ -515,7 +516,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			query := filterQuery(t, p.And(scope, filter), start, end)
 			if s.Capabilities.TraceStateRefused() {
 				_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-					s.TraceReader.FindTraces(context.Background(), *query),
+					s.TraceFinder.FindTraces(context.Background(), *query),
 				))
 				requireRefusal(t, err)
 				require.ErrorContains(t, err, "traceState")
@@ -548,7 +549,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			// message is the reader's own; what every reader's message has in common is the
 			// attribute it refuses to compare.
 			_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-				s.TraceReader.FindTraces(context.Background(), *query),
+				s.TraceFinder.FindTraces(context.Background(), *query),
 			))
 			requireRefusal(t, err)
 			require.ErrorContains(t, err, "retry.count")
@@ -569,7 +570,7 @@ func (s *StorageIntegration) testFindTracesWithFilter(t *testing.T) {
 			// The reader is asked directly rather than through findTracesByQuery, which retries an
 			// error for the whole wait: a refusal here is wrong at once and should say so.
 			actual, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-				s.TraceReader.FindTraces(context.Background(), *query),
+				s.TraceFinder.FindTraces(context.Background(), *query),
 			))
 			require.NoError(t, err, "the range must be evaluated, not refused")
 			require.Empty(t, actual)
@@ -670,7 +671,7 @@ func filterQuery(t *testing.T, filter *expression.Call, start, end time.Time) *t
 // will not serve a filter at all.
 func (s *StorageIntegration) requireFilterIsServed(t *testing.T, query *tracestore.TraceQueryParams) {
 	_, err := jiter.CollectWithErrors(jptrace.AggregateTraces(
-		s.TraceReader.FindTraces(context.Background(), *query),
+		s.TraceFinder.FindTraces(context.Background(), *query),
 	))
 	require.NoError(t, err, "this deployment refuses the filter itself, so no case below can pass")
 }

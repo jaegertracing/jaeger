@@ -31,8 +31,8 @@ func buildSpanOrderingTraces() []ptrace.Traces {
 		{"c", "ordering-a", 2, 1, 2, 3, 4},
 		{"d", "ordering-a", 1, 1, 3, 1, 1},
 		{"e", "ordering-b", 3, 1, 4, 0, 3},
-		// The second copy of "a" ties with the first on every sort key, so paging through the
-		// corpus has to carry both occurrences across a page boundary (RFC 0016 §6.4).
+		// The second copy of "a" ties with the first on every sort key, so a page boundary can
+		// fall between the copies. RFC 0016 §6.1 lets a reader return the span once.
 		{"a", "ordering-a", 2, 3, 1, 4, 5},
 	} {
 		trace := ptrace.NewTraces()

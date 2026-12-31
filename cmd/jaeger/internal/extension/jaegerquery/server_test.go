@@ -79,8 +79,8 @@ func (ff fakeFactory) CreateTraceReader() (tracestore.Reader, error) {
 			ff.capabilitiesErr,
 		).
 		Maybe()
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(func([]ptrace.Traces, error) bool) {})).
+	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {})).
 		Maybe()
 	return reader, nil
 }
@@ -462,7 +462,8 @@ func TestServerStart(t *testing.T) {
 			name: "start with Tracing",
 			config: &Config{
 				QueryOptions: app.QueryOptions{
-					EnableTracing: true,
+					RequestTimeout: app.DefaultRequestTimeout,
+					EnableTracing:  true,
 				},
 			},
 		},
@@ -476,6 +477,7 @@ func TestServerStart(t *testing.T) {
 			config: &Config{
 				Storage: Storage{TracesPrimary: "jaeger_storage"},
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					AI: configoptional.Some(jaegerai.Config{
 						AgentURL:            "ws://127.0.0.1:1",
 						MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
@@ -671,6 +673,7 @@ func TestQueryService(t *testing.T) {
 	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 	config := &Config{
 		QueryOptions: app.QueryOptions{
+			RequestTimeout: app.DefaultRequestTimeout,
 			HTTP: confighttp.ServerConfig{
 				NetAddr: confignet.AddrConfig{
 					Endpoint:  "localhost:0",
@@ -803,6 +806,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},
@@ -849,6 +853,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 // into the query service, where it decides whether a search may omit the service name.
 // The three cases are the three answers a reader can give.
 func TestServerStartWiresSearchCapability(t *testing.T) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	tests := []struct {
 		name        string
 		store       string
@@ -871,6 +876,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},
@@ -887,7 +893,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			require.NoError(t, srv.Start(t.Context(), host))
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(t.Context())) })
 
-			_, err := jiter.FlattenWithErrors(srv.QueryService().FindTraces(t.Context(), querysvc.TraceQueryParams{
+			_, err := jiter.FlattenWithErrors(querysvc.FindTraces(t.Context(), srv.QueryService(), querysvc.TraceQueryParams{
 				Attributes:   pcommon.NewMap(),
 				StartTimeMin: time.Now().Add(-time.Hour),
 				StartTimeMax: time.Now(),
