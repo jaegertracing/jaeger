@@ -770,6 +770,51 @@ func TestErrorTagSearch(t *testing.T) {
 	})
 }
 
+func TestErrorFalseMatchesAcrossNonErrorSpans(t *testing.T) {
+	t.Parallel()
+	runFactoryTest(t, func(t testing.TB, sw spanstore.Writer, sr spanstore.Reader) {
+		ctx := context.Background()
+		start := time.Now().Truncate(time.Millisecond)
+		traceID := model.TraceID{High: 1, Low: 1}
+		write := func(id model.SpanID, operation string, duration time.Duration, tags ...model.KeyValue) {
+			require.NoError(t, sw.WriteSpan(ctx, &model.Span{
+				TraceID:       traceID,
+				SpanID:        id,
+				OperationName: operation,
+				Process:       &model.Process{ServiceName: "checkout"},
+				StartTime:     start,
+				Duration:      duration,
+				Tags:          tags,
+			}))
+		}
+		write(1, "validate", 5*time.Millisecond, model.String("foo", "bar"))
+		write(2, "pay", 20*time.Millisecond, model.String("env", "prod"))
+
+		query := &spanstore.TraceQueryParameters{
+			ServiceName:   "checkout",
+			OperationName: "pay",
+			StartTimeMin:  start.Add(-time.Millisecond),
+			StartTimeMax:  start.Add(time.Millisecond),
+			DurationMin:   10 * time.Millisecond,
+			Tags:          map[string]string{"error": "false", "foo": "bar", "env": "prod"},
+		}
+		ids, err := sr.FindTraceIDs(ctx, query)
+		require.NoError(t, err)
+		require.Equal(t, []model.TraceID{traceID}, ids)
+
+		// An error span does not invalidate predicates satisfied by the non-error spans.
+		write(3, "refund", 20*time.Millisecond, model.Bool("error", true), model.String("event", "declined"))
+		ids, err = sr.FindTraceIDs(ctx, query)
+		require.NoError(t, err)
+		assert.Equal(t, []model.TraceID{traceID}, ids)
+
+		query.Tags["event"] = "declined"
+		ids, err = sr.FindTraceIDs(ctx, query)
+		require.NoError(t, err)
+		assert.Empty(t, ids)
+	})
+}
+
 func TestErrorFalseSpanFilteringEdgeCases(t *testing.T) {
 	t.Parallel()
 	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, sr spanstore.Reader) {

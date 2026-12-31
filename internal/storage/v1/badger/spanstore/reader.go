@@ -564,7 +564,7 @@ func (r *TraceReader) filterNonErrorTraceIDs(
 			if traceErr != nil {
 				return nil, traceErr
 			}
-			if len(traces) == 0 || !traceHasMatchingNonErrorSpan(traces[0], query) {
+			if len(traces) == 0 || !traceMatchesNonErrorQuery(traces[0], query) {
 				continue
 			}
 		}
@@ -577,44 +577,40 @@ func (r *TraceReader) filterNonErrorTraceIDs(
 	return result, nil
 }
 
-func traceHasMatchingNonErrorSpan(trace *model.Trace, query *spanstore.TraceQueryParameters) bool {
+func traceMatchesNonErrorQuery(trace *model.Trace, query *spanstore.TraceQueryParameters) bool {
 	minStart := model.TimeAsEpochMicroseconds(query.StartTimeMin)
 	maxStart := model.TimeAsEpochMicroseconds(query.StartTimeMax)
 	minDur := model.DurationAsMicroseconds(query.DurationMin)
 	maxDur := model.DurationAsMicroseconds(query.DurationMax)
 
+	// The indexes intersect by trace ID, so eligible spans can satisfy different predicates.
+	remainingTags := make(map[string]string, len(query.Tags))
+	for key, value := range query.Tags {
+		if key != errorTag {
+			remainingTags[key] = value
+		}
+	}
+	operationMatched := query.OperationName == ""
+	durationMatched := false
+
 	for _, span := range trace.Spans {
 		if span.Process == nil || span.Process.ServiceName != query.ServiceName {
 			continue
 		}
-		if query.OperationName != "" && span.OperationName != query.OperationName {
-			continue
-		}
 		spanStart := model.TimeAsEpochMicroseconds(span.StartTime)
-		if spanStart < minStart || spanStart > maxStart {
+		if spanStart < minStart || spanStart > maxStart || spanHasTag(span, errorTag, "true") {
 			continue
 		}
+
+		operationMatched = operationMatched || span.OperationName == query.OperationName
 		spanDur := model.DurationAsMicroseconds(span.Duration)
-		if minDur != 0 && spanDur < minDur {
-			continue
-		}
-		if maxDur != 0 && spanDur > maxDur {
-			continue
-		}
-		if spanHasTag(span, errorTag, "true") {
-			continue
-		}
-		tagsMatch := true
-		for k, v := range query.Tags {
-			if k == errorTag {
-				continue
-			}
-			if !spanHasTag(span, k, v) {
-				tagsMatch = false
-				break
+		durationMatched = durationMatched || (spanDur >= minDur && (maxDur == 0 || spanDur <= maxDur))
+		for key, value := range remainingTags {
+			if spanHasTag(span, key, value) {
+				delete(remainingTags, key)
 			}
 		}
-		if tagsMatch {
+		if operationMatched && durationMatched && len(remainingTags) == 0 {
 			return true
 		}
 	}
