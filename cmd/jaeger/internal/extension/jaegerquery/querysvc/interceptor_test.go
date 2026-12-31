@@ -24,20 +24,22 @@ import (
 // fakeReader is a minimal tracestore.Reader that records the query and the context it received
 // and yields a single configured batch (or error).
 type fakeReader struct {
-	gotQuery        tracestore.TraceQueryParams
-	gotSpanQuery    tracestore.SpanQueryParams
-	gotCtx          context.Context
-	findCalled      bool
-	batch           []ptrace.Traces
-	err             error
-	leadingErr      error
-	summaryCalled   bool
-	gotSummaryQuery tracestore.TraceQueryParams
-	summaries       []tracestore.TraceSummary
-	summaryErr      error
-	capabilities    *tracestore.SearchCapabilities
-	capabilityReads int
-	nextPageToken   string
+	gotQuery           tracestore.TraceQueryParams
+	gotSpanQuery       tracestore.SpanQueryParams
+	gotFindTraceIDsCtx context.Context
+	gotFindSpansCtx    context.Context
+	gotGetTracesCtx    context.Context
+	findCalled         bool
+	batch              []ptrace.Traces
+	err                error
+	leadingErr         error
+	summaryCalled      bool
+	gotSummaryQuery    tracestore.TraceQueryParams
+	summaries          []tracestore.TraceSummary
+	summaryErr         error
+	capabilities       *tracestore.SearchCapabilities
+	capabilityReads    int
+	nextPageToken      string
 }
 
 // SearchCapabilities answers for a backend that searches every service and evaluates no filter
@@ -50,20 +52,8 @@ func (f *fakeReader) SearchCapabilities(context.Context) (tracestore.SearchCapab
 	return *f.capabilities, nil
 }
 
-func (f *fakeReader) FindTraces(ctx context.Context, q tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	f.findCalled = true
-	f.gotQuery = q
-	f.gotCtx = ctx
-	return func(yield func([]ptrace.Traces, error) bool) {
-		if f.err != nil {
-			yield(nil, f.err)
-			return
-		}
-		yield(f.batch, nil)
-	}
-}
-
-func (f *fakeReader) GetTraces(_ context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (f *fakeReader) GetTraces(ctx context.Context, _ ...tracestore.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+	f.gotGetTracesCtx = ctx
 	return func(yield func([]ptrace.Traces, error) bool) {
 		if f.leadingErr != nil {
 			if !yield(nil, f.leadingErr) {
@@ -78,14 +68,22 @@ func (f *fakeReader) GetTraces(_ context.Context, _ ...tracestore.GetTraceParams
 	}
 }
 
-func (*fakeReader) FindTraceIDs(context.Context, tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
-	return func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {}
+// FindTraceIDs finds one trace, which GetTraces answers with the configured batch.
+func (f *fakeReader) FindTraceIDs(ctx context.Context, q tracestore.TraceQueryParams) iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error] {
+	f.findCalled = true
+	f.gotQuery = q
+	f.gotFindTraceIDsCtx = ctx
+	return func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+		yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{
+			Results: []tracestore.FoundTraceID{{TraceID: pcommon.TraceID{1}}},
+		}, nil)
+	}
 }
 
 func (f *fakeReader) FindSpans(ctx context.Context, q tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
 	f.findCalled = true
 	f.gotSpanQuery = q
-	f.gotCtx = ctx
+	f.gotFindSpansCtx = ctx
 	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
 		if f.leadingErr != nil {
 			if !yield(tracestore.PageChunk[ptrace.Traces]{}, f.leadingErr) {
@@ -133,10 +131,6 @@ func (f *fakeReader) FindTraceSummaries(_ context.Context, q tracestore.TraceQue
 type multiBatchReader struct {
 	*fakeReader
 	batches [][]ptrace.Traces
-}
-
-func (r *multiBatchReader) FindTraces(context.Context, tracestore.TraceQueryParams) iter.Seq2[[]ptrace.Traces, error] {
-	return r.yieldBatches
 }
 
 func (r *multiBatchReader) FindSpans(context.Context, tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
@@ -253,19 +247,13 @@ func searchSpansQuery(q SpanQueryParams) SpanQueryParams {
 // serviceFilter builds the predicate `resource.service == name`, which is how an access-control
 // interceptor scopes a search to a service the caller may read.
 func serviceFilter(name string) *expression.Call {
-	return &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-		&expression.FieldRef{Level: expression.LevelResource, Name: expression.ResourceFieldService},
-		&expression.StringValue{Value: name},
-	}}
+	return p.Resource().Service.Eq(p.String(name))
 }
 
 // routeFilter builds the predicate `span.http.route == "/cart"`, a predicate qualified by the
 // level it applies to.
 func routeFilter() *expression.Call {
-	return &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-		&expression.AttributeRef{Key: "http.route", Level: expression.LevelSpan},
-		&expression.AnyValue{Value: "/cart"},
-	}}
+	return p.Span().Attr("http.route").Eq("/cart")
 }
 
 func narrowSpansTo(filter *expression.Call) func(queryinterceptor.SpanQuery) (queryinterceptor.SpanQuery, error) {
@@ -348,13 +336,14 @@ func attributesWith(key, val string) pcommon.Map {
 }
 
 func TestFindTraces_AppliesQueryAndResultHooks(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("secret", "value")}
 	qs := interceptedService(next, fakeInterceptor{
 		onQuery:  narrowTo(serviceFilter("gated")),
 		onResult: redactResult("secret"),
 	})
 
-	out, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+	out, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 		ServiceName: "original",
 	})))
 	require.NoError(t, err)
@@ -368,6 +357,7 @@ func TestFindTraces_AppliesQueryAndResultHooks(t *testing.T) {
 // the filter; what reaches storage is the shape the backend declared it evaluates, chosen once
 // after the interceptor has had its say.
 func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("a scalar query is shown as a filter", func(t *testing.T) {
 		var seen queryinterceptor.TraceQuery
 		next := &fakeReader{batch: tracesWith("k", "v")}
@@ -379,7 +369,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "original",
 			Attributes:  attributesWith("http.method", "GET"),
 		})))
@@ -400,7 +390,6 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 	// it applies to still names that level. An access-control interceptor keys on the level, and
 	// would otherwise judge a predicate the caller never sent.
 	t.Run("a caller's filter keeps the level it named", func(t *testing.T) {
-		enableStructuredFilters(t)
 		sent := routeFilter()
 		var seen queryinterceptor.TraceQuery
 		next := &fakeReader{batch: tracesWith("k", "v")}
@@ -411,7 +400,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: sent,
 		})))
 		require.NoError(t, err)
@@ -423,7 +412,6 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 	})
 
 	t.Run("a filter reaches a backend that evaluates one", func(t *testing.T) {
-		enableStructuredFilters(t)
 		filter := routeFilter()
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = &tracestore.SearchCapabilities{
@@ -435,7 +423,7 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 		}
 		qs := interceptedService(next, fakeInterceptor{})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: filter,
 		})))
 		require.NoError(t, err)
@@ -449,15 +437,14 @@ func TestFindTraces_ShowsEveryPredicateAsAFilter(t *testing.T) {
 // after OnTraceQuery, so a predicate an interceptor added is refused on the same terms as the caller's
 // own.
 func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("the backend evaluates no filter and the fields cannot carry it", func(t *testing.T) {
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		qs := interceptedService(next, fakeInterceptor{
-			onQuery: narrowTo(&expression.Call{Op: expression.OpOr, Args: []expression.Expression{
-				serviceFilter("a"), serviceFilter("b"),
-			}}),
+			onQuery: narrowTo(p.Or(serviceFilter("a"), serviceFilter("b"))),
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "original",
 		})))
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
@@ -465,7 +452,6 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 	})
 
 	t.Run("the backend evaluates filters but not this level", func(t *testing.T) {
-		enableStructuredFilters(t)
 		spanPredicate := routeFilter()
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = &tracestore.SearchCapabilities{
@@ -476,12 +462,10 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 			},
 		}
 		qs := interceptedService(next, fakeInterceptor{
-			onQuery: narrowTo(&expression.Call{Op: expression.OpAnd, Args: []expression.Expression{
-				spanPredicate, serviceFilter("gated"),
-			}}),
+			onQuery: narrowTo(p.And(spanPredicate, serviceFilter("gated"))),
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: spanPredicate,
 		})))
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
@@ -496,6 +480,7 @@ func TestFindTraces_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 // the missing one by matching everything, silently undoing the narrowing an access-control
 // interceptor exists to apply.
 func TestFindTraces_RefusesAnInvalidInterceptorFilter(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name        string
 		filter      *expression.Call
@@ -506,6 +491,8 @@ func TestFindTraces_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 			expectedErr: "widen the search to everything in the time range",
 		},
 		{
+			// The builder's And of one predicate is that predicate, so the conjunction of one, the
+			// unknown operator and the missing operand below are built by hand.
 			name:        "a conjunction of one",
 			filter:      &expression.Call{Op: expression.OpAnd, Args: []expression.Expression{serviceFilter("gated")}},
 			expectedErr: `operator "and" takes at least two arguments`,
@@ -530,13 +517,13 @@ func TestFindTraces_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 			next := &fakeReader{batch: tracesWith("k", "v")}
 			qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(test.filter)})
 
-			_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+			_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 				ServiceName: "original",
 			})))
 			require.ErrorIs(t, err, ErrInterceptorFilter)
 			require.ErrorContains(t, err, test.expectedErr)
 			assert.False(t, next.findCalled, "storage must not be queried")
-			assert.False(t, IsBadRequest(err), "the caller's request was fine")
+			require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 		})
 	}
 }
@@ -564,15 +551,15 @@ func filterCapableBackend() *tracestore.SearchCapabilities {
 // attribute more widely than an unqualified filter reference: Elasticsearch reads the legacy tag
 // search over the event location too, while the filter's unqualified default is span-or-resource.
 func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("an interceptor that changes nothing", func(t *testing.T) {
-		enableStructuredFilters(t)
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = filterCapableBackend()
 		qs := interceptedService(next, fakeInterceptor{})
 
 		attributes := pcommon.NewMap()
 		attributes.PutStr("http.route", "/cart")
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 			Attributes:  attributes,
 		})))
@@ -583,16 +570,12 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 	})
 
 	t.Run("an interceptor that narrows the filter", func(t *testing.T) {
-		enableStructuredFilters(t)
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = filterCapableBackend()
-		narrowed := &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-			&expression.FieldRef{Name: expression.ResourceFieldService, Level: expression.LevelResource},
-			&expression.StringValue{Value: "gated"},
-		}}
+		narrowed := serviceFilter("gated")
 		qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(narrowed)})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 		})))
 		require.NoError(t, err)
@@ -600,7 +583,6 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 	})
 
 	t.Run("an interceptor that changes only the envelope", func(t *testing.T) {
-		enableStructuredFilters(t)
 		narrowedEnd := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = filterCapableBackend()
@@ -611,7 +593,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 			},
 		})
 
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			ServiceName: "cart",
 			SearchDepth: 7,
 		})))
@@ -619,20 +601,16 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 		assert.Nil(t, next.gotQuery.Filter, "the predicates are still the legacy ones")
 		assert.Equal(t, "cart", next.gotQuery.ServiceName)
 		assert.Equal(t, narrowedEnd, next.gotQuery.StartTimeMax, "the envelope change survives")
-		assert.Equal(t, 7, next.gotQuery.SearchDepth, "the result bound is not the interceptor's to change")
+		assert.EqualValues(t, 7, next.gotQuery.SearchDepth, "the result bound is not the interceptor's to change")
 	})
 
 	t.Run("a caller's own filter is unaffected by the rule", func(t *testing.T) {
-		enableStructuredFilters(t)
 		next := &fakeReader{batch: tracesWith("k", "v")}
 		next.capabilities = filterCapableBackend()
 		qs := interceptedService(next, fakeInterceptor{})
 
-		filter := &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-			&expression.FieldRef{Name: expression.ResourceFieldService, Level: expression.LevelResource},
-			&expression.AnyValue{Value: "cart"},
-		}}
-		_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+		filter := p.Resource().Service.Eq("cart")
+		_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 			Filter: filter,
 		})))
 		require.NoError(t, err)
@@ -645,7 +623,7 @@ func TestFindTraces_LeavesALegacyQueryAloneWhenNothingChangedIt(t *testing.T) {
 // gains a restriction from the first interceptor; the second returns no filter. Comparing only the
 // ends would see nil on both and send the query to storage in its original, unrestricted shape.
 func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
-	enableStructuredFilters(t)
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
 	qs := interceptedService(next,
@@ -653,11 +631,11 @@ func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
 		fakeInterceptor{onQuery: narrowTo(nil)},
 	)
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, ErrInterceptorFilter)
 	require.ErrorContains(t, err, "widen the search")
 	assert.False(t, next.findCalled, "storage must not be queried")
-	assert.False(t, IsBadRequest(err), "the caller's request was fine")
+	require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 }
 
 // TestFindTraces_FinalizesAnInterceptorFilter pins that a predicate an interceptor adds reaches
@@ -665,75 +643,45 @@ func TestFindTraces_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
 // compared to, and its comparisons turned so the reference comes first. Only checking the structure
 // would hand a backend an unread string where it expects a length of time.
 func TestFindTraces_FinalizesAnInterceptorFilter(t *testing.T) {
+	serveFindTraces(t)
 	tests := []struct {
 		name     string
 		returned *expression.Call
 		expected *expression.Call
 	}{
 		{
-			name: "a duration compared against the field that holds one",
-			returned: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "2s"},
-			}},
-			expected: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.DurationValue{Value: 2 * time.Second},
-			}},
+			name:     "a duration compared against the field that holds one",
+			returned: p.Span().Duration.Gt("2s"),
+			expected: p.Span().Duration.Gt(p.Duration(2 * time.Second)),
 		},
 		{
-			name: "an instant compared against a timestamp field",
-			returned: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldStartTime, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "2026-08-18T00:00:00Z"},
-			}},
-			expected: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldStartTime, Level: expression.LevelSpan},
-				&expression.TimestampValue{Value: time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)},
-			}},
+			name:     "an instant compared against a timestamp field",
+			returned: p.Span().StartTime.Lt("2026-08-18T00:00:00Z"),
+			expected: p.Span().StartTime.Lt(&expression.TimestampValue{Value: time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)}),
 		},
 		{
-			name: "a comparison written with the constant on the left",
-			returned: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.AnyValue{Value: "2s"},
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-			}},
-			expected: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.DurationValue{Value: 2 * time.Second},
-			}},
+			name:     "a comparison written with the constant on the left",
+			returned: p.Compare(expression.OpGt, p.RefOf(&expression.AnyValue{Value: "2s"}), p.Span().Duration),
+			expected: p.Span().Duration.Lt(p.Duration(2 * time.Second)),
 		},
 		{
-			name: "a typed list against an attribute",
-			returned: &expression.Call{Op: expression.OpIn, Args: []expression.Expression{
-				&expression.AttributeRef{Key: "http.status_code"},
-				&expression.List{Values: []string{"500", "503"}, Type: expression.ValueTypeInt},
-			}},
-			expected: &expression.Call{Op: expression.OpIn, Args: []expression.Expression{
-				&expression.AttributeRef{Key: "http.status_code"},
-				&expression.List{Values: []string{"500", "503"}, Type: expression.ValueTypeInt},
-			}},
+			name:     "a typed list against an attribute",
+			returned: p.Attr("http.status_code").In(p.List(expression.ValueTypeInt, "500", "503")),
+			expected: p.Attr("http.status_code").In(p.List(expression.ValueTypeInt, "500", "503")),
 		},
 		{
-			name: "a word one of the closed sets holds",
-			returned: &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldKind, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "server"},
-			}},
-			expected: &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldKind, Level: expression.LevelSpan},
-				&expression.StringValue{Value: "server"},
-			}},
+			name:     "a word one of the closed sets holds",
+			returned: p.Span().Kind.Eq("server"),
+			expected: p.Span().Kind.Eq(p.String("server")),
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			enableStructuredFilters(t)
 			next := &fakeReader{batch: tracesWith("k", "v")}
 			next.capabilities = filterCapableBackend()
 			qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(test.returned)})
 
-			_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+			_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 				ServiceName: "original",
 			})))
 			require.NoError(t, err)
@@ -746,28 +694,26 @@ func TestFindTraces_FinalizesAnInterceptorFilter(t *testing.T) {
 // interceptor's filter can refuse it for the same reason a caller's is refused, and the caller is
 // told the interceptor was at fault rather than blamed for its own request.
 func TestFindTraces_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
-	enableStructuredFilters(t)
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
-	returned := &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-		&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-		&expression.AnyValue{Value: "banana"},
-	}}
+	returned := p.Span().Duration.Gt("banana")
 	qs := interceptedService(next, fakeInterceptor{onQuery: narrowTo(returned)})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{
 		ServiceName: "original",
 	})))
 	require.ErrorIs(t, err, ErrInterceptorFilter)
 	require.ErrorContains(t, err, `cannot compare span.duration against "banana"`)
 	assert.False(t, next.findCalled, "storage must not be queried")
-	assert.False(t, IsBadRequest(err), "the caller's request was fine")
+	require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 }
 
 // TestFindTraces_AllowsNoFilterForAPredicatelessQuery is the other side of the nil rule: a search
 // of the time range alone has no filter to begin with, so an interceptor that leaves it that way
 // has widened nothing and the search proceeds.
 func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	var seen queryinterceptor.TraceQuery
 	qs := interceptedService(next, fakeInterceptor{
@@ -777,7 +723,7 @@ func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
 		},
 	})
 
-	out, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	out, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Len(t, out, 1)
 	assert.Nil(t, seen.Filter, "there were no predicates to show")
@@ -785,25 +731,27 @@ func TestFindTraces_AllowsNoFilterForAPredicatelessQuery(t *testing.T) {
 }
 
 func TestFindTraces_QueryRejectionSkipsStorage(t *testing.T) {
+	serveFindTraces(t)
 	sentinel := errors.New("denied")
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{
 		onQuery: func(q queryinterceptor.TraceQuery) (queryinterceptor.TraceQuery, error) { return q, sentinel },
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, sentinel)
 	assert.False(t, next.findCalled, "storage must not be queried when the query is rejected")
 }
 
 func TestFindTraces_ResultErrorAborts(t *testing.T) {
+	serveFindTraces(t)
 	sentinel := errors.New("sanitize failed")
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{
 		onResult: func([]ptrace.Traces) ([]ptrace.Traces, error) { return nil, sentinel },
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.ErrorIs(t, err, sentinel)
 }
 
@@ -888,8 +836,9 @@ func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]p
 }
 
 func TestFindTraces_ResultErrorStopsIteration(t *testing.T) {
+	serveFindTraces(t)
 	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
-		return qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{}))
+		return FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{}))
 	})
 }
 
@@ -906,6 +855,7 @@ func TestGetTraces_ResultErrorStopsIteration(t *testing.T) {
 // range loop breaks, yield returns false and the interception must return rather than pull the
 // next batch.
 func TestInterceptedSearch_EarlyStop(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("FindTraces: on a batch", func(t *testing.T) {
 		next := &multiBatchReader{
 			fakeReader: &fakeReader{},
@@ -919,7 +869,7 @@ func TestInterceptedSearch_EarlyStop(t *testing.T) {
 			},
 		})
 
-		for range qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})) {
+		for range FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})) {
 			break
 		}
 		assert.Equal(t, 1, onResultCalls, "the second batch must never be fetched")
@@ -969,6 +919,7 @@ func TestInterceptedSearch_EarlyStop(t *testing.T) {
 }
 
 func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("v", "0")}
 	var order []string
 	first := fakeInterceptor{onQuery: func(q queryinterceptor.TraceQuery) (queryinterceptor.TraceQuery, error) {
@@ -983,7 +934,7 @@ func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
 	}}
 	qs := interceptedService(next, first, second)
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"first", "second"}, order)
 }
@@ -991,6 +942,7 @@ func TestFindTraces_ChainAppliesInOrder(t *testing.T) {
 type ctxKey struct{}
 
 func TestFindTraces_ThreadsQueryContextToStorageAndResult(t *testing.T) {
+	serveFindTraces(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	var resultSaw any
 	qs := interceptedService(next, fakeInterceptor{
@@ -1003,9 +955,10 @@ func TestFindTraces_ThreadsQueryContextToStorageAndResult(t *testing.T) {
 		},
 	})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
-	assert.Equal(t, "from-onquery", next.gotCtx.Value(ctxKey{}), "the storage reader must see the context OnTraceQuery returned")
+	assert.Equal(t, "from-onquery", next.gotFindTraceIDsCtx.Value(ctxKey{}), "the search for trace IDs must see the context OnTraceQuery returned")
+	assert.Equal(t, "from-onquery", next.gotGetTracesCtx.Value(ctxKey{}), "the request for the traces must see the context OnTraceQuery returned")
 	assert.Equal(t, "from-onquery", resultSaw, "OnTraceResult must see the context OnTraceQuery returned")
 }
 
@@ -1020,6 +973,7 @@ func countingResultCtx(seen *[]int) func(context.Context) context.Context {
 }
 
 func TestFindTraces_ThreadsResultContextAcrossBatches(t *testing.T) {
+	serveFindTraces(t)
 	next := &multiBatchReader{
 		fakeReader: &fakeReader{},
 		batches:    [][]ptrace.Traces{tracesWith("k", "1"), tracesWith("k", "2")},
@@ -1027,13 +981,13 @@ func TestFindTraces_ThreadsResultContextAcrossBatches(t *testing.T) {
 	var seen []int
 	qs := interceptedService(next, fakeInterceptor{onResultCtx: countingResultCtx(&seen)})
 
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{})))
+	_, err := collectTraces(FindTraces(t.Context(), qs, searchQuery(TraceQueryParams{})))
 	require.NoError(t, err)
 	assert.Equal(t, []int{0, 1}, seen, "OnTraceResult's returned context must thread into the next batch")
 }
 
 func TestFindSpans_AppliesQueryAndResultHooks(t *testing.T) {
-	enableStructuredFilters(t)
+	enablePagination(t)
 	narrowedEnd := time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)
 	next := &fakeReader{batch: tracesWith("secret", "value"), nextPageToken: "next"}
 	next.capabilities = filterCapableBackend()
@@ -1067,6 +1021,8 @@ func TestFindSpans_PaginationSurvivesTheInterceptors(t *testing.T) {
 	enablePagination(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
+	next.capabilities.SpanSorting = true
+	order := []tracestore.SpanSortOrder{tracestore.OrderBySpanField("duration", tracestore.SortDescending)}
 	qs := interceptedService(next, fakeInterceptor{
 		onSpanQuery: func(q queryinterceptor.SpanQuery) (queryinterceptor.SpanQuery, error) {
 			return q, nil
@@ -1076,14 +1032,15 @@ func TestFindSpans_PaginationSurvivesTheInterceptors(t *testing.T) {
 	_, err := collectSpans(qs.FindSpans(t.Context(), SpanQueryParams{
 		StartTimeMin: testWindowStart,
 		StartTimeMax: testWindowEnd,
+		OrderBy:      order,
 		Pagination:   Pagination{PageSize: 10},
 	}))
 	require.NoError(t, err)
+	assert.Equal(t, order, next.gotSpanQuery.OrderBy)
 	assert.Equal(t, tracestore.Pagination{PageSize: 10}, next.gotSpanQuery.Pagination, "the page size must reach storage")
 }
 
 func TestFindSpans_OnErrorInResponse(t *testing.T) {
-	enableStructuredFilters(t)
 	onResultCalled := 0
 	next := &fakeReader{batch: tracesWith("secret", "value"), err: errors.New("failure")}
 	next.capabilities = filterCapableBackend()
@@ -1105,7 +1062,6 @@ func TestFindSpans_OnErrorInResponse(t *testing.T) {
 // the interceptor verbatim, level qualifiers included, and then reaches a backend that evaluates
 // filters unchanged. There is no shape to convert, so nothing is lost on either hop.
 func TestFindSpans_HandsTheFilterToTheInterceptorAndStorage(t *testing.T) {
-	enableStructuredFilters(t)
 	sent := routeFilter()
 	var seen queryinterceptor.SpanQuery
 	next := &fakeReader{batch: tracesWith("k", "v")}
@@ -1137,7 +1093,6 @@ func TestFindSpans_HandsTheFilterToTheInterceptorAndStorage(t *testing.T) {
 // rewritten into the legacy fields; a span search has no such shape, so the filter is refused
 // rather than sent to a reader that never said it could evaluate it.
 func TestFindSpans_RefusesAFilterTheBackendDoesNotEvaluate(t *testing.T) {
-	enableStructuredFilters(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = &tracestore.SearchCapabilities{SpanSearch: true}
 	qs := interceptedService(next)
@@ -1146,7 +1101,7 @@ func TestFindSpans_RefusesAFilterTheBackendDoesNotEvaluate(t *testing.T) {
 		Filter: serviceFilter("cart"),
 	})))
 	require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
-	assert.True(t, IsBadRequest(err))
+	require.ErrorIs(t, err, errors.ErrUnsupported)
 	assert.False(t, next.findCalled, "storage must not be queried")
 }
 
@@ -1154,7 +1109,6 @@ func TestFindSpans_RefusesAFilterTheBackendDoesNotEvaluate(t *testing.T) {
 // the interceptor's output and not only to what the caller sent: the check runs after OnSpanQuery,
 // so a predicate an interceptor added is refused on the same terms as the caller's own.
 func TestFindSpans_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
-	enableStructuredFilters(t)
 	spanPredicate := routeFilter()
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = &tracestore.SearchCapabilities{
@@ -1166,9 +1120,7 @@ func TestFindSpans_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 		},
 	}
 	qs := interceptedService(next, fakeInterceptor{
-		onSpanQuery: narrowSpansTo(&expression.Call{Op: expression.OpAnd, Args: []expression.Expression{
-			spanPredicate, serviceFilter("gated"),
-		}}),
+		onSpanQuery: narrowSpansTo(p.And(spanPredicate, serviceFilter("gated"))),
 	})
 
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
@@ -1179,46 +1131,21 @@ func TestFindSpans_RefusesAPredicateTheBackendCannotServe(t *testing.T) {
 	assert.False(t, next.findCalled, "storage must not be queried")
 }
 
-// TestFindSpans_RefusesACallerFilterTheDeploymentDoesNotAccept covers the two refusals that
-// depend on nothing the backend declared: the feature gate, and a filter that does not finalize.
-// Both are the caller's to fix, so both read as a bad request, and neither reaches storage.
-func TestFindSpans_RefusesACallerFilterTheDeploymentDoesNotAccept(t *testing.T) {
-	t.Run("with the filter gate off", func(t *testing.T) {
-		setStructuredFilters(t, false)
-		next := &fakeReader{batch: tracesWith("k", "v")}
-		qs := interceptedService(next)
+// TestFindSpans_RefusesACallerFilterThatDoesNotFinalize covers a refusal that does not depend on
+// what the backend declared: a caller's filter that does not finalize. The filter is the caller's
+// to fix, so the refusal reads as a bad request and the search does not reach storage.
+func TestFindSpans_RefusesACallerFilterThatDoesNotFinalize(t *testing.T) {
+	next := &fakeReader{batch: tracesWith("k", "v")}
+	qs := interceptedService(next)
 
-		_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
-			Filter: serviceFilter("cart"),
-		})))
-		require.ErrorIs(t, err, ErrFilterDisabled)
-		assert.True(t, IsBadRequest(err))
-		assert.False(t, next.findCalled, "storage must not be queried")
-	})
-
-	t.Run("with the filter gate off and no filter", func(t *testing.T) {
-		setStructuredFilters(t, false)
-		next := &fakeReader{batch: tracesWith("k", "v")}
-		qs := interceptedService(next)
-
-		out, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{})))
-		require.NoError(t, err, "the gate governs filters, and this search sent none")
-		assert.Len(t, out, 1)
-	})
-
-	t.Run("a filter that does not finalize", func(t *testing.T) {
-		enableStructuredFilters(t)
-		next := &fakeReader{batch: tracesWith("k", "v")}
-		qs := interceptedService(next)
-
-		_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
-			Filter: &expression.Call{Op: expression.OpAnd, Args: []expression.Expression{serviceFilter("cart")}},
-		})))
-		require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
-		require.ErrorContains(t, err, `operator "and" takes at least two arguments`)
-		assert.True(t, IsBadRequest(err))
-		assert.False(t, next.findCalled, "storage must not be queried")
-	})
+	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
+		// A conjunction of one is a tree the builder cannot spell.
+		Filter: &expression.Call{Op: expression.OpAnd, Args: []expression.Expression{serviceFilter("cart")}},
+	})))
+	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
+	require.ErrorContains(t, err, `operator "and" takes at least two arguments`)
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+	assert.False(t, next.findCalled, "storage must not be queried")
 }
 
 // TestFindSpans_RefusesAnInvalidInterceptorFilter covers what an interceptor can return that
@@ -1233,6 +1160,8 @@ func TestFindSpans_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 		expectedErr string
 	}{
 		{
+			// The builder's And of one predicate is that predicate, so the conjunction of one, the
+			// unknown operator and the missing operand below are built by hand.
 			name:        "a conjunction of one",
 			filter:      &expression.Call{Op: expression.OpAnd, Args: []expression.Expression{serviceFilter("gated")}},
 			expectedErr: `operator "and" takes at least two arguments`,
@@ -1254,7 +1183,6 @@ func TestFindSpans_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			enableStructuredFilters(t)
 			next := &fakeReader{batch: tracesWith("k", "v")}
 			qs := interceptedService(next, fakeInterceptor{onSpanQuery: narrowSpansTo(test.filter)})
 
@@ -1264,7 +1192,7 @@ func TestFindSpans_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 			require.ErrorIs(t, err, ErrInterceptorFilter)
 			require.ErrorContains(t, err, test.expectedErr)
 			assert.False(t, next.findCalled, "storage must not be queried")
-			assert.False(t, IsBadRequest(err), "the caller's request was fine")
+			require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 		})
 	}
 }
@@ -1273,7 +1201,6 @@ func TestFindSpans_RefusesAnInvalidInterceptorFilter(t *testing.T) {
 // chain: a predicate the first interceptor adds is a restriction the second cannot remove, even
 // though the query had no filter when the chain started.
 func TestFindSpans_RefusesAFilterALaterInterceptorDrops(t *testing.T) {
-	enableStructuredFilters(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
 	qs := interceptedService(next,
@@ -1298,64 +1225,33 @@ func TestFindSpans_FinalizesAnInterceptorFilter(t *testing.T) {
 		expected *expression.Call
 	}{
 		{
-			name: "a duration compared against the field that holds one",
-			returned: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "2s"},
-			}},
-			expected: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.DurationValue{Value: 2 * time.Second},
-			}},
+			name:     "a duration compared against the field that holds one",
+			returned: p.Span().Duration.Gt("2s"),
+			expected: p.Span().Duration.Gt(p.Duration(2 * time.Second)),
 		},
 		{
-			name: "an instant compared against a timestamp field",
-			returned: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldStartTime, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "2026-08-18T00:00:00Z"},
-			}},
-			expected: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldStartTime, Level: expression.LevelSpan},
-				&expression.TimestampValue{Value: time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)},
-			}},
+			name:     "an instant compared against a timestamp field",
+			returned: p.Span().StartTime.Lt("2026-08-18T00:00:00Z"),
+			expected: p.Span().StartTime.Lt(&expression.TimestampValue{Value: time.Date(2026, 8, 18, 0, 0, 0, 0, time.UTC)}),
 		},
 		{
-			name: "a comparison written with the constant on the left",
-			returned: &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-				&expression.AnyValue{Value: "2s"},
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-			}},
-			expected: &expression.Call{Op: expression.OpLt, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-				&expression.DurationValue{Value: 2 * time.Second},
-			}},
+			name:     "a comparison written with the constant on the left",
+			returned: p.Compare(expression.OpGt, p.RefOf(&expression.AnyValue{Value: "2s"}), p.Span().Duration),
+			expected: p.Span().Duration.Lt(p.Duration(2 * time.Second)),
 		},
 		{
-			name: "a typed list against an attribute",
-			returned: &expression.Call{Op: expression.OpIn, Args: []expression.Expression{
-				&expression.AttributeRef{Key: "http.status_code"},
-				&expression.List{Values: []string{"500", "503"}, Type: expression.ValueTypeInt},
-			}},
-			expected: &expression.Call{Op: expression.OpIn, Args: []expression.Expression{
-				&expression.AttributeRef{Key: "http.status_code"},
-				&expression.List{Values: []string{"500", "503"}, Type: expression.ValueTypeInt},
-			}},
+			name:     "a typed list against an attribute",
+			returned: p.Attr("http.status_code").In(p.List(expression.ValueTypeInt, "500", "503")),
+			expected: p.Attr("http.status_code").In(p.List(expression.ValueTypeInt, "500", "503")),
 		},
 		{
-			name: "a word one of the closed sets holds",
-			returned: &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldKind, Level: expression.LevelSpan},
-				&expression.AnyValue{Value: "server"},
-			}},
-			expected: &expression.Call{Op: expression.OpEq, Args: []expression.Expression{
-				&expression.FieldRef{Name: expression.SpanFieldKind, Level: expression.LevelSpan},
-				&expression.StringValue{Value: "server"},
-			}},
+			name:     "a word one of the closed sets holds",
+			returned: p.Span().Kind.Eq("server"),
+			expected: p.Span().Kind.Eq(p.String("server")),
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			enableStructuredFilters(t)
 			next := &fakeReader{batch: tracesWith("k", "v")}
 			next.capabilities = filterCapableBackend()
 			qs := interceptedService(next, fakeInterceptor{onSpanQuery: narrowSpansTo(test.returned)})
@@ -1373,13 +1269,9 @@ func TestFindSpans_FinalizesAnInterceptorFilter(t *testing.T) {
 // interceptor's filter can refuse it for the same reason a caller's is refused, and the caller is
 // told the interceptor was at fault rather than blamed for its own request.
 func TestFindSpans_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
-	enableStructuredFilters(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	next.capabilities = filterCapableBackend()
-	returned := &expression.Call{Op: expression.OpGt, Args: []expression.Expression{
-		&expression.FieldRef{Name: expression.SpanFieldDuration, Level: expression.LevelSpan},
-		&expression.AnyValue{Value: "banana"},
-	}}
+	returned := p.Span().Duration.Gt("banana")
 	qs := interceptedService(next, fakeInterceptor{onSpanQuery: narrowSpansTo(returned)})
 
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{
@@ -1388,7 +1280,7 @@ func TestFindSpans_RefusesAnInterceptorConstantThatWillNotParse(t *testing.T) {
 	require.ErrorIs(t, err, ErrInterceptorFilter)
 	require.ErrorContains(t, err, `cannot compare span.duration against "banana"`)
 	assert.False(t, next.findCalled, "storage must not be queried")
-	assert.False(t, IsBadRequest(err), "the caller's request was fine")
+	require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 }
 
 // TestFindSpans_AllowsNoFilterForAPredicatelessQuery is the other side of the nil rule: a search
@@ -1423,7 +1315,7 @@ func TestFindSpans_RefusedByATraceOnlyInterceptor(t *testing.T) {
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{})))
 	require.ErrorIs(t, err, queryinterceptor.ErrSpanSearchUnsupported)
 	require.NotErrorIs(t, err, ErrSpanSearchUnsupported, "the backend was not the one refusing")
-	assert.False(t, IsBadRequest(err), "the caller's request was fine")
+	require.False(t, tracestore.IsRefusal(err), "the caller's request was fine, so this is a server fault")
 	assert.False(t, next.findCalled, "storage must not be queried")
 }
 
@@ -1547,7 +1439,7 @@ func TestFindSpans_ThreadsQueryContextToStorageAndResult(t *testing.T) {
 
 	_, err := collectSpans(qs.FindSpans(t.Context(), searchSpansQuery(SpanQueryParams{})))
 	require.NoError(t, err)
-	assert.Equal(t, "from-onquery", next.gotCtx.Value(ctxKey{}), "the storage reader must see the context OnSpanQuery returned")
+	assert.Equal(t, "from-onquery", next.gotFindSpansCtx.Value(ctxKey{}), "the storage reader must see the context OnSpanQuery returned")
 	assert.Equal(t, "from-onquery", resultSaw, "OnSpanResult must see the context OnSpanQuery returned")
 }
 
@@ -1647,38 +1539,4 @@ func TestFindTraceSummaries_FallbackAppliesResultHook(t *testing.T) {
 	}
 	require.ErrorIs(t, err, assert.AnError, "the fallback's traces pass through OnTraceResult")
 	assert.Equal(t, 1, onQueryCalls, "the fallback reuses the query the interceptor already saw")
-}
-
-// TestInterceptorRunsWithTheFilterGateOff pins the interaction between the two opt-ins: an
-// interceptor is configured, jaeger.query.structuredFilters is off, and a caller sends the legacy
-// predicate fields. The interceptor still sees every predicate as a filter and can narrow it,
-// because the gate guards a filter a *caller* sent and this query carries none. Anyone running an
-// interceptor therefore needs no second opt-in, and the deployment still accepts no filter over
-// api_v3.
-func TestInterceptorRunsWithTheFilterGateOff(t *testing.T) {
-	setStructuredFilters(t, false)
-
-	var seen queryinterceptor.TraceQuery
-	next := &fakeReader{batch: tracesWith("k", "v")}
-	qs := interceptedService(next, fakeInterceptor{
-		onQuery: func(q queryinterceptor.TraceQuery) (queryinterceptor.TraceQuery, error) {
-			seen = q
-			q.Filter = serviceFilter("gated")
-			return q, nil
-		},
-	})
-
-	_, err := collectTraces(qs.FindTraces(t.Context(), searchQuery(TraceQueryParams{
-		ServiceName:  "original",
-		Attributes:   attributesWith("http.method", "GET"),
-		StartTimeMin: time.Now().Add(-time.Hour),
-		StartTimeMax: time.Now(),
-	})))
-	require.NoError(t, err)
-
-	require.NotNil(t, seen.Filter, "the interceptor is shown predicates, gate or no gate")
-	assert.Equal(t, expression.OpAnd, seen.Filter.Op)
-	assert.Len(t, seen.Filter.Args, 2, "the service and the tag both became predicates")
-	assert.Equal(t, "gated", next.gotQuery.ServiceName, "storage gets what the interceptor chose")
-	assert.Nil(t, next.gotQuery.Filter, "in the shape this backend supports")
 }

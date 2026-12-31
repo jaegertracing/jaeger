@@ -18,8 +18,9 @@ type GetTraceTopologyInput struct {
 // the tree structure as a slash-delimited sequence of span IDs from the root to
 // that span (e.g. "rootID/parentID/spanID").
 type GetTraceTopologyOutput struct {
-	TraceID string         `json:"trace_id" jsonschema:"Unique identifier for the trace"`
-	Spans   []TopologySpan `json:"spans"    jsonschema:"Flat depth-first list of spans; Path encodes parent-child relationships"`
+	TraceID        string         `json:"trace_id"         jsonschema:"Unique identifier for the trace"`
+	TotalSpanCount int            `json:"total_span_count" jsonschema:"Total number of spans in the trace. With depth 0 a shorter spans list means the per-request limit cut it; with depth > 0 truncated_children marks where the depth limit cut the tree"`
+	Spans          []TopologySpan `json:"spans"            jsonschema:"Flat depth-first list of spans (possibly truncated to server-configured limit); Path encodes parent-child relationships"`
 }
 
 // TopologySpan represents a span in the flat trace topology output.
@@ -34,6 +35,7 @@ type TopologySpan struct {
 	Path              string `json:"path"                         jsonschema:"Slash-delimited span IDs from root to this span"`
 	Service           string `json:"service"                      jsonschema:"Service name from resource attributes"`
 	SpanName          string `json:"span_name"                    jsonschema:"Span name"`
+	SpanKind          string `json:"span_kind"                    jsonschema:"Span kind in lowercase: internal, server, client, producer, or consumer. Empty when the span has no kind"`
 	StartTime         string `json:"start_time"                   jsonschema:"Span start time in RFC3339 format"`
 	DurationUs        int64  `json:"duration_us"                  jsonschema:"Span duration in microseconds"`
 	Status            string `json:"status"                       jsonschema:"Span status (Unset Ok Error)"`

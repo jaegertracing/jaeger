@@ -41,6 +41,9 @@ func (s *BadgerIntegrationStorage) initialize(t *testing.T) {
 	s.TraceReader, err = s.factory.CreateTraceReader()
 	require.NoError(t, err)
 
+	s.DependencyReader, err = s.factory.CreateDependencyReader()
+	require.NoError(t, err)
+
 	s.SamplingStore, err = s.factory.CreateSamplingStore(0)
 	require.NoError(t, err)
 }
@@ -56,7 +59,9 @@ func TestBadgerStorage(t *testing.T) {
 	})
 	s := &BadgerIntegrationStorage{
 		StorageIntegration: StorageIntegration{
-			Capabilities: capabilities.Badger(),
+			Capabilities: capabilities.
+				Badger().
+				WithoutTraceSummaries(),
 		},
 	}
 	s.CleanUp = s.cleanUp

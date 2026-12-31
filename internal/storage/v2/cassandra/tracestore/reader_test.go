@@ -6,7 +6,6 @@ package tracestore
 import (
 	"context"
 	"errors"
-	"iter"
 	"testing"
 	"time"
 
@@ -107,11 +106,16 @@ func TestGetTraces_Error(t *testing.T) {
 	reader := mocks.CoreSpanReader{}
 	reader.On("GetTrace", mock.Anything, traceID).Return([]cassdbmodel.Span(nil), errors.New("storage error"))
 	tracereader := &TraceReader{reader: &reader}
-	for _, err := range tracereader.GetTraces(context.Background(), tracestore.GetTraceParams{
+	var errs []error
+	for traces, err := range tracereader.GetTraces(context.Background(), tracestore.GetTraceParams{
 		TraceID: pcommon.TraceID(traceID),
 	}) {
-		require.ErrorContains(t, err, "storage error")
+		assert.Nil(t, traces)
+		errs = append(errs, err)
 	}
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "storage error")
+	reader.AssertExpectations(t)
 }
 
 func newTraceQueryParams(t *testing.T) tracestore.TraceQueryParams {
@@ -142,48 +146,6 @@ func TestGetTraces_StopIteration(t *testing.T) {
 		break
 	}
 	require.Equal(t, 1, count)
-}
-
-func TestFindTraces(t *testing.T) {
-	traceID := cassdbmodel.TraceID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-	dbTraces := []cassdbmodel.Trace{
-		{Spans: []cassdbmodel.Span{{TraceID: traceID, OperationName: "op"}}},
-	}
-	reader := mocks.CoreSpanReader{}
-	reader.On("FindTraces", mock.Anything, mock.Anything).Return(mockIter(dbTraces, nil))
-	tracereader := &TraceReader{reader: &reader}
-	var results []ptrace.Traces
-	for batch, err := range tracereader.FindTraces(context.Background(), newTraceQueryParams(t)) {
-		require.NoError(t, err)
-		results = append(results, batch...)
-	}
-	require.Len(t, results, 1)
-}
-
-func TestFindTraces_StopIteration(t *testing.T) {
-	traceID := cassdbmodel.TraceID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
-	dbTraces := []cassdbmodel.Trace{
-		{Spans: []cassdbmodel.Span{{TraceID: traceID, OperationName: "op1"}}},
-		{Spans: []cassdbmodel.Span{{TraceID: traceID, OperationName: "op2"}}},
-	}
-	reader := mocks.CoreSpanReader{}
-	reader.On("FindTraces", mock.Anything, mock.Anything).Return(mockIter(dbTraces, nil))
-	tracereader := &TraceReader{reader: &reader}
-	var count int
-	for range tracereader.FindTraces(context.Background(), newTraceQueryParams(t)) {
-		count++
-		break
-	}
-	require.Equal(t, 1, count)
-}
-
-func TestFindTraces_Error(t *testing.T) {
-	reader := mocks.CoreSpanReader{}
-	reader.On("FindTraces", mock.Anything, mock.Anything).Return(mockIter([]cassdbmodel.Trace{}, errors.New("find error")))
-	tracereader := &TraceReader{reader: &reader}
-	for _, err := range tracereader.FindTraces(context.Background(), newTraceQueryParams(t)) {
-		require.ErrorContains(t, err, "find error")
-	}
 }
 
 func TestFindTraceIDs(t *testing.T) {
@@ -217,23 +179,15 @@ func TestFindTraceIDs_Error(t *testing.T) {
 	reader := mocks.CoreSpanReader{}
 	reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return([]cassdbmodel.TraceID(nil), errors.New("find error"))
 	tracereader := &TraceReader{reader: &reader}
-	for _, err := range tracereader.FindTraceIDs(context.Background(), newTraceQueryParams(t)) {
-		require.ErrorContains(t, err, "find error")
+	var errs []error
+	for chunk, err := range tracereader.FindTraceIDs(context.Background(), newTraceQueryParams(t)) {
+		assert.Empty(t, chunk.Results)
+		assert.Empty(t, chunk.NextPageToken)
+		errs = append(errs, err)
 	}
-}
-
-func mockIter(traces []cassdbmodel.Trace, err error) iter.Seq2[cassdbmodel.Trace, error] {
-	return func(yield func(cassdbmodel.Trace, error) bool) {
-		if err != nil {
-			yield(cassdbmodel.Trace{}, err)
-			return
-		}
-		for _, trace := range traces {
-			if !yield(trace, err) {
-				return
-			}
-		}
-	}
+	require.Len(t, errs, 1)
+	require.ErrorContains(t, errs[0], "find error")
+	reader.AssertExpectations(t)
 }
 
 // Every Cassandra index is keyed by service name, so the reader declares that a search

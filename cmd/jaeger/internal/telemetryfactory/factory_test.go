@@ -12,7 +12,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/config/configtelemetry"
-	"go.opentelemetry.io/collector/confmap"
 	"go.opentelemetry.io/collector/consumer"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/exporter/nopexporter"
@@ -44,7 +43,7 @@ func TestFilteringTracerProvider_AllowedComponent(t *testing.T) {
 
 	ftp := &filteringTracerProvider{real: realTP, noop: noop}
 
-	for _, id := range []string{jaegerquery.ID.String(), jaegerstorage.ID.String()} {
+	for _, id := range []string{jaegerquery.ID.String(), jaegerstorage.ID.String(), "jaeger_storage/a"} {
 		t.Run(id, func(t *testing.T) {
 			tr := ftp.Tracer("test", trace.WithInstrumentationAttributes(
 				attribute.String("otelcol.component.id", id),
@@ -64,7 +63,7 @@ func TestFilteringTracerProvider_BlockedComponents(t *testing.T) {
 
 	ftp := &filteringTracerProvider{real: realTP, noop: noop}
 
-	for _, id := range []string{"otlp", "jaeger", "batch", "", "unknown_ext"} {
+	for _, id := range []string{"otlp", "otlp/jaeger_storage", "jaeger", "batch", "", "unknown_ext"} {
 		t.Run(id, func(t *testing.T) {
 			tr := ftp.Tracer("test", trace.WithInstrumentationAttributes(
 				attribute.String("otelcol.component.id", id),
@@ -164,8 +163,7 @@ func TestFilteringTracerProvider_FrameworkInjection(t *testing.T) {
 	nopExp := nopexporter.NewFactory()
 
 	set := colservice.Settings{
-		BuildInfo:     component.NewDefaultBuildInfo(),
-		CollectorConf: confmap.New(),
+		BuildInfo: component.NewDefaultBuildInfo(),
 		ReceiversConfigs: map[component.ID]component.Config{
 			component.NewID(recvType): &struct{}{},
 		},

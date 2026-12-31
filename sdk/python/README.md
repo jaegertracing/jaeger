@@ -12,7 +12,7 @@ It is a prototype: not published to PyPI and not tested by the repository's CI. 
 
 ## Getting started
 
-The toolchain is [uv](https://docs.astral.sh/uv/), as in `scripts/ai-sidecar/gemini`. `uv run` syncs the environment from `uv.lock` before each command, so there is nothing to bootstrap:
+The toolchain is [uv](https://docs.astral.sh/uv/). `uv run` syncs the environment from `uv.lock` before each command, so there is nothing to bootstrap:
 
 ```bash
 cd sdk/python
@@ -75,7 +75,7 @@ with QueryClient("localhost:16685") as client:
         print(summary.trace_id, summary.root_operation_name, summary.error_span_count)
 ```
 
-`find_trace_summaries` returns one lightweight summary per matching trace, which is what a search-results listing needs; `find_traces` returns whole spans. Both stream. The client also exposes `get_trace`, `get_services`, `get_operations` and `get_dependencies`.
+`find_trace_summaries` returns one lightweight summary per matching trace, which is what a search-results listing needs; `find_traces` returns whole spans, and requests each trace that the search finds separately. `find_trace_summaries` yields each summary as it arrives; `find_traces` reads all the summaries first, and then yields each trace as it arrives. The client also exposes `get_trace`, `get_services`, `get_operations` and `get_dependencies`.
 
 `examples/search.py` is a runnable version of the above.
 
@@ -94,7 +94,7 @@ The same query renders as the `query.*` parameters of the HTTP GET binding, with
 
 `make test` runs that example as a doctest, so it cannot drift away from what the builder emits.
 
-`Query.to_query_string()` percent-encodes the whole set for `GET /api/v3/traces`.
+`Query.to_query_string()` percent-encodes the whole set for `GET /api/v3/trace-summaries`.
 
 ## Where the protos come from
 
@@ -141,10 +141,7 @@ already taken, rather than testing whatever else is listening — a stale Jaeger
 answers queries happily, and one built before the filter existed drops it as an
 unknown proto field, so every predicate silently stops filtering.
 
-It needs two things that are easy to miss. The filter is behind the
-`jaeger.query.structuredFilters` feature gate, Alpha and off by default, so `run.sh`
-enables it; without it a query carrying a filter is refused. And OpenSearch is not
-incidental: Elasticsearch/OpenSearch is the only backend that declares filter
+OpenSearch is not incidental: Elasticsearch/OpenSearch is the only backend that declares filter
 capabilities today, so it is the only one that evaluates a filter rather than having
 it down-converted to the legacy predicate fields. It declares the span, resource and
 event levels and every operator except `some`, and the test asserts that a filter

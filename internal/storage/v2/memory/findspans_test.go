@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // spanNames collects every span's name from a ptrace.Traces, across however
@@ -35,7 +37,7 @@ func spanNames(td ptrace.Traces) []string {
 
 func writeTwoTraceStore(t *testing.T) (*Store, time.Time) {
 	t.Helper()
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -77,13 +79,7 @@ func writeTwoTraceStore(t *testing.T) (*Store, time.Time) {
 func TestFindSpans_MatchesAcrossTraces(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
-	filter := &expression.Call{
-		Op: expression.OpRegex,
-		Args: []expression.Expression{
-			&expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldName},
-			&expression.StringValue{Value: "^(GET /|handle-request)$"},
-		},
-	}
+	filter := p.Compare(expression.OpRegex, p.Span().Name, p.String("^(GET /|handle-request)$"))
 
 	var results []ptrace.Traces
 	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
@@ -131,13 +127,7 @@ func TestFindSpans_NilFilterReturnsEverySpan(t *testing.T) {
 func TestFindSpans_NoMatchesYieldsEmptyChunk(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
-	filter := &expression.Call{
-		Op: expression.OpEq,
-		Args: []expression.Expression{
-			&expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldName},
-			&expression.StringValue{Value: "nonexistent"},
-		},
-	}
+	filter := p.Span().Name.Eq(p.String("nonexistent"))
 
 	var results []ptrace.Traces
 	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
@@ -149,7 +139,7 @@ func TestFindSpans_NoMatchesYieldsEmptyChunk(t *testing.T) {
 }
 
 // TestFindSpans_ResultIsIndependentOfStore proves the clone contract FindSpans
-// shares with GetTraces/FindTraces: mutating what a caller received must not
+// shares with GetTraces: mutating what a caller received must not
 // rewrite what the store holds for the next caller.
 func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
@@ -176,7 +166,7 @@ func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 // its source: a caller rewriting a bytes-valued attribute in a FindSpans result must not rewrite
 // the stored span.
 func TestFindSpans_BytesAttributeIsIndependentOfStore(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	traces := ptrace.NewTraces()
 	rs := traces.ResourceSpans().AppendEmpty()
@@ -216,7 +206,7 @@ func TestFindSpans_CloneFailureIsReturned(t *testing.T) {
 // filtered on resource.schemaURL or scope.schemaURL, and a caller reading the field back off
 // the result, both depend on it surviving the copy.
 func TestFindSpans_PreservesSchemaURLs(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 
 	traces := ptrace.NewTraces()
@@ -232,13 +222,7 @@ func TestFindSpans_PreservesSchemaURLs(t *testing.T) {
 
 	require.NoError(t, store.WriteTraces(context.Background(), traces))
 
-	filter := &expression.Call{
-		Op: expression.OpEq,
-		Args: []expression.Expression{
-			&expression.FieldRef{Level: expression.LevelResource, Name: expression.ResourceFieldSchemaURL},
-			&expression.StringValue{Value: "https://opentelemetry.io/schemas/1.9.0"},
-		},
-	}
+	filter := p.Resource().SchemaURL.Eq(p.String("https://opentelemetry.io/schemas/1.9.0"))
 
 	var results []ptrace.Traces
 	for chunk, err := range store.FindSpans(context.Background(), tracestore.SpanQueryParams{Filter: filter}) {
@@ -274,32 +258,49 @@ func TestFindSpans_InvalidFilterShapeReturnsError(t *testing.T) {
 }
 
 func TestSearchCapabilities_DeclareSpanSearchAndFilter(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	caps, err := store.SearchCapabilities(context.Background())
 	require.NoError(t, err)
 	assert.True(t, caps.SpanSearch)
 	require.NotNil(t, caps.Filter)
 	assert.ElementsMatch(t, expression.Levels(), caps.Filter.Levels)
-	assert.ElementsMatch(t, expression.Operators(), caps.Filter.Operators)
+	assert.Subset(t, expression.Operators(), caps.Filter.Operators)
+	assert.Len(t, caps.Filter.Operators, len(expression.Operators())-len(unsupportedOperators),
+		"the store declares the vocabulary minus the operators it withholds")
+	for _, op := range unsupportedOperators {
+		assert.NotContains(t, caps.Filter.Operators, op, "the store does not evaluate %q yet", op)
+	}
+}
+
+// TestDeclaredOperatorsAreEvaluated pins that the declared capabilities and the evaluator agree:
+// every operator the store declares has a case in the validateFilterShape function, and every
+// operator it withholds is refused by that function as unsupported. An operator with the wrong
+// arguments is enough to tell the two apart, since only an unknown operator is refused that way.
+func TestDeclaredOperatorsAreEvaluated(t *testing.T) {
+	for _, op := range expression.Operators() {
+		t.Run(string(op), func(t *testing.T) {
+			err := validateFilterShape(&expression.Call{Op: op})
+			if slices.Contains(unsupportedOperators, op) {
+				require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
+				return
+			}
+			assert.NotErrorIs(t, err, tracestore.ErrFilterUnsupported,
+				"operator %q is declared but the store does not evaluate it", op)
+		})
+	}
 }
 
 // TestFindTraces_StructuredFilter pins that a TraceQueryParams.Filter reaches
-// the same evaluator FindSpans uses: FindTraces looks for a trace with at
+// the same evaluator FindSpans uses: a trace search looks for a trace with at
 // least one matching span, not the matching spans themselves.
 func TestFindTraces_StructuredFilter(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
-	filter := &expression.Call{
-		Op: expression.OpEq,
-		Args: []expression.Expression{
-			&expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldName},
-			&expression.StringValue{Value: "call-backend"},
-		},
-	}
+	filter := p.Span().Name.Eq(p.String("call-backend"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {
@@ -310,22 +311,16 @@ func TestFindTraces_StructuredFilter(t *testing.T) {
 
 	names := spanNames(traces[0])
 	assert.ElementsMatch(t, []string{"GET /", "call-backend"}, names,
-		"FindTraces returns every span of a matched trace, unlike FindSpans")
+		"a trace search returns every span of a matched trace, unlike FindSpans")
 }
 
 func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
 
-	filter := &expression.Call{
-		Op: expression.OpEq,
-		Args: []expression.Expression{
-			&expression.FieldRef{Level: expression.LevelSpan, Name: expression.SpanFieldName},
-			&expression.StringValue{Value: "nonexistent"},
-		},
-	}
+	filter := p.Span().Name.Eq(p.String("nonexistent"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {
@@ -333,4 +328,25 @@ func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
 		traces = append(traces, batch...)
 	}
 	assert.Empty(t, traces)
+}
+
+func TestFindSpans_UnhintedTimeConstants(t *testing.T) {
+	store, base := writeTwoTraceStore(t)
+	for _, tc := range []struct {
+		name, field, value string
+		want               []string
+	}{
+		{"duration", expression.SpanFieldDuration, "9ms", []string{"GET /"}},
+		{"timestamp", expression.SpanFieldStartTime, base.Add(time.Hour).Format(time.RFC3339Nano), []string{"handle-request"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := tracestore.SpanQueryParams{Filter: p.Span().Field(tc.field).Gt(tc.value)}
+			chunk, err := findSpansPage(t, store, query)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, spanNames(chunk.Results))
+			assert.IsType(t, &expression.AnyValue{}, query.Filter.Args[1])
+		})
+	}
+	_, err := findSpansPage(t, store, tracestore.SpanQueryParams{Filter: p.Span().Duration.Gt("invalid")})
+	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 }

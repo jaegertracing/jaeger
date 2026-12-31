@@ -3,7 +3,10 @@
 
 package headerforwarding
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+)
 
 // NewHTTPClientRoundTripper returns an http.RoundTripper that forwards header values
 // captured in the request context (via HTTPServerMiddleware or the gRPC server
@@ -26,21 +29,33 @@ type httpClientRoundTripper struct {
 }
 
 func (rt *httpClientRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	captured := CapturedFromContext(req.Context())
-	if len(captured) == 0 {
+	if len(CapturedFromContext(req.Context())) == 0 {
 		return rt.base.RoundTrip(req)
 	}
 	// RoundTripper contract: do not mutate the inbound *http.Request.
 	cloned := req.Clone(req.Context())
-	for _, c := range captured {
-		if c.Value == "" || c.Header == nil {
+	SetForwardedHTTPHeaders(req.Context(), cloned.Header)
+	return rt.base.RoundTrip(cloned)
+}
+
+// SetForwardedHTTPHeaders writes the headers captured in ctx into the header
+// map. Each captured header goes under its outbound HTTP name, and its values
+// replace the values that the map already holds under that name. It is for an
+// outbound HTTP request that does not go through an http.RoundTripper, such as
+// a WebSocket handshake; NewHTTPClientRoundTripper applies the same rule to
+// ordinary clients.
+func SetForwardedHTTPHeaders(ctx context.Context, header http.Header) {
+	for _, c := range CapturedFromContext(ctx) {
+		if c.Header == nil {
 			continue
 		}
 		name := c.Header.outboundHTTPName()
 		if name == "" {
 			continue
 		}
-		cloned.Header.Set(name, c.Value)
+		header.Del(name)
+		for _, v := range c.Values {
+			header.Add(name, v)
+		}
 	}
-	return rt.base.RoundTrip(cloned)
 }

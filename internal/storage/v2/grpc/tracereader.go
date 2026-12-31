@@ -13,7 +13,6 @@ import (
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -27,9 +26,6 @@ import (
 var _ tracestore.Reader = (*TraceReader)(nil)
 
 type TraceReader struct {
-	// SpanSearch is unsupported for now.
-	tracestore.UnsupportedSpanSearch
-
 	client       storage.TraceReaderClient
 	capabilities storage.CapabilitiesClient
 
@@ -73,6 +69,8 @@ func (tr *TraceReader) SearchCapabilities(ctx context.Context) (tracestore.Searc
 		SameSpanConjunction: resp.GetSearch().GetSameSpanConjunction(),
 		Filter:              fromProtoFilterCapabilities(resp.GetSearch().GetFilter()),
 		Paginated:           resp.GetSearch().GetPaginated(),
+		SpanSearch:          resp.GetSearch().GetSpanSearch(),
+		SpanSorting:         resp.GetSearch().GetSpanSorting(),
 	}
 	tr.cachedCaps.Store(&caps)
 	return caps, nil
@@ -91,7 +89,9 @@ func (tr *TraceReader) GetTraces(
 				EndTime:   traceID.End,
 			})
 		}
-		stream, err := tr.client.GetTraces(ctx, &storage.GetTracesRequest{
+		rpcCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stream, err := tr.client.GetTraces(rpcCtx, &storage.GetTracesRequest{
 			Query: query,
 		})
 		if err != nil {
@@ -139,44 +139,9 @@ func (tr *TraceReader) GetOperations(
 	return operations, nil
 }
 
-func (tr *TraceReader) FindTraces(
-	ctx context.Context,
-	params tracestore.TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
-		query, err := toProtoQueryParameters(params)
-		if err != nil {
-			yield(nil, err)
-			return
-		}
-		stream, err := tr.client.FindTraces(ctx, &storage.FindTracesRequest{Query: query})
-		if err != nil {
-			yield(nil, fmt.Errorf("failed to execute FindTraces: %w", err))
-			return
-		}
-		for received, err := stream.Recv(); !errors.Is(err, io.EOF); received, err = stream.Recv() {
-			if err != nil {
-				yield(nil, fmt.Errorf("received error from grpc stream: %w", err))
-				return
-			}
-			if !yield([]ptrace.Traces{received.ToTraces()}, nil) {
-				return
-			}
-		}
-	}
-}
-
-// paginationError turns the status that the storage server gives a rejected page request back
-// into tracestore.ErrPaginationInvalid (RFC 0014 §6). The server marks that status with
-// paginationInvalidReason, since InvalidArgument alone also answers other malformed requests.
-func paginationError(err error) error {
-	st := status.Convert(err)
-	for _, detail := range st.Details() {
-		if info, ok := detail.(*errdetails.ErrorInfo); ok && info.GetReason() == paginationInvalidReason {
-			return fmt.Errorf("%w: %s", tracestore.ErrPaginationInvalid, st.Message())
-		}
-	}
-	return err
+// readerError restores the error types marked by readerStatus at the storage boundary.
+func readerError(err error) error {
+	return tracestore.ErrorFromStatus(err, errorInfoDomain)
 }
 
 func (tr *TraceReader) FindTraceIDs(
@@ -191,16 +156,13 @@ func (tr *TraceReader) FindTraceIDs(
 		}
 		resp, err := tr.client.FindTraceIDs(ctx, &storage.FindTraceIDsRequest{Query: query})
 		if err != nil {
-			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, fmt.Errorf("failed to execute FindTraceIDs: %w", paginationError(err)))
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, fmt.Errorf("failed to execute FindTraceIDs: %w", readerError(err)))
 			return
 		}
 		foundTraceIDs := make([]tracestore.FoundTraceID, len(resp.TraceIds))
 		for i, foundTraceID := range resp.TraceIds {
-			var sizedTraceID [16]byte
-			copy(sizedTraceID[:], foundTraceID.TraceId)
-
 			foundTraceIDs[i] = tracestore.FoundTraceID{
-				TraceID: pcommon.TraceID(sizedTraceID),
+				TraceID: traceIDFromBytes(foundTraceID.TraceId),
 				Start:   foundTraceID.Start,
 				End:     foundTraceID.End,
 			}
@@ -212,25 +174,18 @@ func (tr *TraceReader) FindTraceIDs(
 	}
 }
 
-func (tr *TraceReader) FindTraceSummaries(
-	ctx context.Context,
-	params tracestore.TraceQueryParams,
-) iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error] {
-	maybeNotImplemented := func(err error, msg string) error {
-		if status.Code(err) == codes.Unimplemented || errors.Is(err, errors.ErrUnsupported) {
-			return fmt.Errorf("remote server does not support FindTraceSummaries: %w", errors.ErrUnsupported)
-		}
-		return fmt.Errorf("%s: %w", msg, paginationError(err))
-	}
-	return func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-		query, err := toProtoQueryParameters(params)
+func (tr *TraceReader) FindSpans(ctx context.Context, params tracestore.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
+	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
+		query, err := toProtoSpanQuery(params)
 		if err != nil {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, err)
+			yield(tracestore.PageChunk[ptrace.Traces]{}, err)
 			return
 		}
-		stream, err := tr.client.FindTraceSummaries(ctx, &storage.FindTraceSummariesRequest{Query: query})
+		rpcCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stream, err := tr.client.FindSpans(rpcCtx, &storage.FindSpansRequest{Query: query})
 		if err != nil {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, maybeNotImplemented(err, "failed to execute FindTraceSummaries"))
+			yield(tracestore.PageChunk[ptrace.Traces]{}, fmt.Errorf("failed to execute FindSpans: %w", readerError(err)))
 			return
 		}
 		for {
@@ -239,7 +194,63 @@ func (tr *TraceReader) FindTraceSummaries(
 				return
 			}
 			if err != nil {
-				yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, maybeNotImplemented(err, "received error from grpc stream"))
+				yield(tracestore.PageChunk[ptrace.Traces]{}, fmt.Errorf("received error from grpc stream: %w", readerError(err)))
+				return
+			}
+			traces := ptrace.NewTraces()
+			if resp.Spans != nil {
+				traces = resp.Spans.ToTraces()
+			}
+			if !yield(tracestore.PageChunk[ptrace.Traces]{Results: traces, NextPageToken: tracestore.PageToken(resp.NextPageToken)}, nil) {
+				return
+			}
+		}
+	}
+}
+
+func toProtoSpanQuery(params tracestore.SpanQueryParams) (*storage.SpanQueryParameters, error) {
+	filter, err := expressionproto.CallToProto(params.Filter)
+	if err != nil {
+		return nil, err
+	}
+	query := &storage.SpanQueryParameters{
+		StartTimeMin: params.StartTimeMin, StartTimeMax: params.StartTimeMax, Filter: filter,
+		Pagination: &storage.Pagination{PageSize: params.Pagination.PageSize, PageToken: string(params.Pagination.PageToken)},
+	}
+	for _, term := range params.OrderBy {
+		encoded, err := expressionproto.ToProto(term.Expression)
+		if err != nil {
+			return nil, err
+		}
+		query.OrderBy = append(query.OrderBy, &storage.SpanSortOrder{Expression: encoded, Direction: string(term.Direction)})
+	}
+	return query, nil
+}
+
+func (tr *TraceReader) FindTraceSummaries(
+	ctx context.Context,
+	params tracestore.TraceQueryParams,
+) iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error] {
+	return func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
+		query, err := toProtoQueryParameters(params)
+		if err != nil {
+			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, err)
+			return
+		}
+		rpcCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		stream, err := tr.client.FindTraceSummaries(rpcCtx, &storage.FindTraceSummariesRequest{Query: query})
+		if err != nil {
+			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, fmt.Errorf("failed to execute FindTraceSummaries: %w", readerError(err)))
+			return
+		}
+		for {
+			resp, err := stream.Recv()
+			if errors.Is(err, io.EOF) {
+				return
+			}
+			if err != nil {
+				yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, fmt.Errorf("received error from grpc stream: %w", readerError(err)))
 				return
 			}
 			chunk := tracestore.PageChunk[[]tracestore.TraceSummary]{
@@ -256,8 +267,6 @@ func (tr *TraceReader) FindTraceSummaries(
 func convertSummaryBatch(protos []*storage.TraceSummary) []tracestore.TraceSummary {
 	batch := make([]tracestore.TraceSummary, len(protos))
 	for i, ps := range protos {
-		var traceID [16]byte
-		copy(traceID[:], ps.GetTraceId())
 		svcs := make([]tracestore.ServiceSummary, len(ps.GetServices()))
 		for j, ss := range ps.GetServices() {
 			svcs[j] = tracestore.ServiceSummary{
@@ -267,7 +276,7 @@ func convertSummaryBatch(protos []*storage.TraceSummary) []tracestore.TraceSumma
 			}
 		}
 		batch[i] = tracestore.TraceSummary{
-			TraceID:           pcommon.TraceID(traceID),
+			TraceID:           traceIDFromBytes(ps.GetTraceId()),
 			RootServiceName:   ps.GetRootServiceName(),
 			RootOperationName: ps.GetRootOperationName(),
 			MinStartTime:      jptrace.UnixNanoToTime(ps.GetMinStartTimeUnixNano()),
@@ -281,12 +290,25 @@ func convertSummaryBatch(protos []*storage.TraceSummary) []tracestore.TraceSumma
 	return batch
 }
 
+// traceIDFromBytes converts a byte slice into a pcommon.TraceID.
+// If the input is 8 bytes (a 64-bit trace ID), it is placed in the low 64-bit half,
+// matching model.TraceIDFromBytes semantics.
+func traceIDFromBytes(b []byte) pcommon.TraceID {
+	var sizedTraceID [16]byte
+	if len(b) == 8 {
+		copy(sizedTraceID[8:], b)
+	} else {
+		copy(sizedTraceID[:], b)
+	}
+	return pcommon.TraceID(sizedTraceID)
+}
+
 // toProtoQueryParameters encodes a query for the remote server. Encoding the filter can fail, for
 // a tree the wire has no form for, and asking here rather than at each RPC keeps that one refusal in
 // one place: the alternative is sending a query whose filter went missing, which reads to the server
 // as a search with no predicates.
 func toProtoQueryParameters(t tracestore.TraceQueryParams) (*storage.TraceQueryParameters, error) {
-	filter, err := expressionproto.ToProto(t.Filter)
+	filter, err := expressionproto.CallToProto(t.Filter)
 	if err != nil {
 		return nil, fmt.Errorf("cannot send the query filter: %w", err)
 	}
@@ -294,7 +316,7 @@ func toProtoQueryParameters(t tracestore.TraceQueryParams) (*storage.TraceQueryP
 	// but other callers (MCP, gRPC query, tests) can set it without going
 	// through that parser. This client still has to refuse values that will
 	// not encode cleanly as a protobuf search window.
-	if t.SearchDepth < 0 || t.SearchDepth > tracestore.MaxSearchDepth {
+	if t.SearchDepth > tracestore.MaxSearchDepth {
 		return nil, fmt.Errorf("SearchDepth must be in [0, %d]", tracestore.MaxSearchDepth)
 	}
 	q := &storage.TraceQueryParameters{
@@ -309,10 +331,8 @@ func toProtoQueryParameters(t tracestore.TraceQueryParams) (*storage.TraceQueryP
 		Filter:        filter,
 	}
 	if t.Pagination != nil {
-		// The query service clamps PageSize to tracestore.MaxPageSize before dispatch, so the
-		// cast cannot overflow.
 		q.Pagination = &storage.Pagination{
-			PageSize:  uint32(t.Pagination.PageSize), //nolint:gosec // G115
+			PageSize:  t.Pagination.PageSize,
 			PageToken: string(t.Pagination.PageToken),
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
+	"go.opentelemetry.io/collector/config/configauth"
 	"go.opentelemetry.io/collector/config/configgrpc"
 	"go.opentelemetry.io/collector/config/confighttp"
 	"go.opentelemetry.io/collector/config/confignet"
@@ -28,9 +29,12 @@ import (
 	noopmetric "go.opentelemetry.io/otel/metric/noop"
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest"
+	"go.uber.org/zap/zaptest/observer"
 
 	app "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
@@ -44,6 +48,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
@@ -74,8 +79,8 @@ func (ff fakeFactory) CreateTraceReader() (tracestore.Reader, error) {
 			ff.capabilitiesErr,
 		).
 		Maybe()
-	reader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(func([]ptrace.Traces, error) bool) {})).
+	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {})).
 		Maybe()
 	return reader, nil
 }
@@ -84,6 +89,17 @@ func (ff fakeFactory) CreateTraceWriter() (tracestore.Writer, error) {
 	if ff.name == "need-span-writer-error" {
 		return nil, errors.New("test-error")
 	}
+	return &tracestoremocks.Writer{}, nil
+}
+
+// fakeTraceOnlyFactory implements tracestore.Factory but not depstore.Factory.
+type fakeTraceOnlyFactory struct{}
+
+func (fakeTraceOnlyFactory) CreateTraceReader() (tracestore.Reader, error) {
+	return &tracestoremocks.Reader{}, nil
+}
+
+func (fakeTraceOnlyFactory) CreateTraceWriter() (tracestore.Writer, error) {
 	return &tracestoremocks.Writer{}, nil
 }
 
@@ -108,6 +124,143 @@ func (fmf fakeMetricsFactory) CreateMetricsReader() (metricstore.Reader, error) 
 
 type fakeStorageExt struct{}
 
+func (fakeStorageExt) TenancyOptions() tenancy.Options { return tenancy.Options{} }
+
+// tenancyStorageExt is a storage extension with a multi_tenancy block. A
+// non-empty traceStorage is the only trace storage that the extension declares.
+type tenancyStorageExt struct {
+	fakeStorageExt
+	options      tenancy.Options
+	traceStorage string
+}
+
+func (s tenancyStorageExt) TenancyOptions() tenancy.Options { return s.options }
+
+func (s tenancyStorageExt) TraceStorageFactory(name string) (tracestore.Factory, error) {
+	if s.traceStorage != "" && name != s.traceStorage {
+		return nil, errors.New("storage not declared")
+	}
+	return s.fakeStorageExt.TraceStorageFactory(name)
+}
+
+func TestServerTenancyOptions(t *testing.T) {
+	legacy := tenancy.Options{
+		Enabled: true,
+		Header:  "x-legacy",
+		Tenants: []string{"globex"},
+	}
+	tests := []struct {
+		name            string
+		storage         tenancy.Options
+		expectedHeader  string
+		expectedTenant  string
+		expectedWarning string
+		rejectedTenant  string
+	}{
+		{
+			name: "block of the storage extension is enabled",
+			storage: tenancy.Options{
+				Enabled: true,
+				Header:  "x-storage",
+				Tenants: []string{"acme"},
+			},
+			expectedHeader:  "x-storage",
+			expectedTenant:  "acme",
+			rejectedTenant:  "globex",
+			expectedWarning: "multi_tenancy under jaeger_query is deprecated and is ignored",
+		},
+		{
+			name:            "block of the storage extension is not enabled",
+			storage:         tenancy.Options{},
+			expectedHeader:  "x-legacy",
+			expectedTenant:  "globex",
+			rejectedTenant:  "acme",
+			expectedWarning: "multi_tenancy under jaeger_query is deprecated",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+			cfg := createDefaultConfig().(*Config)
+			cfg.TenancyLegacy = legacy
+			cfg.Storage.TracesPrimary = "jaeger_storage"
+			cfg.HTTP.NetAddr.Endpoint = "localhost:0"
+			cfg.GRPC.NetAddr.Endpoint = "localhost:0"
+			host := storagetest.NewStorageHost().
+				WithExtension(jaegerstorage.ID, tenancyStorageExt{options: test.storage})
+			core, logs := observer.New(zapcore.WarnLevel)
+			s := newServer(cfg, component.TelemetrySettings{
+				Logger:         zap.New(core),
+				MeterProvider:  noopmetric.NewMeterProvider(),
+				TracerProvider: nooptrace.NewTracerProvider(),
+			})
+			require.NoError(t, s.Start(t.Context(), host))
+			require.Equal(t, 1, logs.FilterMessage(test.expectedWarning).Len())
+			t.Cleanup(func() {
+				require.NoError(t, s.Shutdown(context.Background()))
+			})
+
+			tm := s.TenancyManager()
+			assert.Equal(t, test.expectedHeader, tm.Header)
+			assert.True(t, tm.Valid(test.expectedTenant))
+			assert.False(t, tm.Valid(test.rejectedTenant))
+		})
+	}
+}
+
+func TestServerStartFailsWithoutStorageExtension(t *testing.T) {
+	s := newServer(createDefaultConfig().(*Config), component.TelemetrySettings{
+		Logger:         zap.NewNop(),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	err := s.Start(t.Context(), componenttest.NewNopHost())
+	require.ErrorContains(t, err, "cannot find extension 'jaeger_storage'")
+}
+
+// The server takes its storage and its tenancy options from the extension
+// that storage_extension names, in a host that has two jaeger_storage extensions.
+func TestServerUsesNamedStorageExtension(t *testing.T) {
+	t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+	idA := component.MustNewIDWithName("jaeger_storage", "a")
+	idB := component.MustNewIDWithName("jaeger_storage", "b")
+	host := storagetest.NewStorageHost().
+		WithExtension(idA, tenancyStorageExt{
+			options:      tenancy.Options{Enabled: true, Tenants: []string{"tenant-a"}},
+			traceStorage: "storage-a",
+		}).
+		WithExtension(idB, tenancyStorageExt{
+			options:      tenancy.Options{Enabled: true, Tenants: []string{"tenant-b"}},
+			traceStorage: "storage-b",
+		})
+	newTestServer := func(storageID component.ID) *server {
+		cfg := createDefaultConfig().(*Config)
+		cfg.Storage.TracesPrimary = "storage-b"
+		cfg.StorageExtensionID = storageID
+		cfg.HTTP.NetAddr.Endpoint = "localhost:0"
+		cfg.GRPC.NetAddr.Endpoint = "localhost:0"
+		return newServer(cfg, component.TelemetrySettings{
+			Logger:         zap.NewNop(),
+			MeterProvider:  noopmetric.NewMeterProvider(),
+			TracerProvider: nooptrace.NewTracerProvider(),
+		})
+	}
+
+	s := newTestServer(idB)
+	require.NoError(t, s.Start(t.Context(), host))
+	t.Cleanup(func() {
+		require.NoError(t, s.Shutdown(context.Background()))
+	})
+	assert.True(t, s.TenancyManager().Valid("tenant-b"))
+	assert.False(t, s.TenancyManager().Valid("tenant-a"))
+
+	err := newTestServer(idA).Start(t.Context(), host)
+	require.EqualError(t, err, "cannot find factory for trace storage storage-b: storage not declared")
+
+	err = newTestServer(component.ID{}).Start(t.Context(), host)
+	require.ErrorContains(t, err, "set storage_extension on each component that uses storage")
+}
+
 var _ jaegerstorage.Extension = (*fakeStorageExt)(nil)
 
 func (fakeStorageExt) TraceStorageFactory(name string) (tracestore.Factory, error) {
@@ -119,6 +272,10 @@ func (fakeStorageExt) TraceStorageFactory(name string) (tracestore.Factory, erro
 	case "unknowable-capabilities-store":
 		return fakeFactory{name: name, capabilitiesErr: errors.New("cannot ask the backend")}, nil
 	}
+	if name == "need-no-dep-factory" {
+		return fakeTraceOnlyFactory{}, nil
+	}
+
 	return fakeFactory{name: name}, nil
 }
 
@@ -168,11 +325,36 @@ func TestServerDependencies(t *testing.T) {
 		assert.Equal(t, []component.ID{jaegerstorage.ID}, server.Dependencies())
 	})
 
+	t.Run("names the configured storage extension", func(t *testing.T) {
+		storageID := component.MustNewIDWithName("jaeger_storage", "a")
+		cfg := createDefaultConfig().(*Config)
+		cfg.StorageExtensionID = storageID
+		server := newServer(cfg, telemetrySettings)
+		assert.Equal(t, []component.ID{storageID}, server.Dependencies())
+	})
+
 	t.Run("includes configured query interceptors", func(t *testing.T) {
 		cfg := createDefaultConfig().(*Config)
 		cfg.QueryInterceptors = []component.ID{testInterceptorID}
 		server := newServer(cfg, telemetrySettings)
 		assert.Equal(t, []component.ID{jaegerstorage.ID, testInterceptorID}, server.Dependencies())
+	})
+
+	t.Run("includes the AI authenticator", func(t *testing.T) {
+		authID := component.MustNewID("ai_authenticator")
+		cfg := createDefaultConfig().(*Config)
+		ai := jaegerai.Config{}
+		ai.Auth = configoptional.Some(confighttp.AuthConfig{Config: configauth.Config{AuthenticatorID: authID}})
+		cfg.AI = configoptional.Some(ai)
+		server := newServer(cfg, telemetrySettings)
+		assert.Equal(t, []component.ID{jaegerstorage.ID, authID}, server.Dependencies())
+	})
+
+	t.Run("lists no authenticator when ai has no auth block", func(t *testing.T) {
+		cfg := createDefaultConfig().(*Config)
+		cfg.AI = configoptional.Some(jaegerai.Config{})
+		server := newServer(cfg, telemetrySettings)
+		assert.Equal(t, []component.ID{jaegerstorage.ID}, server.Dependencies())
 	})
 }
 
@@ -229,6 +411,15 @@ func TestServerStart(t *testing.T) {
 			expectedErr: "cannot create trace reader",
 		},
 		{
+			name: "depstore not implemented",
+			config: &Config{
+				Storage: Storage{
+					TracesPrimary: "need-no-dep-factory",
+				},
+			},
+			expectedErr: "cannot find factory for dependency storage",
+		},
+		{
 			name: "dependency error",
 			config: &Config{
 				Storage: Storage{
@@ -271,7 +462,8 @@ func TestServerStart(t *testing.T) {
 			name: "start with Tracing",
 			config: &Config{
 				QueryOptions: app.QueryOptions{
-					EnableTracing: true,
+					RequestTimeout: app.DefaultRequestTimeout,
+					EnableTracing:  true,
 				},
 			},
 		},
@@ -285,11 +477,12 @@ func TestServerStart(t *testing.T) {
 			config: &Config{
 				Storage: Storage{TracesPrimary: "jaeger_storage"},
 				QueryOptions: app.QueryOptions{
-					AI: configoptional.Some(app.AIConfig{
+					RequestTimeout: app.DefaultRequestTimeout,
+					AI: configoptional.Some(jaegerai.Config{
 						AgentURL:            "ws://127.0.0.1:1",
-						MaxRequestBodySize:  app.DefaultAIMaxRequestBodySize,
+						MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
 						HealthCheckInterval: time.Hour, // long enough that no check actually fires in this test
-						HealthCheckTimeout:  app.DefaultAIHealthCheckTimeout,
+						HealthCheckTimeout:  jaegerai.DefaultHealthCheckTimeout,
 					}),
 				},
 			},
@@ -333,26 +526,26 @@ func TestServerStart(t *testing.T) {
 				grpctest.ReflectionServiceValidator{
 					HostPort: server.server.GRPCAddr(),
 					ExpectedServices: []string{
-						"jaeger.api_v2.QueryService",
 						"jaeger.api_v3.QueryService",
 						"grpc.health.v1.Health",
 					},
 				}.Execute(t)
 			} else {
 				require.ErrorContains(t, err, tt.expectedErr)
+				if tt.name == "depstore not implemented" {
+					assert.NotContains(t, err.Error(), "%!w")
+					assert.NotContains(t, err.Error(), "<nil>")
+				}
 			}
 		})
 	}
 }
 
 func TestServerAddArchiveStorage(t *testing.T) {
-	host := componenttest.NewNopHost()
-
 	tests := []struct {
 		name           string
 		qSvcOpts       *querysvc.QueryServiceOptions
 		config         *Config
-		extension      component.Component
 		expectedOutput string
 		expectedErr    string
 	}{
@@ -364,15 +557,15 @@ func TestServerAddArchiveStorage(t *testing.T) {
 			expectedErr:    "",
 		},
 		{
-			name: "Archive storage set",
+			name: "Archive storage that the extension cannot build",
 			config: &Config{
 				Storage: Storage{
-					TracesArchive: "random-value",
+					TracesArchive: "need-factory-error",
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
 			expectedOutput: "",
-			expectedErr:    "cannot find traces archive storage factory: cannot find extension",
+			expectedErr:    "cannot find traces archive storage factory: test-error",
 		},
 		{
 			name: "Error in trace reader",
@@ -382,7 +575,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "Cannot init traces archive storage reader",
 			expectedErr:    "",
 		},
@@ -394,7 +586,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "Cannot init traces archive storage writer",
 			expectedErr:    "",
 		},
@@ -406,7 +597,6 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				},
 			},
 			qSvcOpts:       &querysvc.QueryServiceOptions{},
-			extension:      fakeStorageExt{},
 			expectedOutput: "",
 			expectedErr:    "",
 		},
@@ -421,10 +611,7 @@ func TestServerAddArchiveStorage(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 			server := newServer(tt.config, telemetrySettings)
-			if tt.extension != nil {
-				host = storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, tt.extension)
-			}
-			err := server.addArchiveStorage(tt.qSvcOpts, host)
+			err := server.addArchiveStorage(tt.qSvcOpts, fakeStorageExt{})
 			if tt.expectedErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -437,12 +624,9 @@ func TestServerAddArchiveStorage(t *testing.T) {
 }
 
 func TestServerAddMetricsStorage(t *testing.T) {
-	host := componenttest.NewNopHost()
-
 	tests := []struct {
 		name           string
 		config         *Config
-		extension      component.Component
 		expectedOutput string
 		expectedErr    string
 	}{
@@ -453,14 +637,14 @@ func TestServerAddMetricsStorage(t *testing.T) {
 			expectedErr:    "",
 		},
 		{
-			name: "Metrics storage set",
+			name: "Metrics storage that the extension cannot build",
 			config: &Config{
 				Storage: Storage{
-					Metrics: "random-value",
+					Metrics: "need-factory-error",
 				},
 			},
 			expectedOutput: "",
-			expectedErr:    "cannot find metrics storage factory: cannot find extension",
+			expectedErr:    "cannot find metrics storage factory: test-error",
 		},
 	}
 
@@ -473,10 +657,7 @@ func TestServerAddMetricsStorage(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			}
 			server := newServer(tt.config, telemetrySettings)
-			if tt.extension != nil {
-				host = storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, tt.extension)
-			}
-			_, err := server.createMetricReader(host)
+			_, err := server.createMetricReader(fakeStorageExt{})
 			if tt.expectedErr == "" {
 				require.NoError(t, err)
 			} else {
@@ -492,6 +673,7 @@ func TestQueryService(t *testing.T) {
 	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 	config := &Config{
 		QueryOptions: app.QueryOptions{
+			RequestTimeout: app.DefaultRequestTimeout,
 			HTTP: confighttp.ServerConfig{
 				NetAddr: confignet.AddrConfig{
 					Endpoint:  "localhost:0",
@@ -533,19 +715,19 @@ func TestQueryService(t *testing.T) {
 func TestBuildAIHealthChecker(t *testing.T) {
 	tests := []struct {
 		name    string
-		ai      configoptional.Optional[app.AIConfig]
+		ai      configoptional.Optional[jaegerai.Config]
 		wantNil bool
 	}{
 		{
 			name:    "no AI block (HasValue=false) returns nil",
-			ai:      configoptional.None[app.AIConfig](),
+			ai:      configoptional.None[jaegerai.Config](),
 			wantNil: true,
 		},
 		{
 			name: "MCP-only mode (no agent_url) disables the checker",
-			ai: configoptional.Some(app.AIConfig{
-				MCP:                 configoptional.Some(app.MCPConfig{}),
-				MaxRequestBodySize:  app.DefaultAIMaxRequestBodySize,
+			ai: configoptional.Some(jaegerai.Config{
+				MCP:                 configoptional.Some(jaegerai.MCPConfig{}),
+				MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
 				HealthCheckInterval: 5 * time.Second,
 				HealthCheckTimeout:  2 * time.Second,
 			}),
@@ -553,19 +735,19 @@ func TestBuildAIHealthChecker(t *testing.T) {
 		},
 		{
 			name: "HealthCheckInterval=0 disables the checker",
-			ai: configoptional.Some(app.AIConfig{
+			ai: configoptional.Some(jaegerai.Config{
 				AgentURL:            "ws://localhost:16688",
-				MaxRequestBodySize:  app.DefaultAIMaxRequestBodySize,
+				MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
 				HealthCheckInterval: 0,
-				HealthCheckTimeout:  app.DefaultAIHealthCheckTimeout,
+				HealthCheckTimeout:  jaegerai.DefaultHealthCheckTimeout,
 			}),
 			wantNil: true,
 		},
 		{
 			name: "valid config returns a configured Checker",
-			ai: configoptional.Some(app.AIConfig{
+			ai: configoptional.Some(jaegerai.Config{
 				AgentURL:            "ws://localhost:16688",
-				MaxRequestBodySize:  app.DefaultAIMaxRequestBodySize,
+				MaxRequestBodySize:  jaegerai.DefaultMaxRequestBodySize,
 				HealthCheckInterval: 5 * time.Second,
 				HealthCheckTimeout:  2 * time.Second,
 			}),
@@ -624,6 +806,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},
@@ -670,6 +853,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 // into the query service, where it decides whether a search may omit the service name.
 // The three cases are the three answers a reader can give.
 func TestServerStartWiresSearchCapability(t *testing.T) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	tests := []struct {
 		name        string
 		store       string
@@ -692,6 +876,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, fakeStorageExt{})
 			srv := newServer(&Config{
 				QueryOptions: app.QueryOptions{
+					RequestTimeout: app.DefaultRequestTimeout,
 					HTTP: confighttp.ServerConfig{
 						NetAddr: confignet.AddrConfig{Endpoint: "localhost:0", Transport: confignet.TransportTypeTCP},
 					},
@@ -708,7 +893,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			require.NoError(t, srv.Start(t.Context(), host))
 			t.Cleanup(func() { require.NoError(t, srv.Shutdown(t.Context())) })
 
-			_, err := jiter.FlattenWithErrors(srv.QueryService().FindTraces(t.Context(), querysvc.TraceQueryParams{
+			_, err := jiter.FlattenWithErrors(querysvc.FindTraces(t.Context(), srv.QueryService(), querysvc.TraceQueryParams{
 				Attributes:   pcommon.NewMap(),
 				StartTimeMin: time.Now().Add(-time.Hour),
 				StartTimeMax: time.Now(),

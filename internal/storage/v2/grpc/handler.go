@@ -9,7 +9,6 @@ import (
 
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace/ptraceotlp"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health"
@@ -17,11 +16,16 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/jptrace/sanitizer"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
+
+// errorInfoDomain is the ErrorInfo domain under which the storage server reports reader
+// refusals, so the storage client restores only the reasons this server attached.
+const errorInfoDomain = "jaeger.storage.v2"
 
 var (
 	_ storage.TraceReaderServer      = (*Handler)(nil)
@@ -59,15 +63,19 @@ func (h *Handler) GetTraces(
 ) error {
 	traceIDs := make([]tracestore.GetTraceParams, len(req.Query))
 	for i, query := range req.Query {
-		var sizedTraceID [16]byte
-		copy(sizedTraceID[:], query.TraceId)
-
 		traceIDs[i] = tracestore.GetTraceParams{
-			TraceID: pcommon.TraceID(sizedTraceID),
+			TraceID: traceIDFromBytes(query.TraceId),
 			Start:   query.StartTime,
 			End:     query.EndTime,
 		}
 	}
+	return h.sendTraces(traceIDs, srv)
+}
+
+func (h *Handler) sendTraces(
+	traceIDs []tracestore.GetTraceParams,
+	srv grpc.ServerStreamingServer[jptrace.TracesData],
+) error {
 	for traces, err := range h.traceReader.GetTraces(srv.Context(), traceIDs...) {
 		if err != nil {
 			return err
@@ -119,6 +127,9 @@ func (h *Handler) GetOperations(
 	}, nil
 }
 
+// FindTraces answers the deprecated FindTraces rpc for a Jaeger client that still calls it.
+// It searches for trace IDs and loads those traces by ID, so that the storage reader needs no
+// search that returns whole traces.
 func (h *Handler) FindTraces(
 	req *storage.FindTracesRequest,
 	srv storage.TraceReader_FindTracesServer,
@@ -127,19 +138,66 @@ func (h *Handler) FindTraces(
 	if err != nil {
 		return err
 	}
-	for traces, err := range h.traceReader.FindTraces(srv.Context(), query) {
+	if query.Pagination != nil {
+		return readerStatus(tracestore.ErrPaginationUnsupportedByFindTraces)
+	}
+	for chunk, err := range h.traceReader.FindTraceIDs(srv.Context(), query) {
 		if err != nil {
-			return err
+			return readerStatus(err)
 		}
-		for _, trace := range traces {
-			td := jptrace.TracesData(trace)
-			err = srv.Send(&td)
-			if err != nil {
-				return err
-			}
+		if len(chunk.Results) == 0 {
+			continue
+		}
+		traceIDs := make([]tracestore.GetTraceParams, len(chunk.Results))
+		for i, id := range chunk.Results {
+			traceIDs[i] = tracestore.GetTraceParams(id)
+		}
+		if err := h.sendTraces(traceIDs, srv); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func (h *Handler) FindSpans(req *storage.FindSpansRequest, srv storage.TraceReader_FindSpansServer) error {
+	query, err := toSpanQueryParams(req.GetQuery())
+	if err != nil {
+		return err
+	}
+	for chunk, err := range h.traceReader.FindSpans(srv.Context(), query) {
+		if err != nil {
+			return readerStatus(err)
+		}
+		data := jptrace.TracesData(chunk.Results)
+		if err := srv.Send(&storage.FindSpansResponse{Spans: &data, NextPageToken: string(chunk.NextPageToken)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func toSpanQueryParams(wire *storage.SpanQueryParameters) (tracestore.SpanQueryParams, error) {
+	if wire == nil {
+		return tracestore.SpanQueryParams{}, status.Error(codes.InvalidArgument, "missing query")
+	}
+	filter, err := expressionproto.CallFromProto(wire.Filter)
+	if err != nil {
+		return tracestore.SpanQueryParams{}, status.Error(codes.InvalidArgument, err.Error())
+	}
+	order, err := tracestore.SpanOrderFromProto(wire.OrderBy)
+	if err != nil {
+		return tracestore.SpanQueryParams{}, status.Error(codes.InvalidArgument, err.Error())
+	}
+	return tracestore.SpanQueryParams{
+		StartTimeMin: wire.StartTimeMin,
+		StartTimeMax: wire.StartTimeMax,
+		Filter:       filter,
+		OrderBy:      order,
+		Pagination: tracestore.Pagination{
+			PageSize:  wire.GetPagination().GetPageSize(),
+			PageToken: tracestore.PageToken(wire.GetPagination().GetPageToken()),
+		},
+	}, nil
 }
 
 func (h *Handler) FindTraceSummaries(
@@ -152,12 +210,6 @@ func (h *Handler) FindTraceSummaries(
 	}
 	for chunk, err := range h.traceReader.FindTraceSummaries(srv.Context(), query) {
 		if err != nil {
-			// A backend that cannot compute summaries natively signals this with
-			// errors.ErrUnsupported; surface it as gRPC Unimplemented so the remote
-			// client falls back to loading full traces and aggregating client-side.
-			if errors.Is(err, errors.ErrUnsupported) {
-				return status.Errorf(codes.Unimplemented, "method FindTraceSummaries not implemented: %v", err)
-			}
 			return readerStatus(err)
 		}
 		batch := make([]*storage.TraceSummary, len(chunk.Results))
@@ -194,24 +246,10 @@ func (h *Handler) FindTraceSummaries(
 	return nil
 }
 
-// paginationInvalidReason is the ErrorInfo reason on the InvalidArgument status that carries a
-// rejected page request. The server answers InvalidArgument to other malformed requests too, so
-// the client needs the reason, not the code, to restore tracestore.ErrPaginationInvalid.
-const paginationInvalidReason = "PAGINATION_INVALID"
-
-// readerStatus gives a rejected page request the InvalidArgument status, marked with
-// paginationInvalidReason so the storage client turns it back into
-// tracestore.ErrPaginationInvalid (RFC 0014 §6). Other reader errors keep whatever status
-// they carry.
+// readerStatus converts a reader refusal into the status tracestore.RefusalStatus defines, in
+// this server's ErrorInfo domain, and leaves any other error unchanged.
 func readerStatus(err error) error {
-	if !errors.Is(err, tracestore.ErrPaginationInvalid) {
-		return err
-	}
-	st := status.New(codes.InvalidArgument, err.Error())
-	if detailed, detailErr := st.WithDetails(&errdetails.ErrorInfo{Reason: paginationInvalidReason, Domain: "jaeger.storage.v2"}); detailErr == nil {
-		st = detailed
-	}
-	return st.Err()
+	return tracestore.RefusalStatus(err, errorInfoDomain)
 }
 
 func (h *Handler) FindTraceIDs(
@@ -247,7 +285,7 @@ func (h *Handler) Export(ctx context.Context, request ptraceotlp.ExportRequest) 
 	ptraceotlp.ExportResponse,
 	error,
 ) {
-	err := h.traceWriter.WriteTraces(ctx, request.Traces())
+	err := h.traceWriter.WriteTraces(ctx, sanitizer.Sanitize(request.Traces()))
 	if err != nil {
 		return ptraceotlp.NewExportResponse(), err
 	}
@@ -312,6 +350,8 @@ func (h *Handler) GetCapabilities(
 			SameSpanConjunction: caps.SameSpanConjunction,
 			Filter:              toProtoFilterCapabilities(caps.Filter),
 			Paginated:           caps.Paginated,
+			SpanSearch:          caps.SpanSearch,
+			SpanSorting:         caps.SpanSorting,
 		},
 	}, nil
 }
@@ -322,13 +362,21 @@ func (h *Handler) GetCapabilities(
 // are InvalidArgument. It does not validate Pagination or consult the reader's capabilities:
 // converting a query toward what the reader supports is the query service's job (ADR-013).
 func (*Handler) toTraceQueryParams(t *storage.TraceQueryParameters) (tracestore.TraceQueryParams, error) {
-	filter, err := expressionproto.FromProto(t.GetFilter())
+	if t == nil {
+		return tracestore.TraceQueryParams{}, status.Error(codes.InvalidArgument, "missing query")
+	}
+	filter, err := expressionproto.CallFromProto(t.GetFilter())
 	if err == nil && filter != nil {
 		filter, err = tracestore.FinalizeFilter(filter)
 	}
 	if err != nil {
 		return tracestore.TraceQueryParams{}, status.Error(codes.InvalidArgument, err.Error())
 	}
+	depth := t.SearchDepth
+	if depth < 0 || depth > int32(tracestore.MaxSearchDepth) {
+		return tracestore.TraceQueryParams{}, status.Errorf(codes.InvalidArgument, "SearchDepth must be in [0, %d]", tracestore.MaxSearchDepth)
+	}
+	searchDepth := uint32(depth)
 	query := tracestore.TraceQueryParams{
 		ServiceName:   t.ServiceName,
 		OperationName: t.OperationName,
@@ -337,12 +385,12 @@ func (*Handler) toTraceQueryParams(t *storage.TraceQueryParameters) (tracestore.
 		StartTimeMax:  t.StartTimeMax,
 		DurationMin:   t.DurationMin,
 		DurationMax:   t.DurationMax,
-		SearchDepth:   int(t.SearchDepth),
+		SearchDepth:   searchDepth,
 		Filter:        filter,
 	}
 	if pagination := t.GetPagination(); pagination != nil {
 		query.Pagination = &tracestore.Pagination{
-			PageSize:  int(pagination.GetPageSize()),
+			PageSize:  pagination.GetPageSize(),
 			PageToken: tracestore.PageToken(pagination.GetPageToken()),
 		}
 	}

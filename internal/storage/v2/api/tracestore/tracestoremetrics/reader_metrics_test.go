@@ -5,6 +5,7 @@ package tracestoremetrics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"testing"
@@ -39,15 +40,6 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 		}
 		count++
 	}
-	mockReader.On("FindTraces", context.Background(), tracestore.TraceQueryParams{}).
-		Return(emptyIter[ptrace.Traces](traces, nil))
-	count = 0
-	for range mrs.FindTraces(context.Background(), tracestore.TraceQueryParams{}) {
-		if count != 0 {
-			break
-		}
-		count++
-	}
 	mockReader.On("FindTraceIDs", context.Background(), tracestore.TraceQueryParams{}).
 		Return(pageChunkIter([]tracestore.PageChunk[[]tracestore.FoundTraceID]{{Results: []tracestore.FoundTraceID{{TraceID: [16]byte{}}, {TraceID: [16]byte{}}}}}, nil))
 	count = 0
@@ -63,14 +55,11 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 		"requests|operation=get_operations|result=err": 0,
 		"requests|operation=get_trace|result=ok":       1,
 		"requests|operation=get_trace|result=err":      0,
-		"requests|operation=find_traces|result=ok":     1,
-		"requests|operation=find_traces|result=err":    0,
 		"requests|operation=find_trace_ids|result=ok":  1,
 		"requests|operation=find_trace_ids|result=err": 0,
 		"requests|operation=get_services|result=ok":    1,
 		"requests|operation=get_services|result=err":   0,
 		"responses|operation=get_trace":                2,
-		"responses|operation=find_traces":              2,
 		"responses|operation=find_trace_ids":           2,
 		"responses|operation=get_operations":           1,
 		"responses|operation=get_services":             1,
@@ -78,7 +67,7 @@ func TestSuccessfulUnderlyingCalls(t *testing.T) {
 
 	existingKeys := []string{
 		"latency|operation=get_operations|result=ok.P50",
-		"latency|operation=find_traces|result=ok.P50", // this is not exhaustive
+		"latency|operation=find_trace_ids|result=ok.P50", // this is not exhaustive
 	}
 	nonExistentKeys := []string{
 		"latency|operation=get_operations|result=err.P50",
@@ -127,11 +116,6 @@ func TestFailingUnderlyingCalls(t *testing.T) {
 	for range mrs.GetTraces(context.Background(), tracestore.GetTraceParams{}) {
 		t.Log("GetTraces iteration")
 	}
-	mockReader.On("FindTraces", context.Background(), tracestore.TraceQueryParams{}).
-		Return(emptyIter[ptrace.Traces](nil, returningErr))
-	for range mrs.FindTraces(context.Background(), tracestore.TraceQueryParams{}) {
-		t.Log("FindTraces iteration")
-	}
 	mockReader.On("FindTraceIDs", context.Background(), tracestore.TraceQueryParams{}).
 		Return(pageChunkIter[[]tracestore.FoundTraceID](nil, returningErr))
 	for range mrs.FindTraceIDs(context.Background(), tracestore.TraceQueryParams{}) {
@@ -143,8 +127,6 @@ func TestFailingUnderlyingCalls(t *testing.T) {
 		"requests|operation=get_operations|result=err": 1,
 		"requests|operation=get_trace|result=ok":       0,
 		"requests|operation=get_trace|result=err":      1,
-		"requests|operation=find_traces|result=ok":     0,
-		"requests|operation=find_traces|result=err":    1,
 		"requests|operation=find_trace_ids|result=ok":  0,
 		"requests|operation=find_trace_ids|result=err": 1,
 		"requests|operation=get_services|result=ok":    0,
@@ -252,6 +234,44 @@ func TestReadMetricsDecorator_FindTraceSummaries_Error(t *testing.T) {
 	assert.Equal(t, int64(1), counters["requests|operation=find_trace_summaries|result=err"])
 }
 
+func TestReadMetricsDecorator_FindTraceSummaries_Unsupported(t *testing.T) {
+	tests := []struct {
+		name       string
+		summaries  iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error]
+		wantErr    error
+		wantErrors int64
+	}{
+		{
+			// A search on a reader without native summaries does not count as a failed request.
+			name:      "reader without native summaries",
+			summaries: tracestore.UnsupportedTraceSummaries{}.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}),
+			wantErr:   errors.ErrUnsupported,
+		},
+		{
+			name:       "query the reader cannot serve",
+			summaries:  pageChunkIter[[]tracestore.TraceSummary](nil, tracestore.ErrFilterUnsupported),
+			wantErr:    tracestore.ErrFilterUnsupported,
+			wantErrors: 1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mf := metricstest.NewFactory(0)
+			inner := &mocks.Reader{}
+			inner.On("FindTraceSummaries", context.Background(), tracestore.TraceQueryParams{}).Return(tt.summaries)
+
+			d := NewReaderDecorator(inner, mf)
+			for _, err := range d.FindTraceSummaries(context.Background(), tracestore.TraceQueryParams{}) {
+				require.ErrorIs(t, err, tt.wantErr)
+			}
+
+			counters, _ := mf.Snapshot()
+			assert.Equal(t, tt.wantErrors, counters["requests|operation=find_trace_summaries|result=err"])
+			assert.Zero(t, counters["requests|operation=find_trace_summaries|result=ok"])
+		})
+	}
+}
+
 func TestReadMetricsDecorator_FindTraceSummaries_EarlyExit(t *testing.T) {
 	mf := metricstest.NewFactory(0)
 
@@ -311,6 +331,8 @@ func TestReadMetricsDecorator_SearchCapabilities(t *testing.T) {
 		{Paginated: true},
 		{SpanSearch: false},
 		{SpanSearch: true},
+		{SpanSorting: false},
+		{SpanSorting: true},
 	} {
 		t.Run(fmt.Sprintf("%+v", caps), func(t *testing.T) {
 			inner := &mocks.Reader{}

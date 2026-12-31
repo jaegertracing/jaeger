@@ -12,10 +12,30 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 
+	"github.com/jaegertracing/jaeger/internal/metricstest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore/dbmodel"
+	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
+
+func TestMetadataValueType(t *testing.T) {
+	for name, want := range map[string]pcommon.ValueType{
+		"bool":    pcommon.ValueTypeBool,
+		"double":  pcommon.ValueTypeDouble,
+		"int":     pcommon.ValueTypeInt,
+		"str":     pcommon.ValueTypeStr,
+		"bytes":   pcommon.ValueTypeBytes,
+		"map":     pcommon.ValueTypeMap,
+		"slice":   pcommon.ValueTypeSlice,
+		"":        pcommon.ValueTypeEmpty,
+		"unknown": pcommon.ValueTypeEmpty,
+		// The views write lowercase names only, so no other spelling is a type.
+		"Str": pcommon.ValueTypeEmpty,
+	} {
+		assert.Equal(t, want, metadataValueType(name), name)
+	}
+}
 
 func TestGetAttributeMetadata_ErrorCases(t *testing.T) {
 	attrs := pcommon.NewMap()
@@ -82,7 +102,7 @@ func TestGetAttributeMetadata_ErrorCases(t *testing.T) {
 					},
 				},
 			},
-			expectedErr: "error iterating attribute metadata rows",
+			expectedErr: "failed to read attribute metadata rows",
 		},
 		{
 			name: "UnknownLevelError",
@@ -114,7 +134,7 @@ func TestGetAttributeMetadata_ErrorCases(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := NewReader(tt.driver, ReaderConfig{AttributeMetadataCacheMaxSize: 1000})
+			reader := NewReader(tt.driver, NestedLayout{}, ReaderConfig{AttributeMetadataCacheMaxSize: 1000}, telemetry.NoopSettings())
 			_, err := reader.getAttributeMetadata(t.Context(), attrs)
 			require.Error(t, err)
 			assert.ErrorContains(t, err, tt.expectedErr)
@@ -130,7 +150,7 @@ func TestGetAttributeMetadata_NoStringAttributes(t *testing.T) {
 
 	driver := &clickhousetest.Driver{}
 
-	reader := NewReader(driver, ReaderConfig{AttributeMetadataCacheMaxSize: 1000})
+	reader := NewReader(driver, NestedLayout{}, ReaderConfig{AttributeMetadataCacheMaxSize: 1000}, telemetry.NoopSettings())
 	metadata, err := reader.getAttributeMetadata(t.Context(), attrs)
 	require.NoError(t, err)
 	assert.Empty(t, metadata)
@@ -161,10 +181,10 @@ func makeTestDriverWithMetadata() *clickhousetest.Driver {
 
 func TestGetAttributeMetadata_CacheMiss(t *testing.T) {
 	d := makeTestDriverWithMetadata()
-	reader := NewReader(d, ReaderConfig{
+	reader := NewReader(d, NestedLayout{}, ReaderConfig{
 		AttributeMetadataCacheTTL:     time.Minute,
 		AttributeMetadataCacheMaxSize: 1000,
-	})
+	}, telemetry.NoopSettings())
 
 	attrs := pcommon.NewMap()
 	attrs.PutStr("http.method", "GET")
@@ -179,10 +199,10 @@ func TestGetAttributeMetadata_CacheMiss(t *testing.T) {
 
 func TestGetAttributeMetadata_CacheHit(t *testing.T) {
 	d := makeTestDriverWithMetadata()
-	reader := NewReader(d, ReaderConfig{
+	reader := NewReader(d, NestedLayout{}, ReaderConfig{
 		AttributeMetadataCacheTTL:     time.Minute,
 		AttributeMetadataCacheMaxSize: 1000,
-	})
+	}, telemetry.NoopSettings())
 
 	attrs := pcommon.NewMap()
 	attrs.PutStr("http.method", "GET")
@@ -200,14 +220,54 @@ func TestGetAttributeMetadata_CacheHit(t *testing.T) {
 	assert.Len(t, d.RecordedQueries, 1, "expected no additional queries due to cache hit")
 }
 
+func TestGetAttributeMetadata_CacheMetrics(t *testing.T) {
+	telset, metricsFactory, _ := recordingTelemetry(t)
+	reader := NewReader(makeTestDriverWithMetadata(), NestedLayout{}, ReaderConfig{
+		AttributeMetadataCacheTTL:     time.Minute,
+		AttributeMetadataCacheMaxSize: 1000,
+	}, telset)
+	assertCacheRequests := func(hits, misses int) {
+		t.Helper()
+		metricsFactory.AssertCounterMetrics(t,
+			metricstest.ExpectedMetric{
+				Name:  "attribute_metadata_cache_requests",
+				Tags:  map[string]string{"result": "hit"},
+				Value: hits,
+			},
+			metricstest.ExpectedMetric{
+				Name:  "attribute_metadata_cache_requests",
+				Tags:  map[string]string{"result": "miss"},
+				Value: misses,
+			},
+		)
+	}
+
+	nonStringAttrs := pcommon.NewMap()
+	nonStringAttrs.PutInt("some.int", 42)
+	_, err := reader.getAttributeMetadata(t.Context(), nonStringAttrs)
+	require.NoError(t, err)
+	assertCacheRequests(0, 0)
+
+	attrs := pcommon.NewMap()
+	attrs.PutStr("http.method", "GET")
+	attrs.PutBool("some.bool", true)
+	_, err = reader.getAttributeMetadata(t.Context(), attrs)
+	require.NoError(t, err)
+	assertCacheRequests(0, 1)
+
+	_, err = reader.getAttributeMetadata(t.Context(), attrs)
+	require.NoError(t, err)
+	assertCacheRequests(1, 1)
+}
+
 func TestGetAttributeMetadata_CacheTTLExpiration(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		d := makeTestDriverWithMetadata()
 		cacheTTL := 5 * time.Minute
-		reader := NewReader(d, ReaderConfig{
+		reader := NewReader(d, NestedLayout{}, ReaderConfig{
 			AttributeMetadataCacheTTL:     cacheTTL,
 			AttributeMetadataCacheMaxSize: 1000,
-		})
+		}, telemetry.NoopSettings())
 
 		attrs := pcommon.NewMap()
 		attrs.PutStr("http.method", "GET")
@@ -251,10 +311,10 @@ func TestGetAttributeMetadata_DoesNotCacheEmptyResult(t *testing.T) {
 			},
 		},
 	}
-	reader := NewReader(d, ReaderConfig{
+	reader := NewReader(d, NestedLayout{}, ReaderConfig{
 		AttributeMetadataCacheTTL:     time.Minute,
 		AttributeMetadataCacheMaxSize: 1000,
-	})
+	}, telemetry.NoopSettings())
 
 	attrs := pcommon.NewMap()
 	attrs.PutStr("nonexistent.key", "value")
@@ -274,10 +334,10 @@ func TestGetAttributeMetadata_DoesNotCacheEmptyResult(t *testing.T) {
 
 func TestGetAttributeMetadata_NonStringAttributesSkipped(t *testing.T) {
 	d := makeTestDriverWithMetadata()
-	reader := NewReader(d, ReaderConfig{
+	reader := NewReader(d, NestedLayout{}, ReaderConfig{
 		AttributeMetadataCacheTTL:     time.Minute,
 		AttributeMetadataCacheMaxSize: 1000,
-	})
+	}, telemetry.NoopSettings())
 
 	attrs := pcommon.NewMap()
 	attrs.PutStr("http.method", "GET")

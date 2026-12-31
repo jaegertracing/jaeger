@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,12 +64,24 @@ func (h *getDependenciesHandler) handle(
 		return nil, types.GetDependenciesOutput{}, fmt.Errorf("failed to get dependencies: %w", err)
 	}
 
-	links := make([]types.DependencyLink, 0, len(deps))
+	// Storage backends such as Elasticsearch and Cassandra return one link per
+	// stored snapshot, so the same caller/callee pair can appear several times
+	// within the lookback window. Merge them into a single edge per pair.
+	type edgeKey struct {
+		caller string
+		callee string
+	}
+	merged := make(map[edgeKey]uint64, len(deps))
 	for _, d := range deps {
+		merged[edgeKey{caller: d.Parent, callee: d.Child}] += d.CallCount
+	}
+
+	links := make([]types.DependencyLink, 0, len(merged))
+	for k, callCount := range merged {
 		links = append(links, types.DependencyLink{
-			Caller:    d.Parent,
-			Callee:    d.Child,
-			CallCount: d.CallCount,
+			Caller:    k.caller,
+			Callee:    k.callee,
+			CallCount: callCount,
 		})
 	}
 
@@ -91,4 +104,28 @@ func parseDependencyTime(input string, defaultTime time.Time) (time.Time, error)
 		return defaultTime, nil
 	}
 	return parseTimeParam(input)
+}
+
+// parseTimeParam parses time parameters supporting RFC3339 and relative time formats.
+// Relative formats: "-1h", "-30m", "-5s", "now"
+func parseTimeParam(input string) (time.Time, error) {
+	input = strings.TrimSpace(input)
+
+	if input == "now" {
+		return time.Now(), nil
+	}
+
+	if strings.HasPrefix(input, "-") {
+		duration, err := time.ParseDuration(input[1:])
+		if err != nil {
+			return time.Time{}, fmt.Errorf("invalid relative time format: %w", err)
+		}
+		return time.Now().Add(-duration), nil
+	}
+
+	t, err := time.Parse(time.RFC3339, input)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("time must be RFC3339 or relative format (e.g., '-1h', 'now'): %w", err)
+	}
+	return t, nil
 }

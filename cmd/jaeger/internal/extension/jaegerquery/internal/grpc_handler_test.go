@@ -34,6 +34,7 @@ import (
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
+	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 var (
@@ -182,6 +183,7 @@ func newGRPCClient(t *testing.T, addr string) *grpcClient {
 }
 
 func withServerAndClient(t *testing.T, actualTest func(server *grpcServer, client *grpcClient)) {
+	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	server := initializeTenantedTestServerGRPC(t, &tenancy.Manager{})
 	client := newGRPCClient(t, server.lisAddr.String())
 	defer server.server.Stop()
@@ -385,8 +387,7 @@ func TestArchiveTraceFailureGRPC(t *testing.T) {
 
 func TestFindTracesSuccessGRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(mockTraceGRPC, nil)).Once()
+		mockTraceSearch(server.traceReader, traceIterator(mockTraceGRPC, nil))
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -412,8 +413,7 @@ func TestFindTracesSuccessGRPC(t *testing.T) {
 
 func TestFindTracesSuccess_SpanStreamingGRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(mockLargeTraceGRPC, nil)).Once()
+		mockTraceSearch(server.traceReader, traceIterator(mockLargeTraceGRPC, nil))
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -437,6 +437,29 @@ func TestFindTracesSuccess_SpanStreamingGRPC(t *testing.T) {
 	})
 }
 
+// TestFindTracesRefusedByDefault_GRPC does not use withServerAndClient, which disables the gate.
+func TestFindTracesRefusedByDefault_GRPC(t *testing.T) {
+	server := initializeTenantedTestServerGRPC(t, &tenancy.Manager{})
+	t.Cleanup(server.server.Stop)
+	client := newGRPCClient(t, server.lisAddr.String())
+	t.Cleanup(func() { require.NoError(t, client.conn.Close()) })
+
+	res, err := client.FindTraces(context.Background(), &api_v2.FindTracesRequest{
+		Query: &api_v2.TraceQueryParameters{
+			ServiceName:  "service",
+			StartTimeMin: time.Now().Add(-10 * time.Minute),
+			StartTimeMax: time.Now(),
+		},
+	})
+	require.NoError(t, err)
+
+	spanResChunk, err := res.Recv()
+	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, querysvc.ErrFindTracesDisabled.Error(), status.Convert(err).Message())
+	assert.Nil(t, spanResChunk)
+	assert.Empty(t, server.traceReader.Calls)
+}
+
 func TestFindTracesMissingQuery_GRPC(t *testing.T) {
 	withServerAndClient(t, func(_ *grpcServer, client *grpcClient) {
 		res, err := client.FindTraces(context.Background(), &api_v2.FindTracesRequest{
@@ -454,8 +477,7 @@ func TestFindTracesFailure_GRPC(t *testing.T) {
 	withServerAndClient(t, func(server *grpcServer, client *grpcClient) {
 		mockErrorGRPC := errors.New("whatsamattayou")
 
-		server.traceReader.On("FindTraces", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
-			Return(traceIterator(nil, mockErrorGRPC)).Once()
+		mockTraceIDSearch(server.traceReader, nil, mockErrorGRPC)
 
 		// Trace query parameters.
 		queryParams := &api_v2.TraceQueryParameters{
@@ -619,6 +641,31 @@ func TestGetDependenciesFailureUninitializedTimeGRPC(t *testing.T) {
 	}
 }
 
+func TestGetDependenciesFailureInvertedTimeRangeGRPC(t *testing.T) {
+	now := time.Now().UTC()
+	timeInputs := []struct {
+		name      string
+		startTime time.Time
+		endTime   time.Time
+	}{
+		{"end before start", now, now.Add(-time.Hour)},
+		{"end equal to start", now, now},
+	}
+
+	for _, input := range timeInputs {
+		t.Run(input.name, func(t *testing.T) {
+			withServerAndClient(t, func(_ *grpcServer, client *grpcClient) {
+				_, err := client.GetDependencies(context.Background(), &api_v2.GetDependenciesRequest{
+					StartTime: input.startTime,
+					EndTime:   input.endTime,
+				})
+
+				assertGRPCError(t, err, codes.InvalidArgument, "end_time must be after start_time")
+			})
+		})
+	}
+}
+
 // test from GRPCHandler and not grpcClient as Generated Go client panics with `nil` request
 func TestGetDependenciesNilRequestOnHandlerGRPC(t *testing.T) {
 	grpcHandler := &GRPCHandler{}
@@ -707,6 +754,20 @@ func TestSearchTenancyGRPC(t *testing.T) {
 
 		spanResChunk, err := res.Recv()
 		assertGRPCError(t, err, codes.Unauthenticated, "missing tenant header")
+		assert.Nil(t, spanResChunk)
+
+		// An empty tenant is rejected even though there is no tenant allow-list
+		res, err = client.GetTrace(
+			withOutgoingMetadata(t, context.Background(), tm.Header, ""),
+			&api_v2.GetTraceRequest{
+				TraceID: mockTraceID,
+			},
+		)
+
+		require.NoError(t, err, "could not initiate GetTraceRequest")
+
+		spanResChunk, err = res.Recv()
+		assertGRPCError(t, err, codes.PermissionDenied, "unknown tenant")
 		assert.Nil(t, spanResChunk)
 
 		// Next try with tenancy
@@ -914,6 +975,24 @@ func TestNewGRPCHandlerWithEmptyOptions(t *testing.T) {
 	assert.NotNil(t, handler.nowFn)
 }
 
+// mockTraceIDSearch expects one search for trace IDs. The reader answers it with one chunk
+// that holds ids, or with err when err is not nil.
+func mockTraceIDSearch(reader *tracestoremocks.Reader, ids []tracestore.FoundTraceID, err error) {
+	reader.On("FindTraceIDs", mock.Anything, mock.AnythingOfType("tracestore.TraceQueryParams")).
+		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: ids}, err)
+		})).Once()
+}
+
+// mockTraceSearch expects one search for trace IDs, which finds one trace, and one request
+// for that trace, which the reader answers with traces.
+func mockTraceSearch(reader *tracestoremocks.Reader, traces iter.Seq2[[]ptrace.Traces, error]) {
+	foundTraceID := tracestore.FoundTraceID{TraceID: v1adapter.FromV1TraceID(mockTraceID)}
+	mockTraceIDSearch(reader, []tracestore.FoundTraceID{foundTraceID}, nil)
+	reader.On("GetTraces", mock.Anything, []tracestore.GetTraceParams{tracestore.GetTraceParams(foundTraceID)}).
+		Return(traces).Once()
+}
+
 func traceIterator(trace *model.Trace, err error) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
 		if err != nil {
@@ -933,7 +1012,7 @@ func traceIterator(trace *model.Trace, err error) iter.Seq2[[]ptrace.Traces, err
 // TestFindTracesServiceNameRequired_GRPC pins the status code api_v2 reports for a query
 // this deployment's storage cannot serve. Every other error from the search iterator is
 // wrapped as Internal here, which would make a well-formed request look like a server
-// fault; the API v3 and HTTP layers already answer InvalidArgument / 400 (RFC 0013 §3.3).
+// fault; the API v3 and HTTP layers answer Unimplemented / 501 the same way (RFC 0013 §3.3).
 func TestFindTracesServiceNameRequired_GRPC(t *testing.T) {
 	withServerAndClient(t, func(_ *grpcServer, client *grpcClient) {
 		res, err := client.FindTraces(context.Background(), &api_v2.FindTracesRequest{
@@ -946,7 +1025,7 @@ func TestFindTracesServiceNameRequired_GRPC(t *testing.T) {
 
 		spanResChunk, err := res.Recv()
 		require.ErrorContains(t, err, "requires a service name")
-		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, codes.Unimplemented, status.Code(err))
 		assert.Nil(t, spanResChunk)
 	})
 }
@@ -954,7 +1033,7 @@ func TestFindTracesServiceNameRequired_GRPC(t *testing.T) {
 // TestFindTracesRefusedByQueryService_GRPC pins that api_v2 answers InvalidArgument for a search
 // the query service refuses on its envelope: one with no time range, which this handler used to
 // forward to storage, and one whose search depth is out of range, which it used to pass through.
-// No FindTraces expectation is set, so a request reaching storage aborts the test.
+// No expectation is set on the reader, so a request reaching storage aborts the test.
 func TestFindTracesRefusedByQueryService_GRPC(t *testing.T) {
 	tests := map[string]struct {
 		query   *api_v2.TraceQueryParameters
@@ -978,7 +1057,7 @@ func TestFindTracesRefusedByQueryService_GRPC(t *testing.T) {
 				ServiceName:  "service",
 				StartTimeMin: time.Now().Add(-10 * time.Minute),
 				StartTimeMax: time.Now(),
-				SearchDepth:  tracestore.MaxSearchDepth + 1,
+				SearchDepth:  int32(tracestore.MaxSearchDepth + 1),
 			},
 			wantErr: "search depth must be in [0, 10000]",
 		},

@@ -16,6 +16,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/servicehops"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
@@ -44,7 +46,7 @@ type traceAndId struct {
 
 // matchedSpan is a matching span with its resource and scope.
 type matchedSpan struct {
-	key          spanKey
+	key          sortingKey
 	resourceSpan ptrace.ResourceSpans
 	scopeSpan    ptrace.ScopeSpans
 	span         ptrace.Span
@@ -57,10 +59,17 @@ type matchedTrace struct {
 }
 
 func (t traceAndId) traceIsBetweenStartAndEnd(startTime time.Time, endTime time.Time) bool {
-	if endTime.IsZero() {
-		return t.startTime.After(startTime)
+	for _, span := range jptrace.SpanIter(t.trace) {
+		spanStart := span.StartTimestamp().AsTime()
+		if endTime.IsZero() {
+			if spanStart.After(startTime) {
+				return true
+			}
+		} else if spanStart.After(startTime) && spanStart.Before(endTime) {
+			return true
+		}
 	}
-	return t.startTime.After(startTime) && t.endTime.Before(endTime)
+	return false
 }
 
 func newTenant(cfg *Configuration) *Tenant {
@@ -118,7 +127,7 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 		}
 		traces := ptrace.NewTraces()
 		sameTraceIDResourceSpan.MoveAndAppendTo(traces.ResourceSpans())
-		t.mostRecent = (t.mostRecent + 1) % t.config.MaxTraces
+		t.mostRecent = (t.mostRecent + 1) % len(t.traces)
 		// if there is already a trace in lastEvicted position, remove its ID from ids map
 		if !t.traces[t.mostRecent].id.IsEmpty() {
 			delete(t.ids, t.traces[t.mostRecent].id)
@@ -134,23 +143,24 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 	}
 }
 
-// findTraceAndIds returns references to the traces the store holds, not copies,
-// so that FindTraceIDs pays nothing for trace data it discards. Anything that
-// hands the traces to a reader must pass them through cloneTrace first.
+// findTraceAndIds returns references to stored traces so ID-only searches avoid copies.
 func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
-	if query.SearchDepth <= 0 || query.SearchDepth > t.config.MaxTraces {
+	if query.SearchDepth == 0 {
 		return nil, errInvalidSearchDepth
 	}
+	// The query service bounds SearchDepth without knowing this store's capacity,
+	// so a depth above MaxTraces asks for every trace the store can hold.
+	searchDepth := min(query.SearchDepth, t.config.MaxTraces)
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
 		return nil, err
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	traceAndIds := make([]traceAndId, 0, query.SearchDepth)
+	traceAndIds := make([]traceAndId, 0, searchDepth)
 	n := len(t.traces)
 	for i := range t.traces {
-		if len(traceAndIds) == query.SearchDepth {
+		if uint64(len(traceAndIds)) == uint64(searchDepth) {
 			break
 		}
 		index := (t.mostRecent - i + n) % n
@@ -169,7 +179,7 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 
 // findSpans returns one page of the spans, across all traces, that start
 // within [query.StartTimeMin, query.StartTimeMax] (a zero bound is unbounded)
-// and match query.Filter. Matches are sorted by spanKey; the page starts after
+// and match query.Filter. Matches are sorted by sortingKey; the page starts after
 // the cursor `after` (at the beginning when nil) and holds at most
 // query.Pagination.PageSize spans when that is positive. A zero PageSize
 // returns every match: SpanQueryParams carries Pagination by value, so a zero
@@ -183,7 +193,7 @@ func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndI
 // query.Filter is prepared once, before any span is visited, rather than per
 // span: its shape and its regular expressions are static properties of the
 // filter, not something that can vary span to span.
-func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[spanKey]) (ptrace.Traces, *cursor[spanKey], error) {
+func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[sortingKey]) (ptrace.Traces, *cursor[sortingKey], error) {
 	filter, err := prepareFilter(query.Filter)
 	if err != nil {
 		return ptrace.Traces{}, nil, err
@@ -206,15 +216,28 @@ func (t *Tenant) findSpans(query tracestore.SpanQueryParams, after *cursor[spanK
 						resourceSpan.SchemaUrl(), scopeSpan.SchemaUrl()) {
 						continue
 					}
-					matches = append(matches, matchedSpan{key: spanKeyOf(span), resourceSpan: resourceSpan, scopeSpan: scopeSpan, span: span})
+					ctx := filterCtx{
+						resource:          resourceSpan.Resource(),
+						scope:             scopeSpan.Scope(),
+						span:              span,
+						resourceSchemaURL: resourceSpan.SchemaUrl(),
+						scopeSchemaURL:    scopeSpan.SchemaUrl(),
+					}
+					matches = append(matches, matchedSpan{
+						key:          makeSortingKey(ctx, query.OrderBy),
+						resourceSpan: resourceSpan,
+						scopeSpan:    scopeSpan,
+						span:         span,
+					})
 				}
 			}
 		}
 	}
 	// The sort is stable so that copies of one span, which share a key, keep the order they
 	// were written in across searches, which the cursor's count of returned copies relies on.
-	slices.SortStableFunc(matches, func(a, b matchedSpan) int { return compareSpanKeys(a.key, b.key) })
-	matches, last := page(matches, func(m matchedSpan) spanKey { return m.key }, compareSpanKeys, after, query.Pagination.PageSize)
+	compare := compareSortingKeys(query.OrderBy)
+	slices.SortStableFunc(matches, func(a, b matchedSpan) int { return compare(a.key, b.key) })
+	matches, last := page(matches, func(m matchedSpan) sortingKey { return m.key }, compare, after, query.Pagination.PageSize)
 	result := ptrace.NewTraces()
 	for _, m := range matches {
 		rs := result.ResourceSpans().AppendEmpty()
@@ -282,11 +305,12 @@ func spanStartsWithin(span ptrace.Span, startTimeMin, startTimeMax time.Time) bo
 	return true
 }
 
-// getTraces returns references to the traces the store holds, not copies; see
-// findTraceAndIds. Callers must clone before handing them to a reader.
+// getTraces snapshots references to the requested traces under the tenant read lock.
+// Callers must copy each trace under the read lock before handing it to a reader.
 func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Traces {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+
 	traces := make([]ptrace.Traces, 0)
 	for i := range traceIds {
 		index, ok := t.ids[traceIds[i].TraceID]
@@ -295,6 +319,20 @@ func (t *Tenant) getTraces(traceIds ...tracestore.GetTraceParams) []ptrace.Trace
 		}
 	}
 	return traces
+}
+
+func (t *Tenant) cloneTrace(src ptrace.Traces) (ptrace.Traces, error) {
+	buf, err := t.marshalTrace(src)
+	if err != nil {
+		return ptrace.Traces{}, fmt.Errorf("cannot copy stored trace: %w", err)
+	}
+	return unmarshalTrace(buf)
+}
+
+func (t *Tenant) marshalTrace(src ptrace.Traces) ([]byte, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return marshalTraces(src)
 }
 
 func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.DependencyLink, error) {
@@ -306,6 +344,24 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	}
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	if !servicehops.DependencyGraphGate.IsEnabled() {
+		return t.dependenciesByServiceNameChange(query), nil
+	}
+	var graph servicehops.DependencyGraph
+	for _, index := range t.ids {
+		traceWithTime := t.traces[index]
+		if traceWithTime.traceIsBetweenStartAndEnd(query.StartTime, query.EndTime) {
+			graph.AddTrace(traceWithTime.trace)
+		}
+	}
+	return graph.DependencyLinks(), nil
+}
+
+// dependenciesByServiceNameChange is the rule that the store used before RFC
+// 0023: one call for each span whose parent has a different service name. It
+// runs while servicehops.DependencyGraphGate is disabled, and it is deleted
+// when the gate becomes Stable. The caller holds the read lock.
+func (t *Tenant) dependenciesByServiceNameChange(query depstore.QueryParameters) []model.DependencyLink {
 	deps := map[string]*model.DependencyLink{}
 	for _, index := range t.ids {
 		traceWithTime := t.traces[index]
@@ -320,7 +376,7 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 					}
 					spanServiceName := getServiceNameFromResource(resourceSpan.Resource())
 					parentSpanServiceName, found := findServiceNameWithSpanId(traceWithTime.trace, span.ParentSpanID())
-					if !found {
+					if !found || parentSpanServiceName == spanServiceName {
 						continue
 					}
 					depKey := parentSpanServiceName + "&&&" + spanServiceName
@@ -341,7 +397,7 @@ func (t *Tenant) getDependencies(query depstore.QueryParameters) ([]model.Depend
 	for _, dep := range deps {
 		retMe = append(retMe, *dep)
 	}
-	return retMe, nil
+	return retMe
 }
 
 func findServiceNameWithSpanId(trace ptrace.Traces, spanId pcommon.SpanID) (string, bool) {
@@ -416,7 +472,7 @@ func validSpan(
 		// one more thing to combine with them (enforced by EnsureFilterStandsAlone
 		// before a Reader ever sees the query), so it fully replaces this function's
 		// legacy path rather than adding to it. The time range stays a query-level
-		// bound on FindTraces regardless of which predicate model is in play.
+		// bound on the search regardless of which predicate model is in play.
 		return spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) &&
 			matchesFilter(filter, resource, scope, span, resourceSchemaURL, scopeSchemaURL)
 	}

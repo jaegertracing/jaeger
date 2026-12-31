@@ -95,6 +95,82 @@ func TestServiceNamesStorageWrite(t *testing.T) {
 	}
 }
 
+func TestServiceNamesStorageWriteRetriesAfterError(t *testing.T) {
+	withServiceNamesStorage(time.Minute, func(s *serviceNameStorageTest) {
+		query := &mocks.Query{}
+		query1 := &mocks.Query{}
+		query.On("Bind", []any{"service-a"}).Return(query1)
+		query1.On("Exec").Return(errors.New("exec error")).Once()
+		query1.On("Exec").Return(nil)
+		query1.On("String").Return("select from service_names")
+
+		s.session.On("Query", mock.AnythingOfType("string")).Return(query)
+
+		err := s.storage.Write("service-a")
+		require.EqualError(t, err, "failed to Exec query 'select from service_names': exec error")
+
+		// the failed insert must not stay in the write cache
+		err = s.storage.Write("service-a")
+		require.NoError(t, err)
+
+		// cached after the successful retry
+		err = s.storage.Write("service-a")
+		require.NoError(t, err)
+
+		counts, _ := s.metricsFactory.Snapshot()
+		assert.Equal(t, map[string]int64{
+			"attempts|table=service_names": 2, "inserts|table=service_names": 1, "errors|table=service_names": 1,
+		}, counts)
+	})
+}
+
+// blockFirstExecThenFail makes the first Exec call of the query block until the
+// release channel is closed and then fail, and makes every later Exec call succeed.
+// The firstExecStarted channel is closed when the first call begins.
+func blockFirstExecThenFail(query *mocks.Query) (firstExecStarted <-chan struct{}, release chan<- struct{}) {
+	firstExecStartedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	query.On("Exec").
+		Run(func(mock.Arguments) {
+			close(firstExecStartedCh)
+			<-releaseCh
+		}).
+		Return(errors.New("exec error")).
+		Once()
+	query.On("Exec").Return(nil)
+	return firstExecStartedCh, releaseCh
+}
+
+func TestServiceNamesStorageWriteInsertsDuringFailingInsert(t *testing.T) {
+	withServiceNamesStorage(time.Minute, func(s *serviceNameStorageTest) {
+		query := &mocks.Query{}
+		query1 := &mocks.Query{}
+		query.On("Bind", []any{"service-a"}).Return(query1)
+		firstExecStarted, release := blockFirstExecThenFail(query1)
+		query1.On("String").Return("select from service_names")
+
+		s.session.On("Query", mock.AnythingOfType("string")).Return(query)
+
+		firstWriteErr := make(chan error, 1)
+		go func() {
+			firstWriteErr <- s.storage.Write("service-a")
+		}()
+		<-firstExecStarted
+
+		// the second writer must insert the name itself, because the first insert has not succeeded
+		err := s.storage.Write("service-a")
+		require.NoError(t, err)
+
+		close(release)
+		require.EqualError(t, <-firstWriteErr, "failed to Exec query 'select from service_names': exec error")
+
+		counts, _ := s.metricsFactory.Snapshot()
+		assert.Equal(t, map[string]int64{
+			"attempts|table=service_names": 2, "inserts|table=service_names": 1, "errors|table=service_names": 1,
+		}, counts)
+	})
+}
+
 func TestServiceNamesStorageGetServices(t *testing.T) {
 	scanError := errors.New("scan error")
 	var writeCacheTTL time.Duration

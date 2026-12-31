@@ -24,7 +24,6 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"github.com/jaegertracing/jaeger/internal/jaegerclientenv2otel"
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 	"github.com/jaegertracing/jaeger/internal/tracegen"
 	"github.com/jaegertracing/jaeger/internal/version"
@@ -51,14 +50,14 @@ func main() {
 		"HTTP endpoint to use to retrieve sampling strategies, "+
 			"e.g. http://localhost:14268/api/sampling. "+
 			"When not specified a standard SDK sampler will be used "+
-			"(see OTEL_TRACES_SAMPLER env var in OTEL docs)",
+			"(see OTEL_TRACES_SAMPLER env var in OTEL docs). "+
+			"Debug mode (-debug) overrides both samplers and samples every span.",
 	)
 	flag.Parse()
 
 	logger.Info(version.Get().String())
 
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	jaegerclientenv2otel.MapJaegerToOtelEnvVars(logger)
 
 	tracers, shutdown := createTracers(cfg, logger)
 	defer shutdown(context.Background())
@@ -101,7 +100,9 @@ func createTracers(cfg *tracegen.Config, logger *zap.Logger) ([]trace.Tracer, fu
 			sdktrace.WithBatcher(exp, sdktrace.WithBlocking()),
 			sdktrace.WithResource(res),
 		}
-		if flagAdaptiveSamplingEndpoint != "" {
+		if cfg.Debug {
+			opts = append(opts, sdktrace.WithSampler(sdktrace.AlwaysSample()))
+		} else if flagAdaptiveSamplingEndpoint != "" {
 			jaegerRemoteSampler := jaegerremote.New(
 				svc,
 				jaegerremote.WithSamplingServerURL(flagAdaptiveSamplingEndpoint),

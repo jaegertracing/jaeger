@@ -25,6 +25,7 @@ import (
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/jptrace/sanitizer"
 	"github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	expressionproto "github.com/jaegertracing/jaeger/internal/proto/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
@@ -143,6 +144,44 @@ func TestHandler_GetTraces(t *testing.T) {
 	}
 }
 
+func TestHandler_GetTraces_EightByteTraceID(t *testing.T) {
+	start := time.Now()
+	end := start.Add(time.Minute)
+	// 8-byte trace ID must be placed in the low 64-bit half, matching model.TraceIDFromBytes semantics.
+	expectedTraceID := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8})
+	query := []tracestore.GetTraceParams{
+		{
+			TraceID: expectedTraceID,
+			Start:   start,
+			End:     end,
+		},
+	}
+	trace := makeTestTrace()
+	td := jptrace.TracesData(trace)
+
+	reader := new(tracestoremocks.Reader)
+	writer := new(tracestoremocks.Writer)
+	depReader := new(depstoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, query).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			yield([]ptrace.Traces{trace}, nil)
+		})).Once()
+
+	server := NewHandler(reader, writer, depReader)
+	stream := &testStream{}
+	err := server.GetTraces(&storage.GetTracesRequest{
+		Query: []*storage.GetTraceParams{
+			{
+				TraceId:   []byte{1, 2, 3, 4, 5, 6, 7, 8},
+				StartTime: start,
+				EndTime:   end,
+			},
+		},
+	}, stream)
+	require.NoError(t, err)
+	require.Equal(t, []*jptrace.TracesData{&td}, stream.sent)
+}
+
 func TestHandler_GetServices(t *testing.T) {
 	tests := []struct {
 		name             string
@@ -256,41 +295,90 @@ func TestHandler_FindTraces(t *testing.T) {
 	trace := makeTestTrace()
 	td := jptrace.TracesData(trace)
 
+	start := time.Now()
+	idA := tracestore.FoundTraceID{
+		TraceID: pcommon.TraceID([16]byte{1}),
+		Start:   start,
+		End:     start.Add(time.Minute),
+	}
+	idB := tracestore.FoundTraceID{
+		TraceID: pcommon.TraceID([16]byte{2}),
+		Start:   start,
+		End:     start.Add(time.Hour),
+	}
+	paramsA := tracestore.GetTraceParams{
+		TraceID: pcommon.TraceID([16]byte{1}),
+		Start:   start,
+		End:     start.Add(time.Minute),
+	}
+	paramsB := tracestore.GetTraceParams{
+		TraceID: pcommon.TraceID([16]byte{2}),
+		Start:   start,
+		End:     start.Add(time.Hour),
+	}
+
 	tests := []struct {
-		name         string
-		traces       [][]ptrace.Traces
-		expectedSent []*jptrace.TracesData
-		sendErr      error
-		getTraceErr  error
-		expectedErr  error
+		name          string
+		foundIDs      [][]tracestore.FoundTraceID
+		expectedLoads [][]tracestore.GetTraceParams
+		traces        [][]ptrace.Traces
+		expectedSent  []*jptrace.TracesData
+		sendErr       error
+		searchErr     error
+		loadErr       error
+		expectedErr   error
 	}{
 		{
-			name:   "single trace",
-			traces: [][]ptrace.Traces{{trace}},
-			expectedSent: []*jptrace.TracesData{
-				&td,
-			},
+			name:          "single trace",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA}},
+			traces:        [][]ptrace.Traces{{trace}},
+			expectedSent:  []*jptrace.TracesData{&td},
 		},
 		{
-			name:         "multiple traces",
-			traces:       [][]ptrace.Traces{{trace, trace}},
-			expectedSent: []*jptrace.TracesData{&td, &td},
+			name:          "multiple traces",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA, idB}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA, paramsB}},
+			traces:        [][]ptrace.Traces{{trace, trace}},
+			expectedSent:  []*jptrace.TracesData{&td, &td},
 		},
 		{
-			name:         "multiple chunks",
-			traces:       [][]ptrace.Traces{{trace, trace}, {trace, trace}},
-			expectedSent: []*jptrace.TracesData{&td, &td, &td, &td},
+			name:          "multiple chunks of traces",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA, idB}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA, paramsB}},
+			traces:        [][]ptrace.Traces{{trace, trace}, {trace, trace}},
+			expectedSent:  []*jptrace.TracesData{&td, &td, &td, &td},
 		},
 		{
-			name:        "storage error",
-			getTraceErr: assert.AnError,
+			name:          "multiple chunks of found IDs",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA}, {idB}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA}, {paramsB}},
+			traces:        [][]ptrace.Traces{{trace}},
+			expectedSent:  []*jptrace.TracesData{&td, &td},
+		},
+		{
+			name:     "chunk without found IDs",
+			foundIDs: [][]tracestore.FoundTraceID{{}},
+		},
+		{
+			name:        "search error",
+			searchErr:   assert.AnError,
 			expectedErr: assert.AnError,
 		},
 		{
-			name:        "send error",
-			traces:      [][]ptrace.Traces{{trace, trace}},
-			sendErr:     assert.AnError,
-			expectedErr: assert.AnError,
+			name:          "load error",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA}},
+			loadErr:       assert.AnError,
+			expectedErr:   assert.AnError,
+		},
+		{
+			name:          "send error",
+			foundIDs:      [][]tracestore.FoundTraceID{{idA, idB}},
+			expectedLoads: [][]tracestore.GetTraceParams{{paramsA, paramsB}},
+			traces:        [][]ptrace.Traces{{trace, trace}},
+			sendErr:       assert.AnError,
+			expectedErr:   assert.AnError,
 		},
 	}
 
@@ -299,18 +387,32 @@ func TestHandler_FindTraces(t *testing.T) {
 			reader := new(tracestoremocks.Reader)
 			writer := new(tracestoremocks.Writer)
 			depReader := new(depstoremocks.Reader)
-			reader.On("FindTraces", mock.Anything, query).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					if test.getTraceErr != nil {
-						yield(nil, test.getTraceErr)
+			reader.On("FindTraceIDs", mock.Anything, query).
+				Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+					if test.searchErr != nil {
+						yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, test.searchErr)
 						return
 					}
-					for _, traces := range test.traces {
-						if !yield(traces, nil) {
+					for _, ids := range test.foundIDs {
+						if !yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{Results: ids}, nil) {
 							return
 						}
 					}
 				})).Once()
+			for _, traceIDs := range test.expectedLoads {
+				reader.On("GetTraces", mock.Anything, traceIDs).
+					Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+						if test.loadErr != nil {
+							yield(nil, test.loadErr)
+							return
+						}
+						for _, traces := range test.traces {
+							if !yield(traces, nil) {
+								return
+							}
+						}
+					})).Once()
+			}
 
 			server := NewHandler(reader, writer, depReader)
 			stream := &testStream{
@@ -328,7 +430,71 @@ func TestHandler_FindTraces(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, test.expectedSent, stream.sent)
 			}
+			reader.AssertExpectations(t)
 		})
+	}
+}
+
+func TestHandler_FindTracesRefusesPagination(t *testing.T) {
+	tests := []struct {
+		name       string
+		pagination *storage.Pagination
+	}{
+		{
+			name:       "page size",
+			pagination: &storage.Pagination{PageSize: 10},
+		},
+		{
+			name:       "page token",
+			pagination: &storage.Pagination{PageToken: "token"},
+		},
+		{
+			name:       "present but empty",
+			pagination: &storage.Pagination{},
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reader := new(tracestoremocks.Reader)
+			handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+
+			err := handler.FindTraces(&storage.FindTracesRequest{
+				Query: &storage.TraceQueryParameters{
+					ServiceName: "service",
+					SearchDepth: 50,
+					Pagination:  test.pagination,
+				},
+			}, &testStream{})
+
+			require.Equal(t, codes.InvalidArgument, status.Code(err))
+			require.ErrorContains(t, err, tracestore.ErrPaginationUnsupportedByFindTraces.Error())
+			reader.AssertNotCalled(t, "FindTraceIDs", mock.Anything, mock.Anything)
+			reader.AssertNotCalled(t, "GetTraces", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// TestHandler_FindTracesRefusalStatus checks that a refusal of the reader's search crosses the
+// FindTraces rpc in a status from which a client restores the type of the refusal, and that
+// any other error keeps its status.
+func TestHandler_FindTracesRefusalStatus(t *testing.T) {
+	for _, backendErr := range []error{errors.ErrUnsupported, tracestore.ErrFilterUnsupported, tracestore.ErrFilterInvalid, status.Error(codes.Internal, "broken")} {
+		reader := new(tracestoremocks.Reader)
+		reader.On("FindTraceIDs", mock.Anything, mock.Anything).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(yield func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+			yield(tracestore.PageChunk[[]tracestore.FoundTraceID]{}, backendErr)
+		}))
+		stream, err := spanRemote(t, reader).client.FindTraces(t.Context(), &storage.FindTracesRequest{
+			Query: &storage.TraceQueryParameters{ServiceName: "svc"},
+		})
+		require.NoError(t, err)
+		_, err = stream.Recv()
+		err = readerError(err)
+		if status.Code(backendErr) == codes.Internal {
+			assert.Equal(t, codes.Internal, status.Code(err))
+		} else {
+			require.ErrorIs(t, err, backendErr)
+			assert.Equal(t, tracestore.ErrorReason(backendErr), tracestore.ErrorReason(err), "a typed refusal keeps its reason and a bare ErrUnsupported has none")
+		}
 	}
 }
 
@@ -432,7 +598,7 @@ func TestHandler_PaginationInvalidBecomesInvalidArgument(t *testing.T) {
 		require.Len(t, st.Details(), 1)
 		info, ok := st.Details()[0].(*errdetails.ErrorInfo)
 		require.True(t, ok)
-		assert.Equal(t, paginationInvalidReason, info.GetReason())
+		assert.Equal(t, tracestore.PaginationInvalidReason, info.GetReason())
 	}
 	t.Run("FindTraceIDs", func(t *testing.T) {
 		reader := new(tracestoremocks.Reader)
@@ -511,9 +677,9 @@ func TestHandler_Export(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			reader := new(tracestoremocks.Reader)
-			writer := new(tracestoremocks.Writer)
+			writer := tracestoremocks.NewWriter(t)
 			depReader := new(depstoremocks.Reader)
-			writer.On("WriteTraces", mock.Anything, makeTestTrace()).Return(test.writeTracesErr).Once()
+			writer.On("WriteTraces", mock.Anything, sanitizer.Sanitize(makeTestTrace())).Return(test.writeTracesErr).Once()
 			server := NewHandler(reader, writer, depReader)
 
 			response, err := server.Export(context.Background(), ptraceotlp.NewExportRequestFromTraces(makeTestTrace()))
@@ -852,7 +1018,42 @@ func TestHandler_FindTraceSummaries_NotImplemented(t *testing.T) {
 	}, &summaryStream{})
 	require.Error(t, err)
 	require.Equal(t, codes.Unimplemented, status.Code(err))
-	require.Contains(t, err.Error(), "not implemented")
+	require.Empty(t, status.Convert(err).Details(), "a missing method has no reason to restore")
+	require.ErrorIs(t, tracestore.ErrorFromStatus(err, errorInfoDomain), errors.ErrUnsupported,
+		"the client reads the status back as the missing capability the reader reported")
+}
+
+func TestHandler_MissingQueryReturnsInvalidArgument(t *testing.T) {
+	// An omitted nested query message is valid protobuf. All three search handlers
+	// must refuse it before they dereference it, without calling the storage reader.
+	assertMissingQuery := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		assert.Equal(t, codes.InvalidArgument, status.Code(err))
+		assert.Equal(t, "missing query", status.Convert(err).Message())
+	}
+	t.Run("FindTraces", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		assertMissingQuery(t, handler.FindTraces(&storage.FindTracesRequest{}, &testStream{}))
+		reader.AssertNotCalled(t, "FindTraceIDs", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
+	t.Run("FindTraceIDs", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		_, err := handler.FindTraceIDs(context.Background(), &storage.FindTraceIDsRequest{})
+		assertMissingQuery(t, err)
+		reader.AssertNotCalled(t, "FindTraceIDs", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
+	t.Run("FindTraceSummaries", func(t *testing.T) {
+		reader := new(tracestoremocks.Reader)
+		handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+		assertMissingQuery(t, handler.FindTraceSummaries(&storage.FindTraceSummariesRequest{}, &summaryStream{}))
+		reader.AssertNotCalled(t, "FindTraceSummaries", mock.Anything, mock.Anything)
+		reader.AssertExpectations(t)
+	})
 }
 
 func TestHandler_FindTraceSummaries_Success(t *testing.T) {
@@ -1019,7 +1220,7 @@ func TestHandler_RefusesUnusableFilter(t *testing.T) {
 	}{
 		{
 			name:   "FindTraces",
-			method: "FindTraces",
+			method: "FindTraceIDs",
 			call: func(h *Handler) error {
 				return h.FindTraces(&storage.FindTracesRequest{Query: query}, &testStream{})
 			},
@@ -1053,4 +1254,123 @@ func TestHandler_RefusesUnusableFilter(t *testing.T) {
 			reader.AssertNotCalled(t, test.method, mock.Anything, mock.Anything)
 		})
 	}
+}
+
+func TestHandler_SearchDepthValidation(t *testing.T) {
+	tests := []struct {
+		name        string
+		searchDepth int32
+		expectedErr bool
+		expectedVal uint32
+	}{
+		{
+			name:        "negative search depth",
+			searchDepth: -1,
+			expectedErr: true,
+		},
+		{
+			name:        "exceeding max search depth",
+			searchDepth: int32(tracestore.MaxSearchDepth) + 1,
+			expectedErr: true,
+		},
+		{
+			name:        "valid positive search depth",
+			searchDepth: 50,
+			expectedErr: false,
+			expectedVal: 50,
+		},
+		{
+			name:        "zero search depth",
+			searchDepth: 0,
+			expectedErr: false,
+			expectedVal: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := new(tracestoremocks.Reader)
+			handler := NewHandler(reader, new(tracestoremocks.Writer), new(depstoremocks.Reader))
+
+			if !tt.expectedErr {
+				reader.On("FindTraceIDs", mock.Anything, mock.MatchedBy(func(p tracestore.TraceQueryParams) bool {
+					return p.SearchDepth == tt.expectedVal
+				})).Return(iter.Seq2[tracestore.PageChunk[[]tracestore.FoundTraceID], error](func(_ func(tracestore.PageChunk[[]tracestore.FoundTraceID], error) bool) {
+					// empty iter
+				})).Once()
+			}
+
+			err := handler.FindTraces(&storage.FindTracesRequest{
+				Query: &storage.TraceQueryParameters{
+					ServiceName: "service",
+					SearchDepth: tt.searchDepth,
+				},
+			}, &testStream{})
+
+			if tt.expectedErr {
+				require.Error(t, err)
+				assert.Equal(t, codes.InvalidArgument, status.Code(err))
+				assert.Contains(t, err.Error(), "SearchDepth must be in")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
+func spanSequence(chunks []tracestore.PageChunk[ptrace.Traces], err error) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
+	return func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
+		for _, chunk := range chunks {
+			if !yield(chunk, nil) {
+				return
+			}
+		}
+		if err != nil {
+			yield(tracestore.PageChunk[ptrace.Traces]{}, err)
+		}
+	}
+}
+
+type spanStream struct {
+	grpc.ServerStream
+	sent []*storage.FindSpansResponse
+	err  error
+}
+
+func (*spanStream) Context() context.Context { return context.Background() }
+func (s *spanStream) Send(resp *storage.FindSpansResponse) error {
+	s.sent = append(s.sent, resp)
+	return s.err
+}
+
+func TestSpanServerRefusals(t *testing.T) {
+	reader := new(tracestoremocks.Reader)
+	handler := NewHandler(reader, nil, nil)
+	err := handler.FindSpans(&storage.FindSpansRequest{}, &spanStream{})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err))
+	reader.On("FindSpans", mock.Anything, mock.Anything).Return(spanSequence([]tracestore.PageChunk[ptrace.Traces]{{Results: makeTestTrace()}}, nil))
+	sendErr := errors.New("send failed")
+	err = handler.FindSpans(&storage.FindSpansRequest{Query: &storage.SpanQueryParameters{}}, &spanStream{err: sendErr})
+	require.ErrorIs(t, err, sendErr)
+}
+
+func TestHandler_FindSpansPreservesQuery(t *testing.T) {
+	query := tracestore.SpanQueryParams{
+		StartTimeMin: time.Unix(10, 0).UTC(),
+		StartTimeMax: time.Unix(20, 0).UTC(),
+		Filter:       &expression.Call{Op: "custom", Args: []expression.Expression{}},
+		OrderBy: []tracestore.SpanSortOrder{
+			{Expression: &expression.AttributeRef{Level: expression.LevelSpan, Key: "priority"}},
+			tracestore.OrderBySpanField("custom", "custom"),
+		},
+		Pagination: tracestore.Pagination{PageSize: 5, PageToken: "cursor"},
+	}
+	wire, err := toProtoSpanQuery(query)
+	require.NoError(t, err)
+	reader := new(tracestoremocks.Reader)
+	reader.On("FindSpans", mock.Anything, query).Return(spanSequence(nil, nil)).Once()
+	err = NewHandler(reader, nil, nil).FindSpans(&storage.FindSpansRequest{Query: wire}, &spanStream{})
+	require.NoError(t, err)
+	reader.AssertExpectations(t)
+	reader.AssertNotCalled(t, "SearchCapabilities", mock.Anything)
 }

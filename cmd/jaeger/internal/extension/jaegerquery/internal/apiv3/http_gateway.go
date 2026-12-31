@@ -4,6 +4,8 @@
 package apiv3
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -36,29 +38,46 @@ const (
 	routeFindSpans     = "/api/v3/spans"
 	routeGetServices   = "/api/v3/services"
 	routeGetOperations = "/api/v3/operations"
+	routeCapabilities  = "/api/v3/capabilities"
 )
 
 // HTTPGateway exposes APIv3 HTTP endpoints.
 type HTTPGateway struct {
-	QueryService *querysvc.QueryService
+	QueryService QueryService
 	Logger       *zap.Logger
 	Tracer       trace.TracerProvider
 	BasePath     string
 }
 
+// httpRouter is an interface and not *http.ServeMux because the server registers these routes
+// through a wrapper that limits the duration of their requests.
+type httpRouter interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
+// backendFailureStatus decides from the context and not from the error of the storage, because
+// a storage client can time out by itself while the request still has time.
+func backendFailureStatus(ctx context.Context) int {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return http.StatusGatewayTimeout
+	}
+	return http.StatusInternalServerError
+}
+
 // RegisterRoutes registers HTTP endpoints for APIv3 into provided mux.
-func (h *HTTPGateway) RegisterRoutes(router *http.ServeMux) {
+func (h *HTTPGateway) RegisterRoutes(router httpRouter) {
 	h.addRoute(router, h.getTrace, routeGetTrace, http.MethodGet)
 	h.addRoute(router, h.findTraces, routeFindTraces, http.MethodGet)
 	h.addRoute(router, h.findTraceSummaries, routeFindSummaries, http.MethodGet)
 	h.addRoute(router, h.findSpans, routeFindSpans, http.MethodGet)
 	h.addRoute(router, h.getServices, routeGetServices, http.MethodGet)
 	h.addRoute(router, h.getOperations, routeGetOperations, http.MethodGet)
+	h.addRoute(router, h.getCapabilities, routeCapabilities, http.MethodGet)
 }
 
 // addRoute adds a new endpoint to the router with given path and handler function.
 func (h *HTTPGateway) addRoute(
-	router *http.ServeMux,
+	router httpRouter,
 	f func(http.ResponseWriter, *http.Request),
 	route string,
 	method string,
@@ -79,15 +98,17 @@ func (h *HTTPGateway) tryHandleError(w http.ResponseWriter, err error, statusCod
 	if errors.Is(err, spanstore.ErrTraceNotFound) {
 		statusCode = http.StatusNotFound
 	}
-	if querysvc.IsBadRequest(err) {
-		// Either the query needs changing, or this deployment's storage cannot serve it.
+	if errors.Is(err, errors.ErrUnsupported) {
+		// The query is well formed, but this deployment's storage cannot serve it.
+		statusCode = http.StatusNotImplemented
+	} else if errors.Is(err, tracestore.ErrInvalidQuery) {
 		statusCode = http.StatusBadRequest
 	}
 	if errors.Is(err, queryinterceptor.ErrAccessDenied) {
 		statusCode = http.StatusForbidden
 	}
-	if statusCode == http.StatusInternalServerError {
-		h.Logger.Error("HTTP handler, Internal Server Error", zap.Error(err))
+	if statusCode == http.StatusInternalServerError || statusCode == http.StatusGatewayTimeout {
+		h.Logger.Error("HTTP handler, "+http.StatusText(statusCode), zap.Error(err))
 	}
 	errorResponse := api_v3.GRPCGatewayError{
 		Error: &api_v3.GRPCGatewayError_GRPCGatewayErrorDetails{
@@ -108,16 +129,16 @@ func (h *HTTPGateway) tryParamError(w http.ResponseWriter, err error, paramName 
 	return h.tryHandleError(w, fmt.Errorf("malformed parameter %s: %w", paramName, err), http.StatusBadRequest)
 }
 
-func (h *HTTPGateway) returnTrace(td ptrace.Traces, w http.ResponseWriter) {
+func (h *HTTPGateway) returnTrace(td ptrace.Traces, w http.ResponseWriter, r *http.Request) {
 	tracesData := jptrace.TracesData(td)
 	response := &api_v3.GRPCGatewayWrapper{
 		Result: &tracesData,
 	}
-	h.marshalResponse(response, w)
+	h.marshalResponse(response, w, r)
 }
 
-func (h *HTTPGateway) returnTraces(traces []ptrace.Traces, err error, w http.ResponseWriter) {
-	if h.tryHandleError(w, err, http.StatusInternalServerError) {
+func (h *HTTPGateway) returnTraces(traces []ptrace.Traces, err error, w http.ResponseWriter, r *http.Request) {
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 	if len(traces) == 0 {
@@ -141,23 +162,44 @@ func (h *HTTPGateway) returnTraces(traces []ptrace.Traces, err error, w http.Res
 			resource.CopyTo(combinedTrace.ResourceSpans().AppendEmpty())
 		}
 	}
-	h.returnTrace(combinedTrace, w)
+	h.returnTrace(combinedTrace, w, r)
 }
 
-func (*HTTPGateway) marshalResponse(response proto.Message, w http.ResponseWriter) {
+const paramPrettyPrint = "prettyPrint"
+
+// writeJSON writes the output of marshal, indented as the v1 HTTP API does when prettyPrint is
+// set to anything but "false". jsonpb.Marshaler.Indent is not enough: TracesData marshals itself.
+func writeJSON(w http.ResponseWriter, r *http.Request, marshal func(io.Writer)) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = new(jsonpb.Marshaler).Marshal(w, response)
+	if v := r.URL.Query().Get(paramPrettyPrint); v == "" || v == "false" {
+		marshal(w)
+		return
+	}
+	var compact, indented bytes.Buffer
+	marshal(&compact)
+	out := compact.Bytes()
+	if err := json.Indent(&indented, out, "", "    "); err == nil {
+		out = indented.Bytes()
+	}
+	_, _ = w.Write(out)
+}
+
+func (*HTTPGateway) marshalResponse(response proto.Message, w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, r, func(out io.Writer) {
+		_ = new(jsonpb.Marshaler).Marshal(out, response)
+	})
 }
 
 // marshalResultWrappedResponse writes response as jsonpb, wrapped in {"result": …} at the JSON
 // level rather than the proto level: unlike the trace endpoints, whose GRPCGatewayWrapper types
 // its result field as TracesData, there is no proto message typed to carry this RPC's response
 // as a wrapped result, so the envelope is applied to the marshaled bytes directly (RFC 0018 §6.1).
-func (*HTTPGateway) marshalResultWrappedResponse(response proto.Message, w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = io.WriteString(w, `{"result":`)
-	_ = new(jsonpb.Marshaler).Marshal(w, response)
-	_, _ = io.WriteString(w, `}`)
+func (*HTTPGateway) marshalResultWrappedResponse(response proto.Message, w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, r, func(out io.Writer) {
+		_, _ = io.WriteString(out, `{"result":`)
+		_ = new(jsonpb.Marshaler).Marshal(out, response)
+		_, _ = io.WriteString(out, `}`)
+	})
 }
 
 func (h *HTTPGateway) getTrace(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +239,7 @@ func (h *HTTPGateway) getTrace(w http.ResponseWriter, r *http.Request) {
 	}
 	getTracesIter := h.QueryService.GetTraces(r.Context(), request)
 	trc, err := jiter.FlattenWithErrors(getTracesIter)
-	h.returnTraces(trc, err, w)
+	h.returnTraces(trc, err, w, r)
 }
 
 func (h *HTTPGateway) findTraces(w http.ResponseWriter, r *http.Request) {
@@ -206,9 +248,9 @@ func (h *HTTPGateway) findTraces(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	findTracesIter := h.QueryService.FindTraces(r.Context(), *queryParams)
+	findTracesIter := querysvc.FindTraces(r.Context(), h.QueryService, *queryParams)
 	traces, err := jiter.FlattenWithErrors(findTracesIter)
-	h.returnTraces(traces, err, w)
+	h.returnTraces(traces, err, w, r)
 }
 
 func (h *HTTPGateway) findTraceSummaries(w http.ResponseWriter, r *http.Request) {
@@ -218,11 +260,12 @@ func (h *HTTPGateway) findTraceSummaries(w http.ResponseWriter, r *http.Request)
 	}
 	// Summaries always use adjusted, aggregated data; raw_traces has no effect here.
 	queryParams.RawTraces = false
-	summariesIter := h.QueryService.FindTraceSummaries(r.Context(), *queryParams)
+	ctx := r.Context()
+	summariesIter := h.QueryService.FindTraceSummaries(ctx, *queryParams)
 	var summaries []tracestore.TraceSummary
 	var nextPageToken string
 	for chunk, err := range summariesIter {
-		if h.tryHandleError(w, err, http.StatusInternalServerError) {
+		if h.tryHandleError(w, err, backendFailureStatus(ctx)) {
 			return
 		}
 		summaries = append(summaries, chunk.Results...)
@@ -231,7 +274,7 @@ func (h *HTTPGateway) findTraceSummaries(w http.ResponseWriter, r *http.Request)
 	h.marshalResponse(&api_v3.FindTraceSummariesResponse{
 		Summaries:     toProtoTraceSummaries(summaries),
 		NextPageToken: nextPageToken,
-	}, w)
+	}, w, r)
 }
 
 func (h *HTTPGateway) findSpans(w http.ResponseWriter, r *http.Request) {
@@ -240,13 +283,14 @@ func (h *HTTPGateway) findSpans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	spansIter := h.QueryService.FindSpans(r.Context(), *queryParams)
+	ctx := r.Context()
+	spansIter := h.QueryService.FindSpans(ctx, *queryParams)
 	// TODO: the response should be streamed back to the client
 	// https://github.com/jaegertracing/jaeger/issues/6467
 	combined := ptrace.NewTraces()
 	var nextPageToken string
 	for chunk, err := range spansIter {
-		if h.tryHandleError(w, err, http.StatusInternalServerError) {
+		if h.tryHandleError(w, err, backendFailureStatus(ctx)) {
 			return
 		}
 		jptrace.MergeTraces(combined, chunk.Results)
@@ -256,12 +300,12 @@ func (h *HTTPGateway) findSpans(w http.ResponseWriter, r *http.Request) {
 	h.marshalResultWrappedResponse(&api_v3.FindSpansResponse{
 		Spans:         &tracesData,
 		NextPageToken: nextPageToken,
-	}, w)
+	}, w, r)
 }
 
 func (h *HTTPGateway) getServices(w http.ResponseWriter, r *http.Request) {
 	services, err := h.QueryService.GetServices(r.Context())
-	if h.tryHandleError(w, err, http.StatusInternalServerError) {
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 	if services == nil {
@@ -269,7 +313,7 @@ func (h *HTTPGateway) getServices(w http.ResponseWriter, r *http.Request) {
 	}
 	h.marshalResponse(&api_v3.GetServicesResponse{
 		Services: services,
-	}, w)
+	}, w, r)
 }
 
 func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +324,7 @@ func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
 		SpanKind:    spanKind,
 	}
 	operations, err := h.QueryService.GetOperations(r.Context(), queryParams)
-	if h.tryHandleError(w, err, http.StatusInternalServerError) {
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 	apiOperations := make([]*api_v3.Operation, len(operations))
@@ -294,7 +338,7 @@ func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
 			SpanKind: spanKind,
 		}
 	}
-	h.marshalResponse(&api_v3.GetOperationsResponse{Operations: apiOperations}, w)
+	h.marshalResponse(&api_v3.GetOperationsResponse{Operations: apiOperations}, w, r)
 }
 
 // TraceIDFromString parses a trace ID from either a hex string or a base64 string.
@@ -320,4 +364,15 @@ func TraceIDFromString(s string) (model.TraceID, error) {
 		}
 	}
 	return model.TraceID{}, err
+}
+
+// getCapabilities serves GET /api/v3/capabilities, the HTTP binding of
+// api_v3.Capabilities.GetCapabilities. A reader that cannot report answers 501 through
+// tryHandleError, since its error wraps errors.ErrUnsupported.
+func (h *HTTPGateway) getCapabilities(w http.ResponseWriter, r *http.Request) {
+	caps, err := h.QueryService.SearchCapabilities(r.Context())
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
+		return
+	}
+	h.marshalResponse(&api_v3.GetCapabilitiesResponse{Search: toSearchCapabilities(caps)}, w, r)
 }

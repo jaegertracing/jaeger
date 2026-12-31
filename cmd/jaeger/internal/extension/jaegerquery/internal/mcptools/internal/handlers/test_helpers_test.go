@@ -23,6 +23,7 @@ type spanConfig struct {
 	spanID       string
 	parentSpanID string
 	operation    string
+	spanKind     ptrace.SpanKind
 	hasError     bool
 	errorMessage string
 	attributes   map[string]string
@@ -42,10 +43,12 @@ type linkConfig struct {
 	spanID  string
 }
 
-// mockQueryService is a unified mock implementation for both GetTraces and FindTraceSummaries
+// mockQueryService is a unified mock implementation for GetTraces, FindTraceSummaries and
+// FindSpans.
 type mockQueryService struct {
 	getTracesFunc          func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
 	findTraceSummariesFunc func(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error]
+	findSpansFunc          func(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error]
 }
 
 func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
@@ -66,6 +69,13 @@ func (m *mockQueryService) FindTraceSummaries(ctx context.Context, query querysv
 			}
 		}
 	}
+}
+
+func (m *mockQueryService) FindSpans(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error] {
+	if m.findSpansFunc != nil {
+		return m.findSpansFunc(ctx, query)
+	}
+	return func(_ func(tracestore.PageChunk[ptrace.Traces], error) bool) {}
 }
 
 // newMockYieldingTraces creates a mock that yields the given traces for GetTraces calls
@@ -96,17 +106,6 @@ func newMockYieldingEmpty() *mockQueryService {
 		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
 			return func(_ func([]ptrace.Traces, error) bool) {
 				// Don't yield anything
-			}
-		},
-	}
-}
-
-// newMockFindTraceSummaries creates a mock for FindTraceSummaries calls that yields the given summaries
-func newMockFindTraceSummaries(summaries ...tracestore.TraceSummary) *mockQueryService {
-	return &mockQueryService{
-		findTraceSummariesFunc: func(_ context.Context, _ querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error] {
-			return func(yield func([]tracestore.TraceSummary, error) bool) {
-				yield(summaries, nil)
 			}
 		},
 	}
@@ -181,6 +180,8 @@ func createTestTraceWithSpans(traceID string, spanConfigs []spanConfig) ptrace.T
 		span.SetName(config.operation)
 		span.SetStartTimestamp(pcommon.NewTimestampFromTime(time.Now().Add(-5 * time.Second)))
 		span.SetEndTimestamp(pcommon.NewTimestampFromTime(time.Now()))
+
+		span.SetKind(config.spanKind)
 
 		// Set status
 		if config.hasError {

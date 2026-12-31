@@ -172,11 +172,12 @@ func (s *SpanWriter) writeSpanToDB(ds *dbmodel.Span) error {
 
 func (s *SpanWriter) writeIndexes(ds *dbmodel.Span) error {
 	spanKind := dbmodel.GetSpanKind(ds) // if not found it returns ""
-	if err := s.saveServiceNameAndOperationName(dbmodel.Operation{
+	err := s.saveServiceNameAndOperationName(dbmodel.Operation{
 		ServiceName:   ds.ServiceName,
 		SpanKind:      string(spanKind),
 		OperationName: ds.OperationName,
-	}); err != nil {
+	})
+	if err != nil {
 		// should this be a soft failure?
 		return s.logError(ds, err, "Failed to insert service name and operation name", s.logger)
 	}
@@ -259,9 +260,8 @@ func (s *SpanWriter) indexByOperation(span *dbmodel.Span) error {
 // shouldIndexTag checks to see if the tag is json or not, if it's UTF8 valid and it's not too large
 func (*SpanWriter) shouldIndexTag(tag dbmodel.TagInsertion) bool {
 	isJSON := func(s string) bool {
-		var js json.RawMessage
-		// poor man's string-is-a-json check shortcircuits full unmarshalling
-		return strings.HasPrefix(s, "{") && json.Unmarshal([]byte(s), &js) == nil
+		// cheap prefix check before validating the whole value
+		return strings.HasPrefix(s, "{") && json.Valid([]byte(s))
 	}
 
 	return len(tag.TagKey) < maximumTagKeyOrValueSize &&

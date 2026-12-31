@@ -1,0 +1,62 @@
+# Copyright (c) 2026 The Jaeger Authors.
+# SPDX-License-Identifier: Apache-2.0
+
+# This file runs a ClickHouse cluster of two shards with two replicas each. The first node keeps
+# the container name and the published ports of the node in the single-node compose files, so the
+# tests connect to it at the same address.
+# The file sets no CLICKHOUSE_DB and so creates no database, because the image would create an
+# Atomic database on one node, and the tests need a Replicated database on every node.
+x-node: &node
+  image: ${CLICKHOUSE_IMAGE:?set CLICKHOUSE_IMAGE to the ClickHouse server image}
+  volumes:
+    - ./cluster.yaml:/etc/clickhouse-server/config.d/cluster.yaml:ro
+  healthcheck:
+    # The query fails until the node has a session with Keeper, which the tests need in order
+    # to create a Replicated database.
+    test: ["CMD", "clickhouse-client", "--password=password", "--query=SELECT count() FROM system.zookeeper WHERE path = '/'"]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+
+x-credentials: &credentials
+  CLICKHOUSE_USER: default
+  CLICKHOUSE_PASSWORD: password
+
+services:
+  clickhouse-shard1-replica1:
+    <<: *node
+    container_name: clickhouse
+    # This node also runs Keeper. It lists both mounts because a `volumes` key of a service
+    # replaces the list of the anchor.
+    volumes:
+      - ./cluster.yaml:/etc/clickhouse-server/config.d/cluster.yaml:ro
+      - ./cluster-keeper.yaml:/etc/clickhouse-server/config.d/cluster-keeper.yaml:ro
+    hostname: clickhouse-shard1-replica1
+    environment:
+      <<: *credentials
+      SHARD_MACRO: shard1
+      REPLICA_MACRO: replica1
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+  clickhouse-shard1-replica2:
+    <<: *node
+    hostname: clickhouse-shard1-replica2
+    environment:
+      <<: *credentials
+      SHARD_MACRO: shard1
+      REPLICA_MACRO: replica2
+  clickhouse-shard2-replica1:
+    <<: *node
+    hostname: clickhouse-shard2-replica1
+    environment:
+      <<: *credentials
+      SHARD_MACRO: shard2
+      REPLICA_MACRO: replica1
+  clickhouse-shard2-replica2:
+    <<: *node
+    hostname: clickhouse-shard2-replica2
+    environment:
+      <<: *credentials
+      SHARD_MACRO: shard2
+      REPLICA_MACRO: replica2

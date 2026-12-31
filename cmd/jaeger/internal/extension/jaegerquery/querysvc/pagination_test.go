@@ -5,6 +5,7 @@ package querysvc
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,16 +29,12 @@ func setPagination(t *testing.T, enabled bool) {
 	})
 }
 
-func TestPaginationGate_IsAlpha(t *testing.T) {
-	assert.Equal(t, featuregate.StageAlpha, PaginationGate.Stage(),
-		"Alpha is what keeps pagination off unless a deployment asks for it")
-}
-
 // TestFindTraces_RejectsPagination pins that FindTraces refuses any query carrying Pagination
 // outright, before prepareSearchQuery — which FindTraceSummaries shares and which does admit
 // Pagination — ever sees it. FindTraces streams whole traces with no field to carry a
-// continuation token (RFC 0014 §4).
+// continuation token.
 func TestFindTraces_RejectsPagination(t *testing.T) {
+	serveFindTraces(t)
 	enablePagination(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
@@ -46,13 +43,13 @@ func TestFindTraces_RejectsPagination(t *testing.T) {
 		Pagination:  &Pagination{PageSize: 10},
 	})
 
-	_, err := collectTraces(qs.FindTraces(context.Background(), query))
+	_, err := collectTraces(FindTraces(context.Background(), qs, query))
 	require.ErrorIs(t, err, tracestore.ErrPaginationUnsupportedByFindTraces)
-	assert.True(t, IsBadRequest(err), "the API layers answer 400")
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
 	assert.False(t, next.findCalled, "storage must not be queried")
 }
 
-// TestPrepareSearchQuery_PaginationDisabled pins what a deployment that has not opted in does
+// TestPrepareSearchQuery_PaginationDisabled pins what a deployment that disables the gate does
 // with a query carrying Pagination: it is refused before the reader is asked anything, the same
 // posture TestPrepareSearchQuery_FilterDisabled pins for the filter gate. Driven through
 // FindTraceSummaries, since FindTraces refuses Pagination unconditionally regardless of the
@@ -70,7 +67,7 @@ func TestPrepareSearchQuery_PaginationDisabled(t *testing.T) {
 	for _, err := range qs.FindTraceSummaries(context.Background(), query) {
 		require.ErrorIs(t, err, ErrPaginationDisabled)
 		require.ErrorContains(t, err, "jaeger.query.pagination")
-		assert.True(t, IsBadRequest(err), "the API layers answer 400")
+		require.ErrorIs(t, err, errors.ErrUnsupported, "the API layers answer 501")
 	}
 	assert.False(t, next.summaryCalled, "storage must not be queried")
 }
@@ -91,7 +88,7 @@ func TestPrepareSearchQuery_PaginationMutuallyExclusiveWithSearchDepth(t *testin
 	for _, err := range qs.FindTraceSummaries(context.Background(), query) {
 		require.ErrorIs(t, err, tracestore.ErrPaginationInvalid)
 		require.ErrorContains(t, err, "search depth")
-		assert.True(t, IsBadRequest(err), "the API layers answer 400")
+		require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
 	}
 	assert.False(t, next.summaryCalled, "storage must not be queried")
 }
@@ -111,7 +108,7 @@ func TestPrepareSearchQuery_PageSizeRequiredWhenPaginationPresent(t *testing.T) 
 	for _, err := range qs.FindTraceSummaries(context.Background(), query) {
 		require.ErrorIs(t, err, tracestore.ErrPaginationInvalid)
 		require.ErrorContains(t, err, "page size is required")
-		assert.True(t, IsBadRequest(err), "the API layers answer 400")
+		require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
 	}
 	assert.False(t, next.summaryCalled, "storage must not be queried")
 }
@@ -172,7 +169,7 @@ func TestPrepareSearchQuery_PageSizeFoldedIntoSearchDepthWhenUnsupported(t *test
 	}
 	assert.True(t, next.summaryCalled)
 	assert.Nil(t, next.gotSummaryQuery.Pagination, "cleared once folded")
-	assert.Equal(t, 15, next.gotSummaryQuery.SearchDepth)
+	assert.EqualValues(t, 15, next.gotSummaryQuery.SearchDepth)
 }
 
 // TestPrepareSearchQuery_PageSizeOnlyKeepsPaginationWhenSupported covers the other side: a
@@ -209,7 +206,7 @@ func TestPrepareSearchQuery_PageTokenRejectedWhenUnsupported(t *testing.T) {
 
 	for _, err := range qs.FindTraceSummaries(context.Background(), query) {
 		require.ErrorIs(t, err, tracestore.ErrPaginationUnsupported)
-		assert.True(t, IsBadRequest(err), "the API layers answer 400")
+		require.ErrorIs(t, err, errors.ErrUnsupported, "the API layers answer 501")
 	}
 	assert.False(t, next.summaryCalled, "storage must not be queried")
 }
@@ -231,7 +228,7 @@ func TestPrepareSearchQuery_PageTokenAcceptedWhenSupported(t *testing.T) {
 	}
 	assert.True(t, next.summaryCalled)
 	assert.Equal(t, tracestore.PageToken("opaque-cursor"), next.gotSummaryQuery.Pagination.PageToken)
-	assert.Equal(t, 20, next.gotSummaryQuery.Pagination.PageSize)
+	assert.EqualValues(t, 20, next.gotSummaryQuery.Pagination.PageSize)
 }
 
 // TestPagination_SurvivesInterceptorFilterRewrite checks that Pagination is carried through when
@@ -239,7 +236,6 @@ func TestPrepareSearchQuery_PageTokenAcceptedWhenSupported(t *testing.T) {
 // does not expose Pagination, so it has to come from the pre-interceptor query.
 func TestPagination_SurvivesInterceptorFilterRewrite(t *testing.T) {
 	enablePagination(t)
-	enableStructuredFilters(t)
 	filter := tag(expression.OpEq, "a", "1")
 	next := &fakeReader{summaries: []tracestore.TraceSummary{{RootServiceName: "svc"}}}
 	next.capabilities = &tracestore.SearchCapabilities{
@@ -266,15 +262,16 @@ func TestPagination_SurvivesInterceptorFilterRewrite(t *testing.T) {
 
 // TestPrepareSearchQuery_PaginationZeroValueSkipsGate pins that a query with no Pagination at
 // all takes the same path it always did: the gate is never consulted, so a deployment that has
-// not enabled it sees exactly today's behavior for an unpaginated search (RFC 0014 G5). Driven
+// disabled it sees exactly today's behavior for an unpaginated search (RFC 0014 G5). Driven
 // through FindTraces, which is the RPC a zero Pagination must still work on.
 func TestPrepareSearchQuery_PaginationZeroValueSkipsGate(t *testing.T) {
+	serveFindTraces(t)
 	setPagination(t, false)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
 	query := searchQuery(TraceQueryParams{ServiceName: "svc"})
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	assert.True(t, next.findCalled)
 }

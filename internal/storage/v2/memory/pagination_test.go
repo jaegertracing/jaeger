@@ -17,6 +17,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // findSpansPage returns the single chunk one FindSpans call yields.
@@ -110,11 +111,11 @@ func TestFindSpans_CursorSurvivesWritesBetweenPages(t *testing.T) {
 	assert.Empty(t, rest.NextPageToken)
 }
 
-// TestFindSpans_DuplicateSpansAreEachReturned pins RFC 0016 §6's promise that a span stored
-// twice is returned twice rather than skipped, with PageSize still bounding every page: the
-// copies share the whole sort key, and the cursor counts how many of them earlier pages returned.
+// TestFindSpans_DuplicateSpansAreEachReturned pins that the memory reader returns every stored
+// copy of a span, with PageSize still bounding every page: the copies share the whole sort key,
+// and the cursor counts how many of them earlier pages returned.
 func TestFindSpans_DuplicateSpansAreEachReturned(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	writeTracesStartingAt(t, store, 2, base)
@@ -148,7 +149,7 @@ func TestFindSpans_DuplicateSpansAreEachReturned(t *testing.T) {
 // copies it counted are gone: the store evicted that trace between pages, so the next page
 // resumes at the first key after the cursor's rather than skipping unrelated spans.
 func TestFindSpans_CursorPastEvictedCopiesResumesAtNextKey(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 2})
+	store, err := NewStore(Configuration{MaxTraces: 2}, tenancy.Options{})
 	require.NoError(t, err)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	writeSpan := func(id byte, start time.Time) {
@@ -194,7 +195,7 @@ func TestFindSpans_PageThatEndsExactlyCarriesNoToken(t *testing.T) {
 // TestFindSpans_TieBreaksOnTraceAndSpanID pins that spans with the same start time are sorted
 // by trace ID, then span ID, and that a cursor inside a tie resumes at the right span.
 func TestFindSpans_TieBreaksOnTraceAndSpanID(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	at := pcommon.NewTimestampFromTime(time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
 	traces := ptrace.NewTraces()
@@ -230,9 +231,8 @@ func TestFindSpans_TieBreaksOnTraceAndSpanID(t *testing.T) {
 // search with another filter refuses it.
 func TestFindSpans_PagesAFilteredSearch(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
-	service := fieldRef(expression.LevelResource, expression.ResourceFieldService)
 	query := tracestore.SpanQueryParams{
-		Filter:     call(expression.OpEq, service, str("frontend")),
+		Filter:     p.Resource().Service.Eq("frontend"),
 		Pagination: tracestore.Pagination{PageSize: 1},
 	}
 	first, err := findSpansPage(t, store, query)
@@ -246,7 +246,7 @@ func TestFindSpans_PagesAFilteredSearch(t *testing.T) {
 	assert.Equal(t, []string{"GET /"}, spanNames(second.Results))
 	assert.Empty(t, second.NextPageToken, "handle-request belongs to another service")
 
-	query.Filter = call(expression.OpEq, service, str("backend"))
+	query.Filter = p.Resource().Service.Eq("backend")
 	_, err = findSpansPage(t, store, query)
 	require.ErrorIs(t, err, tracestore.ErrPaginationInvalid, "the token was minted for the frontend filter")
 }
@@ -262,7 +262,7 @@ func TestPage(t *testing.T) {
 	tests := []struct {
 		name  string
 		after *cursor[intKey]
-		size  int
+		size  uint32
 		want  []intKey
 		next  *cursor[intKey]
 	}{
@@ -285,7 +285,14 @@ func TestPage(t *testing.T) {
 
 func TestFindSpans_RefusesATokenItDidNotReturnForThisQuery(t *testing.T) {
 	store, base := writeTwoTraceStore(t)
-	paged := tracestore.SpanQueryParams{Pagination: tracestore.Pagination{PageSize: 1}}
+	paged := tracestore.SpanQueryParams{
+		OrderBy: []tracestore.SpanSortOrder{
+			tracestore.OrderBySpanField("startTime", tracestore.SortDescending),
+			tracestore.OrderBySpanField("traceID", tracestore.SortAscending),
+			tracestore.OrderBySpanField("spanID", tracestore.SortAscending),
+		},
+		Pagination: tracestore.Pagination{PageSize: 1},
+	}
 	first, err := findSpansPage(t, store, paged)
 	require.NoError(t, err)
 	require.NotEmpty(t, first.NextPageToken)
@@ -315,7 +322,7 @@ func TestFindSpans_RefusesATokenItDidNotReturnForThisQuery(t *testing.T) {
 		},
 		{
 			name:  "a cursor that is not a span position",
-			query: tracestore.SpanQueryParams{Pagination: tracestore.Pagination{PageSize: 1, PageToken: notASpanPosition}},
+			query: tracestore.SpanQueryParams{OrderBy: paged.OrderBy, Pagination: tracestore.Pagination{PageSize: 1, PageToken: notASpanPosition}},
 			want:  "span position",
 		},
 	}
@@ -357,10 +364,6 @@ func TestFindSpans_MalformedFilterIsRefusedOnEveryPath(t *testing.T) {
 	ids, err = findTraceIDsPage(t, store, tracestore.TraceQueryParams{Filter: malformed, Pagination: &tracestore.Pagination{PageSize: 10}})
 	require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
 	assert.Zero(t, ids)
-
-	for _, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{Filter: malformed, SearchDepth: 10}) {
-		require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
-	}
 }
 
 // writeTracesStartingAt writes n single-span traces whose start times increase with their
@@ -389,7 +392,7 @@ func traceIDBytes(ids []tracestore.FoundTraceID) []byte {
 }
 
 func TestFindTraceIDs_PagesInStartTimeOrder(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	writeTracesStartingAt(t, store, 5, base)
@@ -415,7 +418,7 @@ func TestFindTraceIDs_PagesInStartTimeOrder(t *testing.T) {
 // TestFindTraceIDs_PositionIsTheLatestMatchingSpan pins that a trace is sorted by the latest
 // start time among its matching spans, not among all its spans (RFC 0014 §3.3).
 func TestFindTraceIDs_PositionIsTheLatestMatchingSpan(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	write := func(traceID byte, spans ...struct {
@@ -455,7 +458,7 @@ func TestFindTraceIDs_PositionIsTheLatestMatchingSpan(t *testing.T) {
 }
 
 func TestFindTraceIDs_PaginationRefusals(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	writeTracesStartingAt(t, store, 3, time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC))
 
@@ -500,7 +503,7 @@ func TestFindTraceIDs_PaginationRefusals(t *testing.T) {
 }
 
 func TestFindTraceIDs_FilterThatCannotBeFingerprintedIsRefused(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	query := tracestore.TraceQueryParams{
 		Filter:     &expression.Call{Op: expression.OpAnd, Args: []expression.Expression{(*expression.Call)(nil)}},
@@ -515,7 +518,7 @@ func TestFindTraceIDs_FilterThatCannotBeFingerprintedIsRefused(t *testing.T) {
 // TestFindTraceIDs_CursorSurvivesWritesBetweenPages is TestFindSpans_CursorSurvivesWritesBetweenPages
 // for a trace search.
 func TestFindTraceIDs_CursorSurvivesWritesBetweenPages(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
 	writeTracesStartingAt(t, store, 3, base)
@@ -551,7 +554,7 @@ func TestFindTraceIDs_CursorSurvivesWritesBetweenPages(t *testing.T) {
 }
 
 func TestSearchCapabilities_DeclaresPaginated(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	caps, err := store.SearchCapabilities(context.Background())
 	require.NoError(t, err)

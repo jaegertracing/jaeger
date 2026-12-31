@@ -5,13 +5,14 @@ package apiv3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"iter"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"testing"
 	"time"
 
@@ -24,41 +25,25 @@ import (
 	nooptrace "go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
-	dependencystoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
 func setupHTTPGatewayNoServer(
-	_ *testing.T,
+	t *testing.T,
 	basePath string,
 ) *testGateway {
 	gw := &testGateway{
-		reader: &tracestoremocks.Reader{},
+		qs: newQueryServiceMock(t),
 	}
-	// The mock reader models a backend without native trace summaries: FindTraceSummaries
-	// yields ErrUnsupported so the query service falls back to FindTraces + aggregation.
-	gw.reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
-		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{}, fmt.Errorf("unsupported: %w", errors.ErrUnsupported))
-		})).Maybe()
-
-	// The baseline: a backend that requires a service name. Only service-less searches ask.
-	gw.reader.On("SearchCapabilities", mock.Anything).
-		Return(tracestore.SearchCapabilities{}, nil).Maybe()
-	q := querysvc.NewQueryService(
-		gw.reader,
-		&dependencystoremocks.Reader{},
-		querysvc.QueryServiceOptions{},
-	)
 
 	hgw := &HTTPGateway{
-		QueryService: q,
+		QueryService: gw.qs,
 		Logger:       zap.NewNop(),
 		Tracer:       nooptrace.NewTracerProvider(),
 		BasePath:     basePath,
@@ -91,14 +76,13 @@ func TestHTTPGateway(t *testing.T) {
 
 func TestHTTPGatewayBasePath(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "/jaeger")
-	gw.reader.On("GetServices", matchContext).Return([]string{"foo"}, nil).Once()
+	gw.qs.On("GetServices", matchContext).Return([]string{"foo"}, nil).Once()
 
 	r := httptest.NewRequest(http.MethodGet, "/jaeger/api/v3/services", http.NoBody)
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 
 	assert.Equal(t, http.StatusOK, w.Code)
-	gw.reader.AssertExpectations(t)
 }
 
 func TestHTTPGatewayTryHandleError(t *testing.T) {
@@ -109,12 +93,18 @@ func TestHTTPGatewayTryHandleError(t *testing.T) {
 	assert.True(t, gw.tryHandleError(w, spanstore.ErrTraceNotFound, 0), "returns true if error")
 	assert.Equal(t, http.StatusNotFound, w.Code, "sets status code to 404")
 
-	// A well-formed query this deployment's storage cannot serve is the caller's problem,
-	// not a server fault, so it must not arrive as a 500 (RFC 0013 §3.3).
+	// A well-formed query this deployment's storage cannot serve is a missing capability, not
+	// a server fault and not a malformed request, so it is 501 rather than 500 or 400
+	// (RFC 0013 §3.3).
 	w = httptest.NewRecorder()
 	assert.True(t, gw.tryHandleError(w, querysvc.ErrServiceNameRequired, http.StatusInternalServerError))
-	assert.Equal(t, http.StatusBadRequest, w.Code, "sets status code to 400")
+	assert.Equal(t, http.StatusNotImplemented, w.Code, "sets status code to 501")
 	assert.Contains(t, w.Body.String(), "requires a service name", "explains the limitation")
+
+	// A malformed query is the caller's mistake wherever it is sent, so it is 400.
+	w = httptest.NewRecorder()
+	assert.True(t, gw.tryHandleError(w, fmt.Errorf("%w: search depth", tracestore.ErrInvalidQuery), http.StatusInternalServerError))
+	assert.Equal(t, http.StatusBadRequest, w.Code, "sets status code to 400")
 
 	w = httptest.NewRecorder()
 	assert.True(t, gw.tryHandleError(w, fmt.Errorf("denied: %w", queryinterceptor.ErrAccessDenied), http.StatusInternalServerError))
@@ -129,11 +119,59 @@ func TestHTTPGatewayTryHandleError(t *testing.T) {
 	assert.Contains(t, string(w.Body.String()), e, "writes error message to body")
 }
 
+func TestHTTPGatewayStatusOfBackendFailure(t *testing.T) {
+	expiredCtx, cancelExpired := context.WithTimeout(context.Background(), 0)
+	defer cancelExpired()
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	tests := []struct {
+		name           string
+		ctx            context.Context
+		expectedStatus int
+		expectedLog    string
+	}{
+		{
+			name:           "request with time left",
+			ctx:            context.Background(),
+			expectedStatus: http.StatusInternalServerError,
+			expectedLog:    "HTTP handler, Internal Server Error",
+		},
+		{
+			name:           "request past its deadline",
+			ctx:            expiredCtx,
+			expectedStatus: http.StatusGatewayTimeout,
+			expectedLog:    "HTTP handler, Gateway Timeout",
+		},
+		{
+			name:           "request canceled by the client",
+			ctx:            canceledCtx,
+			expectedStatus: http.StatusInternalServerError,
+			expectedLog:    "HTTP handler, Internal Server Error",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			logger, log := testutils.NewLogger()
+			qs := newQueryServiceMock(t)
+			qs.On("GetServices", matchContext).Return(nil, context.DeadlineExceeded).Once()
+			router := http.NewServeMux()
+			(&HTTPGateway{QueryService: qs, Logger: logger}).RegisterRoutes(router)
+
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v3/services", http.NoBody).WithContext(test.ctx))
+			assert.Equal(t, test.expectedStatus, w.Code)
+			assert.Contains(t, log.String(), test.expectedLog)
+		})
+	}
+}
+
 func TestHTTPGatewayGetTrace(t *testing.T) {
 	testCases := []struct {
-		name          string
-		params        map[string]string
-		expectedQuery tracestore.GetTraceParams
+		name              string
+		params            map[string]string
+		expectedQuery     tracestore.GetTraceParams
+		expectedRawTraces bool
 	}{
 		{
 			name:   "no params",
@@ -172,6 +210,7 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			expectedQuery: tracestore.GetTraceParams{
 				TraceID: traceID,
 			},
+			expectedRawTraces: true,
 		},
 	}
 
@@ -180,11 +219,13 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			gw := setupHTTPGatewayNoServer(t, "")
-			gw.reader.
-				On("GetTraces", matchContext, []tracestore.GetTraceParams{tc.expectedQuery}).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{makeTestTrace()}, nil)
-				})).Once()
+			expectedParams := querysvc.GetTraceParams{
+				TraceIDs:  []tracestore.GetTraceParams{tc.expectedQuery},
+				RawTraces: tc.expectedRawTraces,
+			}
+			gw.qs.
+				On("GetTraces", matchContext, expectedParams).
+				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 			q := url.Values{}
 			for k, v := range tc.params {
@@ -200,8 +241,47 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			w := httptest.NewRecorder()
 			gw.router.ServeHTTP(w, r)
 			assert.Equal(t, http.StatusOK, w.Code)
-			gw.reader.AssertCalled(t, "GetTraces", matchContext, []tracestore.GetTraceParams{tc.expectedQuery})
+			gw.qs.AssertCalled(t, "GetTraces", matchContext, expectedParams)
 		})
+	}
+}
+
+func TestHTTPGatewayGetTracePrettyPrint(t *testing.T) {
+	testCases := []struct {
+		name         string
+		query        string
+		expectPrefix string
+	}{
+		{name: "not set", query: "", expectPrefix: `{"result":`},
+		{name: "true", query: "?prettyPrint=true", expectPrefix: "{\n    \"result\": {\n        "},
+		{name: "false", query: "?prettyPrint=false", expectPrefix: `{"result":`},
+	}
+
+	var compactBodies []string
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gw := setupHTTPGatewayNoServer(t, "")
+			gw.qs.
+				On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+
+			r := httptest.NewRequest(http.MethodGet, "/api/v3/traces/1"+tc.query, http.NoBody)
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, r)
+
+			require.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
+			assert.True(t, bytes.HasPrefix(w.Body.Bytes(), []byte(tc.expectPrefix)), "body: %s", w.Body.String())
+
+			var compact bytes.Buffer
+			require.NoError(t, json.Compact(&compact, w.Body.Bytes()))
+			compactBodies = append(compactBodies, compact.String())
+		})
+	}
+	// Indentation changes only whitespace, never the payload.
+	require.Len(t, compactBodies, len(testCases))
+	for _, body := range compactBodies[1:] {
+		assert.Equal(t, compactBodies[0], body)
 	}
 }
 
@@ -233,28 +313,25 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			gw := setupHTTPGatewayNoServer(t, "")
-			gw.reader.
-				On("GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: tc.traceID}}).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{makeTestTrace()}, nil)
-				})).Once()
+			expectedParams := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: tc.traceID}}}
+			gw.qs.
+				On("GetTraces", matchContext, expectedParams).
+				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
 
 			r, err := http.NewRequest(http.MethodGet, tc.urlPath, http.NoBody)
 			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			gw.router.ServeHTTP(w, r)
 			assert.Equal(t, http.StatusOK, w.Code)
-			gw.reader.AssertCalled(t, "GetTraces", matchContext, []tracestore.GetTraceParams{{TraceID: tc.traceID}})
+			gw.qs.AssertCalled(t, "GetTraces", matchContext, expectedParams)
 		})
 	}
 }
 
 func TestHTTPGatewayGetTraceEmptyResponse(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.On("GetTraces", matchContext, mock.AnythingOfType("[]tracestore.GetTraceParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-		})).Once()
+	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+		Return(asSeq2([]ptrace.Traces{})).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)
@@ -265,27 +342,39 @@ func TestHTTPGatewayGetTraceEmptyResponse(t *testing.T) {
 }
 
 func TestHTTPGatewayFindTracesEmptyResponse(t *testing.T) {
-	q, qp := mockFindQueries()
+	q, qp := mockHTTPFindQueries()
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.
-		On("FindTraces", matchContext, qp).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-		})).Once()
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), "No traces found")
 }
 
+func TestHTTPGatewayFindTracesRefusedByDefault(t *testing.T) {
+	q, _ := mockHTTPFindQueries()
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+
+	gw := setupHTTPGatewayNoServer(t, "")
+	gw.router.ServeHTTP(w, r)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	var response api_v3.GRPCGatewayError
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	assert.Equal(t, int32(http.StatusNotImplemented), response.Error.HttpCode)
+	assert.Equal(t, querysvc.ErrFindTracesDisabled.Error(), response.Error.Message)
+	assert.Empty(t, gw.qs.Calls)
+}
+
 // TestHTTPGatewayFindTracesDeprecatedParams verifies that deprecated snake_case query params
 // are accepted as fallbacks for the canonical camelCase params.
 func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {
-	_, qp := mockFindQueries()
+	_, qp := mockHTTPFindQueries()
 	// Build query using deprecated snake_case param names.
 	time1 := qp.StartTimeMin
 	time2 := qp.StartTimeMax
@@ -303,11 +392,7 @@ func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.
-		On("FindTraces", matchContext, qp).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-		})).Once()
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -317,7 +402,7 @@ func TestHTTPGatewayFindTracesDeprecatedParams(t *testing.T) {
 // TestHTTPGatewayFindTracesDeprecatedNumTraces verifies that the deprecated
 // query.num_traces alias is accepted as a fallback for query.searchDepth.
 func TestHTTPGatewayFindTracesDeprecatedNumTraces(t *testing.T) {
-	q, qp := mockFindQueries()
+	q, qp := mockHTTPFindQueries()
 	// Replace canonical searchDepth with the deprecated num_traces alias.
 	q.Del("query.searchDepth")
 	q.Set("query.num_traces", "10")
@@ -326,11 +411,7 @@ func TestHTTPGatewayFindTracesDeprecatedNumTraces(t *testing.T) {
 	w := httptest.NewRecorder()
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.
-		On("FindTraces", matchContext, qp).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, nil)
-		})).Once()
+	mockFindTraces(t, gw.qs, qp, nil)
 
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -383,10 +464,6 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			gw := setupHTTPGatewayNoServer(t, "")
-			gw.reader.On("GetTraces", matchContext, mock.AnythingOfType("tracestore.GetTraceParams")).
-				Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-					yield([]ptrace.Traces{}, nil)
-				})).Once()
 
 			r, err := http.NewRequest(http.MethodGet, tc.requestUrl, http.NoBody)
 			require.NoError(t, err)
@@ -399,10 +476,8 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 
 func TestHTTPGatewayGetTraceInternalErrors(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.On("GetTraces", matchContext, mock.AnythingOfType("[]tracestore.GetTraceParams")).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{}, assert.AnError)
-		})).Once()
+	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
+		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)
@@ -411,7 +486,7 @@ func TestHTTPGatewayGetTraceInternalErrors(t *testing.T) {
 	assert.Contains(t, w.Body.String(), assert.AnError.Error())
 }
 
-func mockFindQueries() (url.Values, tracestore.TraceQueryParams) {
+func mockHTTPFindQueries() (url.Values, querysvc.TraceQueryParams) {
 	// Truncate monotonic clock and force UTC to avoid comparison failures in mocks.
 	tMin := time.Now().Add(-time.Hour).UTC().Truncate(time.Nanosecond)
 	tMax := time.Now().UTC().Truncate(time.Nanosecond)
@@ -424,7 +499,7 @@ func mockFindQueries() (url.Values, tracestore.TraceQueryParams) {
 	q.Set("query.durationMax", "2s")
 	q.Set("query.searchDepth", "10")
 
-	return q, tracestore.TraceQueryParams{
+	return q, querysvc.TraceQueryParams{
 		ServiceName:   "foo",
 		OperationName: "bar",
 		Attributes:    pcommon.NewMap(),
@@ -437,6 +512,7 @@ func mockFindQueries() (url.Values, tracestore.TraceQueryParams) {
 }
 
 func TestHTTPGatewayFindTracesErrors(t *testing.T) {
+	serveFindTraces(t)
 	t.Run("missing time range returns 400", func(t *testing.T) {
 		// The refusal comes from the query service, not the parser; the gateway has to report it
 		// as a bad request rather than a server fault.
@@ -445,22 +521,23 @@ func TestHTTPGatewayFindTracesErrors(t *testing.T) {
 		w := httptest.NewRecorder()
 
 		gw := setupHTTPGatewayNoServer(t, "")
+		gw.qs.
+			On("FindTraceIDs", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+			Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](errMissingTraceTimeRange)).Once()
 		gw.router.ServeHTTP(w, r)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), "min and max start time are required")
 	})
-	t.Run("span reader error", func(t *testing.T) {
-		q, qp := mockFindQueries()
+	t.Run("query service error", func(t *testing.T) {
+		q, qp := mockHTTPFindQueries()
 		r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
 		require.NoError(t, err)
 		w := httptest.NewRecorder()
 
 		gw := setupHTTPGatewayNoServer(t, "")
-		gw.reader.
-			On("FindTraces", matchContext, qp).
-			Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-				yield(nil, assert.AnError)
-			})).Once()
+		gw.qs.
+			On("FindTraceIDs", matchContext, qp).
+			Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.FoundTraceID]](assert.AnError)).Once()
 
 		gw.router.ServeHTTP(w, r)
 		assert.Contains(t, w.Body.String(), assert.AnError.Error())
@@ -478,34 +555,33 @@ func TestHTTPGatewayFindTracesAttributes(t *testing.T) {
 	q.Set(paramAttributes, `{"http.status_code":"200","error":"true"}`)
 
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.
-		On("FindTraces", matchContext, mock.MatchedBy(func(qp tracestore.TraceQueryParams) bool {
+	mockFindTraces(t, gw.qs,
+		mock.MatchedBy(func(qp querysvc.TraceQueryParams) bool {
 			v1, ok1 := qp.Attributes.Get("http.status_code")
 			v2, ok2 := qp.Attributes.Get("error")
 			return qp.ServiceName == "svc" &&
 				qp.StartTimeMin.Equal(tMin) &&
 				qp.StartTimeMax.Equal(tMax) &&
-				qp.SearchDepth == querysvc.DefaultSearchDepth &&
+				qp.SearchDepth == 0 &&
 				qp.Attributes.Len() == 2 &&
 				ok1 && v1.AsString() == "200" &&
 				ok2 && v2.AsString() == "true"
-		})).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield([]ptrace.Traces{makeTestTrace()}, nil)
-		})).Once()
+		}),
+		[]pcommon.TraceID{traceID},
+		makeTestTrace(),
+	)
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
-	gw.reader.AssertExpectations(t)
 }
 
 func TestHTTPGatewayGetServicesErrors(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 
-	gw.reader.
+	gw.qs.
 		On("GetServices", matchContext).
 		Return(nil, assert.AnError).Once()
 
@@ -516,11 +592,67 @@ func TestHTTPGatewayGetServicesErrors(t *testing.T) {
 	assert.Contains(t, w.Body.String(), assert.AnError.Error())
 }
 
+// TestHTTPGatewayGetCapabilities pins the JSON shape of a full declaration, which is what a
+// client or the UI reads.
+func TestHTTPGatewayGetCapabilities(t *testing.T) {
+	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.On("SearchCapabilities", matchContext).Return(tracestore.SearchCapabilities{
+		WithoutServiceName:  true,
+		SameSpanConjunction: true,
+		Filter: &tracestore.FilterCapabilities{
+			Levels:    []expression.Level{expression.LevelSpan, expression.LevelResource, expression.LevelEvent},
+			Operators: []expression.Operator{expression.OpAnd, expression.OpOr, expression.OpNot, expression.OpEq},
+		},
+		Paginated:   true,
+		SpanSearch:  true,
+		SpanSorting: true,
+	}, nil).Once()
+
+	r, err := http.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	gw.router.ServeHTTP(w, r)
+	require.Equal(t, http.StatusOK, w.Code)
+	gw.verifySnapshot(t, w.Body.Bytes())
+}
+
+func TestHTTPGatewayGetCapabilitiesErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{
+			name:   "a query service that cannot report is 501",
+			err:    fmt.Errorf("cannot ask: %w", errors.ErrUnsupported),
+			status: http.StatusNotImplemented,
+		},
+		{
+			name:   "any other failure is 500",
+			err:    assert.AnError,
+			status: http.StatusInternalServerError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := setupHTTPGatewayNoServer(t, "")
+			gw.qs.On("SearchCapabilities", matchContext).Return(tracestore.SearchCapabilities{}, tt.err).Once()
+
+			r, err := http.NewRequest(http.MethodGet, "/api/v3/capabilities", http.NoBody)
+			require.NoError(t, err)
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, r)
+			assert.Equal(t, tt.status, w.Code)
+			assert.Contains(t, w.Body.String(), tt.err.Error())
+		})
+	}
+}
+
 func TestHTTPGatewayGetOperationsDefaultSpanKind(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 
 	qp := tracestore.OperationQueryParams{ServiceName: "foo"}
-	gw.reader.
+	gw.qs.
 		On("GetOperations", matchContext, qp).
 		Return([]tracestore.Operation{
 			{Name: "get_users", SpanKind: "server"},
@@ -544,7 +676,7 @@ func TestHTTPGatewayGetOperationsErrors(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 
 	qp := tracestore.OperationQueryParams{ServiceName: "foo", SpanKind: "server"}
-	gw.reader.
+	gw.qs.
 		On("GetOperations", matchContext, qp).
 		Return(nil, assert.AnError).Twice()
 
@@ -565,7 +697,7 @@ func TestHTTPGatewayGetOperationsErrors(t *testing.T) {
 
 func TestHTTPGatewayGetServicesEmptyResponse(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.
+	gw.qs.
 		On("GetServices", matchContext).
 		Return(nil, nil).Once()
 
@@ -575,7 +707,6 @@ func TestHTTPGatewayGetServicesEmptyResponse(t *testing.T) {
 	gw.router.ServeHTTP(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `{"services":[]}`, w.Body.String())
-	gw.reader.AssertExpectations(t)
 }
 
 // TestJSONPBFixed64AsDecimalString confirms that gogoproto/jsonpb encodes fixed64
@@ -597,29 +728,28 @@ func TestJSONPBFixed64AsDecimalString(t *testing.T) {
 }
 
 func TestHTTPGatewayFindTraceSummaries(t *testing.T) {
-	q, qp := mockFindQueries()
+	q, qp := mockHTTPFindQueries()
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.ExpectedCalls = nil
 
-	gw.reader.
+	gw.qs.
 		On("FindTraceSummaries", matchContext, qp).
-		Return(iter.Seq2[tracestore.PageChunk[[]tracestore.TraceSummary], error](func(yield func(tracestore.PageChunk[[]tracestore.TraceSummary], error) bool) {
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{
+		Return(asSeq2(
+			querysvc.PageChunk[[]tracestore.TraceSummary]{
 				Results: []tracestore.TraceSummary{{
 					RootServiceName:   "frontend",
 					RootOperationName: "HTTP GET /",
 					SpanCount:         1,
 				}},
-			}, nil)
-			yield(tracestore.PageChunk[[]tracestore.TraceSummary]{
+			},
+			querysvc.PageChunk[[]tracestore.TraceSummary]{
 				Results: []tracestore.TraceSummary{{
 					RootServiceName:   "backend",
 					RootOperationName: "SELECT",
 					SpanCount:         2,
 				}},
 				NextPageToken: "next-page",
-			}, nil)
-		})).Once()
+			},
+		)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/trace-summaries?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
@@ -640,14 +770,12 @@ func TestHTTPGatewayFindTraceSummaries(t *testing.T) {
 }
 
 func TestHTTPGatewayFindTraceSummariesError(t *testing.T) {
-	q, qp := mockFindQueries()
+	q, qp := mockHTTPFindQueries()
 	gw := setupHTTPGatewayNoServer(t, "")
 
-	gw.reader.
-		On("FindTraces", matchContext, qp).
-		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
-			yield(nil, assert.AnError)
-		})).Once()
+	gw.qs.
+		On("FindTraceSummaries", matchContext, qp).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.TraceSummary]](assert.AnError)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/trace-summaries?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
@@ -659,6 +787,9 @@ func TestHTTPGatewayFindTraceSummariesError(t *testing.T) {
 
 func TestHTTPGatewayFindTraceSummariesInvalidQuery(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.
+		On("FindTraceSummaries", matchContext, querysvc.TraceQueryParams{Attributes: pcommon.NewMap()}).
+		Return(asFailedSeq2[querysvc.PageChunk[[]tracestore.TraceSummary]](errMissingTraceTimeRange)).Once()
 	r := httptest.NewRequest(http.MethodGet, "/api/v3/trace-summaries", http.NoBody)
 	w := httptest.NewRecorder()
 
@@ -668,35 +799,31 @@ func TestHTTPGatewayFindTraceSummariesInvalidQuery(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "min and max start time are required")
 }
 
-// mockFindSpansQuery builds the query params for a well-formed span search, and the equivalent
-// tracestore.SpanQueryParams the reader should be dispatched: the caller sent no pagination, so
-// the query service fills in the default page size on the way through.
-func mockFindSpansQuery() (url.Values, tracestore.SpanQueryParams) {
+// mockHTTPFindSpansQuery builds the query params for a well-formed span search, and the equivalent
+// querysvc.SpanQueryParams that the gateway passes to the query service: the caller sent no pagination, so the page
+// size is left unset.
+func mockHTTPFindSpansQuery() (url.Values, querysvc.SpanQueryParams) {
 	tMin := time.Now().Add(-time.Hour).UTC().Truncate(time.Nanosecond)
 	tMax := time.Now().UTC().Truncate(time.Nanosecond)
 	q := url.Values{}
 	q.Set("query.startTimeMin", tMin.Format(time.RFC3339Nano))
 	q.Set("query.startTimeMax", tMax.Format(time.RFC3339Nano))
 
-	return q, tracestore.SpanQueryParams{
+	return q, querysvc.SpanQueryParams{
 		StartTimeMin: tMin,
 		StartTimeMax: tMax,
-		Pagination:   tracestore.Pagination{PageSize: querysvc.DefaultPageSize},
 	}
 }
 
 func TestHTTPGatewayFindSpans(t *testing.T) {
-	q, qp := mockFindSpansQuery()
+	q, qp := mockHTTPFindSpansQuery()
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.ExpectedCalls = nil
-	gw.reader.On("SearchCapabilities", mock.Anything).
-		Return(tracestore.SearchCapabilities{SpanSearch: true}, nil).Maybe()
-	gw.reader.
+	gw.qs.
 		On("FindSpans", matchContext, qp).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()}, nil)
-			yield(tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces(), NextPageToken: "next-page"}, nil)
-		})).Once()
+		Return(asSeq2(
+			tracestore.PageChunk[ptrace.Traces]{Results: makeTestTrace()},
+			tracestore.PageChunk[ptrace.Traces]{Results: ptrace.NewTraces(), NextPageToken: "next-page"},
+		)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
@@ -717,16 +844,11 @@ func TestHTTPGatewayFindSpans(t *testing.T) {
 }
 
 func TestHTTPGatewayFindSpansError(t *testing.T) {
-	q, qp := mockFindSpansQuery()
+	q, qp := mockHTTPFindSpansQuery()
 	gw := setupHTTPGatewayNoServer(t, "")
-	gw.reader.ExpectedCalls = nil
-	gw.reader.On("SearchCapabilities", mock.Anything).
-		Return(tracestore.SearchCapabilities{SpanSearch: true}, nil).Maybe()
-	gw.reader.
+	gw.qs.
 		On("FindSpans", matchContext, qp).
-		Return(iter.Seq2[tracestore.PageChunk[ptrace.Traces], error](func(yield func(tracestore.PageChunk[ptrace.Traces], error) bool) {
-			yield(tracestore.PageChunk[ptrace.Traces]{}, assert.AnError)
-		})).Once()
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](assert.AnError)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
@@ -737,19 +859,27 @@ func TestHTTPGatewayFindSpansError(t *testing.T) {
 }
 
 func TestHTTPGatewayFindSpansUnsupported(t *testing.T) {
-	q, _ := mockFindSpansQuery()
+	q, qp := mockHTTPFindSpansQuery()
 	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.
+		On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](querysvc.ErrSpanSearchUnsupported)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
 	assert.Contains(t, w.Body.String(), "does not declare span search support")
 }
 
+// TestHTTPGatewayFindSpansInvalidQuery pins that the refusal of the query service for a span search without a time
+// range reaches the HTTP caller as a 400 that carries the reason.
 func TestHTTPGatewayFindSpansInvalidQuery(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.
+		On("FindSpans", matchContext, querysvc.SpanQueryParams{}).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](errMissingSpanTimeRange)).Once()
 	r := httptest.NewRequest(http.MethodGet, "/api/v3/spans", http.NoBody)
 	w := httptest.NewRecorder()
 
@@ -763,7 +893,7 @@ func TestHTTPGatewayFindSpansInvalidQuery(t *testing.T) {
 // querysvc-level refusal (TestHTTPGatewayFindSpansInvalidQuery): a query string the parser
 // itself cannot read never reaches the query service at all.
 func TestHTTPGatewayFindSpansMalformedQuery(t *testing.T) {
-	q, _ := mockFindSpansQuery()
+	q, _ := mockHTTPFindSpansQuery()
 	q.Set("query.filter", `{"op":"eq",`)
 	gw := setupHTTPGatewayNoServer(t, "")
 
@@ -777,18 +907,23 @@ func TestHTTPGatewayFindSpansMalformedQuery(t *testing.T) {
 }
 
 // TestHTTPGatewayFindSpansPaginationRefusal pins that a pagination refusal decided in the query
-// service (here, the feature gate) reaches the HTTP caller as a 400, not a 500.
+// service (here, the feature gate) reaches the HTTP caller as a 501, since another deployment
+// serves the same query, and not as a 500.
 func TestHTTPGatewayFindSpansPaginationRefusal(t *testing.T) {
-	q, _ := mockFindSpansQuery()
+	q, qp := mockHTTPFindSpansQuery()
 	q.Set("query.pagination.pageToken", "opaque-cursor")
+	qp.Pagination.PageToken = "opaque-cursor"
 	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.
+		On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](querysvc.ErrPaginationDisabled)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
 	gw.router.ServeHTTP(w, r)
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), querysvc.PaginationGate.ID())
+	assert.Equal(t, http.StatusNotImplemented, w.Code)
+	assert.Contains(t, w.Body.String(), querysvc.ErrPaginationDisabled.Error())
 }
 
 func TestTraceIDFromString(t *testing.T) {
@@ -875,4 +1010,100 @@ func TestTraceIDFromString(t *testing.T) {
 			assert.Equal(t, tc.wantLo, tid.Low)
 		})
 	}
+}
+
+func TestHTTPGatewayFindSpansOrdering(t *testing.T) {
+	const terms = `[{"expression":{"field":{"level":"span","name":"duration"}},"direction":"desc"},{"expression":{"field":{"level":"span","name":"traceID"}}}]`
+	for _, supported := range []bool{false, true} {
+		t.Run(strconv.FormatBool(supported), func(t *testing.T) {
+			q, qp := mockHTTPFindSpansQuery()
+			gw := setupHTTPGatewayNoServer(t, "")
+			qp.OrderBy = []tracestore.SpanSortOrder{
+				tracestore.OrderBySpanField("duration", tracestore.SortDescending),
+				tracestore.OrderBySpanField("traceID", ""),
+			}
+			// The mock returns spans when the backend sorts spans, and the refusal of the query service when it does
+			// not.
+			result := asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](tracestore.SearchCapabilities{}.ValidateSpanSorting(qp.OrderBy))
+			if supported {
+				var chunks []tracestore.PageChunk[ptrace.Traces]
+				for _, service := range []string{"service-a", "service-b", "service-a"} {
+					trace := makeTestTrace()
+					trace.ResourceSpans().At(0).Resource().Attributes().PutStr("service.name", service)
+					chunks = append(chunks, tracestore.PageChunk[ptrace.Traces]{Results: trace})
+				}
+				result = asSeq2(chunks...)
+			}
+			gw.qs.On("FindSpans", matchContext, qp).Return(result).Once()
+			q.Set("query.orderBy", terms)
+			r := httptest.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody)
+
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, r)
+			if !supported {
+				assert.Equal(t, http.StatusNotImplemented, w.Code)
+				assert.Contains(t, w.Body.String(), "does not support explicit span ordering")
+				return
+			}
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var wrapper struct {
+				Result json.RawMessage `json:"result"`
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &wrapper))
+			var response api_v3.FindSpansResponse
+			require.NoError(t, jsonpb.Unmarshal(bytes.NewReader(wrapper.Result), &response))
+			var services []string
+			for _, resource := range response.Spans.ToTraces().ResourceSpans().All() {
+				value, _ := resource.Resource().Attributes().Get("service.name")
+				services = append(services, value.Str())
+			}
+			assert.Equal(t, []string{"service-a", "service-b", "service-a"}, services)
+		})
+	}
+}
+
+func TestHTTPGatewayFindSpansMalformedOrder(t *testing.T) {
+	for _, tc := range []struct {
+		raw, want string
+	}{
+		{`[`, "malformed parameter query.orderBy"},
+		{`[null]`, "malformed parameter query.orderBy"},
+		{`[{}]`, "malformed parameter query.orderBy"},
+		// Valid JSON that is not a list of sort terms fails protobuf decoding rather than json.Valid.
+		{`{"not":"an array"}`, "malformed parameter query.orderBy"},
+		{`[{"bogus":true}]`, "malformed parameter query.orderBy"},
+		// Content after the array would otherwise be spliced into the wrapper object unnoticed.
+		{`[]}{"garbage":true}`, "not a single JSON value"},
+		{`[{"expression":{"field":{"level":"span","name":"duration"}}}],"orderBy":[]`, "not a single JSON value"},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			q, _ := mockHTTPFindSpansQuery()
+			q.Set("query.orderBy", tc.raw)
+			gw := setupHTTPGatewayNoServer(t, "")
+			w := httptest.NewRecorder()
+			gw.router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody))
+			assert.Equal(t, http.StatusBadRequest, w.Code)
+			assert.Contains(t, w.Body.String(), tc.want)
+			gw.qs.AssertNotCalled(t, "FindSpans", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+// TestHTTPGatewayFindSpansOrderRefusedByQueryService pins that an order that the gateway can decode and the query
+// service refuses reaches the HTTP caller as a 400 that carries the reason.
+func TestHTTPGatewayFindSpansOrderRefusedByQueryService(t *testing.T) {
+	q, qp := mockHTTPFindSpansQuery()
+	q.Set("query.orderBy", `[{"expression":{"field":{"level":"span","name":"duration"}},"direction":"sideways"}]`)
+	qp.OrderBy = []tracestore.SpanSortOrder{tracestore.OrderBySpanField("duration", "sideways")}
+	_, refusal := tracestore.NormalizeSpanOrder(qp.OrderBy)
+	require.ErrorIs(t, refusal, tracestore.ErrSpanOrderInvalid)
+	gw := setupHTTPGatewayNoServer(t, "")
+	gw.qs.On("FindSpans", matchContext, qp).
+		Return(asFailedSeq2[tracestore.PageChunk[ptrace.Traces]](refusal)).Once()
+
+	w := httptest.NewRecorder()
+	gw.router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v3/spans?"+q.Encode(), http.NoBody))
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Contains(t, w.Body.String(), `direction \"sideways\" is unsupported`)
 }
