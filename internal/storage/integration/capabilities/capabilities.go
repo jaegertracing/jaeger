@@ -86,9 +86,9 @@ type Capabilities struct {
 	// searchRequiresServiceName excuses a backend whose reader rejects a search that omits
 	// the service name — Cassandra and Badger key every index by it (RFC 0013).
 	searchRequiresServiceName bool
-	// pagingDropsTiedSpans excuses a reader whose span search, at its default configuration,
-	// loses the later occurrences of documents that tie on every sort key when they straddle a
-	// page boundary (RFC 0016 §6.4): Elasticsearch and OpenSearch sort on _id only when
+	// pagingDropsTiedSpans declares a reader whose span search, at its default configuration,
+	// skips the later copies of documents that tie on every sort key when they straddle a page
+	// boundary, as RFC 0016 §6.1 permits: Elasticsearch and OpenSearch sort on _id only when
 	// span_search_tie_break_by_id is on.
 	pagingDropsTiedSpans bool
 	// attributeComparison is the outcome the filter battery expects for an ordered comparison on

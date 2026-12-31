@@ -16,7 +16,8 @@ import (
 type DerivationName string
 
 // These constants name the derivations that a function of this package takes.
-// The file also holds the nodes derivation, whose output Split returns.
+// The file also holds the nodes derivation, whose output SplitIntoServiceNodes
+// returns.
 const (
 	GraphByService             DerivationName = "graph-by-service"
 	GraphByEndpoint            DerivationName = "graph-by-endpoint"
@@ -26,7 +27,7 @@ const (
 	LinksByService             DerivationName = "links"
 )
 
-// KeyField is a field of a node that a node key can include.
+// KeyField is a field of a service node that a node key can include.
 type KeyField string
 
 const (
@@ -39,12 +40,13 @@ const (
 type OutputShape string
 
 const (
-	// OutputNodes is every node of the trace, which Split returns.
+	// OutputNodes is every service node of the trace, which
+	// SplitIntoServiceNodes returns.
 	OutputNodes OutputShape = "nodes"
-	// OutputGraph is the forest of merged nodes, which Graph returns.
+	// OutputGraph is the forest of merged nodes, which MergeServiceNodes returns.
 	OutputGraph OutputShape = "graph"
-	// OutputPaths is the paths from a node without a parent node to a node
-	// without child nodes, which Paths returns.
+	// OutputPaths is the paths from a service node without a parent to a
+	// service node without children, which Paths returns.
 	OutputPaths OutputShape = "paths"
 	// OutputLinks is the hops between pairs of node keys, which Links returns.
 	OutputLinks OutputShape = "links"
@@ -59,27 +61,27 @@ var derivationsJSON []byte
 // derivations holds the content of derivations.json.
 var derivations = mustParseDerivations(derivationsJSON)
 
-// keyFieldValues gives the value of each key field for a node.
-var keyFieldValues = map[KeyField]func(node *Node) string{
-	KeyFieldService:  func(node *Node) string { return node.Service },
-	KeyFieldInstance: func(node *Node) string { return node.Instance },
-	KeyFieldEndpoint: func(node *Node) string { return node.Endpoint },
+// keyFieldValues gives the value of each key field for a service node.
+var keyFieldValues = map[KeyField]func(serviceNode *ServiceNode) string{
+	KeyFieldService:  func(serviceNode *ServiceNode) string { return serviceNode.Service },
+	KeyFieldInstance: func(serviceNode *ServiceNode) string { return serviceNode.Instance },
+	KeyFieldEndpoint: func(serviceNode *ServiceNode) string { return serviceNode.Endpoint },
 }
 
-// Derivation is one way to turn the nodes of a trace into an output.
+// Derivation is one way to turn the service nodes of a trace into an output.
 type Derivation struct {
 	Name DerivationName `json:"name"`
 	// Key lists the fields of the node key. It is empty for the nodes
 	// derivation, which merges nothing.
 	Key []KeyField `json:"key"`
-	// Output is the form of the output. Graph says which nodes a graph merges,
-	// and the paths and links
-	// derivations compare nodes by the key alone.
+	// Output is the form of the output. MergeServiceNodes says which service
+	// nodes a graph merges, and the paths and links derivations compare service
+	// nodes by the key alone.
 	Output OutputShape `json:"output"`
 }
 
-// NodeKey holds the values of the key fields of one node, in the order of
-// Derivation.Key.
+// NodeKey holds the values of the key fields of one service node, in the order
+// of Derivation.Key.
 type NodeKey []string
 
 // Derivations returns a copy of every derivation, in the order of
@@ -111,12 +113,12 @@ func (d Derivation) clone() Derivation {
 	return d
 }
 
-// nodeKey returns the key of a node under the derivation, without the keys of
-// its ancestors.
-func (d Derivation) nodeKey(node *Node) NodeKey {
+// nodeKey returns the key of a service node under the derivation, without the
+// keys of its ancestors.
+func (d Derivation) nodeKey(serviceNode *ServiceNode) NodeKey {
 	key := make(NodeKey, 0, len(d.Key))
 	for _, field := range d.Key {
-		key = append(key, keyFieldValues[field](node))
+		key = append(key, keyFieldValues[field](serviceNode))
 	}
 	return key
 }

@@ -13,7 +13,8 @@ import (
 func TestCassandraStorage(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageCassandra)
 	s := &E2EStorageIntegration{
-		ConfigFile: "../../config-cassandra.yaml",
+		ConfigFile:   "../../config-cassandra.yaml",
+		FeatureGates: queryGates,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
 			Capabilities: capabilities.Cassandra(),
@@ -28,7 +29,8 @@ func TestCassandraStorage_BackwardCompatibility(t *testing.T) {
 	runBackwardCompatibilityTests(t, "cassandra", E2EStorageIntegration{
 		ConfigFile: "../../config-cassandra.yaml",
 	}, compatScenario{
-		Name:         "feature gates disabled on both old writer and new reader",
+		Name:         "same storage settings on both old writer and new reader",
+		NewGates:     queryGates,
 		Capabilities: capabilities.Cassandra(),
 	})
 }

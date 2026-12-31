@@ -8,9 +8,9 @@ import (
 	"slices"
 )
 
-// Link is the aggregate of the hops from the nodes with one key to the nodes
-// with another. Under the derivation LinksByService the keys are service
-// names, and Caller and Callee are equal for calls inside one service.
+// Link is the aggregate of the hops from the service nodes with one key to the
+// service nodes with another. Under the derivation LinksByService the keys are
+// service names, and Caller and Callee are equal for calls inside one service.
 type Link struct {
 	Caller NodeKey
 	Callee NodeKey
@@ -18,19 +18,20 @@ type Link struct {
 }
 
 // Links is the links derivation of RFC 0023, section 4.3: one Link for each
-// pair of caller and callee key, sorted by caller and then by callee. nodes is
-// the result of Split, and the derivation has the output shape OutputLinks.
-func Links(nodes []Node, derivation Derivation) []Link {
+// pair of caller and callee key, sorted by caller and then by callee.
+// serviceNodes is the result of SplitIntoServiceNodes, and the derivation has
+// the output shape OutputLinks.
+func Links(serviceNodes []ServiceNode, derivation Derivation) []Link {
 	type keyPair struct{ caller, callee string }
 	indexOf := make(map[keyPair]int)
 	var links []Link
-	for i := range nodes {
-		node := &nodes[i]
-		if node.Parent == NoParent {
+	for i := range serviceNodes {
+		serviceNode := &serviceNodes[i]
+		if serviceNode.ParentIndex == NoParent {
 			continue
 		}
-		caller := derivation.nodeKey(&nodes[node.Parent])
-		callee := derivation.nodeKey(node)
+		caller := derivation.nodeKey(&serviceNodes[serviceNode.ParentIndex])
+		callee := derivation.nodeKey(serviceNode)
 		pair := keyPair{
 			caller: caller.mapKey(),
 			callee: callee.mapKey(),

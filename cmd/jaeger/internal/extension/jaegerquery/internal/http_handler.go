@@ -53,9 +53,15 @@ const (
 	prettyPrintIndent = "    "
 )
 
+// httpRouter is an interface and not *http.ServeMux because the server registers these routes
+// through a wrapper that limits the duration of their requests.
+type httpRouter interface {
+	HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request))
+}
+
 // HTTPHandler handles http requests
 type HTTPHandler interface {
-	RegisterRoutes(router *http.ServeMux)
+	RegisterRoutes(router httpRouter)
 }
 
 type structuredResponse struct {
@@ -107,7 +113,7 @@ func NewAPIHandler(queryService *querysvc.QueryService, options ...HandlerOption
 }
 
 // RegisterRoutes registers routes for this handler on the given router
-func (aH *APIHandler) RegisterRoutes(router *http.ServeMux) {
+func (aH *APIHandler) RegisterRoutes(router httpRouter) {
 	aH.handleFunc(router, aH.archiveTrace, http.MethodPost, "/archive/{%s}", traceIDParam)
 	aH.handleFunc(router, aH.dependencies, http.MethodGet, "/dependencies")
 	aH.handleFunc(router, aH.deepDependencies, http.MethodGet, "/deep-dependencies")
@@ -119,7 +125,7 @@ func (aH *APIHandler) RegisterRoutes(router *http.ServeMux) {
 }
 
 func (aH *APIHandler) handleFunc(
-	router *http.ServeMux,
+	router httpRouter,
 	f func(http.ResponseWriter, *http.Request),
 	method string,
 	routeFmt string,
@@ -147,7 +153,7 @@ func (aH *APIHandler) dependencies(w http.ResponseWriter, r *http.Request) {
 	service := r.URL.Query().Get(serviceParam)
 
 	dependencies, err := aH.queryService.GetDependencies(r.Context(), dqp.endTs, dqp.lookback)
-	if aH.handleError(w, err, http.StatusInternalServerError) {
+	if aH.handleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 
@@ -201,7 +207,7 @@ func (aH *APIHandler) metrics(w http.ResponseWriter, r *http.Request, getMetrics
 	}
 	if len(requestParams.Filters) > 0 {
 		dims, err := aH.metricsQueryService.GetDimensions(r.Context())
-		if aH.handleError(w, err, http.StatusInternalServerError) {
+		if aH.handleError(w, err, backendFailureStatus(r.Context())) {
 			return
 		}
 		if err := validateMetricFilters(requestParams.Filters, dims); aH.handleError(w, err, http.StatusBadRequest) {
@@ -209,7 +215,7 @@ func (aH *APIHandler) metrics(w http.ResponseWriter, r *http.Request, getMetrics
 		}
 	}
 	m, err := getMetrics(r.Context(), requestParams)
-	if aH.handleError(w, err, http.StatusInternalServerError) {
+	if aH.handleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 	aH.writeJSON(w, r, m)
@@ -220,7 +226,7 @@ func (aH *APIHandler) metrics(w http.ResponseWriter, r *http.Request, getMetrics
 // returns ErrDisabled which maps to 501 via handleError.
 func (aH *APIHandler) dimensions(w http.ResponseWriter, r *http.Request) {
 	dims, err := aH.metricsQueryService.GetDimensions(r.Context())
-	if aH.handleError(w, err, http.StatusInternalServerError) {
+	if aH.handleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 	if dims == nil {
@@ -374,7 +380,7 @@ func (aH *APIHandler) archiveTrace(w http.ResponseWriter, r *http.Request) {
 		aH.handleError(w, err, http.StatusNotFound)
 		return
 	}
-	if aH.handleError(w, err, http.StatusInternalServerError) {
+	if aH.handleError(w, err, backendFailureStatus(r.Context())) {
 		return
 	}
 
@@ -392,8 +398,8 @@ func (aH *APIHandler) handleError(w http.ResponseWriter, err error, statusCode i
 	if errors.Is(err, disabled.ErrDisabled) || errors.Is(err, errors.ErrUnsupported) {
 		statusCode = http.StatusNotImplemented
 	}
-	if statusCode == http.StatusInternalServerError {
-		aH.logger.Error("HTTP handler, Internal Server Error", zap.Error(err))
+	if statusCode == http.StatusInternalServerError || statusCode == http.StatusGatewayTimeout {
+		aH.logger.Error("HTTP handler, "+http.StatusText(statusCode), zap.Error(err))
 	}
 	structuredResp := structuredResponse{
 		Errors: []structuredError{

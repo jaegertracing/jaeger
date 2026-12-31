@@ -32,8 +32,9 @@ func setPagination(t *testing.T, enabled bool) {
 // TestFindTraces_RejectsPagination pins that FindTraces refuses any query carrying Pagination
 // outright, before prepareSearchQuery — which FindTraceSummaries shares and which does admit
 // Pagination — ever sees it. FindTraces streams whole traces with no field to carry a
-// continuation token (RFC 0014 §4).
+// continuation token.
 func TestFindTraces_RejectsPagination(t *testing.T) {
+	serveFindTraces(t)
 	enablePagination(t)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
@@ -42,7 +43,7 @@ func TestFindTraces_RejectsPagination(t *testing.T) {
 		Pagination:  &Pagination{PageSize: 10},
 	})
 
-	_, err := collectTraces(qs.FindTraces(context.Background(), query))
+	_, err := collectTraces(FindTraces(context.Background(), qs, query))
 	require.ErrorIs(t, err, tracestore.ErrPaginationUnsupportedByFindTraces)
 	require.ErrorIs(t, err, tracestore.ErrInvalidQuery, "the API layers answer 400")
 	assert.False(t, next.findCalled, "storage must not be queried")
@@ -264,12 +265,13 @@ func TestPagination_SurvivesInterceptorFilterRewrite(t *testing.T) {
 // disabled it sees exactly today's behavior for an unpaginated search (RFC 0014 G5). Driven
 // through FindTraces, which is the RPC a zero Pagination must still work on.
 func TestPrepareSearchQuery_PaginationZeroValueSkipsGate(t *testing.T) {
+	serveFindTraces(t)
 	setPagination(t, false)
 	next := &fakeReader{batch: tracesWith("k", "v")}
 	qs := interceptedService(next, fakeInterceptor{})
 	query := searchQuery(TraceQueryParams{ServiceName: "svc"})
 
-	_, err := jiter.FlattenWithErrors(qs.FindTraces(context.Background(), query))
+	_, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	assert.True(t, next.findCalled)
 }

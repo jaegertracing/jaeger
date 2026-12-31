@@ -16,6 +16,7 @@ func TestBadgerStorage(t *testing.T) {
 	s := &E2EStorageIntegration{
 		FeatureGates:     []string{"jaeger.badger.operationIndex"},
 		ConfigFile:       "../../config-badger.yaml",
+		FeatureGates:     queryGates,
 		PropagateEnvVars: []string{"BADGER_METRICS_UPDATE_INTERVAL"},
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
