@@ -99,18 +99,52 @@ type SearchResponse struct {
 // shards fail, the search still returns HTTP 200 with whatever the healthy shards
 // matched and lists the failed shards here.
 type ShardsInfo struct {
-	Total    int             `json:"total"`
-	Failed   int             `json:"failed"`
-	Failures json.RawMessage `json:"failures,omitempty"`
+	Total    int            `json:"total"`
+	Failed   int            `json:"failed"`
+	Failures []ShardFailure `json:"failures,omitempty"`
+}
+
+// ShardFailure is one entry of _shards.failures: the index of the failed shard and
+// the backend's reason for the failure.
+type ShardFailure struct {
+	Index  string `json:"index"`
+	Reason struct {
+		Type   string `json:"type"`
+		Reason string `json:"reason"`
+	} `json:"reason"`
+}
+
+// ShardFailureError reports a search on which some shards failed. Its hits and
+// aggregations cover only the shards that succeeded, so taking them for the complete
+// result would silently drop every document held by the failed shards (e.g. an index
+// whose mapping cannot serve the query). Callers can recover it with errors.As.
+type ShardFailureError struct {
+	Failed int
+	Total  int
+	// Failures may hold fewer than Failed entries, because the backend groups
+	// shards that failed for the same reason.
+	Failures []ShardFailure
+}
+
+// Error renders "search failed on N of M shards: <bounded sample>". The message can
+// reach API clients, so it is limited in the same way as that of BulkWriteError.
+func (e *ShardFailureError) Error() string {
+	msg := fmt.Sprintf("search failed on %d of %d shards", e.Failed, e.Total)
+	sep := ": "
+	for i, f := range e.Failures {
+		if i == maxReportedFailures {
+			return msg + fmt.Sprintf("; …and %d more", len(e.Failures)-i)
+		}
+		msg += sep + truncateBytes([]byte(f.Index+": "+f.Reason.Type+": "+f.Reason.Reason), maxErrorPayloadBytes)
+		sep = "; "
+	}
+	return msg
 }
 
 // Err returns the response's server-reported failure, or nil if it succeeded.
 // A response fails this way in two cases that both arrive inside an HTTP 200:
 //   - a MultiSearch item reported as {"error": ..., "status": N} with no hits;
-//   - a search on which some shards failed, reported in _shards. Its hits and
-//     aggregations cover only the shards that succeeded, so returning them would
-//     silently drop every document held by the failed shards (e.g. an index whose
-//     mapping cannot serve the query).
+//   - a search on which some shards failed, returned as a *ShardFailureError.
 //
 // Without this check either case is indistinguishable from an empty or complete
 // result. (A search on which every shard failed surfaces as a transport-level
@@ -120,7 +154,7 @@ func (r *SearchResponse) Err() error {
 		return fmt.Errorf("search failed with status %d: %s", r.Status, r.Error)
 	}
 	if r.Shards.Failed > 0 {
-		return fmt.Errorf("search failed on %d of %d shards: %s", r.Shards.Failed, r.Shards.Total, r.Shards.Failures)
+		return &ShardFailureError{Failed: r.Shards.Failed, Total: r.Shards.Total, Failures: r.Shards.Failures}
 	}
 	return nil
 }
@@ -179,7 +213,9 @@ type SearchClient struct {
 
 var _ Searcher = SearchClient{}
 
-// Search issues req against the given indices and returns the owned response.
+// Search issues req against the given indices and returns the owned response. When
+// some shards failed, it returns the partial response together with a
+// *ShardFailureError, so a caller that can use partial results may choose to.
 func (s SearchClient) Search(ctx context.Context, indices []string, req SearchRequest) (*SearchResponse, error) {
 	body, err := req.body()
 	if err != nil {
@@ -204,10 +240,7 @@ func (s SearchClient) Search(ctx context.Context, indices []string, req SearchRe
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}
-	if err := resp.Err(); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return &resp, resp.Err()
 }
 
 // MultiSearchRequest is one sub-request of a _msearch: a search body and the

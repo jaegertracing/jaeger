@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -278,9 +279,32 @@ func TestSearchFailsOnPartialShardFailure(t *testing.T) {
 
 	sc := SearchClient{Client: makeClient(t, server.URL, "", "", es.ElasticV7)}
 	resp, err := sc.Search(context.Background(), []string{"jaeger-span-2026.09.26", "jaeger-span-2026.09.27"}, SearchRequest{})
-	require.ErrorContains(t, err, "search failed on 1 of 2 shards")
-	require.ErrorContains(t, err, "Fielddata is disabled on [traceID] in [jaeger-span-2026.09.26]")
-	assert.Nil(t, resp)
+	require.EqualError(t, err, "search failed on 1 of 2 shards: jaeger-span-2026.09.26: "+
+		"illegal_argument_exception: Fielddata is disabled on [traceID] in [jaeger-span-2026.09.26].")
+	var shardErr *ShardFailureError
+	require.ErrorAs(t, err, &shardErr)
+	assert.Equal(t, 1, shardErr.Failed)
+	assert.Equal(t, 2, shardErr.Total)
+	require.Len(t, shardErr.Failures, 1)
+	assert.Equal(t, "jaeger-span-2026.09.26", shardErr.Failures[0].Index)
+	require.NotNil(t, resp, "the partial response accompanies the error")
+	assert.Contains(t, resp.Aggregations, "traceIDs")
+}
+
+func TestShardFailureErrorIsBounded(t *testing.T) {
+	const n = maxReportedFailures + 3
+	failures := make([]ShardFailure, n)
+	for i := range failures {
+		failures[i].Index = fmt.Sprintf("idx-%d", i)
+		failures[i].Reason.Reason = strings.Repeat("x", 10*maxErrorPayloadBytes)
+	}
+	msg := (&ShardFailureError{Failed: n, Total: n + 1, Failures: failures}).Error()
+	assert.Contains(t, msg, fmt.Sprintf("idx-%d", maxReportedFailures-1))
+	assert.NotContains(t, msg, fmt.Sprintf("idx-%d", maxReportedFailures), "failures past the cap are omitted")
+	assert.Contains(t, msg, "…and 3 more")
+	assert.Less(t, len(msg), (maxReportedFailures+1)*(maxErrorPayloadBytes+10))
+
+	assert.Equal(t, "search failed on 1 of 2 shards", (&ShardFailureError{Failed: 1, Total: 2}).Error())
 }
 
 func TestMultiSearchDecodesPartialShardFailure(t *testing.T) {

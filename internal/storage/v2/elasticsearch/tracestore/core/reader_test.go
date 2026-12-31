@@ -1391,6 +1391,28 @@ func TestSpanReader_GetTraceMultiSearchItemError(t *testing.T) {
 	})
 }
 
+// TestSpanReader_GetTraceShardFailure verifies that GetTraces fails with a typed
+// error when some shards failed, instead of returning the spans of the healthy
+// shards as the whole trace.
+func TestSpanReader_GetTraceShardFailure(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		mockMultiSearchService(r).Return([]esclient.SearchResponse{
+			{
+				Shards: esclient.ShardsInfo{Total: 2, Failed: 1},
+				Hits: esclient.HitsResult{
+					Total: esclient.TotalHits{Value: 1},
+					Hits:  spanHits(t, dbmodel.Span{TraceID: testingTraceId, SpanID: "aa", StartTime: 1}),
+				},
+			},
+		}, nil)
+
+		trace, err := collectTraces(r.reader.GetTraces(context.Background(), lookupsWithoutTimeRange(testingTraceId)))
+		var shardErr *esclient.ShardFailureError
+		require.ErrorAs(t, err, &shardErr)
+		require.Nil(t, trace)
+	})
+}
+
 func TestSpanReader_GetTraceInvalidSpanError(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		data := []byte(`{"TraceID": "123"asdf fadsg}`)
