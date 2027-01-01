@@ -4,6 +4,7 @@
 package anonymizer
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -288,6 +289,11 @@ func TestNormalizeHTTPAttributes(t *testing.T) {
 		{name: "free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.response.status_code", "user 42 not found") }, want: map[string]any{}},
 		{name: "legacy free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "order 42 failed") }, want: map[string]any{}},
 		{name: "padded status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "0200") }, want: map[string]any{}},
+		{name: "whole double status kept", value: func(m pcommon.Map) { m.PutDouble("http.status_code", 200) }, want: map[string]any{"http.status_code": float64(200)}},
+		{name: "fractional double status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", 200.5) }, want: map[string]any{}},
+		{name: "out of range double status dropped", value: func(m pcommon.Map) { m.PutDouble("http.response.status_code", 600) }, want: map[string]any{}},
+		{name: "NaN status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", math.NaN()) }, want: map[string]any{}},
+		{name: "infinite status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", math.Inf(1)) }, want: map[string]any{}},
 		{name: "boolean status dropped", value: func(m pcommon.Map) { m.PutBool("http.status_code", true) }, want: map[string]any{}},
 	}
 	for _, tt := range tests {

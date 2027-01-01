@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -290,8 +291,8 @@ func normalizeHTTPMethod(attrs pcommon.Map, key string, value pcommon.Value) {
 	attrs.PutStr(key, "_OTHER")
 }
 
-// normalizeHTTPStatusCode keeps a status code from 100 to 599, as an integer or as a string of
-// digits, and drops anything else, so no free text survives under the status code key.
+// normalizeHTTPStatusCode keeps a status code from 100 to 599, as an integer, a whole double or a
+// string of digits, and drops anything else, so no free text survives under the status code key.
 func normalizeHTTPStatusCode(attrs pcommon.Map, key string, value pcommon.Value) {
 	var code int64
 	switch value.Type() {
@@ -304,6 +305,13 @@ func normalizeHTTPStatusCode(attrs pcommon.Map, key string, value pcommon.Value)
 			return
 		}
 		code = parsed
+	case pcommon.ValueTypeDouble:
+		// A whole number sent as a double, such as 200.0, is still a status code.
+		if f := value.Double(); f == math.Trunc(f) && f >= 100 && f <= 599 {
+			return
+		}
+		attrs.Remove(key)
+		return
 	default:
 	}
 	if code < 100 || code > 599 {
