@@ -226,6 +226,38 @@ func TestAnonymizeTracesKeepsStandardAttributesFirst(t *testing.T) {
 	assert.Equal(t, []string{"http.method", hash("custom")}, keys)
 }
 
+// OpenTelemetry SDKs send the HTTP method and status code under the current semantic convention
+// names, which are standard attributes just like their OpenTracing counterparts.
+func TestAnonymizeTracesKeepsSemanticConventionHTTPAttributes(t *testing.T) {
+	newSpan := func(traces ptrace.Traces) ptrace.Span {
+		span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.Attributes().PutStr("http.request.method", "GET")
+		span.Attributes().PutInt("http.response.status_code", 503)
+		span.Attributes().PutStr("url.full", "https://example.com/users/42")
+		return span
+	}
+
+	t.Run("kept in clear text by default", func(t *testing.T) {
+		traces := ptrace.NewTraces()
+		span := newSpan(traces)
+		newAnonymizer(t, Options{}).AnonymizeTraces(traces)
+		assert.Equal(t, map[string]any{
+			"http.request.method":       "GET",
+			"http.response.status_code": int64(503),
+		}, span.Attributes().AsRaw())
+	})
+
+	t.Run("hashed with HashStandardTags", func(t *testing.T) {
+		traces := ptrace.NewTraces()
+		span := newSpan(traces)
+		newAnonymizer(t, Options{HashStandardTags: true}).AnonymizeTraces(traces)
+		assert.Equal(t, map[string]any{
+			hash("http.request.method"):       hash("GET"),
+			hash("http.response.status_code"): hash("503"),
+		}, span.Attributes().AsRaw())
+	})
+}
+
 func TestAnonymizeTracesWithoutServiceName(t *testing.T) {
 	a := newAnonymizer(t, Options{HashProcess: true})
 	traces := ptrace.NewTraces()

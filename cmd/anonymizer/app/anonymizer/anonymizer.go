@@ -20,13 +20,18 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
+// allowedTags are the standard attributes, which are kept in clear text unless HashStandardTags is set.
+// The HTTP attributes are listed under both their OpenTracing names, which older clients still send,
+// and their current OpenTelemetry semantic convention names, which OpenTelemetry SDKs send instead.
 var allowedTags = map[string]bool{
-	"error":            true,
-	"http.method":      true,
-	"http.status_code": true,
-	"span.kind":        true,
-	"sampler.type":     true,
-	"sampler.param":    true,
+	"error":                               true,
+	"http.method":                         true,
+	"http.status_code":                    true,
+	"http.request.method":                 true,
+	otelsemconv.HTTPResponseStatusCodeKey: true,
+	"span.kind":                           true,
+	"sampler.type":                        true,
+	"sampler.param":                       true,
 }
 
 const PermUserRW = 0o600 // Read-write for owner only
