@@ -1024,6 +1024,7 @@ func TestGetTraceTopologyHandler_Handle_MaxSpans(t *testing.T) {
 		expectedTrunc    bool
 	}{
 		{name: "default without a server cap", traceSpans: 250, expectedSpans: defaultTopologySpans, expectedTrunc: true},
+		{name: "request without a server cap is not reduced", traceSpans: 250, maxSpans: 5000, expectedSpans: 250},
 		{name: "default under the server cap", traceSpans: 250, maxTopologySpans: 1000, expectedSpans: defaultTopologySpans, expectedTrunc: true},
 		{name: "default returns a smaller trace whole", traceSpans: 40, maxTopologySpans: 1000, expectedSpans: 40},
 		{name: "server cap below the default", traceSpans: 250, maxTopologySpans: 50, expectedSpans: 50, expectedTrunc: true},
@@ -1052,19 +1053,23 @@ func TestGetTraceTopologyHandler_Handle_MaxSpans(t *testing.T) {
 	}
 }
 
+// TestGetTraceTopologyHandler_Handle_TruncatedIgnoresDepthCut covers max_spans left at the
+// default, equal to what the depth cut returns, and above the whole trace.
 func TestGetTraceTopologyHandler_Handle_TruncatedIgnoresDepthCut(t *testing.T) {
 	handler := &getTraceTopologyHandler{
 		queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, chainOfSpans(5))),
 		maxTopologySpans: 1000,
 	}
 
-	input := types.GetTraceTopologyInput{TraceID: testTraceID, Depth: 1}
-	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+	for _, maxSpans := range []int{0, 1, 50} {
+		input := types.GetTraceTopologyInput{TraceID: testTraceID, Depth: 1, MaxSpans: maxSpans}
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
 
-	require.NoError(t, err)
-	require.Len(t, output.Spans, 1)
-	assert.Equal(t, 4, output.Spans[0].TruncatedChildren)
-	assert.False(t, output.Truncated, "a depth cut is reported by truncated_children, not truncated")
+		require.NoError(t, err)
+		require.Len(t, output.Spans, 1)
+		assert.Equal(t, 4, output.Spans[0].TruncatedChildren)
+		assert.False(t, output.Truncated, "max_spans=%d: a depth cut is reported by truncated_children, not truncated", maxSpans)
+	}
 }
 
 // TestGetTraceTopologyHandler_Handle_TruncatedAtUnreachedSpans covers a cap that the

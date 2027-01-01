@@ -118,7 +118,8 @@ func (h *getTraceTopologyHandler) handle(
 }
 
 // maxSpans applies the tool's default and the server's cap to the max_spans the agent
-// asks for; zero means the agent did not set it.
+// asks for; zero means the agent did not set it. A zero server cap means no cap, as in
+// findTracesHandler.searchDepth; the config keeps its default when the setting is 0.
 func (h *getTraceTopologyHandler) maxSpans(requested int) int {
 	if requested == 0 {
 		requested = defaultTopologySpans
