@@ -10,6 +10,7 @@ import (
 	"hash/fnv"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -231,8 +232,14 @@ func (a *Anonymizer) anonymizeSpanAttributes(attrs pcommon.Map) {
 	for key, value := range attrs.All() {
 		if allowedTags[key] {
 			value.CopyTo(standard.PutEmpty(key))
-			if key == "error" {
+			switch key {
+			case "error":
 				normalizeError(standard, value)
+			case "http.method", "http.request.method":
+				normalizeHTTPMethod(standard, key, value)
+			case "http.status_code", otelsemconv.HTTPResponseStatusCodeKey:
+				normalizeHTTPStatusCode(standard, key, value)
+			default:
 			}
 		} else {
 			value.CopyTo(custom.PutEmpty(key))
@@ -258,8 +265,54 @@ func (a *Anonymizer) anonymizeSpanAttributes(attrs pcommon.Map) {
 	}
 }
 
+// knownHTTPMethods are the HTTP methods that the semantic conventions list, and _OTHER, which
+// they prescribe for any other method.
+var knownHTTPMethods = map[string]bool{
+	"CONNECT": true,
+	"DELETE":  true,
+	"GET":     true,
+	"HEAD":    true,
+	"OPTIONS": true,
+	"PATCH":   true,
+	"POST":    true,
+	"PUT":     true,
+	"QUERY":   true,
+	"TRACE":   true,
+	"_OTHER":  true,
+}
+
+// normalizeHTTPMethod keeps a known HTTP method and replaces anything else with _OTHER, as the
+// semantic conventions do for an unknown method, so no free text survives under the method key.
+func normalizeHTTPMethod(attrs pcommon.Map, key string, value pcommon.Value) {
+	if value.Type() == pcommon.ValueTypeStr && knownHTTPMethods[value.Str()] {
+		return
+	}
+	attrs.PutStr(key, "_OTHER")
+}
+
+// normalizeHTTPStatusCode keeps a status code from 100 to 599, as an integer or as a string of
+// digits, and drops anything else, so no free text survives under the status code key.
+func normalizeHTTPStatusCode(attrs pcommon.Map, key string, value pcommon.Value) {
+	var code int64
+	switch value.Type() {
+	case pcommon.ValueTypeInt:
+		code = value.Int()
+	case pcommon.ValueTypeStr:
+		parsed, err := strconv.ParseInt(value.Str(), 10, 64)
+		if err != nil || strconv.FormatInt(parsed, 10) != value.Str() {
+			attrs.Remove(key)
+			return
+		}
+		code = parsed
+	default:
+	}
+	if code < 100 || code > 599 {
+		attrs.Remove(key)
+	}
+}
+
 // normalizeError keeps the error attribute a boolean, or a string that reads as one, and replaces
-// anything else with true, so no free text survives under the one standard key that could hold it.
+// anything else with true, so no free text survives under the error key.
 func normalizeError(attrs pcommon.Map, value pcommon.Value) {
 	switch value.Type() {
 	case pcommon.ValueTypeBool:

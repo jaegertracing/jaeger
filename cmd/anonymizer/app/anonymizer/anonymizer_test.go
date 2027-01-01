@@ -271,6 +271,38 @@ func TestAnonymizeTracesWithoutServiceName(t *testing.T) {
 	assert.Equal(t, hash("[]:op"), rs.ScopeSpans().At(0).Spans().At(0).Name())
 }
 
+func TestNormalizeHTTPAttributes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value func(pcommon.Map)
+		want  map[string]any
+	}{
+		{name: "known method kept", value: func(m pcommon.Map) { m.PutStr("http.request.method", "PATCH") }, want: map[string]any{"http.request.method": "PATCH"}},
+		{name: "_OTHER kept", value: func(m pcommon.Map) { m.PutStr("http.request.method", "_OTHER") }, want: map[string]any{"http.request.method": "_OTHER"}},
+		{name: "free text method replaced", value: func(m pcommon.Map) { m.PutStr("http.request.method", "GET /users/42") }, want: map[string]any{"http.request.method": "_OTHER"}},
+		{name: "number method replaced", value: func(m pcommon.Map) { m.PutInt("http.method", 42) }, want: map[string]any{"http.method": "_OTHER"}},
+		{name: "legacy free text method replaced", value: func(m pcommon.Map) { m.PutStr("http.method", "acme-secret") }, want: map[string]any{"http.method": "_OTHER"}},
+		{name: "integer status kept", value: func(m pcommon.Map) { m.PutInt("http.response.status_code", 404) }, want: map[string]any{"http.response.status_code": int64(404)}},
+		{name: "string status kept", value: func(m pcommon.Map) { m.PutStr("http.status_code", "503") }, want: map[string]any{"http.status_code": "503"}},
+		{name: "status out of range dropped", value: func(m pcommon.Map) { m.PutInt("http.response.status_code", 1234) }, want: map[string]any{}},
+		{name: "free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.response.status_code", "user 42 not found") }, want: map[string]any{}},
+		{name: "padded status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "0200") }, want: map[string]any{}},
+		{name: "boolean status dropped", value: func(m pcommon.Map) { m.PutBool("http.status_code", true) }, want: map[string]any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAnonymizer(t, Options{})
+			traces := ptrace.NewTraces()
+			span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			tt.value(span.Attributes())
+
+			a.AnonymizeTraces(traces)
+
+			assert.Equal(t, tt.want, span.Attributes().AsRaw())
+		})
+	}
+}
+
 func TestNormalizeError(t *testing.T) {
 	tests := []struct {
 		name  string
