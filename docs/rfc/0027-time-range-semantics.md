@@ -304,13 +304,14 @@ A time range that the caller sends with such a search still applies, with the me
 
 ### 3.8 The start and end timestamps of a `GetTraces` request
 
-A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it.
+A request for a trace by its ID carries two optional instants: `Start` and `End` in the `GetTraceParams` type of the storage API, and `start_time` and `end_time` in the `GetTraceRequest` message of api_v3. A search can return such a pair with each trace that it finds, in the `FoundTraceID` type. This RFC does not define what a search puts in the pair: the pair has a meaning only to the `GetTraces` method of the backend that returned it. The two instants do not have to be the start times of spans.
 
-The pair is a hint that lets a backend read less data when it loads the trace. It is not a time range in the sense of section 3.1, and this RFC sets no rule for it: a backend uses the pair in whatever way serves its load, or ignores it. As in section 3.4, a limit that RFC 0026 requires may cut the trace.
+The pair tells a backend which data it can skip when it loads the trace. The contract of a load by trace ID is:
 
-Elasticsearch and ClickHouse bound the load by the pair, Elasticsearch after it widens the pair by the `max_trace_duration` setting on both sides. Cassandra, Badger and Memory ignore the pair.
-
-The two backends that use the pair compare both instants with the `start_time` of a span, and the names do not say so: `End` and `end_time` read as the end of the trace. This RFC renames the fields `Start` and `End` of the Go types `GetTraceParams` and `FoundTraceID` to `MinStartTime` and `MaxStartTime` (entry 6.6.8), after the `MinStartTime` field of `TraceSummary`. This RFC leaves the names in jaeger-idl as they are: `start_time` and `end_time` in `GetTraceRequest`, `ArchiveTraceRequest` and `GetTraceParams`, and `start` and `end` in `FoundTraceID`. A rename there would keep the gRPC wire format, which carries field numbers, but it would break every client and every remote storage server that is compiled from the generated code. It would also change the OpenAPI file of api_v3, which takes the query parameters `startTime` and `endTime` of `GET /api/v3/traces/{trace_id}` from the same names.
+- Both timestamps are optional hints. Without hints, the server SHOULD return every span of the trace. As in section 3.4, a limit that RFC 0026 requires may cut the trace.
+- With hints, a backend MAY skip the data that is older than the first timestamp or newer than the second, by a margin that the backend chooses. A backend may also ignore the pair.
+- A caller SHOULD pass the pair that a search returned for that trace. With other values, the server MAY return an incomplete trace.
+- A response that is incomplete because of the pair does not say so. R6 of RFC 0026 requires a statement only for a trace that is cut at a limit, and a backend that skips data does not know whether the data held spans of the trace.
 
 ### 3.9 Clients
 
@@ -418,7 +419,7 @@ No choice wins for every consumer, so this RFC recommends one choice for each of
 4. An aggregate query must assign each item that it counts to a time range by one timestamp of that item, and must not decide whether items are counted by testing whether their trace lies inside or overlaps the range. The timestamp of a hop of the dependency graph is the `start_time` of the entry span of the callee, and the timestamp of a span in a query that counts or sums over spans is its `start_time`. Two aggregates count spans outside the range: the window of a data point of the service metrics (decision 9), which counts the spans that start in the window, also before the lower bound of the range; and aggregates over all spans of a trace or another entity, which the time range must not limit (section 3.5).
 5. A storage backend with a unit coarser than a nanosecond must not exclude an item that is inside the range. The only items outside the range that it selects are less than one unit outside a bound.
 6. The time range must have one meaning. An API parameter must not change which timestamp it is compared with; a question about another timestamp is a condition of the filter. A span search whose filter can match only spans of the trace IDs that it names needs no time range (section 3.7).
-7. The `Start` and `End` of a request for one trace are a hint for the load and are not a time range. This RFC sets no rule for them, in a request or in the result of a search.
+7. The two timestamps of a request for a trace by its ID are an optional hint about the data that a backend can skip. They are not a time range in the sense of section 3.1 (section 3.8).
 8. An aggregate query that returns a time series must round the `start_time` of a span down to a multiple of the step, and a row must identify its bucket by the lower bound.
 9. A data point of the service metrics that a backend computes from spans must carry the upper bound of the last bucket of its window, and must count every span that starts in its window and before the upper bound of the request.
 
@@ -625,7 +626,7 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Size S. The result is the same.
 - **6.6.4 `GetTraceParams` and `FoundTraceID`**: in jaeger-idl and in `internal/storage/v2/api/tracestore/reader.go`, with the requests that carry the same pair in jaeger-idl: `GetTraceRequest` in api_v2 and api_v3, and `ArchiveTraceRequest` in api_v2.
   - Before: "Start of the time interval to search for trace ID".
-  - Change: say that the pair is a hint for the load of the trace (section 3.8). The comment on `FoundTraceID` says that the pair is a hint for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds, and a later pull request replaces them.
+  - Change: state the contract of section 3.8. The comment on `FoundTraceID` says that the pair is for the `GetTraces` of the same backend. M1 did not deliver this text: the comments that it added state the two instants as inclusive bounds. [jaeger-idl PR #243](https://github.com/jaegertracing/jaeger-idl/pull/243) replaces them in jaeger-idl. ✅ [PR #10710](https://github.com/jaegertracing/jaeger/pull/10710) replaces them in `reader.go`.
   - Size S. The result is the same.
 - **6.6.5 Query parameters of the storage API**: `TraceQueryParams` and `SpanQueryParams` in `internal/storage/v2/api/tracestore/reader.go:170-181`, `:141-146`, and `QueryParameters` in `internal/storage/v2/api/depstore/reader.go:13-17`.
   - Before: no comment on the bounds.
@@ -639,10 +640,6 @@ Each entry has a number, such as 6.1.5, by which an issue or a pull request cite
   - Before: quotes `start_time > ? AND start_time < ?` from the Cassandra query.
   - Change: quotes the query with `>=`.
   - Size S. The result is the same.
-- **6.6.8 Names of the start and end timestamps of a `GetTraces` request, in the Go storage API**: the fields `Start` and `End` of `GetTraceParams` and of `FoundTraceID` in `internal/storage/v2/api/tracestore/reader.go`.
-  - Before: named `Start` and `End`.
-  - Change: named `MinStartTime` and `MaxStartTime`, in the two types and at every use. The same pull request replaces the two names in sections 3.8, 5, 6.2 and 6.7 of this RFC. The fields of jaeger-idl keep their names (section 3.8).
-  - Size M. The result is the same.
 
 ### 6.7 Tests
 
@@ -699,12 +696,11 @@ No change writes data or changes a stored format, so a rollback to the previous 
 
 Each milestone is one or more pull requests that can merge on their own.
 
-- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. It leaves out two entries: the change to ADR 001 (entry 6.6.7), which the Cassandra pull request of M3 makes, and the rename of entry 6.6.8, which M6 makes. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
+- ✅ **M1 — The contract in the code and in the documents.** Milestone 1 makes the changes of section 6.6: the comments in the `tracestore` and `depstore` packages and in jaeger-idl, and the text of RFC 0019. It leaves out the change to ADR 001 (entry 6.6.7), which the Cassandra pull request of M3 makes. [PR #10638](https://github.com/jaegertracing/jaeger/pull/10638) delivers the part in this repository, and [jaeger-idl PR #241](https://github.com/jaegertracing/jaeger-idl/pull/241) delivers the part in jaeger-idl.
 - ✅ **M2 — Tests that pin the bounds.** ([PR #10641](https://github.com/jaegertracing/jaeger/pull/10641)) Milestone 2 adds the fixtures of section 6.7 to the shared corpus of `internal/storage/integration`. The new assertions run for every backend in at least one of the two modes of the suite, direct and e2e. A backend that does not yet follow a rule declares the outcome that it gives in `internal/storage/integration/capabilities`, and the test asserts that outcome until the milestone of the backend removes the declaration. The fixtures sit next to the search over a range inside one second, which [PR #10586](https://github.com/jaegertracing/jaeger/pull/10586) added to the same corpus after it made ClickHouse bind each bound in nanoseconds.
 - **M3 — Search in each backend.** Milestone 3 makes the changes of section 6.1, one pull request for each backend, each of which removes the declaration of M2 for that backend and updates the unit tests of section 6.7 that hold its operators.
 - **M4 — The SQL compiler.** Milestone 4 makes the change to `internal/sqlquery` of section 6.5, with its unit tests and its README. It merges after M3, because the compiler and the backends have to agree on the upper bound. Between the two milestones a condition `start_time <= b` does not select a span that starts exactly at `b`, so milestones 3 and 4 ship in one release.
 - **M5 — The dependency graph and the service metrics.** Milestone 5 makes the changes of sections 6.3 and 6.4, with their unit tests, and removes the remaining declarations of M2. The change to Badger and Memory builds on the reference implementation of [RFC 0023](./0023-service-hops.md), which defines the call that those two backends count. The change of entry 6.3.6 adds a trace that crosses a bound of a dependency request to the shared corpus of `internal/storage/integration`. The change to the horizontal axis of the Monitor tab in jaeger-ui (section 6.5) ships in the release that holds the changes of section 6.4, because those changes move the last data point past the upper bound of the request.
-- **M6 — The names of the start and end timestamps of a `GetTraces` request in the Go storage API.** Milestone 6 makes the rename of entry 6.6.8 in one pull request, which changes no behavior and depends on no other milestone.
 
 ## 9. Limitations
 
