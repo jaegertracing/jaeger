@@ -396,8 +396,12 @@ func (c *Configuration) TagKeysAsFields() ([]string, error) {
 				tags = append(tags, tag)
 			}
 		}
+		scanErr := scanner.Err()
 		if err := file.Close(); err != nil {
 			return nil, err
+		}
+		if scanErr != nil {
+			return nil, scanErr
 		}
 	}
 
