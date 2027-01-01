@@ -20,7 +20,7 @@ const (
 
 // NewUTF8Sanitizer returns a sanitizer function that performs the following sanitizations
 // on the trace data:
-//   - Checks all resource, scope, span, and event attributes to ensure that the keys are valid UTF-8 strings
+//   - Checks all resource, scope, span, event, and link attributes to ensure that the keys are valid UTF-8 strings
 //     and all string typed values are valid UTF-8 strings. If any keys or values are invalid,
 //     they are replaced with a valid UTF-8 string containing debugging data related to the invalidations.
 //   - Explicitly checks that all span names, event names, and status messages are valid UTF-8 strings.
@@ -80,6 +80,11 @@ func sanitizeUTF8(traces ptrace.Traces) ptrace.Traces {
 					}
 					sanitizeAttributes(event.Attributes())
 				}
+
+				links := span.Links()
+				for l := 0; l < links.Len(); l++ {
+					sanitizeAttributes(links.At(l).Attributes())
+				}
 			}
 		}
 	}
@@ -107,6 +112,12 @@ func tracesNeedUTF8Sanitization(traces ptrace.Traces) bool {
 
 				for _, event := range span.Events().All() {
 					if !utf8.ValidString(event.Name()) || attributesNeedUTF8Sanitization(event.Attributes()) {
+						return true
+					}
+				}
+
+				for _, link := range span.Links().All() {
+					if attributesNeedUTF8Sanitization(link.Attributes()) {
 						return true
 					}
 				}

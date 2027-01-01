@@ -227,6 +227,40 @@ func TestUTF8Sanitizer_SanitizesSpanEventAttributes(t *testing.T) {
 	}
 }
 
+func TestUTF8Sanitizer_SanitizesSpanLinkAttributes(t *testing.T) {
+	tests := utf8EncodingTests
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			traces := ptrace.NewTraces()
+			traces.
+				ResourceSpans().
+				AppendEmpty().
+				ScopeSpans().
+				AppendEmpty().
+				Spans().
+				AppendEmpty().
+				Links().
+				AppendEmpty().
+				Attributes().
+				PutStr(test.key, test.value)
+			sanitized := NewUTF8Sanitizer()(traces)
+			value, ok := sanitized.
+				ResourceSpans().
+				At(0).
+				ScopeSpans().
+				At(0).
+				Spans().
+				At(0).
+				Links().
+				At(0).
+				Attributes().
+				Get(test.expectedKey)
+			require.True(t, ok)
+			require.Equal(t, test.expectedValue, value)
+		})
+	}
+}
+
 func TestUTF8Sanitizer_SanitizesInvalidSpanName(t *testing.T) {
 	traces := ptrace.NewTraces()
 	span := traces.
