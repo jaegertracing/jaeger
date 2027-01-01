@@ -25,15 +25,17 @@ import (
 // allowedTags are the standard attributes, which are kept in clear text unless HashStandardTags is set.
 // The HTTP attributes are listed under both their OpenTracing names, which older clients still send,
 // and their current OpenTelemetry semantic convention names, which OpenTelemetry SDKs send instead.
-var allowedTags = map[string]bool{
-	"error":                               true,
-	"http.method":                         true,
-	"http.status_code":                    true,
-	"http.request.method":                 true,
-	otelsemconv.HTTPResponseStatusCodeKey: true,
-	"span.kind":                           true,
-	"sampler.type":                        true,
-	"sampler.param":                       true,
+// Each standard attribute has a function that normalizes its value in the map of standard
+// attributes, so that no free text survives under a key that is kept in clear text.
+var allowedTags = map[string]func(attrs pcommon.Map, key string, value pcommon.Value){
+	"error":                               normalizeError,
+	"http.method":                         normalizeHTTPMethod,
+	"http.status_code":                    normalizeHTTPStatusCode,
+	"http.request.method":                 normalizeHTTPMethod,
+	otelsemconv.HTTPResponseStatusCodeKey: normalizeHTTPStatusCode,
+	"span.kind":                           normalizeSpanKind,
+	"sampler.type":                        normalizeSamplerType,
+	"sampler.param":                       normalizeSamplerParam,
 }
 
 const PermUserRW = 0o600 // Read-write for owner only
@@ -231,17 +233,9 @@ func (a *Anonymizer) anonymizeSpanAttributes(attrs pcommon.Map) {
 	standard := pcommon.NewMap()
 	custom := pcommon.NewMap()
 	for key, value := range attrs.All() {
-		if allowedTags[key] {
+		if normalize, ok := allowedTags[key]; ok {
 			value.CopyTo(standard.PutEmpty(key))
-			switch key {
-			case "error":
-				normalizeError(standard, value)
-			case "http.method", "http.request.method":
-				normalizeHTTPMethod(standard, key, value)
-			case "http.status_code", otelsemconv.HTTPResponseStatusCodeKey:
-				normalizeHTTPStatusCode(standard, key, value)
-			default:
-			}
+			normalize(standard, key, value)
 		} else {
 			value.CopyTo(custom.PutEmpty(key))
 		}
@@ -321,7 +315,7 @@ func normalizeHTTPStatusCode(attrs pcommon.Map, key string, value pcommon.Value)
 
 // normalizeError keeps the error attribute a boolean, or a string that reads as one, and replaces
 // anything else with true, so no free text survives under the error key.
-func normalizeError(attrs pcommon.Map, value pcommon.Value) {
+func normalizeError(attrs pcommon.Map, key string, value pcommon.Value) {
 	switch value.Type() {
 	case pcommon.ValueTypeBool:
 		return
@@ -331,7 +325,56 @@ func normalizeError(attrs pcommon.Map, value pcommon.Value) {
 		}
 	default:
 	}
-	attrs.PutBool("error", true)
+	attrs.PutBool(key, true)
+}
+
+// knownSpanKinds are the values of the span.kind attribute in the Jaeger data model.
+var knownSpanKinds = map[string]bool{
+	"client":   true,
+	"server":   true,
+	"producer": true,
+	"consumer": true,
+	"internal": true,
+}
+
+// normalizeSpanKind keeps a known span kind and drops anything else.
+func normalizeSpanKind(attrs pcommon.Map, key string, value pcommon.Value) {
+	keepKnownString(attrs, key, value, knownSpanKinds)
+}
+
+// knownSamplerTypes are the values of the sampler.type attribute in the Jaeger data model.
+var knownSamplerTypes = map[string]bool{
+	"const":         true,
+	"probabilistic": true,
+	"ratelimiting":  true,
+	"lowerbound":    true,
+	"unrecognized":  true,
+}
+
+// normalizeSamplerType keeps a known sampler type and drops anything else.
+func normalizeSamplerType(attrs pcommon.Map, key string, value pcommon.Value) {
+	keepKnownString(attrs, key, value, knownSamplerTypes)
+}
+
+func keepKnownString(attrs pcommon.Map, key string, value pcommon.Value, known map[string]bool) {
+	if value.Type() != pcommon.ValueTypeStr || !known[value.Str()] {
+		attrs.Remove(key)
+	}
+}
+
+// normalizeSamplerParam keeps a sampler parameter that is a boolean, as the const sampler sends
+// it, or a number, either as a number or as a string that parses as one, and drops anything else.
+func normalizeSamplerParam(attrs pcommon.Map, key string, value pcommon.Value) {
+	switch value.Type() {
+	case pcommon.ValueTypeBool, pcommon.ValueTypeInt, pcommon.ValueTypeDouble:
+		return
+	case pcommon.ValueTypeStr:
+		if _, err := strconv.ParseFloat(value.Str(), 64); err == nil {
+			return
+		}
+	default:
+	}
+	attrs.Remove(key)
 }
 
 // anonymizeCustomAttributes hashes attributes with HashCustomTags and drops them otherwise.

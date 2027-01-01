@@ -310,6 +310,38 @@ func TestNormalizeHTTPAttributes(t *testing.T) {
 	}
 }
 
+func TestNormalizeSpanKindAndSamplerAttributes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value func(pcommon.Map)
+		want  map[string]any
+	}{
+		{name: "known span kind kept", value: func(m pcommon.Map) { m.PutStr("span.kind", "server") }, want: map[string]any{"span.kind": "server"}},
+		{name: "free text span kind dropped", value: func(m pcommon.Map) { m.PutStr("span.kind", "internal note for tenant 42") }, want: map[string]any{}},
+		{name: "number span kind dropped", value: func(m pcommon.Map) { m.PutInt("span.kind", 2) }, want: map[string]any{}},
+		{name: "known sampler type kept", value: func(m pcommon.Map) { m.PutStr("sampler.type", "probabilistic") }, want: map[string]any{"sampler.type": "probabilistic"}},
+		{name: "free text sampler type dropped", value: func(m pcommon.Map) { m.PutStr("sampler.type", "acme-sampler for tenant 42") }, want: map[string]any{}},
+		{name: "double sampler param kept", value: func(m pcommon.Map) { m.PutDouble("sampler.param", 0.001) }, want: map[string]any{"sampler.param": 0.001}},
+		{name: "integer sampler param kept", value: func(m pcommon.Map) { m.PutInt("sampler.param", 2) }, want: map[string]any{"sampler.param": int64(2)}},
+		{name: "boolean sampler param kept", value: func(m pcommon.Map) { m.PutBool("sampler.param", true) }, want: map[string]any{"sampler.param": true}},
+		{name: "numeric string sampler param kept", value: func(m pcommon.Map) { m.PutStr("sampler.param", "0.5") }, want: map[string]any{"sampler.param": "0.5"}},
+		{name: "free text sampler param dropped", value: func(m pcommon.Map) { m.PutStr("sampler.param", "rate for tenant 42") }, want: map[string]any{}},
+		{name: "bytes sampler param dropped", value: func(m pcommon.Map) { m.PutEmptyBytes("sampler.param").FromRaw([]byte("secret")) }, want: map[string]any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAnonymizer(t, Options{})
+			traces := ptrace.NewTraces()
+			span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			tt.value(span.Attributes())
+
+			a.AnonymizeTraces(traces)
+
+			assert.Equal(t, tt.want, span.Attributes().AsRaw())
+		})
+	}
+}
+
 func TestNormalizeError(t *testing.T) {
 	tests := []struct {
 		name  string
