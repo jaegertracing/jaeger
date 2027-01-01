@@ -43,13 +43,16 @@ func (h *getDependenciesHandler) handle(
 	_ *mcp.CallToolRequest,
 	input types.GetDependenciesInput,
 ) (*mcp.CallToolResult, types.GetDependenciesOutput, error) {
-	endTime, err := parseDependencyTime(input.EndTime, time.Now())
+	now := time.Now()
+	endTime, err := parseDependencyTime(input.EndTime, now, now, now)
 	if err != nil {
 		return nil, types.GetDependenciesOutput{}, fmt.Errorf("invalid end_time: %w", err)
 	}
 
 	defaultStart := endTime.Add(-24 * time.Hour)
-	startTime, err := parseDependencyTime(input.StartTime, defaultStart)
+	// Relative start times are offsets from end_time, so an explicit "-24h"
+	// means the same as omitting start_time, even for a historical end_time.
+	startTime, err := parseDependencyTime(input.StartTime, defaultStart, now, endTime)
 	if err != nil {
 		return nil, types.GetDependenciesOutput{}, fmt.Errorf("invalid start_time: %w", err)
 	}
@@ -99,20 +102,21 @@ func (h *getDependenciesHandler) handle(
 }
 
 // parseDependencyTime parses a time string, returning the default if the input is empty.
-func parseDependencyTime(input string, defaultTime time.Time) (time.Time, error) {
+// "now" resolves to now, and relative offsets are subtracted from ref.
+func parseDependencyTime(input string, defaultTime, now, ref time.Time) (time.Time, error) {
 	if input == "" {
 		return defaultTime, nil
 	}
-	return parseTimeParam(input)
+	return parseTimeParam(input, now, ref)
 }
 
 // parseTimeParam parses time parameters supporting RFC3339 and relative time formats.
 // Relative formats: "-1h", "-30m", "-5s", "now"
-func parseTimeParam(input string) (time.Time, error) {
+func parseTimeParam(input string, now, ref time.Time) (time.Time, error) {
 	input = strings.TrimSpace(input)
 
 	if input == "now" {
-		return time.Now(), nil
+		return now, nil
 	}
 
 	if strings.HasPrefix(input, "-") {
@@ -120,7 +124,7 @@ func parseTimeParam(input string) (time.Time, error) {
 		if err != nil {
 			return time.Time{}, fmt.Errorf("invalid relative time format: %w", err)
 		}
-		return time.Now().Add(-duration), nil
+		return ref.Add(-duration), nil
 	}
 
 	t, err := time.Parse(time.RFC3339, input)

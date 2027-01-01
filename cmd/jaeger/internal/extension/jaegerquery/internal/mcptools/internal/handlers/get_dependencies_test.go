@@ -182,7 +182,7 @@ func TestParseTimeParam(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := parseTimeParam(tt.input)
+			result, err := parseTimeParam(tt.input, time.Now(), time.Now())
 			if tt.wantError {
 				require.Error(t, err)
 			} else {
@@ -218,3 +218,19 @@ func TestGetDependenciesHandler_Handle_MergesSnapshotsOfOneEdge(t *testing.T) {
 		{Caller: "payment", Callee: "frontend", CallCount: 3},
 	}, output.Dependencies)
 }
+
+func TestGetDependenciesHandler_Handle_RelativeStartWithHistoricalEnd(t *testing.T) {
+	mock := &mockDependencyService{}
+	handler := &getDependenciesHandler{queryService: mock}
+
+	_, _, err := handler.handle(context.Background(), nil, types.GetDependenciesInput{
+		StartTime: "-24h",
+		EndTime:   "2026-01-01T00:00:00Z",
+	})
+	require.NoError(t, err)
+	endTime, err := time.Parse(time.RFC3339, "2026-01-01T00:00:00Z")
+	require.NoError(t, err)
+	assert.WithinDuration(t, endTime, mock.capturedEndTs, time.Second)
+	assert.Equal(t, 24*time.Hour, mock.capturedLookback)
+}
+
