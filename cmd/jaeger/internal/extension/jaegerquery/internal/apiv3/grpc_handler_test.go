@@ -113,16 +113,18 @@ func newTestServerClient(t *testing.T) *testServerClient {
 func mockGRPCFindQueries() (*api_v3.TraceQueryParameters, querysvc.TraceQueryParams) {
 	tMin := time.Now().Add(-2 * time.Hour).UTC()
 	tMax := time.Now().UTC()
-	return &api_v3.TraceQueryParameters{
+	req := &api_v3.TraceQueryParameters{
 		ServiceName:  "myservice",
 		StartTimeMin: tMin,
 		StartTimeMax: tMax,
-	}, querysvc.TraceQueryParams{
+	}
+	query := querysvc.TraceQueryParams{
 		ServiceName:  "myservice",
 		Attributes:   pcommon.NewMap(),
 		StartTimeMin: tMin,
 		StartTimeMax: tMax,
 	}
+	return req, query
 }
 
 // mockGRPCFindSpansQuery returns a span search over a time range, and the equivalent querysvc.SpanQueryParams that the
@@ -130,13 +132,15 @@ func mockGRPCFindQueries() (*api_v3.TraceQueryParameters, querysvc.TraceQueryPar
 func mockGRPCFindSpansQuery() (*api_v3.SpanQueryParameters, querysvc.SpanQueryParams) {
 	tMin := time.Now().Add(-2 * time.Hour).UTC()
 	tMax := time.Now().UTC()
-	return &api_v3.SpanQueryParameters{
-		StartTimeMin: tMin,
-		StartTimeMax: tMax,
-	}, querysvc.SpanQueryParams{
+	req := &api_v3.SpanQueryParameters{
 		StartTimeMin: tMin,
 		StartTimeMax: tMax,
 	}
+	query := querysvc.SpanQueryParams{
+		StartTimeMin: tMin,
+		StartTimeMax: tMax,
+	}
+	return req, query
 }
 
 func TestGetTrace(t *testing.T) {
