@@ -862,6 +862,80 @@ func TestACPClientSessionUpdateToolCallUpdateFlattensMCPEnvelope(t *testing.T) {
 	assert.Equal(t, "tool", resultEvent["role"])
 }
 
+func TestACPClientSessionUpdateToolCallUpdateWithoutRawOutput(t *testing.T) {
+	image := acp.ToolContent(acp.ImageBlock("aGk=", "image/png"))
+	tests := []struct {
+		name       string
+		status     acp.ToolCallStatus
+		rawOutput  any
+		content    []acp.ToolCallContent
+		wantTypes  []string
+		wantResult string
+	}{
+		{
+			name:       "failed call reports the error text",
+			status:     acp.ToolCallStatusFailed,
+			content:    []acp.ToolCallContent{acp.ToolContent(acp.TextBlock("trace not found"))},
+			wantTypes:  []string{"TOOL_CALL_RESULT", "TOOL_CALL_END"},
+			wantResult: "trace not found",
+		},
+		{
+			name:   "completed call joins its text blocks",
+			status: acp.ToolCallStatusCompleted,
+			content: []acp.ToolCallContent{
+				acp.ToolContent(acp.TextBlock("first")), image, acp.ToolContent(acp.TextBlock("second")),
+			},
+			wantTypes:  []string{"TOOL_CALL_RESULT", "TOOL_CALL_END"},
+			wantResult: "first\nsecond",
+		},
+		{
+			name:       "raw output takes precedence over content",
+			status:     acp.ToolCallStatusCompleted,
+			rawOutput:  map[string]any{"hits": 42},
+			content:    []acp.ToolCallContent{acp.ToolContent(acp.TextBlock("42 hits"))},
+			wantTypes:  []string{"TOOL_CALL_RESULT", "TOOL_CALL_END"},
+			wantResult: `{"hits":42}`,
+		},
+		{
+			name:      "content of an unfinished call is not a result",
+			status:    acp.ToolCallStatusInProgress,
+			content:   []acp.ToolCallContent{acp.ToolContent(acp.TextBlock("working"))},
+			wantTypes: []string{},
+		},
+		{
+			name:      "content without text yields no result",
+			status:    acp.ToolCallStatusCompleted,
+			content:   []acp.ToolCallContent{image},
+			wantTypes: []string{"TOOL_CALL_END"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+
+			err := newACPClient(c).SessionUpdate(context.Background(), acp.SessionNotification{
+				Update: acp.SessionUpdate{
+					ToolCallUpdate: &acp.SessionToolCallUpdate{
+						ToolCallId: "tool-1",
+						Status:     &tt.status,
+						RawOutput:  tt.rawOutput,
+						Content:    tt.content,
+					},
+				},
+			})
+			require.NoError(t, err)
+
+			events := parseSSEEvents(t, rec.Body.String())
+			require.Equal(t, tt.wantTypes, eventTypes(events))
+			if tt.wantResult != "" {
+				assert.Equal(t, "tool-1", events[0]["toolCallId"])
+				assert.Equal(t, tt.wantResult, events[0]["content"])
+			}
+		})
+	}
+}
+
 func TestACPClientSessionUpdateToolCallUpdateSkipsEndForInProgress(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")

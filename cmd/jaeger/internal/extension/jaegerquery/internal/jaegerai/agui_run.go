@@ -293,6 +293,18 @@ func (c *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 		}
 		status := valueOrUnknown(u.ToolCallUpdate.Status)
 		if status == string(acp.ToolCallStatusCompleted) || status == string(acp.ToolCallStatusFailed) {
+			// RawOutput is optional in ACP. Goose omits it when the MCP result has
+			// no structured content, as with a tool error, and the output is then
+			// only in Content.
+			if u.ToolCallUpdate.RawOutput == nil {
+				if text := toolCallContentText(u.ToolCallUpdate.Content); text != "" {
+					run.emit(aguievents.NewToolCallResultEvent(
+						toolResultMessageID(u.ToolCallUpdate.ToolCallId),
+						string(u.ToolCallUpdate.ToolCallId),
+						text,
+					))
+				}
+			}
 			run.emit(aguievents.NewToolCallEndEvent(string(u.ToolCallUpdate.ToolCallId)))
 		}
 	}
