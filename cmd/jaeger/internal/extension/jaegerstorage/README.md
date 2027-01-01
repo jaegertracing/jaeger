@@ -67,9 +67,9 @@ extensions:
 
 The block applies to the backends that the extension builds and to the components that use them:
 
-- `jaeger_query` and `remote_storage` check the tenancy header of each request against the block.
+- With multi-tenancy enabled, `jaeger_query` and `remote_storage` require a tenancy header on each request. The [tenant check](../../../../../internal/tenancy/manager.go) accepts any non-empty name if `tenants` is omitted or empty. In this example, only `x-tenant: acme` and `x-tenant: globex` are valid.
 - `jaeger_storage_exporter` writes each batch under the tenant of its tenancy header, and rejects a batch without a valid tenant. The pipeline has to carry the header to the exporter, as [the README of the exporter](../../exporters/storageexporter/README.md#multi-tenancy) describes.
-- A memory backend keeps the traces of each tenant apart, and requires a non-empty `tenants` list.
+- The memory backend requires a non-empty `tenants` list with no empty names. It [allocates a separate trace buffer](../../../../../internal/storage/v2/memory/tenant.go) for each tenant, so `max_traces` applies per tenant. In this example, `acme` and `globex` can each store up to 100,000 traces.
 - A gRPC backend sends the tenant to the remote storage server in the tenancy header.
 
 A `multi_tenancy` block on `jaeger_query`, on `remote_storage` or inside a gRPC backend is deprecated. Such a block is still used, with a warning in the log, while the block of this extension is not enabled. It configures only the component that it belongs to: a memory backend does not receive it, and returns an error for every call that names a tenant until the block moves to this extension. When both blocks are enabled, the block of this extension is used, and the deprecated block is ignored with a warning.
