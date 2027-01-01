@@ -48,6 +48,10 @@ const (
 		SELECT trace_id, span_id, parent_id, operation_name, flags, start_time, duration, tags, logs, refs, process
 		FROM traces
 		WHERE trace_id = ?`
+	querySpanOperationByTraceID = `
+		SELECT operation_name, start_time, process
+		FROM traces
+		WHERE trace_id = ?`
 	queryByTag = `
 		SELECT trace_id
 		FROM tag_index
@@ -300,7 +304,7 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 	}
 
 	if traceQuery.OperationName != "" {
-		traceIds, err := s.queryByServiceNameAndOperation(ctx, traceQuery)
+		traceIds, scanned, err := s.queryByServiceNameAndOperation(ctx, traceQuery)
 		if err != nil {
 			return nil, err
 		}
@@ -309,10 +313,31 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 			if err != nil {
 				return nil, err
 			}
-			return dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{
+			matches := dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{
 				traceIds,
 				tagTraceIds,
-			}), nil
+			})
+			if scanned < uint64(traceQuery.SearchDepth*limitMultiple) {
+				return matches, nil
+			}
+			// The operation index is capped independently of the tag index. Verify
+			// tag candidates the capped operation scan may have missed.
+			for id := range tagTraceIds {
+				if uint64(len(matches)) >= uint64(traceQuery.SearchDepth) {
+					break
+				}
+				if _, found := matches[id]; found {
+					continue
+				}
+				matchesOperation, err := s.traceMatchesOperation(ctx, id, traceQuery)
+				if err != nil {
+					return nil, err
+				}
+				if matchesOperation {
+					matches.Add(id)
+				}
+			}
+			return matches, nil
 		}
 		return traceIds, nil
 	}
@@ -320,6 +345,30 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 		return s.queryByTagsAndLogs(ctx, traceQuery)
 	}
 	return s.queryByService(ctx, traceQuery)
+}
+
+func (s *SpanReader) traceMatchesOperation(ctx context.Context, id dbmodel.TraceID, tq *tracestore.TraceQueryParams) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	start := tq.StartTimeMin.UnixMicro()
+	end := tq.StartTimeMax.UnixMicro()
+	iter := s.session.Query(querySpanOperationByTraceID, id).Iter()
+	var operation string
+	var timestamp int64
+	var process dbmodel.Process
+	matched := false
+	for ctx.Err() == nil && iter.Scan(&operation, &timestamp, &process) {
+		if operation == tq.OperationName && process.ServiceName == tq.ServiceName &&
+			timestamp > start && timestamp < end {
+			matched = true
+			break
+		}
+	}
+	if err := iter.Close(); err != nil {
+		return false, fmt.Errorf("error verifying trace operation: %w", err)
+	}
+	return matched, ctx.Err()
 }
 
 func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
@@ -414,7 +463,7 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 	return results, nil
 }
 
-func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, uint64, error) {
 	_, span := s.startSpanForQuery(ctx, "queryByServiceNameAndOperation", queryByServiceAndOperationName)
 	defer span.End()
 	query := s.session.Query(
@@ -425,7 +474,7 @@ func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tra
 		model.TimeAsEpochMicroseconds(tq.StartTimeMax),
 		tq.SearchDepth*limitMultiple,
 	).PageSize(0)
-	return s.executeQuery(span, query, s.metrics.queryServiceOperationIndex)
+	return s.executeQueryWithRowCount(span, query, s.metrics.queryServiceOperationIndex)
 }
 
 func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
@@ -442,11 +491,18 @@ func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQue
 }
 
 func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (dbmodel.UniqueTraceIDs, error) {
+	ids, _, err := s.executeQueryWithRowCount(span, query, tableMetrics)
+	return ids, err
+}
+
+func (s *SpanReader) executeQueryWithRowCount(span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (dbmodel.UniqueTraceIDs, uint64, error) {
 	start := time.Now()
 	i := query.Iter()
 	retMe := dbmodel.UniqueTraceIDs{}
 	var traceID dbmodel.TraceID
+	var rows uint64
 	for i.Scan(&traceID) {
+		rows++
 		retMe.Add(traceID)
 	}
 	err := i.Close()
@@ -454,9 +510,9 @@ func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableM
 	if err != nil {
 		logErrorToSpan(span, err)
 		s.logger.Error("Failed to exec query", zap.Error(err), zap.String("query", query.String()))
-		return nil, err
+		return nil, 0, err
 	}
-	return retMe, nil
+	return retMe, rows, nil
 }
 
 func (s *SpanReader) startSpanForQuery(ctx context.Context, name, query string) (context.Context, trace.Span) {

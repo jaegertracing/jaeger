@@ -393,6 +393,60 @@ func TestSpanReaderFindTraceIDs(t *testing.T) {
 	}
 }
 
+func TestSpanReaderFindTraceIDsTagMatchOutsideOperationLimit(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		start := time.Date(2026, 12, 1, 7, 0, 0, 0, time.UTC)
+		end := start.Add(time.Hour)
+		params := &tracestore.TraceQueryParams{
+			ServiceName: "checkout", OperationName: "pay", SearchDepth: 1,
+			StartTimeMin: start, StartTimeMax: end, Attributes: pcommon.NewMap(),
+		}
+		params.Attributes.PutStr("debug", "target")
+		target := dbmodel.TraceID{15: 4}
+
+		indexQuery := func(ids ...dbmodel.TraceID) *mocks.Query {
+			iter := &mocks.Iterator{}
+			for _, id := range ids {
+				iter.On("Scan", mock.Anything).Run(func(args mock.Arguments) {
+					*args.Get(0).([]any)[0].(*dbmodel.TraceID) = id
+				}).Return(true).Once()
+			}
+			iter.On("Scan", mock.Anything).Return(false).Once()
+			iter.On("Close").Return(nil).Once()
+			query := &mocks.Query{}
+			query.On("PageSize", 0).Return(query)
+			query.On("Iter").Return(iter)
+			return query
+		}
+		r.session.On("Query", queryByServiceAndOperationName, mock.Anything).
+			Return(indexQuery(dbmodel.TraceID{15: 1}, dbmodel.TraceID{15: 2}, dbmodel.TraceID{15: 3}))
+		r.session.On("Query", queryByTag, mock.Anything).Return(indexQuery(target))
+
+		spans := &mocks.Iterator{}
+		addSpan := func(service, operation string, timestamp time.Time) {
+			spans.On("Scan", mock.Anything).Run(func(args mock.Arguments) {
+				dest := args.Get(0).([]any)
+				*dest[0].(*string) = operation
+				*dest[1].(*int64) = timestamp.UnixMicro()
+				*dest[2].(*dbmodel.Process) = dbmodel.Process{ServiceName: service}
+			}).Return(true).Once()
+		}
+		addSpan("billing", "pay", start.Add(time.Minute))
+		addSpan("checkout", "pay", start.Add(-time.Minute))
+		addSpan("checkout", "cart", start.Add(time.Minute))
+		addSpan("checkout", "pay", start.Add(time.Minute))
+		spans.On("Close").Return(nil).Once()
+		lookup := &mocks.Query{}
+		lookup.On("Iter").Return(spans).Once()
+		r.session.On("Query", querySpanOperationByTraceID, []any{target}).Return(lookup).Once()
+
+		got, err := r.reader.FindTraceIDs(context.Background(), params)
+		require.NoError(t, err)
+		require.Equal(t, []dbmodel.TraceID{target}, got)
+		spans.AssertExpectations(t)
+	})
+}
+
 func TestSpanReaderFindTraceIDsDurationStopsAtSearchDepth(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		// Every hourly bucket query returns one new trace ID: the iterator
