@@ -286,6 +286,7 @@ func TestNormalizeHTTPAttributes(t *testing.T) {
 		{name: "string status kept", value: func(m pcommon.Map) { m.PutStr("http.status_code", "503") }, want: map[string]any{"http.status_code": "503"}},
 		{name: "status out of range dropped", value: func(m pcommon.Map) { m.PutInt("http.response.status_code", 1234) }, want: map[string]any{}},
 		{name: "free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.response.status_code", "user 42 not found") }, want: map[string]any{}},
+		{name: "legacy free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "order 42 failed") }, want: map[string]any{}},
 		{name: "padded status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "0200") }, want: map[string]any{}},
 		{name: "boolean status dropped", value: func(m pcommon.Map) { m.PutBool("http.status_code", true) }, want: map[string]any{}},
 	}
