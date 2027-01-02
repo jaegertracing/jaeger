@@ -417,6 +417,15 @@ func TestRequestTimeout_GRPCStatus(t *testing.T) {
 			ownTimeoutCode: codes.DeadlineExceeded,
 		},
 		{
+			name: "v3 GetTraces",
+			do: func(ctx context.Context, conn *grpc.ClientConn) error {
+				return firstReceiveError(api_v3.NewQueryServiceClient(conn).GetTraces(ctx, &api_v3.GetTracesRequest{
+					TraceIds: []*api_v3.GetTraceParams{{TraceId: "1"}, {TraceId: "2"}},
+				}))
+			},
+			ownTimeoutCode: codes.DeadlineExceeded,
+		},
+		{
 			name: "v3 FindTraces",
 			do: func(ctx context.Context, conn *grpc.ClientConn) error {
 				return firstReceiveError(api_v3.NewQueryServiceClient(conn).FindTraces(ctx, &api_v3.FindTracesRequest{Query: v3Query}))

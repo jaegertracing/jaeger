@@ -560,28 +560,29 @@ func (c *Corpus) Services() []string {
 	return names
 }
 
-// AbsentTraceID is an ID no trace in the corpus carries, for the assertion that a lookup of an
-// unknown trace comes back empty. It is computed rather than hardcoded because three of the query
-// fixtures do carry the all-but-last-byte-zero ID that assertion used to fabricate, which the
-// per-test purge hid: the lookup ran when only one trace was in the backend.
-func (c *Corpus) AbsentTraceID(t *testing.T) pcommon.TraceID {
+// AbsentTraceIDs returns count IDs no trace in the corpus carries, for the assertions that a lookup
+// of unknown traces comes back empty. They are computed rather than hardcoded because three of the
+// query fixtures do carry the all-but-last-byte-zero ID that testGetTrace used to fabricate, which
+// the per-test purge hid: the lookup ran when only one trace was in the backend.
+func (c *Corpus) AbsentTraceIDs(t *testing.T, count int) []pcommon.TraceID {
 	present := make(map[pcommon.TraceID]struct{})
 	for _, trace := range c.All() {
 		for _, span := range jptrace.SpanIter(trace) {
 			present[span.TraceID()] = struct{}{}
 		}
 	}
-	for b := range 256 {
+	var absentTraceIDs []pcommon.TraceID
+	for b := 0; b < 256 && len(absentTraceIDs) < count; b++ {
 		var candidate pcommon.TraceID
 		for i := range candidate {
 			candidate[i] = byte(b)
 		}
 		if _, taken := present[candidate]; !taken {
-			return candidate
+			absentTraceIDs = append(absentTraceIDs, candidate)
 		}
 	}
-	require.Fail(t, "no absent trace ID left to probe with")
-	return pcommon.TraceID{}
+	require.Len(t, absentTraceIDs, count, "not enough absent trace IDs left to probe with")
+	return absentTraceIDs
 }
 
 // QueryExpectations resolves each search case to the traces it must return. A case naming a

@@ -68,9 +68,8 @@ func (c tenantClient) writeTrace(traceID pcommon.TraceID) error {
 	return c.writer.WriteTraces(context.Background(), td)
 }
 
-// countSpans queries each trace ID in a request of its own, because
-// traceReader.GetTraces stops at the first trace that is not found, and a count
-// of zero would then say nothing about the trace IDs after it.
+// countSpans returns the number of spans that the tenant can load for the trace
+// IDs. It loads each trace in a request of its own.
 func (c tenantClient) countSpans(t require.TestingT, traceIDs ...pcommon.TraceID) int {
 	count := 0
 	for _, traceID := range traceIDs {

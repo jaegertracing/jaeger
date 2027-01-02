@@ -11,11 +11,14 @@ import (
 )
 
 // This file holds every error the query service defines. The refusals are built with the
-// tracestore constructors so they join one of the two families of ADR-013: each of them is a
-// capability this deployment lacks, so it matches errors.ErrUnsupported and the API layers
-// answer Unimplemented / HTTP 501. The malformed-query family has no sentinel of its own here;
-// the envelope checks wrap tracestore.ErrInvalidQuery directly. The remaining errors are
-// deployment faults, which belong to neither family and reach the client as a server error.
+// tracestore constructors so they join one of the two families of ADR-013: each of them except
+// ErrMaxSpansPerTraceTooHigh is a capability this deployment lacks, so it matches
+// errors.ErrUnsupported and the API layers answer Unimplemented / HTTP 501.
+// ErrMaxSpansPerTraceTooHigh matches tracestore.ErrInvalidQuery, although a deployment with a
+// higher limit accepts the same request, because a request above a limit is answered with
+// InvalidArgument (RFC 0026, R2). The envelope checks wrap tracestore.ErrInvalidQuery directly.
+// The remaining errors are deployment faults, which belong to neither family and reach the client
+// as a server error.
 
 // ErrServiceNameRequired is returned for a search that omits the service name against a
 // backend whose reader does not accept one (RFC 0013 §3.3). It names the backend's
@@ -34,6 +37,10 @@ var ErrSpanSearchUnsupported = tracestore.Unsupported("this storage backend does
 // §5.2 shapes such a search into sparse spans, which §13 defers; until then the search is
 // refused rather than served as if every column had been selected.
 var ErrProjectionUnsupported = tracestore.Unsupported("a column list is not supported: a span search returns whole spans. Use SELECT *")
+
+// ErrMaxSpansPerTraceTooHigh is returned for a request whose limit on spans per trace is above the
+// limit of the operator.
+var ErrMaxSpansPerTraceTooHigh = tracestore.InvalidQuery("max_spans_per_trace is above the limit of the server")
 
 // ErrPaginationDisabled is returned for a query carrying Pagination while PaginationGate is off.
 // The same query is valid on a deployment with the gate on.

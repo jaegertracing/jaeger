@@ -317,6 +317,108 @@ func TestTraceReaderSendsHeaders(t *testing.T) {
 	}
 }
 
+// getTracesServer records the requests of GetTraces and answers each with responses followed by err.
+type getTracesServer struct {
+	api_v3.UnimplementedQueryServiceServer
+	requests  []*api_v3.GetTracesRequest
+	responses []*api_v3.GetTracesResponse
+	err       error
+}
+
+func (s *getTracesServer) GetTraces(request *api_v3.GetTracesRequest, stream api_v3.QueryService_GetTracesServer) error {
+	s.requests = append(s.requests, request)
+	for _, response := range s.responses {
+		if err := stream.Send(response); err != nil {
+			return err
+		}
+	}
+	return s.err
+}
+
+func traceChunk(spanName string) *api_v3.TraceChunk {
+	traces := ptrace.NewTraces()
+	traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty().SetName(spanName)
+	spans := jptrace.TracesData(traces)
+	return &api_v3.TraceChunk{Spans: &spans}
+}
+
+func TestTraceReaderGetTraces(t *testing.T) {
+	start := time.Unix(100, 0).UTC()
+	end := time.Unix(200, 0).UTC()
+	params := []tracestore.GetTraceParams{
+		{
+			TraceID: pcommon.TraceID{15: 1},
+			Start:   start,
+			End:     end,
+		},
+		{TraceID: pcommon.TraceID{15: 2}},
+	}
+	tests := []struct {
+		name          string
+		responses     []*api_v3.GetTracesResponse
+		serverErr     error
+		expectedSpans []string
+		expectedCode  codes.Code
+	}{
+		{
+			name: "traces are found",
+			responses: []*api_v3.GetTracesResponse{
+				{Chunks: []*api_v3.TraceChunk{traceChunk("a"), traceChunk("b")}},
+				{Chunks: []*api_v3.TraceChunk{traceChunk("c")}},
+			},
+			expectedSpans: []string{"a", "b", "c"},
+		},
+		{
+			name:      "no trace is found",
+			serverErr: status.Error(codes.NotFound, "no trace found"),
+		},
+		{
+			name:          "error in the middle",
+			responses:     []*api_v3.GetTracesResponse{{Chunks: []*api_v3.TraceChunk{traceChunk("a")}}},
+			serverErr:     status.Error(codes.Unavailable, "down"),
+			expectedSpans: []string{"a"},
+			expectedCode:  codes.Unavailable,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			server := &getTracesServer{responses: test.responses, err: test.serverErr}
+			port := startGRPCServer(t, func(s *grpc.Server) {
+				api_v3.RegisterQueryServiceServer(s, server)
+			})
+			reader, err := createTraceReader(zap.NewNop(), port, nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+			var spans []string
+			var gotErr error
+			for traces, err := range reader.GetTraces(context.Background(), params...) {
+				if err != nil {
+					require.NoError(t, gotErr, "only one error is returned")
+					gotErr = err
+					continue
+				}
+				for _, trace := range traces {
+					for _, span := range jptrace.SpanIter(trace) {
+						spans = append(spans, span.Name())
+					}
+				}
+			}
+			assert.Equal(t, test.expectedCode, status.Code(gotErr))
+			assert.Equal(t, test.expectedSpans, spans)
+			require.Len(t, server.requests, 1)
+			requestedIDs := server.requests[0].TraceIds
+			require.Len(t, requestedIDs, 2)
+			assert.Equal(t, "0000000000000001", requestedIDs[0].TraceId)
+			assert.Equal(t, start, requestedIDs[0].StartTimeHint)
+			assert.Equal(t, end, requestedIDs[0].EndTimeHint)
+			assert.Equal(t, "0000000000000002", requestedIDs[1].TraceId)
+			assert.True(t, requestedIDs[1].StartTimeHint.IsZero())
+			assert.True(t, requestedIDs[1].EndTimeHint.IsZero())
+		})
+	}
+}
+
 func TestConsumeTracesRestoresRefusals(t *testing.T) {
 	collect := func(startErr error) error {
 		reader := &traceReader{logger: zap.NewNop()}

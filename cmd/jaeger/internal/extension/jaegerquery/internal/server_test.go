@@ -1227,6 +1227,76 @@ func TestServerGRPC_HeaderForwarding(t *testing.T) {
 	assert.Equal(t, []string{"alice"}, gotUser)
 }
 
+func TestServerGRPC_GetTracesLimits(t *testing.T) {
+	traceReader := &tracestoremocks.Reader{}
+	traceReader.On("GetTraces", mock.Anything, mock.Anything).
+		Return(iter.Seq2[[]ptrace.Traces, error](func(yield func([]ptrace.Traces, error) bool) {
+			yield([]ptrace.Traces{makeMockPTrace()}, nil)
+		}))
+	qs := querysvc.NewQueryService(traceReader, &depsmocks.Reader{}, querysvc.QueryServiceOptions{
+		MaxSpansPerTrace:    2,
+		MaxTraceIDsPerQuery: 2,
+	})
+	opts := DefaultQueryOptions()
+	opts.HTTP.NetAddr.Endpoint = "127.0.0.1:0"
+	opts.GRPC.NetAddr.Endpoint = "127.0.0.1:0"
+	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
+	server, err := NewServer(t.Context(), qs, nil, &opts, noBackendCaps, noopTenancyMgr(), telset)
+	require.NoError(t, err)
+	require.NoError(t, server.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	client := newGRPCClient(t, server.GRPCAddr())
+	t.Cleanup(func() { require.NoError(t, client.conn.Close()) })
+
+	tests := []struct {
+		name             string
+		traceIDs         []*api_v3.GetTraceParams
+		maxSpansPerTrace uint32
+		wantTruncated    bool
+		wantErr          string
+	}{
+		{
+			name:     "at both limits",
+			traceIDs: []*api_v3.GetTraceParams{{TraceId: "123456abc"}, {TraceId: "2"}},
+		},
+		{
+			name:             "a lower limit of the request",
+			traceIDs:         []*api_v3.GetTraceParams{{TraceId: "123456abc"}},
+			maxSpansPerTrace: 1,
+			wantTruncated:    true,
+		},
+		{
+			name:             "a higher limit of the request",
+			traceIDs:         []*api_v3.GetTraceParams{{TraceId: "123456abc"}},
+			maxSpansPerTrace: 3,
+			wantErr:          "max_spans_per_trace is above the limit of the server: requested 3, the limit is 2",
+		},
+		{
+			name:     "too many trace IDs",
+			traceIDs: []*api_v3.GetTraceParams{{TraceId: "123456abc"}, {TraceId: "2"}, {TraceId: "3"}},
+			wantErr:  "the request contains 3 trace IDs, and the limit is 2",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stream, err := api_v3.NewQueryServiceClient(client.conn).GetTraces(t.Context(), &api_v3.GetTracesRequest{
+				TraceIds:         test.traceIDs,
+				MaxSpansPerTrace: test.maxSpansPerTrace,
+			})
+			require.NoError(t, err)
+			response, err := stream.Recv()
+			if test.wantErr != "" {
+				require.ErrorContains(t, err, test.wantErr)
+				assert.Equal(t, codes.InvalidArgument, status.Code(err))
+				return
+			}
+			require.NoError(t, err)
+			require.Len(t, response.Chunks, 1)
+			assert.Equal(t, test.wantTruncated, response.Chunks[0].Truncated)
+		})
+	}
+}
+
 // TestServerGRPC_RecoversFromPanic checks that a panic while serving one call,
 // unary or streaming, fails only that call: without recovery it would terminate
 // the test binary. The tenancy interceptor, which runs after recovery, must still

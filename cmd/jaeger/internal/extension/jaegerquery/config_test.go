@@ -16,6 +16,7 @@ import (
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
@@ -35,7 +36,10 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "Non empty-config",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{RequestTimeout: queryapp.DefaultRequestTimeout},
+				QueryOptions: queryapp.QueryOptions{
+					MaxTraceIDsPerQuery: querysvc.DefaultMaxTraceIDsPerQuery,
+					RequestTimeout:      queryapp.DefaultRequestTimeout,
+				},
 				Storage: Storage{
 					TracesPrimary: "some-storage",
 				},
@@ -53,8 +57,12 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath trailing slash normalized",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/", RequestTimeout: queryapp.DefaultRequestTimeout},
-				Storage:      Storage{TracesPrimary: "some-storage"},
+				QueryOptions: queryapp.QueryOptions{
+					BasePath:            "/jaeger/",
+					MaxTraceIDsPerQuery: querysvc.DefaultMaxTraceIDsPerQuery,
+					RequestTimeout:      queryapp.DefaultRequestTimeout,
+				},
+				Storage: Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr:      "",
 			expectedBasePath: "/jaeger",
@@ -104,8 +112,9 @@ func TestValidateLegacyTenancy(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			RequestTimeout: queryapp.DefaultRequestTimeout,
-			TenancyLegacy:  tenancy.Options{Enabled: true},
+			MaxTraceIDsPerQuery: querysvc.DefaultMaxTraceIDsPerQuery,
+			RequestTimeout:      queryapp.DefaultRequestTimeout,
+			TenancyLegacy:       tenancy.Options{Enabled: true},
 		},
 	}
 
@@ -120,9 +129,10 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			RequestTimeout:     queryapp.DefaultRequestTimeout,
-			MaxSpansPerTrace:   configoptional.Some[uint](500),
-			LegacyMaxTraceSize: configoptional.Some(300),
+			RequestTimeout:      queryapp.DefaultRequestTimeout,
+			MaxSpansPerTrace:    configoptional.Some[uint](500),
+			MaxTraceIDsPerQuery: querysvc.DefaultMaxTraceIDsPerQuery,
+			LegacyMaxTraceSize:  configoptional.Some(300),
 		},
 	}
 	testutils.SetFeatureGate(t, queryapp.RejectLegacyMaxTraceSizeGate, false)
@@ -131,6 +141,50 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 	cfg.MaxSpansPerTrace = configoptional.None[uint]()
 	require.NoError(t, cfg.Validate())
 	require.Equal(t, 300, cfg.ResolvedMaxSpansPerTrace())
+}
+
+func TestMaxTraceIDsPerQueryConfig(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      map[string]any
+		expected    int
+		expectedErr string
+	}{
+		{
+			name:     "default",
+			config:   map[string]any{},
+			expected: 10000,
+		},
+		{
+			name:     "positive",
+			config:   map[string]any{"max_trace_ids_per_query": 20000},
+			expected: 20000,
+		},
+		{
+			name:        "zero",
+			config:      map[string]any{"max_trace_ids_per_query": 0},
+			expectedErr: "max_trace_ids_per_query must be above 0, got 0",
+		},
+		{
+			name:        "negative",
+			config:      map[string]any{"max_trace_ids_per_query": -1},
+			expectedErr: "max_trace_ids_per_query must be above 0, got -1",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := createDefaultConfig().(*Config)
+			cfg.Storage.TracesPrimary = "some-storage"
+			require.NoError(t, confmap.NewFromStringMap(tt.config).Unmarshal(cfg))
+			err := confmap.Validate(cfg)
+			if tt.expectedErr != "" {
+				require.ErrorContains(t, err, tt.expectedErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, cfg.MaxTraceIDsPerQuery)
+		})
+	}
 }
 
 func TestRequestTimeoutConfig(t *testing.T) {

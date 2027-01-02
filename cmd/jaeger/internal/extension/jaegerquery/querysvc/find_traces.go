@@ -8,6 +8,7 @@ import (
 	"iter"
 
 	"go.opentelemetry.io/collector/featuregate"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -110,12 +111,20 @@ func FindTraces(
 		}
 		searchCtx := queryContextHolderKey{}.withHolder(ctx)
 		var traceIDs []tracestore.GetTraceParams
+		uniqueTraceIDs := make(map[pcommon.TraceID]struct{})
 		for chunk, err := range qs.FindTraceIDs(searchCtx, query) {
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			traceIDs = append(traceIDs, getTraceParamsFromIDs(chunk.Results)...)
+			for _, params := range getTraceParamsFromIDs(chunk.Results) {
+				// A storage may return a trace ID twice, and GetTraces refuses a repeated ID.
+				if _, isRepeated := uniqueTraceIDs[params.TraceID]; isRepeated {
+					continue
+				}
+				uniqueTraceIDs[params.TraceID] = struct{}{}
+				traceIDs = append(traceIDs, params)
+			}
 		}
 		if len(traceIDs) == 0 {
 			return
