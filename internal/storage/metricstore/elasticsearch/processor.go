@@ -198,9 +198,18 @@ func calcCallRate(mf *metrics.MetricFamily, params metricstore.BaseQueryParamete
 			lastNonNaNMap[labelKey] = firstValue // Update the tracked value
 		}
 
-		lastValue := window[len(window)-1].GetGaugeValue().GetDoubleValue()
-		// If the current point (the last value in the window) is NaN, the rate cannot be defined.
-		// Propagate NaN to indicate missing data for the result point.
+		// The series is cumulative, so it is unchanged across empty
+		// minutes, which arrive as NaN points. If the current point is
+		// NaN, the cumulative value at the end of the window is the most
+		// recent non-NaN value within the window (#10657). Only if the
+		// window holds no data at all is the rate undefined.
+		lastValue := math.NaN()
+		for j := len(window) - 1; j >= 0; j-- {
+			if v := window[j].GetGaugeValue().GetDoubleValue(); !math.IsNaN(v) {
+				lastValue = v
+				break
+			}
+		}
 		if math.IsNaN(lastValue) {
 			return math.NaN()
 		}

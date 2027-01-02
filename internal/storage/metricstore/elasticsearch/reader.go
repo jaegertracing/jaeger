@@ -199,15 +199,38 @@ func bucketsToPoints(buckets []esclient.HistogramBucket, valueExtractor func(esc
 	return points
 }
 
+// bucketsToCallRate converts cumulative-sum buckets to points. The
+// cumulative aggregation is unchanged on an empty bucket (no new
+// documents in that minute), so an empty bucket after data has started
+// carries the last cumulative value forward instead of NaN (#10657);
+// replacing it with NaN made error bursts vanish from the rolling rate
+// as soon as one error-free minute passed. A leading empty bucket, for
+// which no cumulative value exists yet, stays NaN.
 func bucketsToCallRate(buckets []esclient.HistogramBucket) []*Pair {
-	valueExtractor := func(bucket esclient.HistogramBucket) float64 {
-		value, ok := bucket.Metric(culmuAggName)
-		if !ok || value == nil {
-			return math.NaN()
+	var points []*Pair
+	var lastValue float64
+	hasLast := false
+	for _, bucket := range buckets {
+		var value float64
+		if bucket.DocCount == 0 {
+			if hasLast {
+				value = lastValue
+			} else {
+				value = math.NaN()
+			}
+		} else if aggValue, ok := bucket.Metric(culmuAggName); !ok || aggValue == nil {
+			value = math.NaN()
+		} else {
+			value = *aggValue
+			lastValue = *aggValue
+			hasLast = true
 		}
-		return *value
+		points = append(points, &Pair{
+			TimeStamp: bucket.Key,
+			Value:     value,
+		})
 	}
-	return bucketsToPoints(buckets, valueExtractor)
+	return points
 }
 
 func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue float64) []*Pair {
