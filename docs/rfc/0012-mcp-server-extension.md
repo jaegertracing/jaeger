@@ -121,10 +121,10 @@ tools:
     output: Full OTLP span data for requested spans
 
   - name: get_trace_errors
-    description: Get full details for all spans with error status.
+    description: List spans with error status. Use get_span_details for attributes, events, and links.
     input_schema:
       trace_id: string (required)
-    output: Full OTLP span data for error spans only
+    output: Compact listing of error spans (span id, parent span id, service, span name, start time, status message)
 ```
 
 ### Sample Tool Outputs
@@ -386,7 +386,7 @@ Fetch full OTLP span data for specific spans. Use this only after identifying su
 
 #### get_trace_errors
 
-Shortcut to get full details for all error spans in a trace.
+Lists the error spans in a trace. Call `get_span_details` with the returned span IDs for attributes, events, and links.
 
 **Input:**
 ```json
@@ -399,10 +399,17 @@ Shortcut to get full details for all error spans in a trace.
 ```json
 {
   "trace_id": "1a2b3c4d5e6f7890",
-  "error_count": 2,
+  "total_error_count": 2,
   "spans": [
-    // Same format as get_span_details output
-    // Contains only spans where status.code == "ERROR"
+    {
+      "span_id": "span_C",
+      "parent_span_id": "span_A",
+      "service": "payment-service",
+      "span_name": "/charge",
+      "start_time": "2024-01-15T10:30:00.150Z",
+      "status_message": "card declined"
+    }
+    // Contains only spans where status.code == "ERROR", possibly truncated to the server limit
   ]
 }
 ```
@@ -507,7 +514,7 @@ cmd/jaeger/internal/extension/jaegermcp/
 7. **Implement `get_trace_errors` Tool** ✅
    - Wrap `QueryService.GetTrace()`
    - Filter to spans with error status
-   - Return full OTLP attribute data
+   - Return a compact listing; full details come from `get_span_details`
 
 ---
 

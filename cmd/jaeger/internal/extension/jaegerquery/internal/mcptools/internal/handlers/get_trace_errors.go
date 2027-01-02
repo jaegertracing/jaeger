@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -20,8 +21,8 @@ import (
 )
 
 // getTraceErrorsHandler implements the get_trace_errors MCP tool.
-// This tool retrieves all spans with error status from a specific trace, returning full
-// OTLP span details including attributes, events, and links for error analysis.
+// This tool lists error-status spans in a trace (identity, start time, and status message).
+// Attributes, events, and links are left to get_span_details.
 type getTraceErrorsHandler struct {
 	queryService             queryServiceGetTracesInterface
 	maxSpanDetailsPerRequest int
@@ -132,9 +133,9 @@ func (h *getTraceErrorsHandler) handle(
 		candidates = candidates[:h.maxSpanDetailsPerRequest]
 	}
 
-	errorSpans := make([]types.SpanDetail, 0, len(candidates))
+	errorSpans := make([]types.ErrorSpan, 0, len(candidates))
 	for _, c := range candidates {
-		errorSpans = append(errorSpans, buildSpanDetail(c.pos, c.span))
+		errorSpans = append(errorSpans, buildErrorSpan(c.pos, c.span))
 	}
 
 	output := types.GetTraceErrorsOutput{
@@ -270,4 +271,15 @@ func (*getTraceErrorsHandler) buildQuery(input types.GetTraceErrorsInput) (query
 		},
 		RawTraces: false, // We want adjusted traces
 	}, nil
+}
+
+func buildErrorSpan(pos jptrace.SpanIterPos, span ptrace.Span) types.ErrorSpan {
+	return types.ErrorSpan{
+		SpanID:        span.SpanID().String(),
+		ParentSpanID:  parentSpanIDString(span),
+		Service:       spanServiceName(pos),
+		SpanName:      span.Name(),
+		StartTime:     span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
+		StatusMessage: span.Status().Message(),
+	}
 }

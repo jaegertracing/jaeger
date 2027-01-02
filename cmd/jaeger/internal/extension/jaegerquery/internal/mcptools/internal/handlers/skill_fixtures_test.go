@@ -269,11 +269,11 @@ func TestSkillFixtures_ErrorLocus(t *testing.T) {
 
 		// Start-time order is the tie-breaker the span tree cannot supply.
 		spans := slices.Clone(out.Spans)
-		slices.SortFunc(spans, func(a, b types.SpanDetail) int {
+		slices.SortFunc(spans, func(a, b types.ErrorSpan) int {
 			return strings.Compare(a.StartTime, b.StartTime)
 		})
 
-		var earliestLeaf *types.SpanDetail
+		var earliestLeaf *types.ErrorSpan
 		for i := range spans {
 			if spans[i].Service == expected.LocusService {
 				earliestLeaf = &spans[i]
