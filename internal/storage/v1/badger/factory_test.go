@@ -182,5 +182,9 @@ func TestBadgerMetrics(t *testing.T) {
 	_, found = gs["badger_size_bytes_lsm"] // Map metric
 	assert.True(t, found)
 
+	// Non-badger keys and non-numeric expvar values should be ignored safely.
+	f.updateBadgerMetric(expvar.KeyValue{Key: "other_metric", Value: new(expvar.Int)})
+	f.updateBadgerMetric(expvar.KeyValue{Key: "badger_string_metric", Value: new(expvar.String)})
+
 	require.NoError(t, f.Close())
 }

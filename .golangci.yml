@@ -111,9 +111,10 @@ linters:
         # would be ok if we could exclude the test files, but otherwise too noisy
         - name: add-constant
           disabled: true
-        # maybe enable in the future, needs more investigation
+        # Start at threshold 35 for production code and lower incrementally in follow-ups
         - name: cognitive-complexity
-          disabled: true
+          arguments:
+            - 35
         # not sure how different from previous one
         - name: cyclomatic
           disabled: true
@@ -195,6 +196,10 @@ linters:
           - revive
         text: "unchecked-type-assertion"
         path: (_test\.go|internal/cache/lru\.go)
+      - linters:
+          - revive
+        text: "cognitive-complexity"
+        path: _test\.go
     paths:
       - .*.pb.go$
       - mocks
