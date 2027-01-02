@@ -33,6 +33,10 @@ const (
 	filterSpanKindTest            = "the_span_kind"
 	filterSpanStatusTest          = "the_span_status"
 	filterEventTimeSinceStartTest = "the_time_of_an_event_since_the_start_of_its_span"
+
+	// filterLegacyErrorSelectsTest finds only the `worker` trace, whose scope carries attributes,
+	// so a backend that does not store a scope's attributes cannot return that trace as written.
+	filterLegacyErrorSelectsTest = "the_legacy_error_attribute_selects_error_spans"
 )
 
 // AttributeComparison is the outcome a deployment produces for an ordered comparison on an
@@ -388,6 +392,9 @@ func Elasticsearch() Capabilities {
 			// not map; the levels and operators of its FilterCapabilities are too coarse to say so.
 			filterSpanKindTest,
 			filterSpanStatusTest,
+			// The legacy error filter is evaluated, but its only match is the trace whose scope
+			// attributes the span document folds into the span's tags.
+			filterLegacyErrorSelectsTest,
 			// The dependency reader returns the links that a batch job wrote.
 			dependenciesFromTracesTest,
 			// Elasticsearch lowers no built-in field of an event except its name.

@@ -284,6 +284,46 @@ func TestFindSpans_Refusals(t *testing.T) {
 	}
 }
 
+// TestFindSpans_ErrorFilterToken pins that a token of a query testing the legacy error attribute
+// for equality is bound to this reader's reading of it as the span status: the reader continues
+// its own token, and refuses one bound to the query's own fingerprint, which is what a reader
+// that read the attribute literally minted, while that reader would refuse this one.
+func TestFindSpans_ErrorFilterToken(t *testing.T) {
+	errorQuery := func(token tracestore.PageToken) tracestore.SpanQueryParams {
+		query := spanSearchQuery(1, token)
+		query.Filter = call(expression.OpAnd, query.Filter,
+			call(expression.OpEq, &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}, &expression.AnyValue{Value: "true"}))
+		return query
+	}
+	conn, serve := spanSearchConn(
+		spanSearchRow("a", "0000000000000001", now),
+		spanSearchRow("b", "0000000000000002", now.Add(-time.Second)),
+	)
+	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+
+	names, token := findSpans(t, reader, errorQuery(""))
+	assert.Equal(t, []string{"a"}, names)
+	require.NotEmpty(t, token)
+	serve(spanSearchRow("b", "0000000000000002", now.Add(-time.Second)))
+	names, _ = findSpans(t, reader, errorQuery(token))
+	assert.Equal(t, []string{"b"}, names, "the reader continues its own token")
+
+	plain := errorQuery("")
+	order, err := tracestore.EffectiveSpanOrder(nil)
+	require.NoError(t, err)
+	plain.OrderBy = order
+	plainFingerprint, err := plain.Fingerprint()
+	require.NoError(t, err)
+	_, err = token.Cursor(plainFingerprint)
+	require.ErrorIs(t, err, tracestore.ErrPaginationInvalid, "a reader that read the attribute literally refuses this token")
+
+	key := sortCursor{now.UnixNano(), traceIDHex1, "0000000000000001"}
+	literalToken, err := tracestore.NewPageToken(plainFingerprint, key.encode())
+	require.NoError(t, err)
+	require.ErrorIs(t, findSpansError(reader, errorQuery(literalToken)), tracestore.ErrPaginationInvalid,
+		"the reader refuses a token minted by a reader that read the attribute literally")
+}
+
 func TestFindSpans_Errors(t *testing.T) {
 	t.Run("query fails", func(t *testing.T) {
 		conn, _ := spanSearchConn()

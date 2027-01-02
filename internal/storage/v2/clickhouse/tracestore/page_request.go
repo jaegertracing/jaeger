@@ -6,6 +6,7 @@ package tracestore
 import (
 	"fmt"
 
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -24,9 +25,11 @@ type pageRequest struct {
 
 // newPageRequest validates the pagination of a query whose rows are ordered by sort. It clamps
 // the page size to maxSize, as the query service does, so that a caller that reaches the reader
-// directly gets the same bound (RFC 0014 §4).
+// directly gets the same bound (RFC 0014 §4). The token is bound to the query's fingerprint,
+// tagged by errorStatusFingerprint when filter tests the legacy error attribute for equality.
 func newPageRequest(
 	queryFingerprint func() ([]byte, error),
+	filter *expression.Call,
 	pagination tracestore.Pagination,
 	sort []sortTerm,
 	maxSize uint32,
@@ -35,6 +38,7 @@ func newPageRequest(
 	if err != nil {
 		return pageRequest{}, err
 	}
+	fingerprint = errorStatusFingerprint(fingerprint, filter)
 	page := pageRequest{
 		fingerprint: fingerprint,
 		sort:        sort,

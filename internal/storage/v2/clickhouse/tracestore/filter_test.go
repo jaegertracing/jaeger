@@ -15,6 +15,7 @@ import (
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	builder "github.com/jaegertracing/jaeger/internal/expression"
+	"github.com/jaegertracing/jaeger/internal/sqlquery"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/clickhousetest"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/sql"
@@ -766,6 +767,215 @@ func TestBuildFilterCondition_Eq_AttributeRef(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, q.String(), "arrayExists")
 	assert.Equal(t, []any{"http.method", "GET"}, args)
+}
+
+func TestBuildFilterCondition_ErrorAttribute(t *testing.T) {
+	tests := []struct {
+		name      string
+		predicate *expression.Call
+		wantSQL   string
+		wantArgs  []any
+	}{
+		{
+			name:      "span true",
+			predicate: p.Span().Attr("error").Eq("true"),
+			wantSQL:   "s.status_code = ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "unqualified false",
+			predicate: p.Attr("error").Eq("false"),
+			wantSQL:   "s.status_code != ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "explicit boolean",
+			predicate: p.Span().Attr("error").Eq(p.Bool(true)),
+			wantSQL:   "s.status_code = ?",
+			wantArgs:  []any{"Error"},
+		},
+		{
+			name:      "malformed value matches nothing",
+			predicate: p.Span().Attr("error").Eq("not-a-bool"),
+			wantSQL:   "1 = 0",
+		},
+		{
+			name:      "string constant matches nothing",
+			predicate: p.Span().Attr("error").Eq(p.String("true")),
+			wantSQL:   "1 = 0",
+		},
+		{
+			name:      "integer constant matches nothing",
+			predicate: call(expression.OpEq, &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}, &expression.IntValue{Value: 1}),
+			wantSQL:   "1 = 0",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectAttributeMetadata: {Err: assert.AnError},
+				},
+			}
+			r := NewReader(driver, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
+			q := newNestedSQLBuilder()
+			args, err := lowerFilter(t, r, &q, tt.predicate)
+			require.NoError(t, err)
+			assert.Contains(t, q.String(), tt.wantSQL)
+			assert.NotContains(t, q.String(), "arrayExists")
+			assert.Equal(t, tt.wantArgs, args)
+			assert.Empty(t, driver.RecordedQueries, "the virtual attribute needs no metadata lookup")
+		})
+	}
+}
+
+func TestBuildFilterCondition_ErrorAttributeAlongsideStatus(t *testing.T) {
+	r := newTestReader()
+	q := newNestedSQLBuilder()
+	args, err := lowerFilter(t, r, &q, p.And(
+		p.Span().Status.Eq(p.String("error")),
+		p.Span().Attr("error").Eq("false"),
+	))
+	require.NoError(t, err)
+	assert.Contains(t, q.String(), "s.status_code = ?")
+	assert.Contains(t, q.String(), "s.status_code != ?")
+	assert.Equal(t, []any{"Error", "Error"}, args)
+}
+
+// TestBuildFilterCondition_ErrorAttributeUnderNot pins that a negated legacy error equality
+// behaves as on the memory store: the negation of error=true matches every span whose status is
+// not Error, and the negation of a value that matches nothing matches every span.
+func TestBuildFilterCondition_ErrorAttributeUnderNot(t *testing.T) {
+	tests := []struct {
+		name     string
+		filter   *expression.Call
+		wantSQL  string
+		wantArgs []any
+	}{
+		{
+			name:     "not true",
+			filter:   p.Not(p.Span().Attr("error").Eq("true")),
+			wantSQL:  "NOT ( s.status_code = ? )",
+			wantArgs: []any{"Error"},
+		},
+		{
+			name:     "not false",
+			filter:   p.Not(p.Attr("error").Eq("false")),
+			wantSQL:  "NOT ( s.status_code != ? )",
+			wantArgs: []any{"Error"},
+		},
+		{
+			name:    "not a malformed value",
+			filter:  p.Not(p.Span().Attr("error").Eq("maybe")),
+			wantSQL: "NOT ( 1 = 0 )",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestReader()
+			q := newNestedSQLBuilder()
+			args, err := lowerFilter(t, r, &q, tt.filter)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantSQL, strings.Join(strings.Fields(q.String()), " "))
+			assert.Equal(t, tt.wantArgs, args)
+		})
+	}
+}
+
+// TestBuildFilterCondition_ErrorAttributeRefusesNonScalar pins that an equality of the legacy
+// error attribute with an operand that an attribute equality refuses is refused as well, rather
+// than lowered to a condition that matches nothing, which a negation would turn into a match of
+// every span.
+func TestBuildFilterCondition_ErrorAttributeRefusesNonScalar(t *testing.T) {
+	errorRef := &expression.AttributeRef{Level: expression.LevelSpan, Key: "error"}
+	tests := []struct {
+		name   string
+		filter *expression.Call
+	}{
+		{name: "list", filter: call(expression.OpEq, errorRef, &expression.List{Values: []string{"true"}})},
+		{name: "duration", filter: call(expression.OpEq, errorRef, &expression.DurationValue{Value: time.Second})},
+		{name: "timestamp", filter: call(expression.OpEq, errorRef, &expression.TimestampValue{Value: now})},
+		{name: "list under not", filter: p.Not(call(expression.OpEq, errorRef, &expression.List{Values: []string{"true"}}))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newTestReader()
+			q := newNestedSQLBuilder()
+			_, err := lowerFilter(t, r, &q, tt.filter)
+			require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
+		})
+	}
+}
+
+func TestBuildFilterCondition_ResourceErrorAttributeIsLiteral(t *testing.T) {
+	r := newTestReader()
+	q := newNestedSQLBuilder()
+	args, err := lowerFilter(t, r, &q, p.Resource().Attr("error").Eq(p.String("false")))
+	require.NoError(t, err)
+	assert.Contains(t, q.String(), "arrayExists")
+	assert.NotContains(t, q.String(), "s.status_code")
+	assert.Equal(t, []any{"error", "false"}, args)
+}
+
+func TestBuildFindTraceIDsQuery_SQLStatusAndErrorAttribute(t *testing.T) {
+	compiled, err := sqlquery.Compile(`
+		SELECT DISTINCT trace_id
+		FROM spans
+		WHERE between(start_time, now() - '1h', now())
+			AND status = 'error'
+			AND attributes['error'] = 'false'`, time.Now())
+	require.NoError(t, err)
+
+	r := newTestReader()
+	query, args, err := r.buildFindTraceIDsQuery(t.Context(), tracestore.TraceQueryParams{
+		Filter:       compiled.Filter,
+		StartTimeMin: compiled.StartTimeMin,
+		StartTimeMax: compiled.StartTimeMax,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, query.String(), "s.status_code = ?")
+	assert.Contains(t, query.String(), "s.status_code != ?")
+	assert.Equal(t, []any{"Error", "Error"}, args[:2])
+}
+
+func TestErrorStatusFingerprint(t *testing.T) {
+	fingerprint := []byte("0123456789abcdef")
+	tests := []struct {
+		name     string
+		filter   *expression.Call
+		isScoped bool
+	}{
+		{name: "no filter", filter: nil},
+		{name: "another attribute", filter: p.Span().Attr("http.method").Eq("GET")},
+		{name: "resource error", filter: p.Resource().Attr("error").Eq("true")},
+		{name: "span error inequality", filter: p.Span().Attr("error").Ne("true")},
+		{name: "span error equality", filter: p.Span().Attr("error").Eq("true"), isScoped: true},
+		{
+			name: "unqualified error equality nested in a conjunction and a negation",
+			filter: p.And(
+				p.Resource().Service.Eq("cart"),
+				p.Not(p.Attr("error").Eq("false")),
+			),
+			isScoped: true,
+		},
+		{
+			name:     "span error equality inside some",
+			filter:   p.Some(p.Event(), p.Span().Attr("error").Eq("true")),
+			isScoped: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := errorStatusFingerprint(fingerprint, tt.filter)
+			assert.Len(t, got, len(fingerprint))
+			if tt.isScoped {
+				assert.NotEqual(t, fingerprint, got)
+			} else {
+				assert.Equal(t, fingerprint, got)
+			}
+		})
+	}
+	assert.Equal(t, []byte("0123456789abcdef"), fingerprint, "the query's own fingerprint is not modified")
 }
 
 func TestUntypedAttributeCandidates_MultipleCandidateTypesAreOred(t *testing.T) {
