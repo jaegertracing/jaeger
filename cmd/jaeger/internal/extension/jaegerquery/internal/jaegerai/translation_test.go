@@ -184,12 +184,12 @@ func TestFlattenToolResultContentJoinsMultipleTextBlocksWithNewline(t *testing.T
 	// boundaries while still satisfying AG-UI's single-string contract.
 	envelope := map[string]any{
 		"content": []any{
-			map[string]any{"type": "text", "text": "Found 3 services."},
+			map[string]any{"type": "text", "text": "Found 3 services.\nSecond line."},
 			map[string]any{"type": "text", "text": "Top latency: 1.2s on checkout."},
 		},
 	}
 	got := flattenToolResultContent(envelope)
-	assert.Equal(t, "Found 3 services.\nTop latency: 1.2s on checkout.", got,
+	assert.Equal(t, "Found 3 services.\nSecond line.\nTop latency: 1.2s on checkout.", got,
 		"multiple MCP text blocks must be separated by a newline so frontends can render them as distinct lines")
 }
 
@@ -224,13 +224,19 @@ func TestFlattenToolResultContentSkipsNonMapBlocks(t *testing.T) {
 		"with no concatenable text blocks the helper should JSON-encode the whole envelope")
 }
 
-func TestFlattenToolResultContentNeverEmpty(t *testing.T) {
-	// AG-UI rejects an empty TOOL_CALL_RESULT.content, so empty text blocks
-	// must fall through to the JSON encoding of the envelope.
+func TestFlattenToolResultContentEmptyTextIsEmpty(t *testing.T) {
+	assert.Empty(t, flattenToolResultContent(map[string]any{"content": []any{}}))
+	// The caller omits TOOL_CALL_RESULT when every text block is empty.
 	envelope := map[string]any{
 		"content": []any{map[string]any{"type": "text", "text": ""}},
 	}
-	assert.JSONEq(t, `{"content":[{"type":"text","text":""}]}`, flattenToolResultContent(envelope))
+	assert.Empty(t, flattenToolResultContent(envelope))
+
+	emptyBlocks := map[string]any{"content": []any{
+		map[string]any{"type": "text", "text": ""},
+		map[string]any{"type": "text", "text": ""},
+	}}
+	assert.Empty(t, flattenToolResultContent(emptyBlocks))
 }
 
 func TestFlattenToolResultContentFallsBackOnMarshalError(t *testing.T) {

@@ -926,16 +926,33 @@ func TestACPClientSessionUpdateEmptyToolFieldsStillFinishRun(t *testing.T) {
 			types: []string{"RUN_STARTED", "TOOL_CALL_START", "RUN_FINISHED"},
 		},
 		{
-			name: "empty tool result text",
+			name: "completed tool call with empty result",
 			update: acp.SessionUpdate{
 				ToolCallUpdate: &acp.SessionToolCallUpdate{
 					ToolCallId: "tool-1",
 					RawOutput: map[string]any{
 						"content": []any{map[string]any{"type": "text", "text": ""}},
 					},
+					Status: func() *acp.ToolCallStatus { status := acp.ToolCallStatusCompleted; return &status }(),
 				},
 			},
-			types: []string{"RUN_STARTED", "TOOL_CALL_RESULT", "RUN_FINISHED"},
+			types: []string{"RUN_STARTED", "TOOL_CALL_END", "RUN_FINISHED"},
+		},
+		{
+			name: "completed tool call with multiple empty result blocks",
+			update: acp.SessionUpdate{
+				ToolCallUpdate: &acp.SessionToolCallUpdate{
+					ToolCallId: "tool-1",
+					RawOutput: map[string]any{
+						"content": []any{
+							map[string]any{"type": "text", "text": ""},
+							map[string]any{"type": "text", "text": ""},
+						},
+					},
+					Status: func() *acp.ToolCallStatus { status := acp.ToolCallStatusCompleted; return &status }(),
+				},
+			},
+			types: []string{"RUN_STARTED", "TOOL_CALL_END", "RUN_FINISHED"},
 		},
 	}
 	for _, tt := range tests {

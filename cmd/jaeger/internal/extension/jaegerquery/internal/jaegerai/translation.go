@@ -242,11 +242,15 @@ func marshalToolArgsDelta(raw any) string {
 // collected and the result is joined with "\n" to keep block boundaries
 // readable (concatenating with no delimiter would mash distinct paragraphs
 // like "Found 3 services" + "Top latency: 1.2s" into one run-on string).
-// Anything else is JSON-encoded so the frontend always receives a
-// deterministic string instead of a nested object.
+// An envelope without any text gives an empty string, which AG-UI rejects as
+// content, so the caller skips the event. Anything else is JSON-encoded so the
+// frontend always receives a deterministic string instead of a nested object.
 func flattenToolResultContent(raw any) string {
 	if envelope, ok := raw.(map[string]any); ok {
 		if blocks, ok := envelope["content"].([]any); ok {
+			if len(blocks) == 0 && envelope["structuredContent"] == nil {
+				return ""
+			}
 			texts := make([]string, 0, len(blocks))
 			for _, block := range blocks {
 				blockMap, ok := block.(map[string]any)
@@ -257,8 +261,11 @@ func flattenToolResultContent(raw any) string {
 					texts = append(texts, text)
 				}
 			}
-			// AG-UI rejects empty content, so empty text falls through to JSON.
-			if text := strings.Join(texts, "\n"); text != "" {
+			if len(texts) > 0 {
+				text := strings.Join(texts, "\n")
+				if strings.Trim(text, "\n") == "" {
+					return ""
+				}
 				return text
 			}
 		}
