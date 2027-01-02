@@ -5,6 +5,7 @@ package memory
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,42 @@ func TestMatchesFilter_SpanFields(t *testing.T) {
 		{"duration lt", p.Span().Duration.Lt(100 * time.Millisecond), false},
 		{"duration gt, typed", p.Span().Duration.Gt(p.Duration(100 * time.Millisecond)), true},
 		{"startTime exists", p.Span().StartTime.Exists(), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, f.matches(tt.pred))
+		})
+	}
+}
+
+func TestMatchesFilter_IDConstantsIgnoreCase(t *testing.T) {
+	f := newFilterFixture(t)
+	f.span.SetTraceID(pcommon.TraceID{0xab, 0xcd, 0xef, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13})
+	f.span.SetSpanID(pcommon.SpanID{0, 0, 0, 0, 0, 0, 0, 0xaa})
+	f.span.SetParentSpanID(pcommon.SpanID{0, 0, 0, 0, 0, 0, 0, 0xbb})
+	link := f.span.Links().At(0)
+	link.SetTraceID(f.span.TraceID())
+	link.SetSpanID(pcommon.SpanID{0, 0, 0, 0, 0, 0, 0, 0xcc})
+	traceID := strings.ToUpper(f.span.TraceID().String())
+	spanID := strings.ToUpper(f.span.SpanID().String())
+	parentSpanID := strings.ToUpper(f.span.ParentSpanID().String())
+	linkSpanID := strings.ToUpper(link.SpanID().String())
+	other := strings.Repeat("F", 32)
+	tests := []struct {
+		name string
+		pred *expression.Call
+		want bool
+	}{
+		{"traceID eq uppercase", p.Span().TraceID.Eq(traceID), true},
+		{"spanID eq uppercase", p.Span().SpanID.Eq(spanID), true},
+		{"traceID ne uppercase of itself", p.Span().TraceID.Ne(traceID), false},
+		{"traceID eq other uppercase", p.Span().TraceID.Eq(other), false},
+		{"spanID in uppercase", p.Span().SpanID.In(spanID), true},
+		{"spanID not in uppercase", p.Span().SpanID.NotIn(spanID), false},
+		{"traceID regex uppercase", p.Span().TraceID.Matches("^" + traceID[:8]), true},
+		{"parentSpanID eq uppercase", p.Span().ParentSpanID.Eq(parentSpanID), true},
+		{"link traceID eq uppercase", p.Link().TraceID.Eq(traceID), true},
+		{"link spanID eq uppercase", p.Link().SpanID.Eq(linkSpanID), true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -844,6 +881,38 @@ func TestValidateFilterShape_Invalid(t *testing.T) {
 			wantErrIs:  tracestore.ErrFilterInvalid,
 			wantErrMsg: `"not" cannot take 0 arguments`,
 		},
+		{
+			name:       "and with a nil predicate",
+			filter:     call(expression.OpAnd, (*expression.Call)(nil), call(expression.OpExists, nameRef)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name:       "or with a nil predicate",
+			filter:     call(expression.OpOr, call(expression.OpExists, nameRef), (*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name:       "not with a nil predicate",
+			filter:     call(expression.OpNot, (*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name: "some with a nil predicate",
+			filter: call(expression.OpSome, &expression.NestedRef{Level: expression.LevelLink},
+				(*expression.Call)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
+		{
+			name: "eq with a nil constant",
+			filter: call(expression.OpEq,
+				fieldRef(expression.LevelSpan, expression.SpanFieldTraceID), (*expression.StringValue)(nil)),
+			wantErrIs:  tracestore.ErrFilterInvalid,
+			wantErrMsg: "has a nil term",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -854,6 +923,53 @@ func TestValidateFilterShape_Invalid(t *testing.T) {
 				assert.ErrorContains(t, err, tt.wantErrMsg)
 			}
 		})
+	}
+}
+
+// TestPrepareFilter_RefusesNilTerms pins that a typed nil a remote-storage client can send is
+// refused as an invalid filter instead of panicking while the ID constants are lowered: the type
+// assertion in lowerIDConstants, isIDField and lowerConstant succeeds on a nil pointer, and the
+// field read after it would take the whole search down.
+func TestPrepareFilter_RefusesNilTerms(t *testing.T) {
+	traceIDRef := fieldRef(expression.LevelSpan, expression.SpanFieldTraceID)
+	nilCall := (*expression.Call)(nil)
+	tests := []struct {
+		name   string
+		filter *expression.Call
+	}{
+		{"and with a nil predicate", call(expression.OpAnd, nilCall, call(expression.OpExists, traceIDRef))},
+		{"or with a nil predicate", call(expression.OpOr, call(expression.OpExists, traceIDRef), nilCall)},
+		{"not with a nil predicate", call(expression.OpNot, nilCall)},
+		{"some with a nil predicate", call(expression.OpSome, &expression.NestedRef{Level: expression.LevelLink}, nilCall)},
+		{"eq with a nil string constant", call(expression.OpEq, traceIDRef, (*expression.StringValue)(nil))},
+		{"eq with a nil any constant", call(expression.OpEq, traceIDRef, (*expression.AnyValue)(nil))},
+		{"in with a nil list", call(expression.OpIn, traceIDRef, (*expression.List)(nil))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := prepareFilter(tt.filter)
+			require.ErrorIs(t, err, tracestore.ErrFilterInvalid)
+		})
+	}
+}
+
+// TestLowerIDConstants_GuardsNilTerms pins the nil guards in the helpers themselves, for a tree
+// that reaches them without validateFilterShape, which is the path evalPredicate takes.
+func TestLowerIDConstants_GuardsNilTerms(t *testing.T) {
+	assert.Nil(t, lowerIDConstants(nil))
+	assert.False(t, isIDField(nil))
+	assert.False(t, isIDField((*expression.FieldRef)(nil)))
+	assert.False(t, isIDField((*expression.Call)(nil)))
+	assert.True(t, isNilExpression(nil))
+	assert.True(t, isNilExpression((*expression.Call)(nil)))
+	assert.False(t, isNilExpression(fieldRef(expression.LevelSpan, expression.SpanFieldTraceID)))
+	// A constant of a type the lowering does not know is left as it is.
+	ref := fieldRef(expression.LevelSpan, expression.SpanFieldSpanID)
+	assert.Equal(t, ref, lowerConstant(expression.OpEq, ref))
+	for _, value := range []expression.Expression{
+		(*expression.StringValue)(nil), (*expression.AnyValue)(nil), (*expression.List)(nil),
+	} {
+		assert.NotPanics(t, func() { assert.Equal(t, value, lowerConstant(expression.OpEq, value)) })
 	}
 }
 

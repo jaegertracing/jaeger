@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"fmt"
 	"math"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -139,6 +140,11 @@ func validateFilterShape(filter *expression.Call) error {
 	if filter == nil {
 		return nil
 	}
+	for _, arg := range filter.Args {
+		if isNilExpression(arg) {
+			return fmt.Errorf("%w: %q has a nil term", tracestore.ErrFilterInvalid, filter.Op)
+		}
+	}
 	switch filter.Op {
 	case expression.OpAnd, expression.OpOr:
 		if len(filter.Args) == 0 {
@@ -196,6 +202,18 @@ func errArity(filter *expression.Call) error {
 		tracestore.ErrFilterInvalid, filter.Op, len(filter.Args))
 }
 
+// isNilExpression reports whether expr is nil, or a typed nil such as a (*expression.Call)(nil)
+// boxed in the interface. A remote-storage client can send one, the type assertions in the
+// helpers below accept it, and the first field read would then panic on it. Every term type in
+// the expression package is a pointer, so a pointer of nil value is the only typed nil there is.
+func isNilExpression(expr expression.Expression) bool {
+	if expr == nil {
+		return true
+	}
+	value := reflect.ValueOf(expr)
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
 // preparedFilter is a filter whose shape has been validated and whose regular
 // expressions have been compiled, once per search rather than once per span.
 type preparedFilter struct {
@@ -214,13 +232,86 @@ func prepareFilter(filter *expression.Call) (preparedFilter, error) {
 		if err != nil {
 			return preparedFilter{}, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
 		}
-		filter = resolved
+		filter = lowerIDConstants(resolved)
 	}
 	p := preparedFilter{call: filter, regexps: map[*expression.Call]*regexp.Regexp{}}
 	if err := p.compileRegexps(filter); err != nil {
 		return preparedFilter{}, err
 	}
 	return p, nil
+}
+
+// lowerIDConstants rebuilds filter so that a constant compared with a trace or span ID field
+// (span trace_id, span_id or parent_span_id, or a link's traceID or spanID) is lower case, the
+// form pcommon.TraceID.String() and pcommon.SpanID.String() produce. Without it an uppercase
+// constant matches nothing here while the Elasticsearch reader, which lowers it too, finds the
+// span. A regex pattern folds case instead, because lowering its text would turn an escape such
+// as `\D` into another one. The input is not modified.
+func lowerIDConstants(filter *expression.Call) *expression.Call {
+	if filter == nil {
+		return nil
+	}
+	args := make([]expression.Expression, len(filter.Args))
+	for i, arg := range filter.Args {
+		if nested, ok := arg.(*expression.Call); ok && nested != nil {
+			args[i] = lowerIDConstants(nested)
+		} else {
+			args[i] = arg
+		}
+	}
+	if len(args) == 2 && isIDField(args[0]) {
+		args[1] = lowerConstant(filter.Op, args[1])
+	}
+	return &expression.Call{Op: filter.Op, Args: args}
+}
+
+func isIDField(expr expression.Expression) bool {
+	ref, ok := expr.(*expression.FieldRef)
+	if !ok || ref == nil {
+		return false
+	}
+	switch ref.Level {
+	case expression.LevelSpan:
+		return ref.Name == expression.SpanFieldTraceID || ref.Name == expression.SpanFieldSpanID ||
+			ref.Name == expression.SpanFieldParentSpanID
+	case expression.LevelLink:
+		return ref.Name == expression.LinkFieldTraceID || ref.Name == expression.LinkFieldSpanID
+	default:
+		return false
+	}
+}
+
+func lowerConstant(op expression.Operator, value expression.Expression) expression.Expression {
+	switch v := value.(type) {
+	case *expression.StringValue:
+		if v == nil {
+			return value
+		}
+		return &expression.StringValue{Value: lowerHex(op, v.Value)}
+	case *expression.AnyValue:
+		if v == nil {
+			return value
+		}
+		return &expression.AnyValue{Value: lowerHex(op, v.Value)}
+	case *expression.List:
+		if v == nil {
+			return value
+		}
+		values := make([]string, len(v.Values))
+		for i, text := range v.Values {
+			values[i] = strings.ToLower(text)
+		}
+		return &expression.List{Values: values, Type: v.Type}
+	default:
+		return value
+	}
+}
+
+func lowerHex(op expression.Operator, text string) string {
+	if op == expression.OpRegex {
+		return "(?i)" + text
+	}
+	return strings.ToLower(text)
 }
 
 func (p preparedFilter) compileRegexps(filter *expression.Call) error {
