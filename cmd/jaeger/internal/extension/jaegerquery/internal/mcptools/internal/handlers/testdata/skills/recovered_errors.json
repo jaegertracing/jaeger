@@ -1,0 +1,1609 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "vm"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "linux"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "redis-manual"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "go"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.47.0"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "6b6d9712d40c030f",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696125847639",
+              "endTimeUnixNano": "1796904696156520889",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T788453C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696156430444",
+                  "name": "exception",
+                  "attributes": [
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "*errors.errorString"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696156448768",
+                  "name": "redis timeout",
+                  "attributes": [
+                    {
+                      "key": "driver_id",
+                      "value": {
+                        "stringValue": "T788453C"
+                      }
+                    },
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "message": "An error occurred",
+                "code": 2
+              }
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "3b499ab3d756b9ed",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696156576549",
+              "endTimeUnixNano": "1796904696168969121",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T788453C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696168887642",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T788453C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "88c0e5d957e5354c",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696168988704",
+              "endTimeUnixNano": "1796904696178376655",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T734974C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696178316673",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T734974C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "fe5c1316ca8bd868",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696178402685",
+              "endTimeUnixNano": "1796904696188815899",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T772835C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696188746249",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T772835C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "5f1c9ebc31fb6d6a",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696188841823",
+              "endTimeUnixNano": "1796904696201229156",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T792219C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696201144476",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T792219C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "fd809f1b6b45a838",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696201272210",
+              "endTimeUnixNano": "1796904696229907547",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T767762C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696229822135",
+                  "name": "exception",
+                  "attributes": [
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "*errors.errorString"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696229842187",
+                  "name": "redis timeout",
+                  "attributes": [
+                    {
+                      "key": "driver_id",
+                      "value": {
+                        "stringValue": "T767762C"
+                      }
+                    },
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "message": "An error occurred",
+                "code": 2
+              }
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "6e002b49d86d1961",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696229948239",
+              "endTimeUnixNano": "1796904696238310548",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T767762C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696238256727",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T767762C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "9769b7bfabddebd1",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696238333063",
+              "endTimeUnixNano": "1796904696249751785",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T706534C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696249679653",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T706534C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "0f790f95334b4e7b",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696249788488",
+              "endTimeUnixNano": "1796904696257215864",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T709991C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696257167749",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T709991C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "a8bcfb4d3def2903",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696257238723",
+              "endTimeUnixNano": "1796904696267704830",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T731169C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696267643874",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T731169C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "f8efc29b2296ec7e",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696267743457",
+              "endTimeUnixNano": "1796904696299456929",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T701446C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696299368223",
+                  "name": "exception",
+                  "attributes": [
+                    {
+                      "key": "exception.message",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "exception.type",
+                      "value": {
+                        "stringValue": "*errors.errorString"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696299388013",
+                  "name": "redis timeout",
+                  "attributes": [
+                    {
+                      "key": "driver_id",
+                      "value": {
+                        "stringValue": "T701446C"
+                      }
+                    },
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "message": "An error occurred",
+                "code": 2
+              }
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "0a426c7c92786a7b",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696299493187",
+              "endTimeUnixNano": "1796904696313992210",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T701446C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696313897384",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T701446C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            },
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "fe3d2854e3eff0d3",
+              "parentSpanId": "6e0ca8ce1058f753",
+              "flags": 257,
+              "name": "GetDriver",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696314042324",
+              "endTimeUnixNano": "1796904696325492061",
+              "attributes": [
+                {
+                  "key": "db.operation.name",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "db.system.name",
+                  "value": {
+                    "stringValue": "redis"
+                  }
+                },
+                {
+                  "key": "param.driverID",
+                  "value": {
+                    "stringValue": "T787846C"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696325399767",
+                  "name": "Got driver's ID",
+                  "attributes": [
+                    {
+                      "key": "driverID",
+                      "value": {
+                        "stringValue": "T787846C"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            }
+          ],
+          "scope": {
+            "name": "redis-manual"
+          }
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "vm"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "linux"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "frontend"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "go"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.47.0"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "1949d867af3eddb9",
+              "parentSpanId": "729e399910c8db8b",
+              "flags": 257,
+              "name": "driver.DriverService/FindNearest",
+              "kind": 3,
+              "startTimeUnixNano": "1796904696098997084",
+              "endTimeUnixNano": "1796904696325976381",
+              "attributes": [
+                {
+                  "key": "rpc.method",
+                  "value": {
+                    "stringValue": "driver.DriverService/FindNearest"
+                  }
+                },
+                {
+                  "key": "rpc.response.status_code",
+                  "value": {
+                    "stringValue": "OK"
+                  }
+                },
+                {
+                  "key": "rpc.system.name",
+                  "value": {
+                    "stringValue": "grpc"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "127.0.0.1"
+                  }
+                },
+                {
+                  "key": "server.port",
+                  "value": {
+                    "intValue": "8082"
+                  }
+                }
+              ],
+              "status": {}
+            }
+          ],
+          "scope": {
+            "name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
+            "version": "0.72.0"
+          }
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "vm"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "linux"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "frontend"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "go"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.47.0"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "729e399910c8db8b",
+              "flags": 257,
+              "name": "GET /dispatch",
+              "kind": 2,
+              "startTimeUnixNano": "1796904695820704781",
+              "endTimeUnixNano": "1796904696519853291",
+              "attributes": [
+                {
+                  "key": "client.address",
+                  "value": {
+                    "stringValue": "127.0.0.1"
+                  }
+                },
+                {
+                  "key": "http.request.method",
+                  "value": {
+                    "stringValue": "GET"
+                  }
+                },
+                {
+                  "key": "http.response.body.size",
+                  "value": {
+                    "intValue": "40"
+                  }
+                },
+                {
+                  "key": "http.response.status_code",
+                  "value": {
+                    "intValue": "200"
+                  }
+                },
+                {
+                  "key": "http.route",
+                  "value": {
+                    "stringValue": "/dispatch"
+                  }
+                },
+                {
+                  "key": "network.peer.address",
+                  "value": {
+                    "stringValue": "127.0.0.1"
+                  }
+                },
+                {
+                  "key": "network.peer.port",
+                  "value": {
+                    "intValue": "39498"
+                  }
+                },
+                {
+                  "key": "network.protocol.version",
+                  "value": {
+                    "stringValue": "1.1"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "localhost"
+                  }
+                },
+                {
+                  "key": "server.port",
+                  "value": {
+                    "intValue": "8080"
+                  }
+                },
+                {
+                  "key": "url.path",
+                  "value": {
+                    "stringValue": "/dispatch"
+                  }
+                },
+                {
+                  "key": "url.scheme",
+                  "value": {
+                    "stringValue": "http"
+                  }
+                },
+                {
+                  "key": "user_agent.original",
+                  "value": {
+                    "stringValue": "curl/8.5.0"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696519814072",
+                  "name": "Dispatch successful",
+                  "attributes": [
+                    {
+                      "key": "driver",
+                      "value": {
+                        "stringValue": "T772835C"
+                      }
+                    },
+                    {
+                      "key": "eta",
+                      "value": {
+                        "stringValue": "2m0s"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696098965686",
+                  "name": "Finding nearest drivers",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "location",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696326058360",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "484,515"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696326071318",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "701,2"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696326263441",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "552,350"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696377366558",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "307,49"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696377570946",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "294,576"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696385083744",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "466,900"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696410903526",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "594,467"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696434081576",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "675,927"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696437937268",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "713,943"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696468641972",
+                  "name": "Finding route",
+                  "attributes": [
+                    {
+                      "key": "dropoff",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "pickup",
+                      "value": {
+                        "stringValue": "945,30"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696098893754",
+                  "name": "Found customer",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696325999806",
+                  "name": "Found drivers",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696519727033",
+                  "name": "Found routes",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904695820790692",
+                  "name": "Getting customer",
+                  "attributes": [
+                    {
+                      "key": "customer_id",
+                      "value": {
+                        "intValue": "731"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904695820736751",
+                  "name": "HTTP request received",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "method",
+                      "value": {
+                        "stringValue": "GET"
+                      }
+                    },
+                    {
+                      "key": "url",
+                      "value": {
+                        "stringValue": "/dispatch?customer=731&nonse=5200"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            }
+          ],
+          "scope": {
+            "name": "go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp",
+            "version": "0.72.0"
+          }
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "host.name",
+            "value": {
+              "stringValue": "vm"
+            }
+          },
+          {
+            "key": "os.type",
+            "value": {
+              "stringValue": "linux"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "driver"
+            }
+          },
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "go"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.47.0"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "spans": [
+            {
+              "traceId": "6efdf7b44fddbba148ec9fdbdc52612e",
+              "spanId": "6e0ca8ce1058f753",
+              "parentSpanId": "1949d867af3eddb9",
+              "flags": 769,
+              "name": "driver.DriverService/FindNearest",
+              "kind": 2,
+              "startTimeUnixNano": "1796904696099259977",
+              "endTimeUnixNano": "1796904696325705773",
+              "attributes": [
+                {
+                  "key": "rpc.method",
+                  "value": {
+                    "stringValue": "driver.DriverService/FindNearest"
+                  }
+                },
+                {
+                  "key": "rpc.response.status_code",
+                  "value": {
+                    "stringValue": "OK"
+                  }
+                },
+                {
+                  "key": "rpc.system.name",
+                  "value": {
+                    "stringValue": "grpc"
+                  }
+                },
+                {
+                  "key": "server.address",
+                  "value": {
+                    "stringValue": "127.0.0.1"
+                  }
+                },
+                {
+                  "key": "server.port",
+                  "value": {
+                    "intValue": "8082"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1796904696156561824",
+                  "name": "Retrying GetDriver after error",
+                  "attributes": [
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    },
+                    {
+                      "key": "retry_no",
+                      "value": {
+                        "intValue": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696229935464",
+                  "name": "Retrying GetDriver after error",
+                  "attributes": [
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    },
+                    {
+                      "key": "retry_no",
+                      "value": {
+                        "intValue": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696299479675",
+                  "name": "Retrying GetDriver after error",
+                  "attributes": [
+                    {
+                      "key": "error",
+                      "value": {
+                        "stringValue": "redis timeout"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "error"
+                      }
+                    },
+                    {
+                      "key": "retry_no",
+                      "value": {
+                        "intValue": "1"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696325558725",
+                  "name": "Search successful",
+                  "attributes": [
+                    {
+                      "key": "driver_count",
+                      "value": {
+                        "intValue": "10"
+                      }
+                    },
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "locations",
+                      "value": {
+                        "stringValue": "[{\"driverID\":\"T788453C\",\"location\":\"701,2\"},{\"driverID\":\"T734974C\",\"location\":\"552,350\"},{\"driverID\":\"T772835C\",\"location\":\"484,515\"},{\"driverID\":\"T792219C\",\"location\":\"307,49\"},{\"driverID\":\"T767762C\",\"location\":\"294,576\"},{\"driverID\":\"T706534C\",\"location\":\"466,900\"},{\"driverID\":\"T709991C\",\"location\":\"594,467\"},{\"driverID\":\"T731169C\",\"location\":\"675,927\"},{\"driverID\":\"T701446C\",\"location\":\"713,943\"},{\"driverID\":\"T787846C\",\"location\":\"945,30\"}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1796904696099298617",
+                  "name": "Searching for nearby drivers",
+                  "attributes": [
+                    {
+                      "key": "level",
+                      "value": {
+                        "stringValue": "info"
+                      }
+                    },
+                    {
+                      "key": "location",
+                      "value": {
+                        "stringValue": "728,326"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {}
+            }
+          ],
+          "scope": {
+            "name": "go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc",
+            "version": "0.72.0"
+          }
+        }
+      ]
+    }
+  ]
+}
