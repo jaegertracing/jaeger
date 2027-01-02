@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"strings"
 	"time"
 
@@ -60,7 +61,13 @@ func (h *findTracesHandler) handle(
 		return nil, types.FindTracesOutput{}, err
 	}
 
-	var output types.FindTracesOutput
+	// The search asks for one trace more than the limit: a trace beyond it shows the page was cut.
+	limit := query.SearchDepth
+	if query.SearchDepth < math.MaxUint32 {
+		query.SearchDepth++
+	}
+
+	output := types.FindTracesOutput{Limit: limit}
 	for chunk, err := range h.queryService.FindTraceSummaries(ctx, query) {
 		if err != nil {
 			if len(output.Traces) == 0 {
@@ -73,12 +80,13 @@ func (h *findTracesHandler) handle(
 			return nil, output, nil
 		}
 		for i := range chunk.Results {
-			output.Traces = append(output.Traces, toMCPTraceSummary(chunk.Results[i]))
-			// The depth is the statement's LIMIT, defaulted and capped, so a backend
+			// The limit is the statement's LIMIT, defaulted and capped, so a backend
 			// that treats the depth as a hint and returns more does not grow the page.
-			if uint64(len(output.Traces)) >= uint64(query.SearchDepth) {
+			if uint64(len(output.Traces)) >= uint64(limit) {
+				output.Truncated = true
 				return nil, output, nil
 			}
+			output.Traces = append(output.Traces, toMCPTraceSummary(chunk.Results[i]))
 		}
 	}
 	return nil, output, nil
