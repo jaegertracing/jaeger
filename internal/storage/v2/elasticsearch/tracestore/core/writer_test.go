@@ -444,6 +444,24 @@ func TestSpanWriter_RejectedSpansError(t *testing.T) {
 		assert.Equal(t, 1, rejected.Unidentified)
 	})
 
+	t.Run("span with short ids is unidentified", func(t *testing.T) {
+		bad := dbmodel.Span{
+			TraceID:       "0000000000000001", // 16 chars instead of 32
+			SpanID:        "00000001",         // 8 chars instead of 16
+			OperationName: "op",
+			Process:       dbmodel.Process{ServiceName: "svc"},
+		}
+
+		fake := &fakeBatchWriter{errFor: rejecting(false, nil, 1)}
+		writer := newSpanWriterWith(fake)
+
+		var rejected *tracestore.RejectedSpansError
+		require.ErrorAs(t, writer.WriteSpans(context.Background(), []dbmodel.Span{bad}), &rejected)
+
+		assert.Empty(t, rejected.Spans)
+		assert.Equal(t, 1, rejected.Unidentified)
+	})
+
 	t.Run("other errors pass through", func(t *testing.T) {
 		sentinel := errors.New("connection refused")
 		fake := &fakeBatchWriter{err: sentinel}

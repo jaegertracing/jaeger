@@ -38,13 +38,13 @@ func TestTraceID_ToOTEL(t *testing.T) {
 			name:     "trace ID too long",
 			input:    "0102030405060708090a0b0c0d0e0f1011",
 			expected: pcommon.TraceID{},
-			errMsg:   "trace ID from DB is NOT 32 chars",
+			errMsg:   "trace ID from DB must be 32 chars",
 		},
 		{
-			name:     "trace ID too short",
-			input:    "090a0b0c0d0e0f10",
+			name:     "legacy 64-bit trace ID",
+			input:    "0000000000000001",
 			expected: pcommon.TraceID{},
-			errMsg:   "trace ID from DB is NOT 32 chars",
+			errMsg:   "trace ID from DB must be 32 chars",
 		},
 	}
 
@@ -86,13 +86,13 @@ func TestSpanID_ToOTEL(t *testing.T) {
 			name:     "span ID too long",
 			input:    "010203040506070809",
 			expected: pcommon.SpanID{},
-			errMsg:   "span ID from DB is NOT 16 chars",
+			errMsg:   "span ID from DB must be 16 chars",
 		},
 		{
-			name:     "span ID too short",
-			input:    "05060708",
+			name:     "legacy 16-bit trace ID",
+			input:    "00000001",
 			expected: pcommon.SpanID{},
-			errMsg:   "span ID from DB is NOT 16 chars",
+			errMsg:   "span ID from DB must be 16 chars",
 		},
 	}
 

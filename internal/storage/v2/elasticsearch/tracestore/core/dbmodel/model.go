@@ -29,7 +29,7 @@ func (t TraceID) ToOTEL() (pcommon.TraceID, error) {
 	var traceID [16]byte
 	traceIDHex := string(t)
 	if len(traceIDHex) != 32 {
-		return pcommon.TraceID{}, fmt.Errorf("trace ID from DB is NOT 32 chars: %d chars", len(traceIDHex))
+		return pcommon.TraceID{}, fmt.Errorf("trace ID from DB must be 32 chars, got %d chars", len(traceIDHex))
 	}
 	traceBytes, err := hex.DecodeString(traceIDHex)
 	if err != nil {
@@ -44,7 +44,7 @@ func (s SpanID) ToOTEL() (pcommon.SpanID, error) {
 	var spanID [8]byte
 	spanIDHex := string(s)
 	if len(spanIDHex) != 16 {
-		return pcommon.SpanID{}, fmt.Errorf("span ID from DB is NOT 16 chars: %d chars", len(spanIDHex))
+		return pcommon.SpanID{}, fmt.Errorf("span ID from DB must be 16 chars, got %d chars", len(spanIDHex))
 	}
 	spanIDBytes, err := hex.DecodeString(spanIDHex)
 	if err != nil {
