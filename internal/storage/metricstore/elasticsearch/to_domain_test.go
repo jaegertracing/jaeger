@@ -18,7 +18,9 @@ import (
 )
 
 func TestCreateNewTranslator(t *testing.T) {
-	translator := NewTranslator(bucketsToCallRate)
+	translator := NewTranslator(func(buckets []esclient.HistogramBucket) []*Pair {
+		return bucketsToCallRate(buckets, time.Minute)
+	})
 	require.NotNil(t, translator)
 }
 

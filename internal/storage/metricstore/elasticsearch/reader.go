@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -90,7 +91,7 @@ func (r MetricsReader) GetLatencies(ctx context.Context, params *metricstore.Lat
 	translator := NewTranslator(func(
 		buckets []esclient.HistogramBucket,
 	) []*Pair {
-		return bucketsToLatencies(buckets, params.Quantile*100)
+		return bucketsToLatencies(buckets, *params.Step, params.Quantile*100)
 	})
 	rawMetricFamily, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
 	if err != nil {
@@ -124,7 +125,9 @@ func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.Cal
 		return nil, err
 	}
 	// Convert search results into raw metric family using translator
-	translator := NewTranslator(bucketsToCallRate)
+	translator := NewTranslator(func(buckets []esclient.HistogramBucket) []*Pair {
+		return bucketsToCallRate(buckets, *params.Step)
+	})
 	rawMetricFamily, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
 	if err != nil {
 		return nil, err
@@ -156,7 +159,9 @@ func (r MetricsReader) GetErrorRates(ctx context.Context, params *metricstore.Er
 		return nil, err
 	}
 	// Convert search results into raw metric family using translator
-	translator := NewTranslator(bucketsToCallRate)
+	translator := NewTranslator(func(buckets []esclient.HistogramBucket) []*Pair {
+		return bucketsToCallRate(buckets, *params.Step)
+	})
 	rawErrorsMetrics, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
 	if err != nil {
 		return nil, err
@@ -177,8 +182,11 @@ func (MetricsReader) GetDimensions(context.Context) ([]metricstore.Dimension, er
 	return nil, nil
 }
 
-// bucketsToPoints is a helper function for getting points value from ES AGG bucket
-func bucketsToPoints(buckets []esclient.HistogramBucket, valueExtractor func(esclient.HistogramBucket) float64) []*Pair {
+// bucketsToPoints is a helper function for getting points value from ES AGG bucket.
+// The key of a bucket is its lower bound, and a data point carries the upper
+// bound of its window (RFC 0027), so the timestamp of a point is the key plus
+// one step.
+func bucketsToPoints(buckets []esclient.HistogramBucket, step time.Duration, valueExtractor func(esclient.HistogramBucket) float64) []*Pair {
 	var points []*Pair
 
 	for _, bucket := range buckets {
@@ -192,14 +200,14 @@ func bucketsToPoints(buckets []esclient.HistogramBucket, valueExtractor func(esc
 		}
 
 		points = append(points, &Pair{
-			TimeStamp: bucket.Key,
+			TimeStamp: bucket.Key + step.Milliseconds(),
 			Value:     value,
 		})
 	}
 	return points
 }
 
-func bucketsToCallRate(buckets []esclient.HistogramBucket) []*Pair {
+func bucketsToCallRate(buckets []esclient.HistogramBucket, step time.Duration) []*Pair {
 	valueExtractor := func(bucket esclient.HistogramBucket) float64 {
 		value, ok := bucket.Metric(culmuAggName)
 		if !ok || value == nil {
@@ -207,10 +215,10 @@ func bucketsToCallRate(buckets []esclient.HistogramBucket) []*Pair {
 		}
 		return *value
 	}
-	return bucketsToPoints(buckets, valueExtractor)
+	return bucketsToPoints(buckets, step, valueExtractor)
 }
 
-func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue float64) []*Pair {
+func bucketsToLatencies(buckets []esclient.HistogramBucket, step time.Duration, percentileValue float64) []*Pair {
 	valueExtractor := func(bucket esclient.HistogramBucket) float64 {
 		percentiles, ok := bucket.Percentiles(percentilesAggName)
 		if !ok {
@@ -223,7 +231,7 @@ func bucketsToLatencies(buckets []esclient.HistogramBucket, percentileValue floa
 		}
 		return aggMapValue
 	}
-	return bucketsToPoints(buckets, valueExtractor)
+	return bucketsToPoints(buckets, step, valueExtractor)
 }
 
 // executeSearch performs the Elasticsearch search.
@@ -252,10 +260,20 @@ func calculateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange, err
 	startTime := endTime.Add(-*params.Lookback)
 
 	return TimeRange{
-		startTimeMillis:         startTime.UnixMilli(),
-		endTimeMillis:           endTime.UnixMilli(),
+		startTimeMillis: startTime.UnixMilli(),
+		// Spans are stored in milliseconds and the upper bound is excluded, so a
+		// fractional upper bound is rounded up (RFC 0027 section 3.6).
+		endTimeMillis:           ceilToMillis(endTime),
 		extendedStartTimeMillis: startTime.UnixMilli(),
 	}, nil
+}
+
+func ceilToMillis(t time.Time) int64 {
+	ms := t.UnixMilli()
+	if t.After(time.UnixMilli(ms)) {
+		ms++
+	}
+	return ms
 }
 
 func calculateRateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange, error) {
@@ -266,6 +284,11 @@ func calculateRateTimeRange(params *metricstore.BaseQueryParameters) (TimeRange,
 	if params.RatePer == nil {
 		return TimeRange{}, errors.New("invalid parameters: RatePer is required")
 	}
-	timeRange.extendedStartTimeMillis -= params.RatePer.Milliseconds()
+	if params.Step == nil {
+		return TimeRange{}, errors.New("invalid parameters: Step is required")
+	}
+	// The rate of the first data point needs the cumulative values of the
+	// whole steps of its window before it.
+	timeRange.extendedStartTimeMillis -= int64(rateLookbackSteps(*params)) * params.Step.Milliseconds()
 	return timeRange, nil
 }

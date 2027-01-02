@@ -24,7 +24,7 @@
         },
         "date_histogram": {
           "extended_bounds": {
-            "max": 1577934245000,
+            "max": 1577934244999,
             "min": 1577930645000
           },
           "field": "startTimeMillis",
@@ -55,7 +55,7 @@
               "startTimeMillis": {
                 "format": "epoch_millis",
                 "gte": 1577930645000,
-                "lte": 1577934245000
+                "lt": 1577934245000
               }
             }
           }
