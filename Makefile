@@ -221,6 +221,20 @@ lint-fmt: $(GOFUMPT)
 	@$(GOFUMPT) -d -e $(ALL_SRC) >> $(FMT_LOG) || true
 	@[ ! -s "$(FMT_LOG)" ] || (echo "Formatting check failed. Please run 'make fmt'" && head -100 $(FMT_LOG) && false)
 
+# The api_v3 response fixtures pin the JSON shape of each endpoint. A third-party
+# OpenAPI validator, packaged in a container so the Go module takes no dependency
+# on it, checks that every fixture is a valid response for its operation.
+OPENAPI_VALIDATOR_IMAGE ?= jaegertracing/api-v3-openapi-validator:latest
+OPENAPI_VALIDATOR_DIR := $(SRC_ROOT)/scripts/openapi
+
+.PHONY: lint-openapi
+lint-openapi:
+	@test -f $(SRC_ROOT)/idl/swagger/api_v3/query_service.openapi.yaml || \
+		(echo "ERROR: OpenAPI document is missing; run 'git submodule update --init idl'" && false)
+	@echo "Validating api_v3 response fixtures against the OpenAPI document"
+	$(DOCKER) build --quiet -t $(OPENAPI_VALIDATOR_IMAGE) $(OPENAPI_VALIDATOR_DIR)
+	$(DOCKER) run --rm -v "$(SRC_ROOT):/repo:ro" $(OPENAPI_VALIDATOR_IMAGE) /repo
+
 .PHONY: lint-semconv
 lint-semconv:
 	./scripts/lint/check-semconv-version.sh
