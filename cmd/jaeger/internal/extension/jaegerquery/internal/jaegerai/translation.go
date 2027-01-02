@@ -262,3 +262,16 @@ func flattenToolResultContent(raw any) string {
 	}
 	return string(payload)
 }
+
+// toolCallContentText joins the text blocks of an ACP tool call's content with
+// "\n", like flattenToolResultContent does for an MCP envelope. Other blocks
+// have no string form and are skipped.
+func toolCallContentText(blocks []acp.ToolCallContent) string {
+	texts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if block.Content != nil && block.Content.Content.Text != nil {
+			texts = append(texts, block.Content.Content.Text.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
