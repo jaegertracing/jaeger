@@ -454,3 +454,351 @@ func TestConvertSpanKinds(t *testing.T) {
 		})
 	}
 }
+
+func TestLookbackBuckets(t *testing.T) {
+	tests := []struct {
+		name    string
+		step    uint64
+		ratePer *time.Duration
+		want    int
+	}{
+		{name: "nil RatePer", step: 60, ratePer: nil, want: 1},
+		{name: "RatePer narrower than step", step: 60, ratePer: ptr(30 * time.Second), want: 1},
+		{name: "RatePer equal to step", step: 60, ratePer: ptr(time.Minute), want: 1},
+		{name: "RatePer exact multiple of step", step: 60, ratePer: ptr(3 * time.Minute), want: 3},
+		{name: "RatePer rounds up to next step", step: 60, ratePer: ptr(90 * time.Second), want: 2},
+		{name: "zero step", step: 0, ratePer: ptr(time.Minute), want: 1},
+		{name: "zero RatePer", step: 60, ratePer: ptr(time.Duration(0)), want: 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, lookbackBuckets(tt.step, tt.ratePer))
+		})
+	}
+}
+
+func TestAlignDown(t *testing.T) {
+	tests := []struct {
+		name     string
+		unixSecs int64
+		step     int64
+		want     int64
+	}{
+		{name: "already aligned", unixSecs: 1735732800, step: 60, want: 1735732800},
+		{name: "before the epoch rounds down, not toward zero", unixSecs: -1, step: 60, want: -60},
+		{name: "rounds down to previous bucket", unixSecs: 1735732859, step: 60, want: 1735732800},
+		{name: "one second past a bucket", unixSecs: 1735732801, step: 60, want: 1735732800},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, alignDown(tt.unixSecs, tt.step))
+		})
+	}
+}
+
+// TestGetCallRates_NoRatePer_UnchangedBehavior pins down that a nil (or
+// narrower-than-step) RatePer takes the exact pre-existing codepath: the
+// divided-in-SQL SelectCallRates query, not the new raw-count query.
+func TestGetCallRates_NoRatePer_UnchangedBehavior(t *testing.T) {
+	ts := time.Date(2025, 1, 1, 11, 30, 0, 0, time.UTC)
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallRates: {
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data:   []metricsRow{{Timestamp: ts, ServiceName: "frontend", Value: 1.5}},
+					ScanFn: scanMetricsRowFn,
+				},
+			},
+		},
+	}
+	result, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: testQueryParams,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedQueries, 1)
+	assert.Contains(t, drv.RecordedQueries[0], "count(*) / ?")
+	require.Len(t, result.Metrics, 1)
+	require.Len(t, result.Metrics[0].MetricPoints, 1)
+	assert.InDelta(t, 1.5, result.Metrics[0].MetricPoints[0].GetGaugeValue().GetDoubleValue(), 0.001)
+}
+
+// TestGetCallRates_RatePerSmoothing exercises the new windowed path end to
+// end: RatePer=3m wider than Step=1m means lookback=3, so the reader should
+// query 2 extra 1-minute buckets of history before the requested start, then
+// return a rate smoothed over 3-minute (180s) windows.
+//
+// frontend's raw per-bucket counts, 11:53 through 11:59 (one per minute):
+// 3, _, 6, 3, 9, 3, 6 - the 11:54 bucket has no row at all (a quiet minute,
+// not a zero explicitly returned by ClickHouse), checking that a gap is
+// treated as 0 calls rather than skipped. Hand-computed sums over the
+// trailing 3-bucket window, divided by 180s:
+//
+//	11:55: (3+0+6)/180  = 0.05
+//	11:56: (0+6+3)/180  = 0.05
+//	11:57: (6+3+9)/180  = 0.1
+//	11:58: (3+9+3)/180  = 0.08333...
+//	11:59: (9+3+6)/180  = 0.1
+//
+// 11:53 and 11:54 only fill the first windows and aren't emitted.
+func TestGetCallRates_RatePerSmoothing(t *testing.T) {
+	bucket := func(hh, mm int) time.Time {
+		return time.Date(2025, 1, 1, hh, mm, 0, 0, time.UTC)
+	}
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCounts: {
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data: []metricsRow{
+						{Timestamp: bucket(11, 53), ServiceName: "frontend", Value: 3},
+						// 11:54 deliberately omitted - simulates a quiet bucket.
+						{Timestamp: bucket(11, 55), ServiceName: "frontend", Value: 6},
+						{Timestamp: bucket(11, 56), ServiceName: "frontend", Value: 3},
+						{Timestamp: bucket(11, 57), ServiceName: "frontend", Value: 9},
+						{Timestamp: bucket(11, 58), ServiceName: "frontend", Value: 3},
+						{Timestamp: bucket(11, 59), ServiceName: "frontend", Value: 6},
+					},
+					ScanFn: scanMetricsRowFn,
+				},
+			},
+		},
+	}
+
+	params := metricstore.BaseQueryParameters{
+		ServiceNames: []string{"frontend"},
+		EndTime:      ptr(bucket(12, 0)),
+		Lookback:     ptr(5 * time.Minute),
+		Step:         ptr(time.Minute),
+		RatePer:      ptr(3 * time.Minute),
+		SpanKinds:    []string{"SPAN_KIND_SERVER"},
+	}
+	result, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, drv.RecordedQueries, 1)
+	assert.Contains(t, drv.RecordedQueries[0], sql.SelectCallCounts)
+	// ClickHouse count() is UInt64, which the driver will not scan into a float64.
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
+	recordedArgs := drv.RecordedArgs[0]
+	require.Len(t, recordedArgs, 5)
+	assert.Equal(t, uint64(60), recordedArgs[0])
+	assert.Equal(t, bucket(11, 53).UnixNano(), recordedArgs[1], "query should start 2 buckets before the requested start to fill the lookback window")
+	assert.Equal(t, bucket(12, 0).UnixNano(), recordedArgs[2])
+
+	require.Len(t, result.Metrics, 1)
+	points := result.Metrics[0].MetricPoints
+	require.Len(t, points, 5)
+
+	wantTimestamps := []time.Time{bucket(11, 55), bucket(11, 56), bucket(11, 57), bucket(11, 58), bucket(11, 59)}
+	wantValues := []float64{0.05, 0.05, 0.1, 15.0 / 180.0, 0.1}
+	for i, p := range points {
+		gotTS := time.Unix(p.GetTimestamp().GetSeconds(), 0).UTC()
+		assert.Equal(t, wantTimestamps[i], gotTS, "point %d timestamp", i)
+		assert.InDelta(t, wantValues[i], p.GetGaugeValue().GetDoubleValue(), 1e-9, "point %d value", i)
+	}
+}
+
+// windowedParams is a RatePer=3m query over 11:55 to 12:00 at a 1m step.
+func windowedParams() metricstore.BaseQueryParameters {
+	return metricstore.BaseQueryParameters{
+		ServiceNames: []string{"frontend"},
+		EndTime:      ptr(time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)),
+		Lookback:     ptr(5 * time.Minute),
+		Step:         ptr(time.Minute),
+		RatePer:      ptr(3 * time.Minute),
+		SpanKinds:    []string{"SPAN_KIND_SERVER"},
+	}
+}
+
+func TestGetCallRates_RatePerGroupByOperation(t *testing.T) {
+	bucket := func(mm int) time.Time { return time.Date(2025, 1, 1, 11, mm, 0, 0, time.UTC) }
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCountsByOperation: {
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data: []metricsRow{
+						{Timestamp: bucket(55), ServiceName: "frontend", Operation: "GET /", Value: 6},
+						{Timestamp: bucket(56), ServiceName: "frontend", Operation: "GET /", Value: 3},
+						{Timestamp: bucket(57), ServiceName: "frontend", Operation: "GET /", Value: 9},
+						{Timestamp: bucket(55), ServiceName: "frontend", Operation: "POST /", Value: 18},
+					},
+					ScanFn: scanMetricsRowWithOpFn,
+				},
+			},
+		},
+	}
+	params := windowedParams()
+	params.GroupByOperation = true
+	result, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+
+	require.Len(t, drv.RecordedQueries, 1)
+	assert.Contains(t, drv.RecordedQueries[0], "name,")
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
+	assert.Equal(t, "service_operation_call_rate", result.Name)
+	require.Len(t, result.Metrics, 2)
+
+	byOp := map[string][]*metrics.MetricPoint{}
+	for _, m := range result.Metrics {
+		require.Len(t, m.Labels, 2)
+		assert.Equal(t, "service_name", m.Labels[0].Name)
+		assert.Equal(t, "operation", m.Labels[1].Name)
+		byOp[m.Labels[1].Value] = m.MetricPoints
+	}
+	// GET /: 11:55 (6), 11:56 (6+3), 11:57 (6+3+9), then 11:55 slides out of
+	// the 3-bucket window at 11:58 and the later buckets are quiet.
+	get := byOp["GET /"]
+	require.Len(t, get, 5)
+	assert.InDelta(t, 6.0/180.0, get[0].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 9.0/180.0, get[1].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 18.0/180.0, get[2].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 12.0/180.0, get[3].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 9.0/180.0, get[4].GetGaugeValue().GetDoubleValue(), 1e-9)
+	post := byOp["POST /"]
+	require.Len(t, post, 5)
+	assert.InDelta(t, 18.0/180.0, post[0].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 18.0/180.0, post[2].GetGaugeValue().GetDoubleValue(), 1e-9)
+	assert.InDelta(t, 0.0, post[3].GetGaugeValue().GetDoubleValue(), 1e-9)
+}
+
+// A filtered call is refused on the RatePer path too, and storage is never
+// queried.
+func TestGetCallRates_RatePerFiltersUnsupported(t *testing.T) {
+	params := windowedParams()
+	params.Filters = map[string]string{"deployment.environment": "prod"}
+	got, err := NewReader(nil).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	assert.Nil(t, got)
+}
+
+// When start is not on a step boundary the bucket that contains it is still
+// returned, as on the single-query path, and the query reaches back far
+// enough to fill its window.
+func TestGetCallRates_RatePerUnalignedStart(t *testing.T) {
+	bucket := func(mm int) time.Time { return time.Date(2025, 1, 1, 11, mm, 0, 0, time.UTC) }
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCounts: {
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data: []metricsRow{
+						{Timestamp: bucket(52), ServiceName: "frontend", Value: 3},
+						{Timestamp: bucket(53), ServiceName: "frontend", Value: 3},
+						{Timestamp: bucket(54), ServiceName: "frontend", Value: 6},
+					},
+					ScanFn: scanMetricsRowFn,
+				},
+			},
+		},
+	}
+	params := windowedParams()
+	params.Lookback = ptr(5*time.Minute + 30*time.Second) // start = 11:54:30
+	result, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+
+	// 11:54 holds start, so the query begins 2 buckets earlier, at 11:52.
+	assert.Equal(t, bucket(52).UnixNano(), drv.RecordedArgs[0][1])
+	require.Len(t, result.Metrics, 1)
+	points := result.Metrics[0].MetricPoints
+	require.Len(t, points, 6, "11:54 through 11:59")
+	assert.Equal(t, bucket(54).Unix(), points[0].GetTimestamp().GetSeconds())
+	assert.InDelta(t, 12.0/180.0, points[0].GetGaugeValue().GetDoubleValue(), 1e-9) // 3+3+6
+}
+
+func TestGetCallRates_RatePerClampsWindowOutsideUnixNanoRange(t *testing.T) {
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCounts: {Rows: &clickhousetest.Rows[metricsRow]{}},
+		},
+	}
+	params := windowedParams()
+	params.EndTime = ptr(time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC))
+	_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedArgs, 1)
+	assert.Equal(t, int64(math.MaxInt64), drv.RecordedArgs[0][2])
+}
+
+// RatePer equal to a fractional Step is not wider than Step, even though Step
+// is truncated to whole seconds for the query.
+func TestGetCallRates_RatePerEqualFractionalStepUsesSingleQuery(t *testing.T) {
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallRates: {Rows: &clickhousetest.Rows[metricsRow]{}},
+		},
+	}
+	params := testQueryParams
+	params.Step = ptr(2500 * time.Millisecond)
+	params.RatePer = ptr(2500 * time.Millisecond)
+	_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedQueries, 1)
+	assert.Contains(t, drv.RecordedQueries[0], "count(*) / ?")
+}
+
+func TestGetCallRates_RatePerErrors(t *testing.T) {
+	errorTests := []struct {
+		name     string
+		response *clickhousetest.QueryResponse
+		err      string
+	}{
+		{
+			name:     "query error",
+			response: &clickhousetest.QueryResponse{Err: assert.AnError},
+			err:      "failed to query",
+		},
+		{
+			name: "scan error",
+			response: &clickhousetest.QueryResponse{
+				Rows: &clickhousetest.Rows[metricsRow]{
+					Data:    []metricsRow{{ServiceName: "frontend"}},
+					ScanErr: assert.AnError,
+				},
+			},
+			err: "failed to scan metrics row",
+		},
+	}
+	for _, tt := range errorTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Cleanup(tt.response.Reset)
+			drv := &clickhousetest.Driver{
+				QueryResponses: map[string]*clickhousetest.QueryResponse{
+					sql.SelectCallCounts: tt.response,
+				},
+			}
+			_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+				BaseQueryParameters: windowedParams(),
+			})
+			require.ErrorContains(t, err, tt.err)
+		})
+	}
+}
+
+// With no Step the default 60s step applies, so a RatePer over a minute takes
+// the windowed path.
+func TestGetCallRates_RatePerWithDefaultStep(t *testing.T) {
+	drv := &clickhousetest.Driver{
+		QueryResponses: map[string]*clickhousetest.QueryResponse{
+			sql.SelectCallCounts: {Rows: &clickhousetest.Rows[metricsRow]{}},
+		},
+	}
+	params := windowedParams()
+	params.Step = nil
+	_, err := NewReader(drv).GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{
+		BaseQueryParameters: params,
+	})
+	require.NoError(t, err)
+	require.Len(t, drv.RecordedArgs, 1)
+	assert.Equal(t, uint64(60), drv.RecordedArgs[0][0])
+	assert.Contains(t, drv.RecordedQueries[0], "toFloat64(count(*))")
+}
