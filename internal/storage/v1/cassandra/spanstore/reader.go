@@ -282,17 +282,16 @@ func (s *SpanReader) FindTraceIDs(ctx context.Context, traceQuery *tracestore.Tr
 		return nil, err
 	}
 
-	var traceIDs []dbmodel.TraceID
-	for t := range dbTraceIDs {
-		if uint64(len(traceIDs)) >= uint64(traceQuery.SearchDepth) {
-			break
-		}
-		traceIDs = append(traceIDs, t)
+	// The index queries return the newest rows first and dbTraceIDs keeps that
+	// order, so its first SearchDepth trace IDs are the most recent traces.
+	traceIDs := dbTraceIDs.TraceIDs()
+	if uint64(len(traceIDs)) > uint64(traceQuery.SearchDepth) {
+		traceIDs = traceIDs[:traceQuery.SearchDepth]
 	}
 	return traceIDs, nil
 }
 
-func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *tracestore.TraceQueryParams) (*dbmodel.UniqueTraceIDs, error) {
 	// See docs/adr/001-cassandra-find-traces-duration.md for rationale: duration queries use the duration_index
 	// and are handled as a separate path. validateQuery has already refused a query that also has tags.
 	if traceQuery.DurationMin != 0 || traceQuery.DurationMax != 0 {
@@ -309,7 +308,7 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 			if err != nil {
 				return nil, err
 			}
-			return dbmodel.IntersectTraceIDs([]dbmodel.UniqueTraceIDs{
+			return dbmodel.IntersectTraceIDs([]*dbmodel.UniqueTraceIDs{
 				traceIds,
 				tagTraceIds,
 			}), nil
@@ -322,11 +321,11 @@ func (s *SpanReader) findTraceIDsFromQuery(ctx context.Context, traceQuery *trac
 	return s.queryByService(ctx, traceQuery)
 }
 
-func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.TraceQueryParams) (*dbmodel.UniqueTraceIDs, error) {
 	ctx, span := s.startSpanForQuery(ctx, "queryByTagsAndLogs", queryByTag)
 	defer span.End()
 
-	results := make([]dbmodel.UniqueTraceIDs, 0, tq.Attributes.Len())
+	results := make([]*dbmodel.UniqueTraceIDs, 0, tq.Attributes.Len())
 	for k, v := range tq.Attributes.All() {
 		_, childSpan := s.tracer.Start(ctx, "queryByTag")
 		childSpan.SetAttributes(
@@ -352,11 +351,11 @@ func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.Trac
 	return dbmodel.IntersectTraceIDs(results), nil
 }
 
-func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore.TraceQueryParams) (*dbmodel.UniqueTraceIDs, error) {
 	ctx, span := s.startSpanForQuery(ctx, "queryByDuration", queryByDuration)
 	defer span.End()
 
-	results := dbmodel.UniqueTraceIDs{}
+	results := &dbmodel.UniqueTraceIDs{}
 
 	minDurationMicros := traceQuery.DurationMin.Nanoseconds() / int64(time.Microsecond/time.Nanosecond)
 	maxDurationMicros := (time.Hour * 24).Nanoseconds() / int64(time.Microsecond/time.Nanosecond)
@@ -404,9 +403,9 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 
 		// Buckets are walked from the newest, so once the search depth is
 		// filled the older buckets cannot add anything that would be returned.
-		for traceID := range t {
+		for _, traceID := range t.TraceIDs() {
 			results.Add(traceID)
-			if uint64(len(results)) == uint64(traceQuery.SearchDepth) {
+			if uint64(len(results.TraceIDs())) == uint64(traceQuery.SearchDepth) {
 				return results, nil
 			}
 		}
@@ -414,7 +413,7 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 	return results, nil
 }
 
-func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tracestore.TraceQueryParams) (*dbmodel.UniqueTraceIDs, error) {
 	_, span := s.startSpanForQuery(ctx, "queryByServiceNameAndOperation", queryByServiceAndOperationName)
 	defer span.End()
 	query := s.session.Query(
@@ -428,7 +427,7 @@ func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tra
 	return s.executeQuery(span, query, s.metrics.queryServiceOperationIndex)
 }
 
-func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQueryParams) (*dbmodel.UniqueTraceIDs, error) {
 	_, span := s.startSpanForQuery(ctx, "queryByService", queryByServiceAndOperationName)
 	defer span.End()
 	query := s.session.Query(
@@ -441,10 +440,10 @@ func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQue
 	return s.executeQuery(span, query, s.metrics.queryServiceNameIndex)
 }
 
-func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (*dbmodel.UniqueTraceIDs, error) {
 	start := time.Now()
 	i := query.Iter()
-	retMe := dbmodel.UniqueTraceIDs{}
+	retMe := &dbmodel.UniqueTraceIDs{}
 	var traceID dbmodel.TraceID
 	for i.Scan(&traceID) {
 		retMe.Add(traceID)

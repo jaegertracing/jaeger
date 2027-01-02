@@ -393,6 +393,112 @@ func TestSpanReaderFindTraceIDs(t *testing.T) {
 	}
 }
 
+// indexQuery returns a query whose rows name traceIDs, in that order.
+func indexQuery(traceIDs []dbmodel.TraceID) *mocks.Query {
+	iter := &mocks.Iterator{}
+	iter.EXPECT().Scan(mock.Anything).RunAndReturn(func(dest ...any) bool {
+		if len(traceIDs) == 0 {
+			return false
+		}
+		*dest[0].(*dbmodel.TraceID) = traceIDs[0]
+		traceIDs = traceIDs[1:]
+		return true
+	})
+	iter.EXPECT().Close().Return(nil)
+	query := &mocks.Query{}
+	query.EXPECT().PageSize(0).Return(query)
+	query.EXPECT().Iter().Return(iter)
+	return query
+}
+
+// Every index query returns its rows newest first, and a trace with several matching
+// spans has several rows. FindTraceIDs has to keep the order of the rows when it drops
+// repeated trace IDs and intersects the results of several queries, so that cutting
+// the result at the search depth keeps the most recent traces.
+func TestSpanReaderFindTraceIDsReturnsMostRecentTraces(t *testing.T) {
+	const depth = 10
+	// newest[i] is the (i+1)-th most recent trace.
+	newest := make([]dbmodel.TraceID, 4*depth)
+	for i := range newest {
+		newest[i] = dbmodel.TraceID{15: byte(i + 1)}
+	}
+	var withRepeats, everyOther []dbmodel.TraceID
+	for i, traceID := range newest {
+		withRepeats = append(withRepeats, traceID, traceID)
+		if i%2 == 0 {
+			everyOther = append(everyOther, traceID)
+		}
+	}
+
+	testCases := []struct {
+		caption   string
+		operation string
+		tags      []string // key, value pairs
+		duration  time.Duration
+		rows      map[string][]dbmodel.TraceID // by statement, or by tag key for queryByTag
+		expected  []dbmodel.TraceID
+	}{
+		{
+			caption:  "service",
+			rows:     map[string][]dbmodel.TraceID{queryByServiceName: withRepeats},
+			expected: newest[:depth],
+		},
+		{
+			caption:   "operation",
+			operation: "op",
+			rows:      map[string][]dbmodel.TraceID{queryByServiceAndOperationName: withRepeats},
+			expected:  newest[:depth],
+		},
+		{
+			caption:  "tags",
+			tags:     []string{"x", "1", "y", "2"},
+			rows:     map[string][]dbmodel.TraceID{"x": withRepeats, "y": everyOther},
+			expected: everyOther[:depth],
+		},
+		{
+			caption:   "operation and tags",
+			operation: "op",
+			tags:      []string{"x", "1"},
+			rows:      map[string][]dbmodel.TraceID{queryByServiceAndOperationName: everyOther, "x": withRepeats},
+			expected:  everyOther[:depth],
+		},
+		{
+			caption:  "duration",
+			duration: time.Second,
+			rows:     map[string][]dbmodel.TraceID{queryByDuration: withRepeats},
+			expected: newest[:depth],
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.caption, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				r.session.On("Query", mock.Anything, mock.Anything).Return(func(stmt string, values ...any) cassandra.Query {
+					if stmt == queryByTag {
+						return indexQuery(tc.rows[values[1].(string)])
+					}
+					return indexQuery(tc.rows[stmt])
+				})
+				now := time.Now()
+				query := &tracestore.TraceQueryParams{
+					ServiceName:   "service-a",
+					OperationName: tc.operation,
+					StartTimeMin:  now.Add(-30 * time.Minute),
+					StartTimeMax:  now,
+					DurationMin:   tc.duration,
+					SearchDepth:   depth,
+					Attributes:    pcommon.NewMap(),
+				}
+				for i := 0; i < len(tc.tags); i += 2 {
+					query.Attributes.PutStr(tc.tags[i], tc.tags[i+1])
+				}
+				traceIDs, err := r.reader.FindTraceIDs(context.Background(), query)
+				require.NoError(t, err)
+				assert.Equal(t, tc.expected, traceIDs)
+			})
+		})
+	}
+}
+
 func TestSpanReaderFindTraceIDsDurationStopsAtSearchDepth(t *testing.T) {
 	withSpanReader(t, func(r *spanReaderTest) {
 		// Every hourly bucket query returns one new trace ID: the iterator
