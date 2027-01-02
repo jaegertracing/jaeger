@@ -26,6 +26,10 @@ const (
 	traceIDSearchTimeRangeTest = "SearchTimeRange/TraceIDs"
 	spanSearchTimeRangeTest    = "SearchTimeRange/Spans"
 	summarySearchTimeRangeTest = "SearchTimeRange/TraceSummaries"
+	// writeIdempotencyTest retries one trace in split batches and expects each
+	// span stored once. A writer that appends every delivery, such as the
+	// memory store, does not satisfy it.
+	writeIdempotencyTest = "WriteIdempotency"
 
 	// Filter cases on built-in fields that a backend's lowering does not map, which the levels and
 	// operators of its FilterCapabilities are too coarse to say. A case on a level or an operator
@@ -248,6 +252,15 @@ func (c Capabilities) WithoutNonFiniteDoubles() Capabilities {
 	return c
 }
 
+// WithoutWriteIdempotency excuses a writer that stores a retried span again
+// instead of collapsing it onto the span already stored. The backward
+// compatibility scenarios use it because the corpus was written by an earlier
+// binary, whose writer the assertion cannot credit for the retry behavior.
+func (c Capabilities) WithoutWriteIdempotency() Capabilities {
+	c.skipList = append(append([]string(nil), c.skipList...), writeIdempotencyTest)
+	return c
+}
+
 // WithoutNumericAttributes declares a deployment that does not configure the typed-attribute
 // mapping (RFC 0015), so that an ordered comparison on an attribute is refused rather than answered. A suite
 // that runs with indices.spans.numeric_attributes off uses it.
@@ -276,6 +289,9 @@ func Memory() Capabilities {
 	return Capabilities{
 		searchIncludesUpperBound: true,
 		skipList: []string{
+			// The memory writer appends every delivery to the trace, so a
+			// retried span is stored again.
+			writeIdempotencyTest,
 			spanAttributeOrderingTest,
 		},
 	}
@@ -331,6 +347,9 @@ func ClickHouse() Capabilities {
 			spanAttributeOrderingTest,
 			// FindTraceIDs returns a single page and refuses a page token.
 			traceIDPaginationTest,
+			// The direct suite has no sampling store for ClickHouse.
+			"GetThroughput",
+			"GetLatestProbability",
 			// The dependency reader returns stored links, and nothing computes them from the traces.
 			dependenciesFromTracesTest,
 		},

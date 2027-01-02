@@ -79,6 +79,11 @@ type Corpus struct {
 	// SpanOrdering holds alternating resources, tied sort fields and duplicate occurrences.
 	SpanOrdering []ptrace.Traces
 
+	// Idempotency is a three-span trace that WriteCorpus writes again in split
+	// and reordered batches. Two spans share a span ID but differ in kind and
+	// start time, as a client and a server span of one request do.
+	Idempotency ptrace.Traces
+
 	// Queries are the search cases, and QueryTraces the traces they expect, by fixture name.
 	Queries     []*QueryFixtures
 	QueryTraces map[string]ptrace.Traces
@@ -90,9 +95,10 @@ type Corpus struct {
 	// hasLarge and hasDuplicates record whether those datasets were built. A backend that has
 	// excused itself from the matching assertion does not pay to write them either, which is
 	// where the cost of the 10k-span trace actually is.
-	hasLarge      bool
-	hasDuplicates bool
-	hasNonFinite  bool
+	hasLarge       bool
+	hasDuplicates  bool
+	hasNonFinite   bool
+	hasIdempotency bool
 }
 
 const (
@@ -101,15 +107,17 @@ const (
 
 	// largeTraceTest and duplicateSpansTest name the assertions each synthetic dataset exists
 	// for, so that a backend's skip list decides whether the corpus carries it.
-	largeTraceTest     = "GetLargeTrace"
-	duplicateSpansTest = "GetTraceWithDuplicateSpans"
-	nonFiniteTest      = "GetTraceWithNonFiniteDoubles"
+	largeTraceTest       = "GetLargeTrace"
+	duplicateSpansTest   = "GetTraceWithDuplicateSpans"
+	nonFiniteTest        = "GetTraceWithNonFiniteDoubles"
+	writeIdempotencyTest = "WriteIdempotency"
 
 	largeTraceService      = "large-trace-service"
 	subSecondWindowService = "subsecond-window-service"
 	nonFiniteService       = "non-finite-service"
 	duplicateSpansService  = "duplicate-spans-service"
 	searchTimeRangeService = "search-time-range-service"
+	idempotencyService     = "idempotency-service"
 	largeTraceSpanCount    = 10008
 	duplicateTraceSpans    = 200
 	duplicateSpanFrequency = 20
@@ -179,6 +187,10 @@ func BuildCorpus(t *testing.T, suiteFixtures []*QueryFixtures, caps capabilities
 	c.Pagination = buildPaginationTraces()
 	c.SearchTimeRange = buildSearchTimeRangeTraces()
 	c.SpanOrdering = buildSpanOrderingTraces()
+	c.hasIdempotency = !skipsTest(caps, writeIdempotencyTest)
+	if c.hasIdempotency {
+		c.Idempotency = buildIdempotencyTrace()
+	}
 
 	return c
 }
@@ -501,6 +513,53 @@ func buildOneSpanTrace(service, operation string, traceID pcommon.TraceID, start
 	return trace
 }
 
+// buildIdempotencyTrace builds one trace of three spans: two that share a span ID, as a client
+// and a server span of one request do, and one with its own ID. The shared spans start a
+// millisecond apart, so a backend that keys a span by its ID and start time keeps both, while
+// a retried span, which repeats its start time exactly, lands on its own key again.
+func buildIdempotencyTrace() ptrace.Traces {
+	trace := ptrace.NewTraces()
+	rs := trace.ResourceSpans().AppendEmpty()
+	rs.Resource().Attributes().PutStr(otelsemconv.ServiceNameKey, idempotencyService)
+	ss := rs.ScopeSpans().AppendEmpty()
+	ss.Scope().SetName("idempotency-scope")
+
+	var traceID pcommon.TraceID
+	traceID[15] = 0x42
+	start := time.Now().Add(-time.Hour).Truncate(time.Second)
+	add := func(id byte, name string, kind ptrace.SpanKind, offset time.Duration) {
+		span := ss.Spans().AppendEmpty()
+		span.SetTraceID(traceID)
+		var spanID pcommon.SpanID
+		spanID[7] = id
+		span.SetSpanID(spanID)
+		span.SetName(name)
+		span.SetKind(kind)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(start.Add(offset)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(start.Add(offset + time.Second)))
+	}
+	add(1, "shared", ptrace.SpanKindServer, 0)
+	add(1, "shared", ptrace.SpanKindClient, time.Millisecond)
+	add(2, "unique", ptrace.SpanKindInternal, time.Second)
+	return trace
+}
+
+// idempotencySubTrace returns the spans of trace at indexes, with their resource and scope. The
+// idempotency trace has one resource and one scope holding its three spans.
+func idempotencySubTrace(trace ptrace.Traces, indexes ...int) ptrace.Traces {
+	out := ptrace.NewTraces()
+	srcRS := trace.ResourceSpans().At(0)
+	dstRS := out.ResourceSpans().AppendEmpty()
+	srcRS.Resource().CopyTo(dstRS.Resource())
+	srcSS := srcRS.ScopeSpans().At(0)
+	dstSS := dstRS.ScopeSpans().AppendEmpty()
+	srcSS.Scope().CopyTo(dstSS.Scope())
+	for _, i := range indexes {
+		srcSS.Spans().At(i).CopyTo(dstSS.Spans().AppendEmpty())
+	}
+	return out
+}
+
 // All returns every trace in the corpus, in the order the write phase writes them.
 func (c *Corpus) All() []ptrace.Traces {
 	all := []ptrace.Traces{c.Example}
@@ -520,6 +579,9 @@ func (c *Corpus) All() []ptrace.Traces {
 		all = append(all, c.NonFinite)
 	}
 	all = append(all, c.SpanOrdering...)
+	if c.hasIdempotency {
+		all = append(all, c.Idempotency)
+	}
 	// A corpus built by hand may leave Summary unset, like Bounded.
 	if c.Summary != (ptrace.Traces{}) {
 		all = append(all, c.Summary)
@@ -609,6 +671,22 @@ func (s *StorageIntegration) WriteCorpus(t *testing.T) {
 	for _, trace := range traces {
 		s.writeTrace(t, trace)
 	}
+	if s.Corpus.hasIdempotency {
+		s.writeIdempotencyRetries(t, s.Corpus.Idempotency)
+	}
+}
+
+// writeIdempotencyRetries writes trace again after its first delivery, in
+// split, reordered and recombined batches, so apart from the final exact repeat
+// no retry repeats an insert block: block-level deduplication cannot be what
+// collapses them, only the identity of the spans themselves can.
+func (s *StorageIntegration) writeIdempotencyRetries(t *testing.T, trace ptrace.Traces) {
+	s.writeTrace(t, idempotencySubTrace(trace, 1))    // [1]
+	s.writeTrace(t, idempotencySubTrace(trace, 2, 0)) // [2 0]
+	s.writeTrace(t, idempotencySubTrace(trace, 0))    // [0]
+	s.writeTrace(t, idempotencySubTrace(trace, 2))    // [2]
+	s.writeTrace(t, trace)                            // [0 1 2], the exact first batch
+	s.writeTrace(t, ptrace.NewTraces())
 }
 
 // maps returns the keys of m. (slices.Sorted wants an iterator; this keeps the call sites short.)

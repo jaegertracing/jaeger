@@ -26,10 +26,13 @@ const (
 
 type Reader struct {
 	conn driver.Conn
+	// skipDeduplication leaves FINAL out of every query over the spans table, for a
+	// table engine that does not support it.
+	skipDeduplication bool
 }
 
-func NewReader(conn driver.Conn) *Reader {
-	return &Reader{conn: conn}
+func NewReader(conn driver.Conn, skipDeduplication bool) *Reader {
+	return &Reader{conn: conn, skipDeduplication: skipDeduplication}
 }
 
 func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.LatenciesQueryParameters) (*metrics.MetricFamily, error) {
@@ -111,6 +114,7 @@ func (r *Reader) queryMetrics(
 		query = cfg.opQuery
 	}
 
+	query = fmt.Sprintf(query, sql.FinalClause(!r.skipDeduplication))
 	rows, err := r.conn.Query(ctx, query, cfg.args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query %s: %w", name, err)

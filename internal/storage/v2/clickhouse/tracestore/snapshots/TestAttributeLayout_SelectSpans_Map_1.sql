@@ -68,5 +68,5 @@ SELECT
     mapKeys(scope_complex_attributes),
     mapValues(scope_complex_attributes)
 FROM
-    spans s
+    spans s FINAL
 WHERE s.trace_id = ?

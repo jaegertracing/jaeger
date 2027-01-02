@@ -43,7 +43,7 @@ func TestWriter_Success_NestedLayout(t *testing.T) {
 	}
 	metricsFactory := metricstest.NewFactory(0)
 	defer metricsFactory.Stop()
-	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""), true)
 
 	td := tracesFromSpanRows(multipleSpans)
 
@@ -78,7 +78,7 @@ func TestWriter_Success_MapLayout(t *testing.T) {
 	}
 	metricsFactory := metricstest.NewFactory(0)
 	defer metricsFactory.Stop()
-	w := NewWriter(conn, MapLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
+	w := NewWriter(conn, MapLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""), true)
 
 	require.NoError(t, w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans)))
 	clickhousetest.AssertOneBatchReported(t, metricsFactory, nil, false)
@@ -134,6 +134,9 @@ func requireNonAttributeColumns(t *testing.T, row map[string]any, expected *dbmo
 	require.Equal(t, expected.ServiceName, row["service_name"])
 	require.Equal(t, expected.ScopeName, row["scope_name"])
 	require.Equal(t, expected.ScopeVersion, row["scope_version"])
+
+	spanHash := expected.Hash()
+	require.Equal(t, string(spanHash[:]), row["span_hash"])
 }
 
 func requireNestedGroups(t *testing.T, row map[string]any, prefix string, attributes dbmodel.Attributes) {
@@ -188,7 +191,7 @@ func TestWriter_PrepareBatchError(t *testing.T) {
 	}
 	metricsFactory := metricstest.NewFactory(0)
 	defer metricsFactory.Stop()
-	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""), true)
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to prepare batch")
 	require.ErrorIs(t, err, assert.AnError)
@@ -206,7 +209,7 @@ func TestWriter_AppendBatchError(t *testing.T) {
 	}
 	metricsFactory := metricstest.NewFactory(0)
 	defer metricsFactory.Stop()
-	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""), true)
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to append span to batch")
 	require.ErrorIs(t, err, assert.AnError)
@@ -225,7 +228,7 @@ func TestWriter_SendError(t *testing.T) {
 	}
 	metricsFactory := metricstest.NewFactory(0)
 	defer metricsFactory.Stop()
-	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""))
+	w := NewWriter(conn, NestedLayout{}, spanstoremetrics.NewWriter(metricsFactory, ""), true)
 	err := w.WriteTraces(context.Background(), tracesFromSpanRows(multipleSpans))
 	require.ErrorContains(t, err, "failed to send batch")
 	require.ErrorIs(t, err, assert.AnError)

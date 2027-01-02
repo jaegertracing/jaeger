@@ -42,10 +42,12 @@ INSERT INTO
         scope_double_attributes,
         scope_int_attributes,
         scope_str_attributes,
-        scope_complex_attributes
+        scope_complex_attributes,
+        span_hash
     )
 VALUES
     (
+        ?,
         ?,
         ?,
         ?,

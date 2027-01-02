@@ -33,6 +33,10 @@ func (NestedLayout) insertSpanSQL() string {
 	return sql.InsertSpanNestedLayout
 }
 
+func (NestedLayout) insertSpanSQLNoHash() string {
+	return sql.InsertSpanNestedLayoutNoHash
+}
+
 func (NestedLayout) selectSpansSQL() string {
 	return sql.SelectSpansNestedLayout
 }
