@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
@@ -23,6 +24,8 @@ type worker struct {
 	wg     *sync.WaitGroup // notify when done
 	logger *zap.Logger
 
+	attrsPerSpan int // number of attributes generated for each child span
+
 	// internal counters
 	traceNo   int
 	attrKeyNo int
@@ -34,6 +37,7 @@ const (
 )
 
 func (w *worker) simulateTraces() {
+	w.attrsPerSpan = w.maxAttrsPerSpan(sdktrace.NewSpanLimits().AttributeCountLimit)
 	for atomic.LoadUint32(w.running) == 1 {
 		svcNo := w.traceNo % len(w.tracers)
 		w.simulateOneTrace(w.tracers[svcNo])
@@ -46,6 +50,18 @@ func (w *worker) simulateTraces() {
 	}
 	w.logger.Info(fmt.Sprintf("Worker %d generated %d traces", w.id, w.traceNo))
 	w.wg.Done()
+}
+
+// maxAttrsPerSpan returns how many of the requested attributes a span can export.
+// The SDK keeps only the last value of a repeated key, and drops attributes above
+// sdkLimit (negative means unlimited). Generating only what is exported lets the next
+// span continue from the next key, so that no key or value is skipped.
+func (w *worker) maxAttrsPerSpan(sdkLimit int) int {
+	n := min(w.Attributes, w.AttrKeys)
+	if sdkLimit >= 0 {
+		n = min(n, sdkLimit)
+	}
+	return n
 }
 
 func (w *worker) simulateOneTrace(tracer trace.Tracer) {
@@ -83,9 +99,7 @@ func (w *worker) simulateOneTrace(tracer trace.Tracer) {
 func (w *worker) simulateChildSpans(ctx context.Context, start time.Time, tracer trace.Tracer) {
 	for c := 0; c < w.ChildSpans; c++ {
 		var attrs []attribute.KeyValue
-		// A span cannot carry more distinct keys than AttrKeys: the SDK keeps only the
-		// last value of a repeated key, so generating more would only discard values.
-		for a := 0; a < min(w.Attributes, w.AttrKeys); a++ {
+		for a := 0; a < w.attrsPerSpan; a++ {
 			key := fmt.Sprintf("attr_%02d", w.attrKeyNo)
 			val := fmt.Sprintf("val_%02d", w.attrValNo)
 			attrs = append(attrs, attribute.String(key, val))

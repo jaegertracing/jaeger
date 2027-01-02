@@ -80,6 +80,9 @@ func Test_SimulateTraces_AttrValuesPerKey(t *testing.T) {
 		{name: "coprime counts", attributes: 1, attrKeys: 7, attrValues: 5},
 		{name: "fewer attributes than keys", attributes: 5, attrKeys: 10, attrValues: 100},
 		{name: "more attributes than keys", attributes: 20, attrKeys: 10, attrValues: 100},
+		{name: "more attributes than keys above SDK limit", attributes: 130, attrKeys: 129, attrValues: 3},
+		{name: "as many attributes as keys above SDK limit", attributes: 129, attrKeys: 129, attrValues: 3},
+		{name: "fewer attributes than keys above SDK limit", attributes: 200, attrKeys: 400, attrValues: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -123,4 +126,12 @@ func Test_SimulateTraces_AttrValuesPerKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+func Test_MaxAttrsPerSpan(t *testing.T) {
+	w := &worker{Config: Config{Attributes: 200, AttrKeys: 150}}
+	assert.Equal(t, 128, w.maxAttrsPerSpan(128))
+	assert.Equal(t, 150, w.maxAttrsPerSpan(300))
+	assert.Equal(t, 150, w.maxAttrsPerSpan(-1), "negative limit means unlimited")
+	assert.Equal(t, 0, w.maxAttrsPerSpan(0))
 }
