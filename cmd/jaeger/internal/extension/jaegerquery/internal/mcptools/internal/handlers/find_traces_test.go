@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"slices"
@@ -92,6 +93,28 @@ func TestToMCPTraceSummary_MultipleServices(t *testing.T) {
 }
 
 const findTracesWindow = "WHERE between(start_time, now() - '1h', now())"
+
+func TestFindTracesHandler_Success_EmptyJSONArray(t *testing.T) {
+	mock := &mockQueryService{
+		findTraceSummariesFunc: func(_ context.Context, _ querysvc.TraceQueryParams) iter.Seq2[[]tracestore.TraceSummary, error] {
+			return func(yield func([]tracestore.TraceSummary, error) bool) {
+				yield([]tracestore.TraceSummary{}, nil)
+			}
+		},
+	}
+	handler := &findTracesHandler{queryService: mock, maxResults: 100}
+
+	input := types.FindTracesInput{SQL: "SELECT DISTINCT trace_id FROM spans " + findTracesWindow}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+	require.NoError(t, err)
+	assert.NotNil(t, output.Traces)
+	assert.Empty(t, output.Traces)
+
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"traces":[]}`, string(raw))
+}
 
 func TestFindTracesHandler_Handle_FullWorkflow(t *testing.T) {
 	want := makeTraceSummary("checkout", "/pay", false)

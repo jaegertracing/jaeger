@@ -5,6 +5,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -298,6 +299,24 @@ func TestGetServicesHandler_Success_EmptyResult(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Empty(t, output.Services)
+}
+
+func TestGetServicesHandler_Success_NilStorageReturnsEmptyJSONArray(t *testing.T) {
+	mock := &mockGetServicesQueryService{
+		getServicesFunc: func(_ context.Context) ([]string, error) {
+			return nil, nil
+		},
+	}
+
+	handler := &getServicesHandler{queryService: mock}
+
+	_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetServicesInput{})
+	require.NoError(t, err)
+	assert.NotNil(t, output.Services)
+
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"services":[],"total_count":0,"truncated":false}`, string(raw))
 }
 
 func TestGetServicesHandler_Success_NoMatchingPattern(t *testing.T) {

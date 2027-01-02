@@ -57,7 +57,8 @@ func (h *findSpansHandler) handle(
 		return nil, types.FindSpansOutput{}, err
 	}
 
-	var output types.FindSpansOutput
+	// Initialize as an empty slice so JSON serialization emits spans as [].
+	output := types.FindSpansOutput{Spans: make([]types.SpanSummary, 0)}
 	for chunk, err := range h.queryService.FindSpans(ctx, query) {
 		if err != nil {
 			if len(output.Spans) == 0 {

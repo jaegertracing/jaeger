@@ -60,7 +60,8 @@ func (h *findTracesHandler) handle(
 		return nil, types.FindTracesOutput{}, err
 	}
 
-	var output types.FindTracesOutput
+	// Initialize as an empty slice so JSON serialization emits traces as [].
+	output := types.FindTracesOutput{Traces: make([]types.TraceSummary, 0)}
 	for chunk, err := range h.queryService.FindTraceSummaries(ctx, query) {
 		if err != nil {
 			if len(output.Traces) == 0 {
