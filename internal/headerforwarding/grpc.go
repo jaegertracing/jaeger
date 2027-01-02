@@ -8,17 +8,9 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 )
-
-// serverStream wraps grpc.ServerStream to carry an updated context.
-type serverStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-func (s *serverStream) Context() context.Context {
-	return s.ctx
-}
 
 func extractFromIncomingMetadata(ctx context.Context, headers []ForwardedHeader) []CapturedHeader {
 	md, ok := metadata.FromIncomingContext(ctx)
@@ -51,7 +43,7 @@ func NewStreamServerInterceptor(headers []ForwardedHeader) grpc.StreamServerInte
 	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
 		ctx := ss.Context()
 		if incoming := extractFromIncomingMetadata(ctx, headers); len(incoming) > 0 {
-			ss = &serverStream{ServerStream: ss, ctx: ContextWithCaptured(ctx, incoming)}
+			ss = grpcserverstream.WithContext(ContextWithCaptured(ctx, incoming), ss)
 		}
 		return handler(srv, ss)
 	}

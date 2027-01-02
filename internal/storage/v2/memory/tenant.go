@@ -144,8 +144,6 @@ func (t *Tenant) storeTraces(tracesById map[pcommon.TraceID]ptrace.ResourceSpans
 }
 
 // findTraceAndIds returns references to stored traces so ID-only searches avoid copies.
-// Callers must hold t.mu.RLock while reading the referenced trace data and make
-// independent copies before handing traces to a reader.
 func (t *Tenant) findTraceAndIds(query tracestore.TraceQueryParams) ([]traceAndId, error) {
 	if query.SearchDepth == 0 {
 		return nil, errInvalidSearchDepth
@@ -474,7 +472,7 @@ func validSpan(
 		// one more thing to combine with them (enforced by EnsureFilterStandsAlone
 		// before a Reader ever sees the query), so it fully replaces this function's
 		// legacy path rather than adding to it. The time range stays a query-level
-		// bound on FindTraces regardless of which predicate model is in play.
+		// bound on the search regardless of which predicate model is in play.
 		return spanStartsWithin(span, query.StartTimeMin, query.StartTimeMax) &&
 			matchesFilter(filter, resource, scope, span, resourceSchemaURL, scopeSchemaURL)
 	}

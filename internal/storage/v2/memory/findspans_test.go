@@ -139,7 +139,7 @@ func TestFindSpans_NoMatchesYieldsEmptyChunk(t *testing.T) {
 }
 
 // TestFindSpans_ResultIsIndependentOfStore proves the clone contract FindSpans
-// shares with GetTraces/FindTraces: mutating what a caller received must not
+// shares with GetTraces: mutating what a caller received must not
 // rewrite what the store holds for the next caller.
 func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
@@ -292,7 +292,7 @@ func TestDeclaredOperatorsAreEvaluated(t *testing.T) {
 }
 
 // TestFindTraces_StructuredFilter pins that a TraceQueryParams.Filter reaches
-// the same evaluator FindSpans uses: FindTraces looks for a trace with at
+// the same evaluator FindSpans uses: a trace search looks for a trace with at
 // least one matching span, not the matching spans themselves.
 func TestFindTraces_StructuredFilter(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
@@ -300,7 +300,7 @@ func TestFindTraces_StructuredFilter(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("call-backend"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {
@@ -311,7 +311,7 @@ func TestFindTraces_StructuredFilter(t *testing.T) {
 
 	names := spanNames(traces[0])
 	assert.ElementsMatch(t, []string{"GET /", "call-backend"}, names,
-		"FindTraces returns every span of a matched trace, unlike FindSpans")
+		"a trace search returns every span of a matched trace, unlike FindSpans")
 }
 
 func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
@@ -320,7 +320,7 @@ func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("nonexistent"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {

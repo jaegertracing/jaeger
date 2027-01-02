@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
 
@@ -98,7 +99,7 @@ func TestStreamServerInterceptor_GateDisabled(t *testing.T) {
 		capturedHeaders = CapturedFromContext(ss.Context())
 		return nil
 	}
-	err := NewStreamServerInterceptor(headers)(nil, &serverStream{ctx: ctx}, &grpc.StreamServerInfo{}, captureHandler)
+	err := NewStreamServerInterceptor(headers)(nil, grpcserverstream.WithContext(ctx, nil), &grpc.StreamServerInfo{}, captureHandler)
 	require.NoError(t, err)
 	require.Len(t, capturedHeaders, 1)
 	assert.Equal(t, []string{"mallory"}, capturedHeaders[0].Values)

@@ -18,14 +18,15 @@ type interval struct {
 	end   pcommon.Timestamp
 }
 
-// setStatistics sets the Duration, SelfTime and HasError of every node by RFC
-// 0023, section 4.2. forest holds the spans of the trace, and timingSpanOf[n]
-// is the index of the span whose interval is the interval of nodes[n]: the
-// entry span, or the caller span of a synthetic node.
-func setStatistics(nodes []Node, forest spanForest, timingSpanOf []int) {
+// setStatistics sets the Duration, SelfTime and HasError of every service node
+// by RFC 0023, section 4.2. forest holds the spans of the trace, and
+// timingSpanOf[n] is the index of the span whose interval is the interval of
+// serviceNodes[n]: the entry span, or the caller span of a synthetic service
+// node.
+func setStatistics(serviceNodes []ServiceNode, forest spanForest, timingSpanOf []int) {
 	spans := forest.spans
-	intervalOf := make([]interval, len(nodes))
-	for i := range nodes {
+	intervalOf := make([]interval, len(serviceNodes))
+	for i := range serviceNodes {
 		timingSpan := spans[timingSpanOf[i]]
 		intervalOf[i] = interval{
 			start: timingSpan.start,
@@ -35,57 +36,57 @@ func setStatistics(nodes []Node, forest spanForest, timingSpanOf []int) {
 	}
 
 	// Pass 1: set Duration and HasError, and count valid waiting intervals per parent
-	// so we can allocate a single backing slice instead of len(nodes) slices.
-	waitCounts := make([]int, len(nodes))
+	// so we can allocate a single backing slice instead of len(serviceNodes) slices.
+	waitCounts := make([]int, len(serviceNodes))
 	totalWaits := 0
-	for i := range nodes {
-		node := &nodes[i]
+	for i := range serviceNodes {
+		serviceNode := &serviceNodes[i]
 		timingSpan := spans[timingSpanOf[i]]
-		node.Duration = intervalOf[i].duration()
-		node.HasError = timingSpan.hasError
-		if node.Parent == NoParent {
+		serviceNode.Duration = intervalOf[i].duration()
+		serviceNode.HasError = timingSpan.hasError
+		if serviceNode.ParentIndex == NoParent {
 			continue
 		}
-		if !node.Synthetic {
-			// The caller span of a node with an entry span is the parent of
-			// the entry span.
+		if !serviceNode.IsSynthetic {
+			// The caller span of a service node with an entry span is the
+			// parent of the entry span.
 			callerSpan := spans[forest.parentOf[timingSpanOf[i]]]
 			if callerSpan.makesCall() && callerSpan.hasError {
-				node.HasError = true
+				serviceNode.HasError = true
 			}
 		}
-		// The caller does not wait for a node that a message started.
+		// The caller does not wait for a service node that a message started.
 		if timingSpan.kind == ptrace.SpanKindConsumer {
 			continue
 		}
-		if _, ok := clipInterval(intervalOf[i], intervalOf[node.Parent]); ok {
-			waitCounts[node.Parent]++
+		if _, ok := clipInterval(intervalOf[i], intervalOf[serviceNode.ParentIndex]); ok {
+			waitCounts[serviceNode.ParentIndex]++
 			totalWaits++
 		}
 	}
 
-	offsets := make([]int, len(nodes)+1)
+	offsets := make([]int, len(serviceNodes)+1)
 	for i, c := range waitCounts {
 		offsets[i+1] = offsets[i] + c
 	}
 	flatIntervals := make([]interval, totalWaits)
-	cursor := make([]int, len(nodes))
-	copy(cursor, offsets[:len(nodes)])
+	cursor := make([]int, len(serviceNodes))
+	copy(cursor, offsets[:len(serviceNodes)])
 
 	// Pass 2: populate flatIntervals in a single contiguous backing array.
-	for i := range nodes {
-		node := &nodes[i]
-		if node.Parent == NoParent || spans[timingSpanOf[i]].kind == ptrace.SpanKindConsumer {
+	for i := range serviceNodes {
+		serviceNode := &serviceNodes[i]
+		if serviceNode.ParentIndex == NoParent || spans[timingSpanOf[i]].kind == ptrace.SpanKindConsumer {
 			continue
 		}
-		if waitingInterval, ok := clipInterval(intervalOf[i], intervalOf[node.Parent]); ok {
-			flatIntervals[cursor[node.Parent]] = waitingInterval
-			cursor[node.Parent]++
+		if waitingInterval, ok := clipInterval(intervalOf[i], intervalOf[serviceNode.ParentIndex]); ok {
+			flatIntervals[cursor[serviceNode.ParentIndex]] = waitingInterval
+			cursor[serviceNode.ParentIndex]++
 		}
 	}
 
-	for i := range nodes {
-		nodes[i].SelfTime = nodes[i].Duration - unionDuration(flatIntervals[offsets[i]:offsets[i+1]])
+	for i := range serviceNodes {
+		serviceNodes[i].SelfTime = serviceNodes[i].Duration - unionDuration(flatIntervals[offsets[i]:offsets[i+1]])
 	}
 }
 

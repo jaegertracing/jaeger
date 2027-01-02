@@ -28,8 +28,8 @@ const maxServicesPerTrace = 1000
 // FindTraceSummaries natively computes per-trace summaries (ADR-010 Milestone 5)
 // via aggregations instead of fetching full span documents.
 //
-// It runs in two phases to keep the same semantics as the client-side fallback
-// (computeSummaries over FindTraces): the query filter selects which traces match,
+// It runs in two phases to keep the same semantics as the client-side fallback:
+// the query filter selects which traces match,
 // but the summary of each matching trace must be computed over ALL of its spans,
 // not just the spans that matched the filter. Phase 1 discovers the matching trace
 // IDs; phase 2 aggregates over every span of those traces. Without this split, a
@@ -47,8 +47,8 @@ func (s *SpanReader) FindTraceSummaries(
 	defer span.End()
 
 	// Phase 1: discover the trace IDs matching the full query filter. FindTraceIDs
-	// validates the query and applies the default search depth, exactly as the
-	// FindTraces path does, so neither is duplicated here.
+	// validates the query and applies the default search depth, so neither is
+	// duplicated here.
 	traceIDs, err := s.FindTraceIDs(ctx, traceQuery)
 	if err != nil {
 		return nil, err
@@ -60,7 +60,7 @@ func (s *SpanReader) FindTraceSummaries(
 	// Phase 2: aggregate over ALL spans of the matched traces. The time range is
 	// padded the same way as multiRead so that spans falling slightly outside the
 	// query window are still included, yielding the same full-trace view as the
-	// FindTraces-based fallback. The aggregation is sized to the matched trace
+	// client-side fallback. The aggregation is sized to the matched trace
 	// count, since phase 2 only aggregates over those traces.
 	const aggName = "trace_summaries"
 	aggregation := s.buildTraceSummariesAggregation(uint64(len(traceIDs)))

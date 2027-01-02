@@ -25,7 +25,7 @@ func TestFixtures(t *testing.T) {
 			expected, err := fixtures.ReadExpected(name)
 			require.NoError(t, err)
 
-			nodes := Split(traces)
+			serviceNodes := SplitIntoServiceNodes(traces)
 			// A misspelled name under "graphs" would never be compared.
 			for graphName := range expected.Graphs {
 				assert.Equal(t, OutputGraph, DerivationByName(DerivationName(graphName)).Output)
@@ -33,19 +33,19 @@ func TestFixtures(t *testing.T) {
 			for _, derivation := range Derivations() {
 				switch derivation.Output {
 				case OutputNodes:
-					assert.Equal(t, expected.Nodes, fixtureNodes(nodes))
+					assert.Equal(t, expected.Nodes, fixtureServiceNodes(serviceNodes))
 				case OutputGraph:
 					if expectedGraph, ok := expected.Graphs[string(derivation.Name)]; ok {
-						graph := fixtureGraph(Graph(nodes, derivation))
+						graph := fixtureGraph(MergeServiceNodes(serviceNodes, derivation))
 						assert.Equal(t, expectedGraph, graph, string(derivation.Name))
 					}
 				case OutputPaths:
 					if expected.Paths != nil {
-						assert.Equal(t, expected.Paths, fixturePaths(Paths(nodes, derivation)))
+						assert.Equal(t, expected.Paths, fixturePaths(Paths(serviceNodes, derivation)))
 					}
 				case OutputLinks:
 					if expected.Links != nil {
-						assert.Equal(t, expected.Links, fixtureLinks(Links(nodes, derivation)))
+						assert.Equal(t, expected.Links, fixtureLinks(Links(serviceNodes, derivation)))
 					}
 				default:
 					t.Fatalf("no test for the output shape %q", derivation.Output)
@@ -55,34 +55,34 @@ func TestFixtures(t *testing.T) {
 	}
 }
 
-// fixtureNodes renders nodes in the form of the expected output of a fixture.
-func fixtureNodes(nodes []Node) []fixtures.Node {
+// fixtureServiceNodes renders service nodes in the form of the expected output of a fixture.
+func fixtureServiceNodes(serviceNodes []ServiceNode) []fixtures.ServiceNode {
 	hexID := func(id pcommon.SpanID) string {
 		if id.IsEmpty() {
 			return ""
 		}
 		return id.String()
 	}
-	var convertedNodes []fixtures.Node
-	for i := range nodes {
-		node := &nodes[i]
-		fixtureNode := fixtures.Node{
-			Entry:      hexID(node.Entry),
-			CallerSpan: hexID(node.CallerSpan),
-			Service:    node.Service,
-			Instance:   node.Instance,
-			Endpoint:   node.Endpoint,
-			Synthetic:  node.Synthetic,
+	var convertedServiceNodes []fixtures.ServiceNode
+	for i := range serviceNodes {
+		serviceNode := &serviceNodes[i]
+		fixtureServiceNode := fixtures.ServiceNode{
+			EntrySpan:   hexID(serviceNode.EntrySpan),
+			CallerSpan:  hexID(serviceNode.CallerSpan),
+			Service:     serviceNode.Service,
+			Instance:    serviceNode.Instance,
+			Endpoint:    serviceNode.Endpoint,
+			IsSynthetic: serviceNode.IsSynthetic,
 		}
-		if node.Parent != NoParent {
-			fixtureNode.Parent = hexID(nodes[node.Parent].Entry)
+		if serviceNode.ParentIndex != NoParent {
+			fixtureServiceNode.Parent = hexID(serviceNodes[serviceNode.ParentIndex].EntrySpan)
 		}
-		for _, spanID := range node.Spans {
-			fixtureNode.Spans = append(fixtureNode.Spans, hexID(spanID))
+		for _, spanID := range serviceNode.Spans {
+			fixtureServiceNode.Spans = append(fixtureServiceNode.Spans, hexID(spanID))
 		}
-		convertedNodes = append(convertedNodes, fixtureNode)
+		convertedServiceNodes = append(convertedServiceNodes, fixtureServiceNode)
 	}
-	return convertedNodes
+	return convertedServiceNodes
 }
 
 // fixtureLinks renders links in the form of the expected output of a fixture.
@@ -100,22 +100,22 @@ func fixtureLinks(links []Link) []fixtures.Link {
 
 // fixtureGraph renders merged nodes in the form of the expected output of a fixture.
 func fixtureGraph(mergedNodes []MergedNode) []fixtures.MergedNode {
-	var convertedNodes []fixtures.MergedNode
+	var convertedMergedNodes []fixtures.MergedNode
 	for _, mergedNode := range mergedNodes {
-		fixtureNode := fixtures.MergedNode{
-			Key:       mergedNode.Key,
-			Count:     mergedNode.Count,
-			Synthetic: mergedNode.Synthetic,
-			Duration:  mergedNode.Duration.Nanoseconds(),
-			SelfTime:  mergedNode.SelfTime.Nanoseconds(),
-			Errors:    mergedNode.Errors,
+		fixtureMergedNode := fixtures.MergedNode{
+			Key:         mergedNode.Key,
+			Count:       mergedNode.Count,
+			IsSynthetic: mergedNode.IsSynthetic,
+			Duration:    mergedNode.Duration.Nanoseconds(),
+			SelfTime:    mergedNode.SelfTime.Nanoseconds(),
+			Errors:      mergedNode.Errors,
 		}
-		if mergedNode.Parent != NoParent {
-			fixtureNode.Parent = &mergedNode.Parent
+		if mergedNode.ParentIndex != NoParent {
+			fixtureMergedNode.ParentIndex = &mergedNode.ParentIndex
 		}
-		convertedNodes = append(convertedNodes, fixtureNode)
+		convertedMergedNodes = append(convertedMergedNodes, fixtureMergedNode)
 	}
-	return convertedNodes
+	return convertedMergedNodes
 }
 
 // fixturePaths renders paths in the form of the expected output of a fixture.
