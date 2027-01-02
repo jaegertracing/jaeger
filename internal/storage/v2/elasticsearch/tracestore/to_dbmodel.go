@@ -208,7 +208,14 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 	if libraryTagsFound {
 		tags = append(tags, libraryTags...)
 	}
-	tags = appendTagsFromAttributes(tags, span.Attributes())
+	for key, attr := range span.Attributes().All() {
+		if key == model.SpanKindKey {
+			// Reserve span.kind for the span's OTLP kind so a colliding user attribute
+			// cannot match span.kind filters or set a kind when span.Kind() is unspecified.
+			continue
+		}
+		tags = append(tags, attributeToDbTag(key, attr))
+	}
 	if spanKindTagFound {
 		tags = append(tags, spanKindTag)
 	}
@@ -220,6 +227,9 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 	}
 	if traceStateTagsFound {
 		tags = append(tags, traceStateTags...)
+	}
+	if len(tags) == 0 {
+		return nil
 	}
 	return tags
 }

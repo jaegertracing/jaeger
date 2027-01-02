@@ -839,3 +839,101 @@ func TestWriterRequestSnapshots(t *testing.T) {
 
 	snapshottest.AssertByVersion(t, "testdata/write_span", writeSpan)
 }
+
+func TestConvertNestedTagsToFieldTags_SpanKindAlias(t *testing.T) {
+	tests := []struct {
+		name           string
+		params         SpanWriterParams
+		spanTags       []dbmodel.KeyValue
+		wantTag        map[string]any
+		wantNestedTags []dbmodel.KeyValue
+		wantMergedKeys []dbmodel.KeyValue
+	}{
+		{
+			name: "unspecified span keeps span@kind nested under allTagsAsFields",
+			params: SpanWriterParams{
+				AllTagsAsFields:   true,
+				TagDotReplacement: "@",
+			},
+			spanTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+			wantTag: nil,
+			wantNestedTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+			wantMergedKeys: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+		},
+		{
+			name: "server span elevates canonical span.kind while keeping span@kind nested",
+			params: SpanWriterParams{
+				AllTagsAsFields:   true,
+				TagDotReplacement: "@",
+			},
+			spanTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+				{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: string(model.SpanKindServer)},
+			},
+			wantTag: map[string]any{
+				"span@kind": string(model.SpanKindServer),
+			},
+			wantNestedTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+			wantMergedKeys: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+				{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: string(model.SpanKindServer)},
+			},
+		},
+		{
+			name: "explicit tagKeysAsFields cannot elevate span@kind into reserved field",
+			params: SpanWriterParams{
+				AllTagsAsFields:   false,
+				TagKeysAsFields:   []string{model.SpanKindKey, "span@kind"},
+				TagDotReplacement: "@",
+			},
+			spanTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+			wantTag: nil,
+			wantNestedTags: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+			wantMergedKeys: []dbmodel.KeyValue{
+				{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			params := tt.params
+			params.Logger = zap.NewNop()
+			params.MetricsFactory = metrics.NullFactory
+			writer := NewSpanWriter(params)
+
+			mSpan := &dbmodel.Span{
+				Tags: tt.spanTags,
+				Process: dbmodel.Process{
+					Tags: []dbmodel.KeyValue{
+						{Key: "span@kind", Type: dbmodel.StringType, Value: string(model.SpanKindClient)},
+					},
+				},
+			}
+			writer.convertNestedTagsToFieldTags(mSpan)
+			assert.Equal(t, tt.wantTag, mSpan.Tag)
+			assert.Equal(t, tt.wantNestedTags, mSpan.Tags)
+			assert.Equal(t, map[string]any{"span@kind": string(model.SpanKindClient)}, mSpan.Process.Tag)
+			assert.Empty(t, mSpan.Process.Tags)
+
+			reader := NewSpanReader(SpanReaderParams{
+				Logger:            zap.NewNop(),
+				TagDotReplacement: tt.params.TagDotReplacement,
+			})
+			reader.mergeAllNestedAndElevatedTagsOfSpan(mSpan)
+			assert.Equal(t, tt.wantMergedKeys, mSpan.Tags)
+		})
+	}
+}

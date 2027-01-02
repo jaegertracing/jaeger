@@ -835,3 +835,67 @@ func TestGetTagFromStatusCode_DefaultCase(t *testing.T) {
 	assert.False(t, shouldInclude)
 	assert.Equal(t, dbmodel.KeyValue{}, tag)
 }
+
+func TestGetDbSpanTags_CanonicalizesSpanKind(t *testing.T) {
+	tests := []struct {
+		name         string
+		kind         ptrace.SpanKind
+		setupAttrs   func(pcommon.Map)
+		expectedTags []dbmodel.KeyValue
+	}{
+		{
+			name: "server span drops colliding string span.kind attribute",
+			kind: ptrace.SpanKindServer,
+			setupAttrs: func(attrs pcommon.Map) {
+				attrs.PutStr(model.SpanKindKey, string(model.SpanKindClient))
+				attrs.PutStr("http.method", "GET")
+			},
+			expectedTags: []dbmodel.KeyValue{
+				{Key: "http.method", Type: dbmodel.StringType, Value: "GET"},
+				{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: string(model.SpanKindServer)},
+			},
+		},
+		{
+			name: "server span drops colliding bytes span.kind attribute",
+			kind: ptrace.SpanKindServer,
+			setupAttrs: func(attrs pcommon.Map) {
+				attrs.PutEmptyBytes(model.SpanKindKey).FromRaw([]byte{1, 2})
+			},
+			expectedTags: []dbmodel.KeyValue{
+				{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: string(model.SpanKindServer)},
+			},
+		},
+		{
+			name: "unspecified span drops colliding span.kind attribute",
+			kind: ptrace.SpanKindUnspecified,
+			setupAttrs: func(attrs pcommon.Map) {
+				attrs.PutStr(model.SpanKindKey, string(model.SpanKindClient))
+			},
+			expectedTags: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			td := ptrace.NewTraces()
+			rs := td.ResourceSpans().AppendEmpty()
+			rs.Resource().Attributes().PutStr(conventions.ServiceNameKey, "test-service")
+			span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			span.SetTraceID([16]byte{1})
+			span.SetSpanID([8]byte{2})
+			span.SetKind(tt.kind)
+			tt.setupAttrs(span.Attributes())
+
+			dbSpans := ToDBModel(td)
+			require.Len(t, dbSpans, 1)
+			assert.Equal(t, tt.expectedTags, dbSpans[0].Tags)
+
+			roundTripped, err := FromDBModel(dbSpans)
+			require.NoError(t, err)
+			gotSpan := roundTripped.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			assert.Equal(t, tt.kind, gotSpan.Kind())
+			_, hasSpanKindAttr := gotSpan.Attributes().Get(model.SpanKindKey)
+			assert.False(t, hasSpanKindAttr)
+		})
+	}
+}

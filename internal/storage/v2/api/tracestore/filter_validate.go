@@ -498,13 +498,14 @@ func validatePattern(pattern string) error {
 	if err != nil {
 		return fmt.Errorf("operator %q takes a pattern in RE2 syntax: %w", expression.OpRegex, err)
 	}
-	return checkPortable(parsed)
+	return CheckPortablePattern(parsed)
 }
 
-// checkPortable refuses the constructs that not every backend can evaluate, so that no pattern is
-// answered differently by each backend. Anchors at the ends and case folding are portable; an anchor
-// anywhere else, the line anchors of (?m), word boundaries and lazy quantifiers are not.
-func checkPortable(re *syntax.Regexp) error {
+// CheckPortablePattern refuses the constructs that not every backend can evaluate, so that no
+// pattern is answered differently by each backend. Anchors at the ends and case folding are
+// portable; an anchor anywhere else, the line anchors of (?m), word boundaries and lazy
+// quantifiers are not.
+func CheckPortablePattern(re *syntax.Regexp) error {
 	parts, _, _ := SplitPatternAnchors(re)
 	for _, part := range parts {
 		if err := checkPortableInside(part); err != nil {

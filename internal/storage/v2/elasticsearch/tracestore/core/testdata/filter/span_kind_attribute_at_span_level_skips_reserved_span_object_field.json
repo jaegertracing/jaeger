@@ -1,0 +1,21 @@
+{
+  "nested": {
+    "path": "tags",
+    "query": {
+      "bool": {
+        "must": [
+          {
+            "term": {
+              "tags.key": "span@kind"
+            }
+          },
+          {
+            "term": {
+              "tags.value": "server"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

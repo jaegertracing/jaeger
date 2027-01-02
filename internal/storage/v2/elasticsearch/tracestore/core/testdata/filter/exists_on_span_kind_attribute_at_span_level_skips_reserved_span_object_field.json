@@ -1,0 +1,10 @@
+{
+  "nested": {
+    "path": "tags",
+    "query": {
+      "term": {
+        "tags.key": "span@kind"
+      }
+    }
+  }
+}

@@ -6,6 +6,8 @@ package core
 import (
 	"fmt"
 	"math"
+	"regexp"
+	"regexp/syntax"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,22 @@ var eventNameAsAttribute = reference{
 	name:      eventNameKey,
 	level:     expression.LevelEvent,
 	attribute: true,
+}
+
+// spanKindAsAttribute reads span.kind from the tag the write path creates for a known OTLP span
+// kind. A missing or unrecognized tag is read as the built-in value "unspecified".
+var spanKindAsAttribute = reference{
+	name:      model.SpanKindKey,
+	level:     expression.LevelSpan,
+	attribute: true,
+}
+
+var indexedSpanKinds = []string{
+	string(model.SpanKindInternal),
+	string(model.SpanKindServer),
+	string(model.SpanKindClient),
+	string(model.SpanKindProducer),
+	string(model.SpanKindConsumer),
 }
 
 // reference is what a lowering needs to know about a reference term: the level it names, the key or
@@ -301,6 +319,8 @@ func (s *SpanReader) buildComparison(
 	switch {
 	case ref.isField(expression.LevelSpan, expression.SpanFieldName):
 		return buildOrderedTextComparison(operationNameField, op, ref, text)
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
+		return s.buildSpanKindComparison(op, text)
 	case ref.isField(expression.LevelResource, expression.ResourceFieldService):
 		return buildTextComparison(serviceNameField, op, ref, text)
 	case ref.isField(expression.LevelSpan, expression.SpanFieldTraceID):
@@ -406,6 +426,8 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 		return s.buildAttributeExists(ref)
 	case ref.isField(expression.LevelSpan, expression.SpanFieldName):
 		return esquery.NewExistsQuery(operationNameField), nil
+	case ref.isField(expression.LevelSpan, expression.SpanFieldKind):
+		return esquery.NewMatchAllQuery(), nil
 	case ref.isField(expression.LevelResource, expression.ResourceFieldService):
 		return esquery.NewExistsQuery(serviceNameField), nil
 	case ref.isField(expression.LevelSpan, expression.SpanFieldDuration):
@@ -421,6 +443,67 @@ func (s *SpanReader) buildExists(ref reference) (esquery.Query, error) {
 	default:
 		return nil, errUnsupportedField(ref)
 	}
+}
+
+func (s *SpanReader) buildSpanKindComparison(op expression.Operator, value string) (esquery.Query, error) {
+	switch op {
+	case expression.OpEq:
+		if value == expression.SpanKinds()[0] {
+			return s.unspecifiedSpanKindQuery(), nil
+		}
+		if !isIndexedSpanKind(value) {
+			return nil, fmt.Errorf("%w: %q is not a span.kind word", tracestore.ErrFilterInvalid, value)
+		}
+		return s.spanKindAttributeQuery(termMatch(value)), nil
+	case expression.OpRegex:
+		pattern, err := regexp.Compile(value)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+		}
+		if parsed, parseErr := syntax.Parse(value, syntax.Perl); parseErr == nil {
+			if err := tracestore.CheckPortablePattern(parsed); err != nil {
+				return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterUnsupported, err)
+			}
+		}
+		matches := make([]esquery.Query, 0, len(indexedSpanKinds)+1)
+		for _, kind := range indexedSpanKinds {
+			if pattern.MatchString(kind) {
+				matches = append(matches, s.spanKindAttributeQuery(termMatch(kind)))
+			}
+		}
+		if pattern.MatchString(expression.SpanKinds()[0]) {
+			matches = append(matches, s.unspecifiedSpanKindQuery())
+		}
+		if len(matches) == 0 {
+			return esquery.NewMatchNoneQuery(), nil
+		}
+		return anyOf(matches), nil
+	default:
+		return nil, errUnorderedValue(op, spanKindAsAttribute)
+	}
+}
+
+func (s *SpanReader) spanKindAttributeQuery(match valueMatch) esquery.Query {
+	return s.attributeQuery(attributeLocations[expression.LevelSpan], model.SpanKindKey, match)
+}
+
+func (s *SpanReader) unspecifiedSpanKindQuery() esquery.Query {
+	return esquery.NewBoolQuery().MustNot(s.spanKindAttributeQuery(func(field string) esquery.Query {
+		values := make([]any, len(indexedSpanKinds))
+		for i, kind := range indexedSpanKinds {
+			values[i] = kind
+		}
+		return esquery.NewTermsQuery(field, values...)
+	}))
+}
+
+func isIndexedSpanKind(value string) bool {
+	for _, kind := range indexedSpanKinds {
+		if value == kind {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *SpanReader) buildAttributeComparison(
@@ -467,8 +550,9 @@ func (s *SpanReader) buildEventNameComparison(
 
 // attributeQuery matches an attribute in every field its level keeps attributes in.
 func (s *SpanReader) attributeQuery(locations attributeLocation, key string, match valueMatch) esquery.Query {
-	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
-	for _, field := range locations.object {
+	objectFields := s.attributeObjectFields(locations, key)
+	queries := make([]esquery.Query, 0, len(objectFields)+len(locations.nested))
+	for _, field := range objectFields {
 		queries = append(queries, match(s.objectAttributeField(field, key)))
 	}
 	for _, path := range locations.nested {
@@ -485,8 +569,9 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 	if !ok {
 		return nil, errUnsupportedLevel(ref.level)
 	}
-	queries := make([]esquery.Query, 0, len(locations.object)+len(locations.nested))
-	for _, field := range locations.object {
+	objectFields := s.attributeObjectFields(locations, ref.name)
+	queries := make([]esquery.Query, 0, len(objectFields)+len(locations.nested))
+	for _, field := range objectFields {
 		queries = append(queries, esquery.NewExistsQuery(s.objectAttributeField(field, ref.name)))
 	}
 	for _, path := range locations.nested {
@@ -494,6 +579,26 @@ func (s *SpanReader) buildAttributeExists(ref reference) (esquery.Query, error) 
 			esquery.NewTermQuery(nestedField(path, tagKeyField), ref.name)))
 	}
 	return anyOf(queries), nil
+}
+
+// attributeObjectFields returns the object fields for an attribute key, excluding the span-level
+// object field when a noncanonical key (such as "span@kind") dot-replaces to the reserved
+// span.kind field, so queries do not falsely match OTLP span.kind stored there.
+func (s *SpanReader) attributeObjectFields(locations attributeLocation, key string) []string {
+	if !s.isNonCanonicalSpanKindAlias(key) {
+		return locations.object
+	}
+	fields := make([]string, 0, len(locations.object))
+	for _, field := range locations.object {
+		if field != objectTagsField {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+func (s *SpanReader) isNonCanonicalSpanKindAlias(key string) bool {
+	return key != model.SpanKindKey && s.dotReplacer.ReplaceDot(key) == s.dotReplacer.ReplaceDot(model.SpanKindKey)
 }
 
 // objectAttributeField is where the flattened representation keeps one attribute. Its leaf
