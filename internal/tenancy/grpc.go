@@ -10,7 +10,10 @@ import (
 	"go.opentelemetry.io/collector/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/reflection/grpc_reflection_v1"
+	"google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
@@ -95,10 +98,27 @@ func directlyAttachedTenant(ctx context.Context) bool {
 	return GetTenant(ctx) != ""
 }
 
+// isHealthOrReflectionServer reports whether srv implements the health or the reflection service.
+// The guarding interceptors let their calls through without a tenant: they hold no tenant data,
+// and a health checker, such as a Kubernetes probe or a load balancer, cannot send a tenant.
+// Every other service stays guarded, including one added to a server later.
+func isHealthOrReflectionServer(srv any) bool {
+	switch srv.(type) {
+	case grpc_health_v1.HealthServer, grpc_reflection_v1.ServerReflectionServer, grpc_reflection_v1alpha.ServerReflectionServer:
+		return true
+	default:
+		return false
+	}
+}
+
 // NewGuardingStreamInterceptor blocks handling of streams whose tenancy header doesn't meet tenancy requirements.
 // It also ensures the tenant is directly in the context, rather than context metadata.
+// Streams of the health and reflection services are not guarded.
 func NewGuardingStreamInterceptor(tc *Manager) grpc.StreamServerInterceptor {
 	return func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if isHealthOrReflectionServer(srv) {
+			return handler(srv, ss)
+		}
 		tenant, err := GetValidTenant(ss.Context(), tc)
 		if err != nil {
 			return err
@@ -115,8 +135,12 @@ func NewGuardingStreamInterceptor(tc *Manager) grpc.StreamServerInterceptor {
 
 // NewGuardingUnaryInterceptor blocks handling of RPCs whose tenancy header doesn't meet tenancy requirements.
 // It also ensures the tenant is directly in the context, rather than context metadata.
+// Calls of the health and reflection services are not guarded.
 func NewGuardingUnaryInterceptor(tc *Manager) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if isHealthOrReflectionServer(info.Server) {
+			return handler(ctx, req)
+		}
 		tenant, err := GetValidTenant(ctx, tc)
 		if err != nil {
 			return nil, err

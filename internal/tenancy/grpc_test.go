@@ -13,7 +13,10 @@ import (
 	"go.opentelemetry.io/collector/client"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/reflection/grpc_reflection_v1"
+	"google.golang.org/grpc/reflection/grpc_reflection_v1alpha"
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/internal/grpcserverstream"
@@ -149,6 +152,53 @@ func TestTenancyInterceptors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGuardingInterceptorsSkipHealthAndReflection verifies that the health and reflection
+// services answer without a tenant, which a health checker cannot send, while any other
+// service still requires one.
+func TestGuardingInterceptorsSkipHealthAndReflection(t *testing.T) {
+	tm := NewManager(&Options{Enabled: true})
+	tests := []struct {
+		name    string
+		server  any
+		guarded bool
+	}{
+		{name: "health", server: health.NewServer()},
+		{name: "reflection v1", server: grpc_reflection_v1.UnimplementedServerReflectionServer{}},
+		{name: "reflection v1alpha", server: grpc_reflection_v1alpha.UnimplementedServerReflectionServer{}},
+		{name: "other service", server: 0, guarded: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			var called bool
+			handler := func(any, grpc.ServerStream) error {
+				called = true
+				return nil
+			}
+			err := NewGuardingStreamInterceptor(tm)(test.server, grpcserverstream.WithContext(context.Background(), nil), &grpc.StreamServerInfo{}, handler)
+			assertGuarded(t, test.guarded, called, err)
+
+			called = false
+			uhandler := func(_ context.Context, req any) (any, error) {
+				called = true
+				return req, nil
+			}
+			_, err = NewGuardingUnaryInterceptor(tm)(context.Background(), nil, &grpc.UnaryServerInfo{Server: test.server}, uhandler)
+			assertGuarded(t, test.guarded, called, err)
+		})
+	}
+}
+
+func assertGuarded(t *testing.T, guarded, called bool, err error) {
+	t.Helper()
+	if guarded {
+		require.ErrorIs(t, err, ErrMissingTenantHeader)
+		assert.False(t, called)
+		return
+	}
+	require.NoError(t, err)
+	assert.True(t, called)
 }
 
 func TestGetValidTenantMarksMissingHeader(t *testing.T) {
