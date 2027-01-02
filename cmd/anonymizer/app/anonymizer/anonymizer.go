@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,13 +22,20 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
-var allowedTags = map[string]bool{
-	"error":            true,
-	"http.method":      true,
-	"http.status_code": true,
-	"span.kind":        true,
-	"sampler.type":     true,
-	"sampler.param":    true,
+// allowedTags are the standard attributes, which are kept in clear text unless HashStandardTags is set.
+// The HTTP attributes are listed under both their OpenTracing names, which older clients still send,
+// and their current OpenTelemetry semantic convention names, which OpenTelemetry SDKs send instead.
+// Each standard attribute has a function that normalizes its value in the map of standard
+// attributes, so that no free text survives under a key that is kept in clear text.
+var allowedTags = map[string]func(attrs pcommon.Map, key string, value pcommon.Value){
+	"error":                               normalizeError,
+	"http.method":                         normalizeHTTPMethod,
+	"http.status_code":                    normalizeHTTPStatusCode,
+	"http.request.method":                 normalizeHTTPMethod,
+	otelsemconv.HTTPResponseStatusCodeKey: normalizeHTTPStatusCode,
+	"span.kind":                           normalizeSpanKind,
+	"sampler.type":                        normalizeSamplerType,
+	"sampler.param":                       normalizeSamplerParam,
 }
 
 const PermUserRW = 0o600 // Read-write for owner only
@@ -224,11 +233,9 @@ func (a *Anonymizer) anonymizeSpanAttributes(attrs pcommon.Map) {
 	standard := pcommon.NewMap()
 	custom := pcommon.NewMap()
 	for key, value := range attrs.All() {
-		if allowedTags[key] {
+		if normalize, ok := allowedTags[key]; ok {
 			value.CopyTo(standard.PutEmpty(key))
-			if key == "error" {
-				normalizeError(standard, value)
-			}
+			normalize(standard, key, value)
 		} else {
 			value.CopyTo(custom.PutEmpty(key))
 		}
@@ -253,9 +260,62 @@ func (a *Anonymizer) anonymizeSpanAttributes(attrs pcommon.Map) {
 	}
 }
 
+// knownHTTPMethods are the HTTP methods that the semantic conventions list, and _OTHER, which
+// they prescribe for any other method.
+var knownHTTPMethods = map[string]bool{
+	"CONNECT": true,
+	"DELETE":  true,
+	"GET":     true,
+	"HEAD":    true,
+	"OPTIONS": true,
+	"PATCH":   true,
+	"POST":    true,
+	"PUT":     true,
+	"QUERY":   true,
+	"TRACE":   true,
+	"_OTHER":  true,
+}
+
+// normalizeHTTPMethod keeps a known HTTP method and replaces anything else with _OTHER, as the
+// semantic conventions do for an unknown method, so no free text survives under the method key.
+func normalizeHTTPMethod(attrs pcommon.Map, key string, value pcommon.Value) {
+	if value.Type() == pcommon.ValueTypeStr && knownHTTPMethods[value.Str()] {
+		return
+	}
+	attrs.PutStr(key, "_OTHER")
+}
+
+// normalizeHTTPStatusCode keeps a status code from 100 to 599, as an integer, a whole double or a
+// string of digits, and drops anything else, so no free text survives under the status code key.
+func normalizeHTTPStatusCode(attrs pcommon.Map, key string, value pcommon.Value) {
+	var code int64
+	switch value.Type() {
+	case pcommon.ValueTypeInt:
+		code = value.Int()
+	case pcommon.ValueTypeStr:
+		parsed, err := strconv.ParseInt(value.Str(), 10, 64)
+		if err != nil || strconv.FormatInt(parsed, 10) != value.Str() {
+			attrs.Remove(key)
+			return
+		}
+		code = parsed
+	case pcommon.ValueTypeDouble:
+		// A whole number sent as a double, such as 200.0, is still a status code.
+		if f := value.Double(); f == math.Trunc(f) && f >= 100 && f <= 599 {
+			return
+		}
+		attrs.Remove(key)
+		return
+	default:
+	}
+	if code < 100 || code > 599 {
+		attrs.Remove(key)
+	}
+}
+
 // normalizeError keeps the error attribute a boolean, or a string that reads as one, and replaces
-// anything else with true, so no free text survives under the one standard key that could hold it.
-func normalizeError(attrs pcommon.Map, value pcommon.Value) {
+// anything else with true, so no free text survives under the error key.
+func normalizeError(attrs pcommon.Map, key string, value pcommon.Value) {
 	switch value.Type() {
 	case pcommon.ValueTypeBool:
 		return
@@ -265,7 +325,56 @@ func normalizeError(attrs pcommon.Map, value pcommon.Value) {
 		}
 	default:
 	}
-	attrs.PutBool("error", true)
+	attrs.PutBool(key, true)
+}
+
+// knownSpanKinds are the values of the span.kind attribute in the Jaeger data model.
+var knownSpanKinds = map[string]bool{
+	"client":   true,
+	"server":   true,
+	"producer": true,
+	"consumer": true,
+	"internal": true,
+}
+
+// normalizeSpanKind keeps a known span kind and drops anything else.
+func normalizeSpanKind(attrs pcommon.Map, key string, value pcommon.Value) {
+	keepKnownString(attrs, key, value, knownSpanKinds)
+}
+
+// knownSamplerTypes are the values of the sampler.type attribute in the Jaeger data model.
+var knownSamplerTypes = map[string]bool{
+	"const":         true,
+	"probabilistic": true,
+	"ratelimiting":  true,
+	"lowerbound":    true,
+	"unrecognized":  true,
+}
+
+// normalizeSamplerType keeps a known sampler type and drops anything else.
+func normalizeSamplerType(attrs pcommon.Map, key string, value pcommon.Value) {
+	keepKnownString(attrs, key, value, knownSamplerTypes)
+}
+
+func keepKnownString(attrs pcommon.Map, key string, value pcommon.Value, known map[string]bool) {
+	if value.Type() != pcommon.ValueTypeStr || !known[value.Str()] {
+		attrs.Remove(key)
+	}
+}
+
+// normalizeSamplerParam keeps a sampler parameter that is a boolean, as the const sampler sends
+// it, or a number, either as a number or as a string that parses as one, and drops anything else.
+func normalizeSamplerParam(attrs pcommon.Map, key string, value pcommon.Value) {
+	switch value.Type() {
+	case pcommon.ValueTypeBool, pcommon.ValueTypeInt, pcommon.ValueTypeDouble:
+		return
+	case pcommon.ValueTypeStr:
+		if _, err := strconv.ParseFloat(value.Str(), 64); err == nil {
+			return
+		}
+	default:
+	}
+	attrs.Remove(key)
 }
 
 // anonymizeCustomAttributes hashes attributes with HashCustomTags and drops them otherwise.

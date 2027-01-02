@@ -4,6 +4,7 @@
 package anonymizer
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -226,6 +227,38 @@ func TestAnonymizeTracesKeepsStandardAttributesFirst(t *testing.T) {
 	assert.Equal(t, []string{"http.method", hash("custom")}, keys)
 }
 
+// OpenTelemetry SDKs send the HTTP method and status code under the current semantic convention
+// names, which are standard attributes just like their OpenTracing counterparts.
+func TestAnonymizeTracesKeepsSemanticConventionHTTPAttributes(t *testing.T) {
+	newSpan := func(traces ptrace.Traces) ptrace.Span {
+		span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.Attributes().PutStr("http.request.method", "GET")
+		span.Attributes().PutInt("http.response.status_code", 503)
+		span.Attributes().PutStr("url.full", "https://example.com/users/42")
+		return span
+	}
+
+	t.Run("kept in clear text by default", func(t *testing.T) {
+		traces := ptrace.NewTraces()
+		span := newSpan(traces)
+		newAnonymizer(t, Options{}).AnonymizeTraces(traces)
+		assert.Equal(t, map[string]any{
+			"http.request.method":       "GET",
+			"http.response.status_code": int64(503),
+		}, span.Attributes().AsRaw())
+	})
+
+	t.Run("hashed with HashStandardTags", func(t *testing.T) {
+		traces := ptrace.NewTraces()
+		span := newSpan(traces)
+		newAnonymizer(t, Options{HashStandardTags: true}).AnonymizeTraces(traces)
+		assert.Equal(t, map[string]any{
+			hash("http.request.method"):       hash("GET"),
+			hash("http.response.status_code"): hash("503"),
+		}, span.Attributes().AsRaw())
+	})
+}
+
 func TestAnonymizeTracesWithoutServiceName(t *testing.T) {
 	a := newAnonymizer(t, Options{HashProcess: true})
 	traces := ptrace.NewTraces()
@@ -237,6 +270,76 @@ func TestAnonymizeTracesWithoutServiceName(t *testing.T) {
 
 	assert.Equal(t, map[string]any{hash("host.name"): hash("h")}, rs.Resource().Attributes().AsRaw())
 	assert.Equal(t, hash("[]:op"), rs.ScopeSpans().At(0).Spans().At(0).Name())
+}
+
+func TestNormalizeHTTPAttributes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value func(pcommon.Map)
+		want  map[string]any
+	}{
+		{name: "known method kept", value: func(m pcommon.Map) { m.PutStr("http.request.method", "PATCH") }, want: map[string]any{"http.request.method": "PATCH"}},
+		{name: "_OTHER kept", value: func(m pcommon.Map) { m.PutStr("http.request.method", "_OTHER") }, want: map[string]any{"http.request.method": "_OTHER"}},
+		{name: "free text method replaced", value: func(m pcommon.Map) { m.PutStr("http.request.method", "GET /users/42") }, want: map[string]any{"http.request.method": "_OTHER"}},
+		{name: "number method replaced", value: func(m pcommon.Map) { m.PutInt("http.method", 42) }, want: map[string]any{"http.method": "_OTHER"}},
+		{name: "legacy free text method replaced", value: func(m pcommon.Map) { m.PutStr("http.method", "acme-secret") }, want: map[string]any{"http.method": "_OTHER"}},
+		{name: "integer status kept", value: func(m pcommon.Map) { m.PutInt("http.response.status_code", 404) }, want: map[string]any{"http.response.status_code": int64(404)}},
+		{name: "string status kept", value: func(m pcommon.Map) { m.PutStr("http.status_code", "503") }, want: map[string]any{"http.status_code": "503"}},
+		{name: "status out of range dropped", value: func(m pcommon.Map) { m.PutInt("http.response.status_code", 1234) }, want: map[string]any{}},
+		{name: "free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.response.status_code", "user 42 not found") }, want: map[string]any{}},
+		{name: "legacy free text status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "order 42 failed") }, want: map[string]any{}},
+		{name: "padded status dropped", value: func(m pcommon.Map) { m.PutStr("http.status_code", "0200") }, want: map[string]any{}},
+		{name: "whole double status kept", value: func(m pcommon.Map) { m.PutDouble("http.status_code", 200) }, want: map[string]any{"http.status_code": float64(200)}},
+		{name: "fractional double status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", 200.5) }, want: map[string]any{}},
+		{name: "out of range double status dropped", value: func(m pcommon.Map) { m.PutDouble("http.response.status_code", 600) }, want: map[string]any{}},
+		{name: "NaN status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", math.NaN()) }, want: map[string]any{}},
+		{name: "infinite status dropped", value: func(m pcommon.Map) { m.PutDouble("http.status_code", math.Inf(1)) }, want: map[string]any{}},
+		{name: "boolean status dropped", value: func(m pcommon.Map) { m.PutBool("http.status_code", true) }, want: map[string]any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAnonymizer(t, Options{})
+			traces := ptrace.NewTraces()
+			span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			tt.value(span.Attributes())
+
+			a.AnonymizeTraces(traces)
+
+			assert.Equal(t, tt.want, span.Attributes().AsRaw())
+		})
+	}
+}
+
+func TestNormalizeSpanKindAndSamplerAttributes(t *testing.T) {
+	tests := []struct {
+		name  string
+		value func(pcommon.Map)
+		want  map[string]any
+	}{
+		{name: "known span kind kept", value: func(m pcommon.Map) { m.PutStr("span.kind", "server") }, want: map[string]any{"span.kind": "server"}},
+		{name: "free text span kind dropped", value: func(m pcommon.Map) { m.PutStr("span.kind", "internal note for tenant 42") }, want: map[string]any{}},
+		{name: "number span kind dropped", value: func(m pcommon.Map) { m.PutInt("span.kind", 2) }, want: map[string]any{}},
+		{name: "known sampler type kept", value: func(m pcommon.Map) { m.PutStr("sampler.type", "probabilistic") }, want: map[string]any{"sampler.type": "probabilistic"}},
+		{name: "free text sampler type dropped", value: func(m pcommon.Map) { m.PutStr("sampler.type", "acme-sampler for tenant 42") }, want: map[string]any{}},
+		{name: "double sampler param kept", value: func(m pcommon.Map) { m.PutDouble("sampler.param", 0.001) }, want: map[string]any{"sampler.param": 0.001}},
+		{name: "integer sampler param kept", value: func(m pcommon.Map) { m.PutInt("sampler.param", 2) }, want: map[string]any{"sampler.param": int64(2)}},
+		{name: "boolean sampler param kept", value: func(m pcommon.Map) { m.PutBool("sampler.param", true) }, want: map[string]any{"sampler.param": true}},
+		{name: "numeric string sampler param kept", value: func(m pcommon.Map) { m.PutStr("sampler.param", "0.5") }, want: map[string]any{"sampler.param": "0.5"}},
+		{name: "free text sampler param dropped", value: func(m pcommon.Map) { m.PutStr("sampler.param", "rate for tenant 42") }, want: map[string]any{}},
+		{name: "bytes sampler param dropped", value: func(m pcommon.Map) { m.PutEmptyBytes("sampler.param").FromRaw([]byte("secret")) }, want: map[string]any{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newAnonymizer(t, Options{})
+			traces := ptrace.NewTraces()
+			span := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+			tt.value(span.Attributes())
+
+			a.AnonymizeTraces(traces)
+
+			assert.Equal(t, tt.want, span.Attributes().AsRaw())
+		})
+	}
 }
 
 func TestNormalizeError(t *testing.T) {
