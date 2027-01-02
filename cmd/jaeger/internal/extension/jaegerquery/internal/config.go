@@ -72,7 +72,7 @@ type QueryOptions struct {
 	LegacyMaxTraceSize configoptional.Optional[int] `mapstructure:"max_trace_size"`
 	// MaxSpansPerTrace is the maximum number of spans allowed per trace. It has no value unless the
 	// configuration sets it, and ResolvedMaxSpansPerTrace applies DefaultMaxSpansPerTrace otherwise.
-	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
+	// A larger trace is truncated. querysvc.QueryServiceOptions.MaxSpansPerTrace says for which loads.
 	MaxSpansPerTrace configoptional.Optional[uint] `mapstructure:"max_spans_per_trace"`
 	// RequestTimeout is the maximum duration of one request to the query API over HTTP or gRPC.
 	// A client can set a shorter deadline for its request but not a longer one.

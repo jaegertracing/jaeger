@@ -746,6 +746,7 @@ func TestHTTPGatewayFindTraceSummaries(t *testing.T) {
 					RootServiceName:   "backend",
 					RootOperationName: "SELECT",
 					SpanCount:         2,
+					Truncated:         true,
 				}},
 				NextPageToken: "next-page",
 			},
@@ -766,6 +767,8 @@ func TestHTTPGatewayFindTraceSummaries(t *testing.T) {
 	assert.Equal(t, "backend", resp.Summaries[1].RootServiceName)
 	assert.Equal(t, "SELECT", resp.Summaries[1].RootOperationName)
 	assert.Equal(t, int32(2), resp.Summaries[1].SpanCount)
+	assert.False(t, resp.Summaries[0].Truncated)
+	assert.True(t, resp.Summaries[1].Truncated)
 	assert.Equal(t, "next-page", resp.GetNextPageToken())
 }
 

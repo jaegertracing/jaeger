@@ -233,6 +233,7 @@ func (h *Handler) FindTraceSummaries(
 				ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115
 				OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115
 				Services:             svcs,
+				Truncated:            s.Truncated,
 			}
 		}
 		response := &storage.FindTraceSummariesResponse{

@@ -232,6 +232,7 @@ func toProtoTraceSummaries(summaries []tracestore.TraceSummary) []*api_v3.TraceS
 			ErrorSpanCount:       int32(s.ErrorSpanCount),  //nolint:gosec // G115
 			OrphanSpanCount:      int32(s.OrphanSpanCount), //nolint:gosec // G115
 			Services:             svcs,
+			Truncated:            s.Truncated,
 		}
 	}
 	return out

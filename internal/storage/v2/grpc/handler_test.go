@@ -1072,7 +1072,9 @@ func TestHandler_FindTraceSummaries_Success(t *testing.T) {
 				{Name: "frontend", SpanCount: 2, ErrorSpanCount: 1},
 				{Name: "backend", SpanCount: 1, ErrorSpanCount: 0},
 			},
+			Truncated: true,
 		},
+		{TraceID: pcommon.TraceID([16]byte{2})},
 	}
 	reader := new(tracestoremocks.Reader)
 	reader.On("FindTraceSummaries", mock.Anything, mock.Anything).
@@ -1093,7 +1095,9 @@ func TestHandler_FindTraceSummaries_Success(t *testing.T) {
 	require.Len(t, stream.sent, 1)
 	assert.Equal(t, "next-page", stream.sent[0].GetNextPageToken())
 	got := stream.sent[0].GetSummaries()
-	require.Len(t, got, 1)
+	require.Len(t, got, 2)
+	assert.True(t, got[0].GetTruncated())
+	assert.False(t, got[1].GetTruncated())
 	assert.Equal(t, want[0].TraceID[:], got[0].GetTraceId())
 	assert.Equal(t, "frontend", got[0].GetRootServiceName())
 	assert.Equal(t, "HTTP GET /", got[0].GetRootOperationName())

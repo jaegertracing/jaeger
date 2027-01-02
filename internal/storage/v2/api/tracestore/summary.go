@@ -44,6 +44,9 @@ type TraceSummary struct {
 	// Services contains one entry per distinct service name observed across all spans,
 	// including the root span's service. Entries are sorted by service name.
 	Services []ServiceSummary
+	// Truncated is set when the summary was computed from a part of the trace because of a limit
+	// on spans per trace. Every field except TraceID then describes only the spans of that part.
+	Truncated bool
 }
 
 // UnsupportedTraceSummaries provides a Reader.FindTraceSummaries implementation

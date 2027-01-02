@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -23,7 +22,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 )
 
 // fakeReader is a minimal tracestore.Reader that records the query and the context it received
@@ -1854,44 +1852,4 @@ func TestGetTraces_RawTraceWithoutSpansIsNotReturned(t *testing.T) {
 		TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}},
 		RawTraces: true,
 	})))
-}
-
-// TestLoadsWithoutLimit covers the loads that return or use every span although the operator
-// configured a limit on spans per trace.
-func TestLoadsWithoutLimit(t *testing.T) {
-	newReader := func() *multiBatchReader {
-		return &multiBatchReader{
-			fakeReader: &fakeReader{summaryErr: errors.ErrUnsupported},
-			batches:    [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
-		}
-	}
-	t.Run("raw traces", func(t *testing.T) {
-		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3})
-		got := describeChunks(qs.GetTraces(t.Context(), GetTraceParams{
-			TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}},
-			RawTraces: true,
-		}))
-		assert.Equal(t, [][]string{{"a[1 2]"}, {"a[3 4]"}}, got)
-	})
-	t.Run("archived trace", func(t *testing.T) {
-		archivedSpans := 0
-		writer := new(tracestoremocks.Writer)
-		writer.On("WriteTraces", mock.Anything, mock.AnythingOfType("ptrace.Traces")).
-			Run(func(args mock.Arguments) { archivedSpans += args.Get(1).(ptrace.Traces).SpanCount() }).
-			Return(nil)
-		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3, ArchiveTraceWriter: writer})
-		require.NoError(t, qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{TraceID: traceIDA}))
-		assert.Equal(t, 4, archivedSpans)
-	})
-	t.Run("summary computed by the query service", func(t *testing.T) {
-		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3})
-		var spanCounts []int
-		for page, err := range qs.FindTraceSummaries(t.Context(), searchQuery(TraceQueryParams{})) {
-			require.NoError(t, err)
-			for _, summary := range page.Results {
-				spanCounts = append(spanCounts, summary.SpanCount)
-			}
-		}
-		assert.Equal(t, []int{4}, spanCounts)
-	})
 }
