@@ -111,26 +111,30 @@ func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.Cal
 		return nil, err
 	}
 
-	metricsParams := MetricsQueryParams{
-		BaseQueryParameters: params.BaseQueryParameters,
+	rawCalls, err := r.getCallCounts(ctx, params.BaseQueryParameters, timeRange)
+	if err != nil {
+		return nil, err
+	}
+	return CalculateCallRates(rawCalls, params.BaseQueryParameters, timeRange), nil
+}
+
+func (r MetricsReader) getCallCounts(ctx context.Context, params metricstore.BaseQueryParameters, timeRange TimeRange) (*metrics.MetricFamily, error) {
+	return r.queryCounts(ctx, MetricsQueryParams{
+		BaseQueryParameters: params,
 		metricName:          "service_call_rate",
 		metricDesc:          "calls/sec, grouped by service",
-		boolQuery:           r.queryBuilder.BuildBoolQuery(params.BaseQueryParameters, timeRange),
-		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params.BaseQueryParameters, timeRange),
-	}
+		boolQuery:           r.queryBuilder.BuildBoolQuery(params, timeRange),
+		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params, timeRange),
+	}, timeRange)
+}
 
-	searchResult, err := r.executeSearch(ctx, metricsParams, timeRange)
+func (r MetricsReader) queryCounts(ctx context.Context, params MetricsQueryParams, timeRange TimeRange) (*metrics.MetricFamily, error) {
+	searchResult, err := r.executeSearch(ctx, params, timeRange)
 	if err != nil {
 		return nil, err
 	}
-	// Convert search results into raw metric family using translator
 	translator := NewTranslator(bucketsToCallRate)
-	rawMetricFamily, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
-	if err != nil {
-		return nil, err
-	}
-
-	return CalculateCallRates(rawMetricFamily, params.BaseQueryParameters, timeRange), nil
+	return translator.ToDomainMetricsFamily(params, searchResult)
 }
 
 // GetErrorRates retrieves error rate metrics
@@ -143,31 +147,23 @@ func (r MetricsReader) GetErrorRates(ctx context.Context, params *metricstore.Er
 		return nil, err
 	}
 
-	metricsParams := MetricsQueryParams{
+	rawErrors, err := r.queryCounts(ctx, MetricsQueryParams{
 		BaseQueryParameters: params.BaseQueryParameters,
 		metricName:          "service_error_rate",
 		metricDesc:          "error rate, computed as a fraction of errors/sec over calls/sec, grouped by service",
 		boolQuery:           r.queryBuilder.BuildErrorBoolQuery(params.BaseQueryParameters, timeRange),
-		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params.BaseQueryParameters, timeRange), // Use the same aggQuery as GetCallRates
-	}
-
-	searchResult, err := r.executeSearch(ctx, metricsParams, timeRange)
-	if err != nil {
-		return nil, err
-	}
-	// Convert search results into raw metric family using translator
-	translator := NewTranslator(bucketsToCallRate)
-	rawErrorsMetrics, err := translator.ToDomainMetricsFamily(metricsParams, searchResult)
+		aggQuery:            r.queryBuilder.BuildCallRateAggQuery(params.BaseQueryParameters, timeRange),
+	}, timeRange)
 	if err != nil {
 		return nil, err
 	}
 
-	callRateMetrics, err := r.GetCallRates(ctx, &metricstore.CallRateQueryParameters{BaseQueryParameters: params.BaseQueryParameters})
+	rawCalls, err := r.getCallCounts(ctx, params.BaseQueryParameters, timeRange)
 	if err != nil {
 		return nil, err
 	}
 
-	return CalculateErrorRates(rawErrorsMetrics, callRateMetrics, params.BaseQueryParameters, timeRange), nil
+	return CalculateErrorRates(rawErrors, rawCalls, params.BaseQueryParameters, timeRange), nil
 }
 
 // GetDimensions returns the set of pre-configured filterable dimensions.

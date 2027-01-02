@@ -933,6 +933,96 @@ func TestGetErrorRates(t *testing.T) {
 	}
 }
 
+func TestGetErrorRatesLowTraffic(t *testing.T) {
+	const step = time.Minute
+	const ratePer = 10 * step
+	end := time.Date(2025, time.June, 14, 12, 0, 0, 0, time.UTC)
+	params := metricstore.BaseQueryParameters{
+		ServiceNames: []string{"driver"},
+		EndTime:      &end,
+		Lookback:     new(step),
+		Step:         new(step),
+		RatePer:      new(ratePer),
+	}
+
+	response := func(t *testing.T, count int) []byte {
+		t.Helper()
+		var buckets []map[string]any
+		for at := end.Add(-ratePer - step); !at.After(end); at = at.Add(step) {
+			docCount := 0
+			if at.Equal(end) {
+				docCount = count
+			}
+			buckets = append(buckets, map[string]any{
+				"key":                 at.UnixMilli(),
+				"doc_count":           docCount,
+				"cumulative_requests": map[string]int{"value": docCount},
+			})
+		}
+		body, err := json.Marshal(map[string]any{
+			"aggregations": map[string]any{"results_buckets": map[string]any{"buckets": buckets}},
+		})
+		require.NoError(t, err)
+		return body
+	}
+
+	infoResponse, err := os.ReadFile(mockEsValidResponse)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name         string
+		errors       int
+		calls        int
+		wantFraction float64
+		wantCallRate float64
+	}{
+		{name: "two of two calls failed", errors: 2, calls: 2, wantFraction: 1, wantCallRate: 0},
+		{name: "two of ten calls failed", errors: 2, calls: 10, wantFraction: 0.2, wantCallRate: 0.02},
+		{name: "three of ten calls failed", errors: 3, calls: 10, wantFraction: 0.3, wantCallRate: 0.02},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errorsResponse := response(t, tt.errors)
+			callsResponse := response(t, tt.calls)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Method == http.MethodHead || r.URL.Path == "/" {
+					_, err := w.Write(infoResponse)
+					assert.NoError(t, err)
+					return
+				}
+				var query map[string]any
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&query)) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				body := callsResponse
+				if isErrorQuery(query) {
+					body = errorsResponse
+				}
+				_, err := w.Write(body)
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			reader, _ := setupMetricsReaderFromServer(t, server)
+
+			errorRates, err := reader.GetErrorRates(t.Context(), &metricstore.ErrorRateQueryParameters{BaseQueryParameters: params})
+			require.NoError(t, err)
+			require.Len(t, errorRates.Metrics, 1)
+			errorPoints := errorRates.Metrics[0].MetricPoints
+			require.Len(t, errorPoints, 2)
+			assert.Equal(t, end.Unix(), errorPoints[1].Timestamp.GetSeconds())
+			assert.InDelta(t, tt.wantFraction, errorPoints[1].GetGaugeValue().GetDoubleValue(), 1e-9)
+
+			callRates, err := reader.GetCallRates(t.Context(), &metricstore.CallRateQueryParameters{BaseQueryParameters: params})
+			require.NoError(t, err)
+			require.Len(t, callRates.Metrics, 1)
+			callPoints := callRates.Metrics[0].MetricPoints
+			require.Len(t, callPoints, 2)
+			assert.InDelta(t, tt.wantCallRate, callPoints[1].GetGaugeValue().GetDoubleValue(), 1e-9)
+		})
+	}
+}
+
 func TestGetCallRateBucketsToPoints_ErrorCases(t *testing.T) {
 	tests := []struct {
 		name    string
