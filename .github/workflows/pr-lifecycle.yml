@@ -91,7 +91,7 @@ jobs:
           case "$EVENT" in
             workflow_dispatch|schedule) echo "reconcile=true" >> "$GITHUB_OUTPUT" ;;
           esac
-      - uses: jaegertracing/maintainer-tools/pr-lifecycle@118095302a3336c7a08a1d1890c4aef81444c88b # v0.1.0
+      - uses: jaegertracing/maintainer-tools/pr-lifecycle@490ba2cba69d017e8103877a08c9b3f4ee149c67 # v0.1.2
         if: steps.gate.outputs.reconcile == 'true'
         with:
           write: true
