@@ -38,6 +38,9 @@ type WsReadWriteCloser struct {
 
 // NewWsAdapter wraps an existing websocket connection.
 func NewWsAdapter(conn *websocket.Conn, logger *zap.Logger) *WsReadWriteCloser {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	return &WsReadWriteCloser{conn: conn, logger: logger}
 }
 
@@ -55,6 +58,9 @@ func NewWsAdapter(conn *websocket.Conn, logger *zap.Logger) *WsReadWriteCloser {
 // handshake, after the static ones, so the agent receives the caller's own
 // identity and a captured header replaces a static one of the same name.
 func DialWsAdapter(ctx context.Context, url string, headers configopaque.MapList, logger *zap.Logger) (*WsReadWriteCloser, error) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	header := make(http.Header, len(headers))
 	for name, value := range headers.Iter {
