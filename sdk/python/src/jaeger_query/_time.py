@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 UTC = dt.UTC
 
@@ -25,8 +26,21 @@ def to_utc(value: object) -> dt.datetime:
     raise TypeError(f"cannot use {type(value).__name__} as a timestamp")
 
 
-def to_rfc3339(value: dt.datetime) -> str:
+def to_timestamp(value: object) -> tuple[dt.datetime, int]:
+    """Keep the nanoseconds that datetime.fromisoformat truncates after six digits."""
+    instant = to_utc(value)
+    if isinstance(value, str):
+        fraction = re.search(r"[Tt ]\d\d:\d\d:\d\d\.\d{6}(\d{1,3})", value)
+        if fraction:
+            return instant, int(fraction[1].ljust(3, "0"))
+    return instant, 0
+
+
+def to_rfc3339(value: dt.datetime, nanos: int = 0) -> str:
     """Render a time as the RFC 3339 string a proto3 Timestamp uses."""
+    if nanos:
+        prefix = value.isoformat(timespec="microseconds").removesuffix("+00:00")
+        return f"{prefix}{nanos:03d}Z"
     return value.isoformat().replace("+00:00", "Z")
 
 

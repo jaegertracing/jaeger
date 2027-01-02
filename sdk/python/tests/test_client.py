@@ -151,6 +151,16 @@ def test_find_traces_repeats_a_request_that_finds_nothing_with_the_bounds_of_the
     assert requests[2].end_time.ToDatetime(dt.UTC) == end
 
 
+def test_trace_retry_preserves_nanosecond_query_bounds(service):
+    client, servicer = service
+    servicer.get_trace_errors_without_bounds["aaaa"] = grpc.StatusCode.NOT_FOUND
+    query = Query().time_range("2026-08-11T12:00:00.123456789Z", "2026-08-11T13:00:00.000000001Z")
+    list(client.find_traces(query))
+    search, _, retry = servicer.received[:3]
+    assert retry.start_time.nanos == search.query.start_time_min.nanos == 123456789
+    assert retry.end_time.nanos == search.query.start_time_max.nanos == 1
+
+
 def test_find_traces_raises_any_other_error_of_a_trace_request(service):
     client, servicer = service
     servicer.get_trace_errors["bbbb"] = grpc.StatusCode.INTERNAL

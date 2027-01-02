@@ -20,23 +20,29 @@ committed under ``src/api_v3``. Install the ``grpc`` extra to get the runtime.
 
 from __future__ import annotations
 
-import datetime as dt
 from collections.abc import Iterator, Mapping, Sequence
 
 import grpc
 from google.protobuf import json_format
+from google.protobuf.timestamp_pb2 import Timestamp
 from opentelemetry.proto.trace.v1 import trace_pb2
 
 from api_v3 import query_service_pb2 as pb
 from api_v3 import query_service_pb2_grpc as pb_grpc
 
-from ._time import to_utc
+from ._time import to_timestamp
 from .query import Query
 
 __all__ = ["QueryClient"]
 
 #: The port Jaeger's query service serves gRPC on by default.
 DEFAULT_ADDRESS = "localhost:16685"
+
+
+def _set_timestamp(target: Timestamp, value: object) -> None:
+    instant, nanos = to_timestamp(value)
+    target.FromDatetime(instant)
+    target.nanos += nanos
 
 
 class QueryClient:
@@ -95,7 +101,7 @@ class QueryClient:
         the time range of the query, and is skipped if it is not found again.
         """
         params = self.to_proto(query)
-        query_range = (params.start_time_min.ToDatetime(dt.UTC), params.start_time_max.ToDatetime(dt.UTC))
+        query_range = (params.start_time_min.ToJsonString(), params.start_time_max.ToJsonString())
         # The search ends before the first trace is requested, because its deadline would
         # otherwise have to cover all the trace requests as well.
         for summary in list(self.find_trace_summaries(query)):
@@ -140,9 +146,9 @@ class QueryClient:
         """
         request = pb.GetTraceRequest(trace_id=trace_id, raw_traces=raw_traces)
         if start_time is not None:
-            request.start_time.FromDatetime(to_utc(start_time))
+            _set_timestamp(request.start_time, start_time)
         if end_time is not None:
-            request.end_time.FromDatetime(to_utc(end_time))
+            _set_timestamp(request.end_time, end_time)
         yield from self._stub.GetTrace(request, timeout=self._timeout, metadata=self._metadata)
 
     # -- metadata ------------------------------------------------------------
@@ -166,8 +172,8 @@ class QueryClient:
     def get_dependencies(self, start_time: object, end_time: object) -> list[pb.Dependency]:
         """Read the service dependency graph over a time range."""
         request = pb.GetDependenciesRequest()
-        request.start_time.FromDatetime(to_utc(start_time))
-        request.end_time.FromDatetime(to_utc(end_time))
+        _set_timestamp(request.start_time, start_time)
+        _set_timestamp(request.end_time, end_time)
         response = self._stub.GetDependencies(request, timeout=self._timeout, metadata=self._metadata)
         return list(response.dependencies)
 
