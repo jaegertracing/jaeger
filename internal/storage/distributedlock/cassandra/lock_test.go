@@ -37,30 +37,81 @@ func withCQLLock(fn func(r *cqlLockTest)) {
 	fn(r)
 }
 
+func TestTTLSeconds(t *testing.T) {
+	testCases := []struct {
+		caption  string
+		ttl      time.Duration
+		expected int
+	}{
+		{caption: "zero", ttl: 0, expected: 0},
+		{caption: "nanoseconds", ttl: time.Nanosecond, expected: 1},
+		{caption: "microseconds", ttl: time.Microsecond, expected: 1},
+		{caption: "250ms", ttl: 250 * time.Millisecond, expected: 1},
+		{caption: "500ms", ttl: 500 * time.Millisecond, expected: 1},
+		{caption: "999ms", ttl: 999 * time.Millisecond, expected: 1},
+		{caption: "exactly one second", ttl: time.Second, expected: 1},
+		{caption: "1500ms", ttl: 1500 * time.Millisecond, expected: 1},
+		{caption: "two seconds", ttl: 2 * time.Second, expected: 2},
+		{caption: "2500ms", ttl: 2500 * time.Millisecond, expected: 2},
+		{caption: "negative sub-second", ttl: -500 * time.Millisecond, expected: -1},
+		{caption: "negative one second", ttl: -time.Second, expected: -1},
+		{caption: "negative 1500ms", ttl: -1500 * time.Millisecond, expected: -1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.caption, func(t *testing.T) {
+			assert.Equal(t, tc.expected, ttlSeconds(tc.ttl))
+		})
+	}
+}
+
 func TestExtendLease(t *testing.T) {
 	testCases := []struct {
 		caption        string
+		ttl            time.Duration
+		expectedTTLSec int
 		applied        bool
 		errScan        error
 		expectedErrMsg string
 	}{
 		{
 			caption:        "cassandra error",
+			ttl:            time.Second * 60,
+			expectedTTLSec: 60,
 			applied:        false,
 			errScan:        errors.New("Failed to update lock"),
 			expectedErrMsg: "Failed to update lock",
 		},
 		{
 			caption:        "successfully extended lease",
+			ttl:            time.Second * 60,
+			expectedTTLSec: 60,
 			applied:        true,
 			errScan:        nil,
 			expectedErrMsg: "",
 		},
 		{
 			caption:        "failed to extend lease",
+			ttl:            time.Second * 60,
+			expectedTTLSec: 60,
 			applied:        false,
 			errScan:        nil,
 			expectedErrMsg: "this host does not own the resource lock",
+		},
+		{
+			caption:        "positive sub-second ttl is rounded up",
+			ttl:            500 * time.Millisecond,
+			expectedTTLSec: 1,
+			applied:        true,
+			errScan:        nil,
+			expectedErrMsg: "",
+		},
+		{
+			caption:        "fractional ttl above one second is truncated",
+			ttl:            1500 * time.Millisecond,
+			expectedTTLSec: 1,
+			applied:        true,
+			errScan:        nil,
+			expectedErrMsg: "",
 		},
 	}
 	for _, tc := range testCases {
@@ -74,13 +125,13 @@ func TestExtendLease(t *testing.T) {
 					"Query",
 					mock.AnythingOfType("string"),
 					[]any{
-						60,
+						testCase.expectedTTLSec,
 						localhost,
 						samplingLock,
 						localhost,
 					},
 				).Return(query)
-				err := s.lock.extendLease(samplingLock, time.Second*60)
+				err := s.lock.extendLease(samplingLock, testCase.ttl)
 				if testCase.expectedErrMsg == "" {
 					require.NoError(t, err)
 				} else {
@@ -94,6 +145,8 @@ func TestExtendLease(t *testing.T) {
 func TestAcquire(t *testing.T) {
 	testCases := []struct {
 		caption           string
+		ttl               time.Duration
+		expectedTTLSec    int
 		insertLockApplied bool
 		retVals           []string
 		acquired          bool
@@ -103,6 +156,8 @@ func TestAcquire(t *testing.T) {
 	}{
 		{
 			caption:           "cassandra error",
+			ttl:               0,
+			expectedTTLSec:    60,
 			insertLockApplied: false,
 			retVals:           []string{"", ""},
 			acquired:          false,
@@ -111,6 +166,8 @@ func TestAcquire(t *testing.T) {
 		},
 		{
 			caption:           "successfully created lock",
+			ttl:               0,
+			expectedTTLSec:    60,
 			insertLockApplied: true,
 			acquired:          true,
 			retVals:           []string{samplingLock, localhost},
@@ -119,6 +176,8 @@ func TestAcquire(t *testing.T) {
 		},
 		{
 			caption:           "lock already exists and belongs to localhost",
+			ttl:               0,
+			expectedTTLSec:    60,
 			insertLockApplied: false,
 			acquired:          true,
 			retVals:           []string{samplingLock, localhost},
@@ -128,6 +187,8 @@ func TestAcquire(t *testing.T) {
 		},
 		{
 			caption:           "lock already exists and belongs to localhost but is lost",
+			ttl:               0,
+			expectedTTLSec:    60,
 			insertLockApplied: false,
 			acquired:          false,
 			retVals:           []string{samplingLock, localhost},
@@ -137,9 +198,52 @@ func TestAcquire(t *testing.T) {
 		},
 		{
 			caption:           "failed to acquire lock",
+			ttl:               0,
+			expectedTTLSec:    60,
 			insertLockApplied: false,
 			acquired:          false,
 			retVals:           []string{samplingLock, "otherhost"},
+			errScan:           nil,
+			expectedErrMsg:    "",
+		},
+		{
+			caption:           "positive sub-second ttl is rounded up",
+			ttl:               500 * time.Millisecond,
+			expectedTTLSec:    1,
+			insertLockApplied: true,
+			acquired:          true,
+			retVals:           []string{samplingLock, localhost},
+			errScan:           nil,
+			expectedErrMsg:    "",
+		},
+		{
+			caption:           "fractional ttl above one second is truncated",
+			ttl:               1500 * time.Millisecond,
+			expectedTTLSec:    1,
+			insertLockApplied: true,
+			acquired:          true,
+			retVals:           []string{samplingLock, localhost},
+			errScan:           nil,
+			expectedErrMsg:    "",
+		},
+		{
+			caption:           "normal ttl",
+			ttl:               30 * time.Second,
+			expectedTTLSec:    30,
+			insertLockApplied: true,
+			acquired:          true,
+			retVals:           []string{samplingLock, localhost},
+			errScan:           nil,
+			expectedErrMsg:    "",
+		},
+		{
+			caption:           "lock already exists with sub-second ttl",
+			ttl:               500 * time.Millisecond,
+			expectedTTLSec:    1,
+			insertLockApplied: false,
+			acquired:          true,
+			retVals:           []string{samplingLock, localhost},
+			updateLockApplied: true,
 			errScan:           nil,
 			expectedErrMsg:    "",
 		},
@@ -169,9 +273,9 @@ func TestAcquire(t *testing.T) {
 				secondQuery := &mocks.Query{}
 				secondQuery.On("ScanCAS", mock.Anything).Return(testCase.updateLockApplied, nil)
 
-				s.session.On("Query", stringMatcher("INSERT INTO leases"), mock.Anything).Return(firstQuery)
-				s.session.On("Query", stringMatcher("UPDATE leases"), mock.Anything).Return(secondQuery)
-				acquired, err := s.lock.Acquire(samplingLock, 0)
+				s.session.On("Query", stringMatcher("INSERT INTO leases"), []any{samplingLock, localhost, testCase.expectedTTLSec}).Return(firstQuery)
+				s.session.On("Query", stringMatcher("UPDATE leases"), []any{testCase.expectedTTLSec, localhost, samplingLock, localhost}).Return(secondQuery)
+				acquired, err := s.lock.Acquire(samplingLock, testCase.ttl)
 				if testCase.expectedErrMsg == "" {
 					require.NoError(t, err)
 				} else {
