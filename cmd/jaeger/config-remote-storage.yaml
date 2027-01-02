@@ -68,7 +68,11 @@ exporters:
       wait_for_result: false
       batch:
         enabled: true
-        sizer: items
-        min_size: 8192
-        max_size: 0
+        # The receiver rejects a gRPC message over 4 MiB by default, and a rejected
+        # batch is dropped, so batches are limited by bytes and not by spans.
+        # The exporter sanitizes spans after the batch is sized, which can make it
+        # larger. A single span larger than max_size is dropped.
+        sizer: bytes
+        min_size: 1048576
+        max_size: 4000000
         flush_timeout: 200ms

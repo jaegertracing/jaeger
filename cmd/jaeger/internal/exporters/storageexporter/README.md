@@ -30,9 +30,10 @@ and processor removal for v0.177.0 (May 2027). Existing Jaeger configurations
 using `batch` remain supported during the migration.
 
 For a pipeline with one storage exporter, remove `batch` from the pipeline's
-`processors` list and enable batching in the exporter's `queue`. The shipped
-storage examples use a single consumer, 8192 raw-request slots, blocking
-overflow, and the former processor's 8192-span or 200ms batching threshold:
+`processors` list and enable batching in the exporter's `queue`. Except for
+remote storage and Cassandra, described below, the shipped storage examples use
+a single consumer, 8192 raw-request slots, blocking overflow, and the former
+processor's 8192-span or 200ms batching threshold:
 
 ```yaml
 exporters:
@@ -63,14 +64,30 @@ per second. This capacity is a request count, not a span or memory limit, so
 size it for the workload and available memory.
 
 `max_size: 0` leaves the maximum batch size unlimited, matching the former
-processor's default. Acknowledgment occurs on enqueue; this configuration does
+processor's default. Do not leave it unlimited when the destination limits the
+message size: a batch over the limit is rejected as a whole and dropped. A gRPC
+server accepts 4 MiB by default, which applies to remote storage and to OTLP
+exporters, and the Kafka producer accepts 1000000 bytes by default. The shipped
+examples for these destinations therefore use `sizer: bytes` with a `max_size`
+below the limit. A single span larger than `max_size` can't be split and is
+dropped, even if the destination would have accepted it.
+
+The size is measured in OTLP protobuf before the batch is written, and it can
+grow after that. This exporter sanitizes spans after the batch is sized: it fills
+in missing service and span names, replaces invalid UTF-8, and adds a warning to
+spans that do not end after they start. Lower `max_size` if clients send
+multi-megabyte requests with many such spans. The Kafka `otlp_json` encoding is
+several times larger than protobuf. Some data grows more than the shipped limit
+allows for, such as strings made mostly of control characters and long arrays of
+small values, and needs a lower `max_size`.
+
+Acknowledgment occurs on enqueue; this configuration does
 not promise durable storage before returning success. The synchronous Kafka and
 dead-letter examples instead keep `wait_for_result: true`, retries, and their
 byte-sized queue and batch limits.
 
 The Cassandra example, [`config-cassandra.yaml`](../../../config-cassandra.yaml),
-differs from the other storage examples: its queue has several consumers and
-no batching. The Cassandra writer stores the spans of a request one at a time,
+differs in another way: its queue has several consumers and no batching. The Cassandra writer stores the spans of a request one at a time,
 so it writes a merged batch no faster than the requests that the batch holds.
 Without batching, each consumer writes one queued request, so the exporter
 writes up to as many requests at the same time as the queue has consumers.
