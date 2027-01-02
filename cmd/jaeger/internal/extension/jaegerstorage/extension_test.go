@@ -26,6 +26,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/internal/storageconfig"
 	"github.com/jaegertracing/jaeger/internal/config/promcfg"
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
+	esmetrics "github.com/jaegertracing/jaeger/internal/storage/metricstore/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
@@ -372,10 +373,10 @@ func TestMetricBackends(t *testing.T) {
 			config: storageconfig.Config{
 				MetricBackends: map[string]storageconfig.MetricBackend{
 					"foo": {
-						Elasticsearch: &escfg.Configuration{
+						Elasticsearch: &esmetrics.Configuration{Configuration: escfg.Configuration{
 							Servers:  []string{mockServer.URL},
 							LogLevel: "info",
-						},
+						}},
 					},
 				},
 			},
@@ -385,10 +386,10 @@ func TestMetricBackends(t *testing.T) {
 			config: storageconfig.Config{
 				MetricBackends: map[string]storageconfig.MetricBackend{
 					"foo": {
-						Opensearch: &escfg.Configuration{
+						Opensearch: &esmetrics.Configuration{Configuration: escfg.Configuration{
 							Servers:  []string{mockServer.URL},
 							LogLevel: "info",
-						},
+						}},
 					},
 				},
 			},
@@ -452,7 +453,7 @@ func TestMetricStorageStartError(t *testing.T) {
 			config: storageconfig.Config{
 				MetricBackends: map[string]storageconfig.MetricBackend{
 					"foo": {
-						Elasticsearch: &escfg.Configuration{},
+						Elasticsearch: &esmetrics.Configuration{},
 					},
 				},
 			},
@@ -463,7 +464,7 @@ func TestMetricStorageStartError(t *testing.T) {
 			config: storageconfig.Config{
 				MetricBackends: map[string]storageconfig.MetricBackend{
 					"foo": {
-						Opensearch: &escfg.Configuration{},
+						Opensearch: &esmetrics.Configuration{},
 					},
 				},
 			},
@@ -1164,7 +1165,7 @@ func TestElasticsearchMetricsWithInvalidAuthenticator(t *testing.T) {
 	ext := makeStorageExtension(t, storageconfig.Config{
 		MetricBackends: map[string]storageconfig.MetricBackend{
 			"elasticsearch": {
-				Elasticsearch: &escfg.Configuration{
+				Elasticsearch: &esmetrics.Configuration{Configuration: escfg.Configuration{
 					Servers:  []string{mockServer.URL},
 					LogLevel: "error",
 					Authentication: escfg.Authentication{
@@ -1172,7 +1173,7 @@ func TestElasticsearchMetricsWithInvalidAuthenticator(t *testing.T) {
 							AuthenticatorID: component.MustNewID("nonexistent"),
 						},
 					},
-				},
+				}},
 			},
 		},
 	})
@@ -1194,7 +1195,7 @@ func TestOpenSearchMetricsWithInvalidAuthenticator(t *testing.T) {
 	ext := makeStorageExtension(t, storageconfig.Config{
 		MetricBackends: map[string]storageconfig.MetricBackend{
 			"opensearch": {
-				Opensearch: &escfg.Configuration{
+				Opensearch: &esmetrics.Configuration{Configuration: escfg.Configuration{
 					Servers:  []string{mockServer.URL},
 					LogLevel: "error",
 					Authentication: escfg.Authentication{
@@ -1202,7 +1203,7 @@ func TestOpenSearchMetricsWithInvalidAuthenticator(t *testing.T) {
 							AuthenticatorID: component.MustNewID("nonexistent"),
 						},
 					},
-				},
+				}},
 			},
 		},
 	})

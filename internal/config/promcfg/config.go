@@ -5,7 +5,6 @@ package promcfg
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -14,11 +13,6 @@ import (
 
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/metricstore"
 )
-
-// dimensionNameRegex limits dimension names to OTel-style attribute identifiers.
-// After dot→underscore conversion, the result also satisfies the Prometheus
-// label-name regex `^[A-Za-z_][A-Za-z0-9_]*$`.
-var dimensionNameRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*$`)
 
 // Configuration describes the options to customize the storage behavior.
 type Configuration struct {
@@ -56,9 +50,11 @@ func (c *Configuration) Validate() error {
 	}
 	seen := make(map[string]struct{}, len(c.ExtraDimensions))
 	for i, d := range c.ExtraDimensions {
-		if !dimensionNameRegex.MatchString(d.Name) {
+		// After dot→underscore conversion, a name that matches also satisfies the
+		// Prometheus label-name regex `^[A-Za-z_][A-Za-z0-9_]*$`.
+		if !metricstore.DimensionNameRegex.MatchString(d.Name) {
 			return fmt.Errorf("extra_dimensions[%d]: invalid name %q (must match %s)",
-				i, d.Name, dimensionNameRegex.String())
+				i, d.Name, metricstore.DimensionNameRegex.String())
 		}
 		label := strings.ReplaceAll(d.Name, ".", "_")
 		switch label {

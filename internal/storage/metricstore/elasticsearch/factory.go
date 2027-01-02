@@ -17,15 +17,16 @@ import (
 )
 
 type Factory struct {
-	config   config.Configuration
+	config   Configuration
 	telset   telemetry.Settings
+	client   *esclient.Client
 	searcher esclient.Searcher
 }
 
 // NewFactory creates a new Factory with the given configuration and telemetry settings.
 func NewFactory(
 	ctx context.Context,
-	cfg config.Configuration,
+	cfg Configuration,
 	telset telemetry.Settings,
 	httpAuth extensionauth.HTTPClient,
 ) (*Factory, error) {
@@ -33,7 +34,7 @@ func NewFactory(
 		return nil, err
 	}
 
-	client, err := esclient.NewClient(ctx, &cfg, telset.Logger, httpAuth)
+	client, err := esclient.NewClient(ctx, &cfg.Configuration, telset.Logger, httpAuth)
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +42,7 @@ func NewFactory(
 	return &Factory{
 		config:   cfg,
 		telset:   telset,
+		client:   client,
 		searcher: esclient.SearchClient{Client: client},
 	}, nil
 }
@@ -58,9 +60,7 @@ func (f *Factory) CreateMetricsReader() (metricstore.Reader, error) {
 	return metricstoremetrics.NewReaderDecorator(mr, f.telset.Metrics), nil
 }
 
-// Close releases the factory's resources. The esclient transport holds no
-// resources requiring explicit shutdown (matching the other ES storage factories),
-// so this is a no-op kept to satisfy the closer contract.
-func (*Factory) Close() error {
-	return nil
+// Close releases the idle connections of the factory's client.
+func (f *Factory) Close() error {
+	return f.client.Close()
 }

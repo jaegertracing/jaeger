@@ -42,6 +42,48 @@ The first step is to isolate the specific set of documents (spans) needed for th
 
 This logic is constructed in the `buildQuery` method. The filters are progressively added to a `boolQuery`.
 
+#### Dimension filters
+
+A metric backend can declare span and resource attributes as dimensions, and the `filter=key:value` parameter of the metrics API then narrows every query to the spans that have the given value (see [RFC 0021](../../../../docs/rfc/0021-spm-dimension-filtering.md)):
+
+```yaml
+metric_backends:
+  some_metrics_storage:
+    elasticsearch:
+      server_urls: [http://elasticsearch:9200]
+      extra_dimensions:
+        - name: deployment.environment
+          display_name: Environment
+          values: [prod, staging, dev]
+```
+
+Each filter adds one clause to the `bool` query. The clause searches the span tags and the process tags, in both their object and their nested form, and compares the value exactly:
+
+```json
+{
+  "bool": {
+    "should": [
+      { "term": { "tag.deployment@environment": "prod" } },
+      { "term": { "process.tag.deployment@environment": "prod" } },
+      {
+        "nested": {
+          "path": "tags",
+          "query": {
+            "bool": {
+              "must": [
+                { "term": { "tags.key": "deployment.environment" } },
+                { "term": { "tags.value": "prod" } }
+              ]
+            }
+          }
+        }
+      },
+      { "nested": { "path": "process.tags", "query": "..." } }
+    ]
+  }
+}
+```
+
 -----
 
 ### 2\. Aggregation Query Part

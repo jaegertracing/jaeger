@@ -5,8 +5,10 @@ package elasticsearch
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,13 +45,13 @@ func setupMockServer(t *testing.T, response []byte, statusCode int) *httptest.Se
 }
 
 // newTestFactoryConfig creates a default configuration for testing.
-func newTestFactoryConfig(serverURL string) config.Configuration {
-	return config.Configuration{
+func newTestFactoryConfig(serverURL string) Configuration {
+	return Configuration{Configuration: config.Configuration{
 		Servers:     []string{serverURL},
 		LogLevel:    "debug",
 		MaxDocCount: 10000,
 		MaxSpanAge:  72 * time.Hour,
-	}
+	}}
 }
 
 func TestCreateMetricsReader(t *testing.T) {
@@ -69,7 +71,7 @@ func TestNewFactory(t *testing.T) {
 	mockServer := setupMockServer(t, mockESServerResponse, http.StatusOK)
 	tests := []struct {
 		name        string
-		cfg         config.Configuration
+		cfg         Configuration
 		response    []byte
 		statusCode  int
 		expectedErr bool
@@ -81,9 +83,9 @@ func TestNewFactory(t *testing.T) {
 		},
 		{
 			name: "invalid config - no servers",
-			cfg: config.Configuration{
+			cfg: Configuration{Configuration: config.Configuration{
 				Servers: []string{},
-			},
+			}},
 			expectedErr: true,
 		},
 		{
@@ -155,4 +157,29 @@ func (m *mockRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 		return m.base.RoundTrip(req)
 	}
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+}
+
+func TestFactoryCloseReleasesConnections(t *testing.T) {
+	var open atomic.Int64
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(mockESServerResponse)
+	}))
+	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			open.Add(1)
+		case http.StateClosed:
+			open.Add(-1)
+		default:
+		}
+	}
+	server.Start()
+	defer server.Close()
+
+	f, err := NewFactory(t.Context(), newTestFactoryConfig(server.URL), telemetry.NoopSettings(), nil)
+	require.NoError(t, err)
+	require.Positive(t, open.Load(), "the client keeps its connection open")
+
+	require.NoError(t, f.Close())
+	assert.Eventually(t, func() bool { return open.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
 }

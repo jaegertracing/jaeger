@@ -7,13 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"slices"
 
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
 	"github.com/jaegertracing/jaeger/internal/proto-gen/api_v2/metrics"
-	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/esclient"
 	"github.com/jaegertracing/jaeger/internal/storage/elasticsearch/indices"
 	esquery "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/query"
@@ -28,6 +29,9 @@ import (
 type MetricsReader struct {
 	queryLogger  *QueryLogger
 	queryBuilder *QueryBuilder
+	// dimensions holds the configured filterable dimensions, in the order
+	// declared by the operator.
+	dimensions []metricstore.Dimension
 }
 
 // TimeRange represents a time range for metrics queries.
@@ -56,18 +60,19 @@ type Pair struct {
 }
 
 // NewMetricsReader initializes a new MetricsReader.
-func NewMetricsReader(searcher esclient.Searcher, cfg config.Configuration, logger *zap.Logger, tracer trace.TracerProvider, spanRotation indices.Rotation) *MetricsReader {
+func NewMetricsReader(searcher esclient.Searcher, cfg Configuration, logger *zap.Logger, tracer trace.TracerProvider, spanRotation indices.Rotation) *MetricsReader {
 	tr := tracer.Tracer("elasticsearch-metricstore")
 	return &MetricsReader{
 		queryLogger:  NewQueryLogger(logger, tr),
-		queryBuilder: NewQueryBuilder(searcher, cfg, spanRotation),
+		queryBuilder: NewQueryBuilder(searcher, cfg.Configuration, spanRotation),
+		dimensions:   metricstore.CloneDimensions(cfg.ExtraDimensions),
 	}
 }
 
 // GetLatencies retrieves latency metrics
 func (r MetricsReader) GetLatencies(ctx context.Context, params *metricstore.LatenciesQueryParameters) (*metrics.MetricFamily, error) {
-	if len(params.Filters) > 0 {
-		return nil, fmt.Errorf("dimension filtering: %w", errors.ErrUnsupported)
+	if err := r.validateFilters(params.Filters); err != nil {
+		return nil, err
 	}
 	timeRange, err := calculateTimeRange(&params.BaseQueryParameters)
 	if err != nil {
@@ -103,8 +108,8 @@ func (r MetricsReader) GetLatencies(ctx context.Context, params *metricstore.Lat
 
 // GetCallRates retrieves call rate metrics
 func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.CallRateQueryParameters) (*metrics.MetricFamily, error) {
-	if len(params.Filters) > 0 {
-		return nil, fmt.Errorf("dimension filtering: %w", errors.ErrUnsupported)
+	if err := r.validateFilters(params.Filters); err != nil {
+		return nil, err
 	}
 	timeRange, err := calculateRateTimeRange(&params.BaseQueryParameters)
 	if err != nil {
@@ -135,8 +140,8 @@ func (r MetricsReader) GetCallRates(ctx context.Context, params *metricstore.Cal
 
 // GetErrorRates retrieves error rate metrics
 func (r MetricsReader) GetErrorRates(ctx context.Context, params *metricstore.ErrorRateQueryParameters) (*metrics.MetricFamily, error) {
-	if len(params.Filters) > 0 {
-		return nil, fmt.Errorf("dimension filtering: %w", errors.ErrUnsupported)
+	if err := r.validateFilters(params.Filters); err != nil {
+		return nil, err
 	}
 	timeRange, err := calculateRateTimeRange(&params.BaseQueryParameters)
 	if err != nil {
@@ -171,10 +176,29 @@ func (r MetricsReader) GetErrorRates(ctx context.Context, params *metricstore.Er
 }
 
 // GetDimensions returns the set of pre-configured filterable dimensions.
-// TODO(#7433): the Elasticsearch metricstore does not yet support dimension
-// filtering. Returning an empty slice tells the UI to hide the dropdowns.
-func (MetricsReader) GetDimensions(context.Context) ([]metricstore.Dimension, error) {
-	return nil, nil
+func (r MetricsReader) GetDimensions(context.Context) ([]metricstore.Dimension, error) {
+	return metricstore.CloneDimensions(r.dimensions), nil
+}
+
+// validateFilters rejects the filters that are not declared as dimensions. The HTTP API
+// checks them too, but a direct caller must not get metrics that ignore a filter.
+func (r MetricsReader) validateFilters(filters map[string]string) error {
+	if len(filters) == 0 {
+		return nil
+	}
+	if len(r.dimensions) == 0 {
+		return fmt.Errorf("dimension filtering (no dimensions configured): %w", errors.ErrUnsupported)
+	}
+	for _, name := range slices.Sorted(maps.Keys(filters)) {
+		i := slices.IndexFunc(r.dimensions, func(d metricstore.Dimension) bool { return d.Name == name })
+		if i < 0 {
+			return fmt.Errorf("unknown filter dimension %q", name)
+		}
+		if !slices.Contains(r.dimensions[i].Values, filters[name]) {
+			return fmt.Errorf("value %q not allowed for filter %q", filters[name], name)
+		}
+	}
+	return nil
 }
 
 // bucketsToPoints is a helper function for getting points value from ES AGG bucket

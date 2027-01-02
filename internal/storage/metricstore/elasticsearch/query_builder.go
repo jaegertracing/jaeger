@@ -5,6 +5,8 @@ package elasticsearch
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +29,9 @@ const (
 	dateHistAggName    = "date_histogram"
 )
 
+// errorTag is the tag that the trace writer adds to the spans with an error status.
+const errorTag = "error"
+
 // QueryBuilder is responsible for constructing Elasticsearch queries (bool and aggregation)
 // based on provided parameters and executing them to retrieve raw search results.
 type QueryBuilder struct {
@@ -45,7 +50,7 @@ func NewQueryBuilder(searcher esclient.Searcher, cfg config.Configuration, spanR
 }
 
 func (q *QueryBuilder) BuildErrorBoolQuery(params metricstore.BaseQueryParameters, timeRange TimeRange) *esquery.BoolQuery {
-	errorQuery := esquery.NewTermQuery("tag.error", true)
+	errorQuery := esquery.NewTermQuery(esquery.ObjectTagsField+"."+errorTag, true)
 	return q.BuildBoolQuery(params, timeRange, errorQuery)
 }
 
@@ -56,9 +61,20 @@ func (q *QueryBuilder) BuildBoolQuery(params metricstore.BaseQueryParameters, ti
 	serviceNameQuery := esquery.NewTermsQuery("process.serviceName", buildInterfaceSlice(params.ServiceNames)...)
 	boolQuery.Filter(serviceNameQuery)
 
-	spanKindField := strings.ReplaceAll(model.SpanKindKey, ".", q.cfg.ResolvedTagsAsFields().DotReplacement)
-	spanKindQuery := esquery.NewTermsQuery("tag."+spanKindField, buildInterfaceSlice(normalizeSpanKinds(params.SpanKinds))...)
+	dotReplacement := q.cfg.ResolvedTagsAsFields().DotReplacement
+	spanKindField := objectKey(model.SpanKindKey, dotReplacement)
+	spanKindQuery := esquery.NewTermsQuery(esquery.ObjectTagsField+"."+spanKindField, buildInterfaceSlice(normalizeSpanKinds(params.SpanKinds))...)
 	boolQuery.Filter(spanKindQuery)
+
+	// The keys are sorted so that equal parameters always build the same query.
+	for _, key := range slices.Sorted(maps.Keys(params.Filters)) {
+		boolQuery.Filter(esquery.NewAttributeQuery(
+			esquery.SpanAndResourceAttributes(),
+			key,
+			objectKey(key, dotReplacement),
+			esquery.TermMatch(params.Filters[key]),
+		))
+	}
 
 	// Add additional terms queries if provided
 	for _, termQuery := range termsQueries {
@@ -120,6 +136,11 @@ func (q *QueryBuilder) Execute(ctx context.Context, boolQuery *esquery.BoolQuery
 		Query:        boolQuery,
 		Aggregations: map[string]esquery.Aggregation{aggName: aggQuery},
 	})
+}
+
+// objectKey returns the attribute key as the object form of the tags stores it.
+func objectKey(key, dotReplacement string) string {
+	return strings.ReplaceAll(key, ".", dotReplacement)
 }
 
 // normalizeSpanKinds normalizes a slice of span kinds.

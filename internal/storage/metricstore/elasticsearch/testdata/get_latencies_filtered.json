@@ -1,0 +1,183 @@
+{
+  "method": "POST",
+  "path": "/jaeger-span-read/_search",
+  "query": {
+    "ignore_unavailable": [
+      "true"
+    ],
+    "rest_total_hits_as_int": [
+      "true"
+    ]
+  },
+  "body": {
+    "aggregations": {
+      "results_buckets": {
+        "aggregations": {
+          "percentiles_of_bucket": {
+            "percentiles": {
+              "field": "duration",
+              "percents": [
+                95
+              ]
+            }
+          }
+        },
+        "date_histogram": {
+          "extended_bounds": {
+            "max": 1577934245000,
+            "min": 1577930645000
+          },
+          "field": "startTimeMillis",
+          "fixed_interval": "60000ms",
+          "min_doc_count": 0
+        }
+      }
+    },
+    "query": {
+      "bool": {
+        "filter": [
+          {
+            "terms": {
+              "process.serviceName": [
+                "test-service"
+              ]
+            }
+          },
+          {
+            "terms": {
+              "tag.span@kind": [
+                "server"
+              ]
+            }
+          },
+          {
+            "bool": {
+              "should": [
+                {
+                  "term": {
+                    "tag.deployment@environment": "prod"
+                  }
+                },
+                {
+                  "term": {
+                    "process.tag.deployment@environment": "prod"
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "tags.key": "deployment.environment"
+                            }
+                          },
+                          {
+                            "term": {
+                              "tags.value": "prod"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "process.tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "process.tags.key": "deployment.environment"
+                            }
+                          },
+                          {
+                            "term": {
+                              "process.tags.value": "prod"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "bool": {
+              "should": [
+                {
+                  "term": {
+                    "tag.region": "us-east-1"
+                  }
+                },
+                {
+                  "term": {
+                    "process.tag.region": "us-east-1"
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "tags.key": "region"
+                            }
+                          },
+                          {
+                            "term": {
+                              "tags.value": "us-east-1"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "nested": {
+                    "path": "process.tags",
+                    "query": {
+                      "bool": {
+                        "must": [
+                          {
+                            "term": {
+                              "process.tags.key": "region"
+                            }
+                          },
+                          {
+                            "term": {
+                              "process.tags.value": "us-east-1"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "range": {
+              "startTimeMillis": {
+                "format": "epoch_millis",
+                "gte": 1577930645000,
+                "lte": 1577934245000
+              }
+            }
+          }
+        ]
+      }
+    },
+    "size": 0
+  }
+}

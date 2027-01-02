@@ -13,6 +13,7 @@ import (
 	"github.com/jaegertracing/jaeger/internal/config/promcfg"
 	cascfg "github.com/jaegertracing/jaeger/internal/storage/cassandra/config"
 	escfg "github.com/jaegertracing/jaeger/internal/storage/elasticsearch/config"
+	esmetrics "github.com/jaegertracing/jaeger/internal/storage/metricstore/elasticsearch"
 	"github.com/jaegertracing/jaeger/internal/storage/metricstore/prometheus"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/badger"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/cassandra"
@@ -47,8 +48,8 @@ type TraceBackend struct {
 // MetricBackend contains configuration for a single metric storage backend.
 type MetricBackend struct {
 	Prometheus    *PrometheusConfiguration  `mapstructure:"prometheus"`
-	Elasticsearch *escfg.Configuration      `mapstructure:"elasticsearch"`
-	Opensearch    *escfg.Configuration      `mapstructure:"opensearch"`
+	Elasticsearch *esmetrics.Configuration  `mapstructure:"elasticsearch"`
+	Opensearch    *esmetrics.Configuration  `mapstructure:"opensearch"`
 	ClickHouse    *clickhouse.Configuration `mapstructure:"clickhouse"`
 }
 
@@ -153,12 +154,10 @@ func (cfg *MetricBackend) Unmarshal(conf *confmap.Conf) error {
 		}
 	}
 	if conf.IsSet("elasticsearch") {
-		v := es.DefaultConfig()
-		cfg.Elasticsearch = &v
+		cfg.Elasticsearch = &esmetrics.Configuration{Configuration: es.DefaultConfig()}
 	}
 	if conf.IsSet("opensearch") {
-		v := es.DefaultConfig()
-		cfg.Opensearch = &v
+		cfg.Opensearch = &esmetrics.Configuration{Configuration: es.DefaultConfig()}
 	}
 	if conf.IsSet("clickhouse") {
 		v := clickhouse.DefaultConfiguration()
