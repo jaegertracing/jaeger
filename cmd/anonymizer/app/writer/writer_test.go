@@ -71,10 +71,12 @@ func TestNew(t *testing.T) {
 	})
 
 	t.Run("AnonymizedFile does not exist", func(t *testing.T) {
-		config := newConfig(tempDir, 0)
-		config.AnonymizedFile = tempDir + "/nonexistent_directory/anonymized.json"
+		subDir := t.TempDir()
+		config := newConfig(subDir, 0)
+		config.AnonymizedFile = subDir + "/nonexistent_directory/anonymized.json"
 		_, err := New(config, nopLogger)
 		require.ErrorContains(t, err, "cannot create output file")
+		require.NoError(t, os.Remove(config.CapturedFile))
 	})
 }
 
