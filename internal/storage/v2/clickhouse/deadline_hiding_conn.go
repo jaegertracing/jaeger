@@ -5,10 +5,13 @@ package clickhouse
 
 import (
 	"context"
+	"maps"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	chtracestore "github.com/jaegertracing/jaeger/internal/storage/v2/clickhouse/tracestore"
 )
 
 var _ driver.Conn = (*deadlineHidingConn)(nil)
@@ -39,7 +42,15 @@ func newDeadlineHidingConn(conn driver.Conn, protocol clickhouse.Protocol) *dead
 func (c *deadlineHidingConn) Query(ctx context.Context, query string, args ...any) (driver.Rows, error) {
 	ctx = withoutDeadline(ctx)
 	if c.querySettings != nil {
-		ctx = clickhouse.Context(ctx, clickhouse.WithSettings(c.querySettings))
+		settings := c.querySettings
+		if chtracestore.SkipUnusedShardsRequested(ctx) {
+			// WithSettings replaces the settings of the context, which drops the
+			// optimize_skip_unused_shards setting that the trace reader attached to a trace ID
+			// lookup. Add it back, on a copy, so that the shared settings stay unchanged.
+			settings = maps.Clone(settings)
+			settings["optimize_skip_unused_shards"] = 1
+		}
+		ctx = clickhouse.Context(ctx, clickhouse.WithSettings(settings))
 	}
 	return c.Conn.Query(ctx, query, args...)
 }

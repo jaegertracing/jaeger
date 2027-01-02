@@ -117,7 +117,7 @@ func (r *Reader) summarizeTraces(ctx context.Context, traceIDs []tracestore.Foun
 	args := q.appendWhereTraces(traceIDs)
 	q.appendClause("GROUP BY s.trace_id")
 	summariesByTraceID := make(map[pcommon.TraceID]tracestore.TraceSummary, len(traceIDs))
-	err := r.runStatement(ctx, statementTraceSummaries, q.String(), args, nil, func(rows driver.Rows) error {
+	err := r.runStatement(r.skipUnusedShardsContext(ctx), statementTraceSummaries, q.String(), args, nil, func(rows driver.Rows) error {
 		var row dbmodel.TraceSummary
 		if err := rows.ScanStruct(&row); err != nil {
 			return fmt.Errorf("failed to scan row: %w", err)
