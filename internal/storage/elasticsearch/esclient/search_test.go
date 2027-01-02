@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -251,6 +252,80 @@ func TestSearchResponseErr(t *testing.T) {
 	var nullErr SearchResponse
 	require.NoError(t, json.Unmarshal([]byte(`{"error":null,"status":200}`), &nullErr))
 	require.NoError(t, nullErr.Err())
+
+	var allShards SearchResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"_shards":{"total":2,"successful":2,"skipped":1,"failed":0}}`), &allShards))
+	require.NoError(t, allShards.Err(), "skipped shards are not failures")
+}
+
+// partialShardFailureBody is the HTTP 200 response Elasticsearch returns when one
+// of the searched indices cannot serve the query (here, a traceID mapped as text
+// rejects the terms aggregation) while another can: the healthy shard's results
+// plus the failed shard in _shards.failures.
+const partialShardFailureBody = `{"_shards":{"total":2,"successful":1,"skipped":0,"failed":1,"failures":[` +
+	`{"shard":0,"index":"jaeger-span-2026.09.26","reason":{"type":"illegal_argument_exception",` +
+	`"reason":"Fielddata is disabled on [traceID] in [jaeger-span-2026.09.26]."}}]},` +
+	`"hits":{"total":0,"hits":[]},"aggregations":{"traceIDs":{"buckets":[]}}}`
+
+// TestSearchFailsOnPartialShardFailure is a regression test for #9583: a search on
+// which some shards failed must return an error, not the partial results of the
+// shards that succeeded, which would make the documents on the failed shards look
+// absent.
+func TestSearchFailsOnPartialShardFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(partialShardFailureBody))
+	}))
+	defer server.Close()
+
+	sc := SearchClient{Client: makeClient(t, server.URL, "", "", es.ElasticV7)}
+	resp, err := sc.Search(context.Background(), []string{"jaeger-span-2026.09.26", "jaeger-span-2026.09.27"}, SearchRequest{})
+	require.EqualError(t, err, "search failed on 1 of 2 shards: jaeger-span-2026.09.26: "+
+		"illegal_argument_exception: Fielddata is disabled on [traceID] in [jaeger-span-2026.09.26].")
+	var shardErr *ShardFailureError
+	require.ErrorAs(t, err, &shardErr)
+	assert.Equal(t, 1, shardErr.Failed)
+	assert.Equal(t, 2, shardErr.Total)
+	require.Len(t, shardErr.Failures, 1)
+	assert.Equal(t, "jaeger-span-2026.09.26", shardErr.Failures[0].Index)
+	require.NotNil(t, resp, "the partial response accompanies the error")
+	assert.Contains(t, resp.Aggregations, "traceIDs")
+}
+
+func TestShardFailureErrorIsBounded(t *testing.T) {
+	const n = maxReportedFailures + 3
+	failures := make([]ShardFailure, n)
+	for i := range failures {
+		failures[i].Index = fmt.Sprintf("idx-%d", i)
+		failures[i].Reason.Reason = strings.Repeat("x", 10*maxErrorPayloadBytes)
+	}
+	msg := (&ShardFailureError{Failed: n, Total: n + 1, Failures: failures}).Error()
+	assert.Contains(t, msg, fmt.Sprintf("idx-%d", maxReportedFailures-1))
+	assert.NotContains(t, msg, fmt.Sprintf("idx-%d", maxReportedFailures), "failures past the cap are omitted")
+	assert.Contains(t, msg, "…and 3 more")
+	assert.Less(t, len(msg), (maxReportedFailures+1)*(maxErrorPayloadBytes+10))
+
+	assert.Equal(t, "search failed on 1 of 2 shards", (&ShardFailureError{Failed: 1, Total: 2}).Error())
+}
+
+func TestMultiSearchDecodesPartialShardFailure(t *testing.T) {
+	const respBody = `{"responses":[` + partialShardFailureBody + `,` +
+		`{"_shards":{"total":1,"successful":1,"failed":0},"hits":{"total":1,"hits":[{"_source":{"traceID":"abc"}}]}}]}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(respBody))
+	}))
+	defer server.Close()
+
+	sc := SearchClient{Client: makeClient(t, server.URL, "", "", es.ElasticV7)}
+	resps, err := sc.MultiSearch(context.Background(), []MultiSearchRequest{
+		{Indices: []string{"idx-a"}},
+		{Indices: []string{"idx-b"}},
+	})
+	require.NoError(t, err)
+	require.Len(t, resps, 2)
+
+	require.ErrorContains(t, resps[0].Err(), "search failed on 1 of 2 shards")
+	require.NoError(t, resps[1].Err())
+	assert.Equal(t, 1, resps[1].Hits.Total.Value)
 }
 
 func TestMultiSearchMultipleIndicesRenderAsArray(t *testing.T) {
