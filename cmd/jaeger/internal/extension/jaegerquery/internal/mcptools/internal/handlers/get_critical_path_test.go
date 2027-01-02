@@ -8,7 +8,9 @@ import (
 	"errors"
 	"iter"
 	"testing"
+	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -17,6 +19,8 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/criticalpath"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // mockGetCriticalPathQueryService is a mock implementation for testing get_critical_path
@@ -384,6 +388,67 @@ func TestGetCriticalPathHandler_Handle_DuplicateSpanIDsReportFirstSpan(t *testin
 		assert.Equal(t, uint64(80), segment.SelfTimeUs)
 	}
 	assert.True(t, found, "critical path should include span 000000000000000a")
+}
+
+// TestGetCriticalPathHandler_SegmentsRunInTimeOrder checks that the segments of
+// get_critical_path read as the path ran: the first one starts where the trace
+// starts and each one starts where the one before it ended. The output schema
+// says the segments are in time order, and RFC 0012 shows them starting at
+// offset 0. A checkout request calls the cart service and then the payment
+// service, one after the other, so the path must list GetCart before Charge.
+func TestGetCriticalPathHandler_SegmentsRunInTimeOrder(t *testing.T) {
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	traceID := pcommon.TraceID([16]byte{0xc0, 0xff, 0xee, 1})
+	traces := ptrace.NewTraces()
+	addSpan := func(service, name string, id, parent byte, kind ptrace.SpanKind, startMs, endMs int) {
+		rs := traces.ResourceSpans().AppendEmpty()
+		rs.Resource().Attributes().PutStr("service.name", service)
+		span := rs.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		span.SetTraceID(traceID)
+		span.SetSpanID(pcommon.SpanID([8]byte{id}))
+		if parent != 0 {
+			span.SetParentSpanID(pcommon.SpanID([8]byte{parent}))
+		}
+		span.SetName(name)
+		span.SetKind(kind)
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(base.Add(time.Duration(startMs) * time.Millisecond)))
+		span.SetEndTimestamp(pcommon.NewTimestampFromTime(base.Add(time.Duration(endMs) * time.Millisecond)))
+	}
+	addSpan("frontend", "POST /api/checkout", 1, 0, ptrace.SpanKindServer, 0, 100)
+	addSpan("frontend", "cart.GetCart", 2, 1, ptrace.SpanKindClient, 5, 25)
+	addSpan("cart", "GetCart", 3, 2, ptrace.SpanKindServer, 6, 24)
+	addSpan("frontend", "payment.Charge", 4, 1, ptrace.SpanKindClient, 30, 80)
+	addSpan("payment", "Charge", 5, 4, ptrace.SpanKindServer, 31, 79)
+
+	store, err := memory.NewStore(memory.Configuration{MaxTraces: 10}, tenancy.Options{})
+	require.NoError(t, err)
+	require.NoError(t, store.WriteTraces(t.Context(), traces))
+	handler := NewGetCriticalPathHandler(querysvc.NewQueryService(store, store, querysvc.QueryServiceOptions{}))
+
+	_, output, err := handler(t.Context(), &mcp.CallToolRequest{}, types.GetCriticalPathInput{TraceID: traceID.String()})
+	require.NoError(t, err)
+	require.Len(t, output.Segments, 9)
+
+	path := make([]string, 0, len(output.Segments))
+	startMs := make([]int, 0, len(output.Segments))
+	for _, segment := range output.Segments {
+		path = append(path, segment.Service+" "+segment.SpanName)
+		startMs = append(startMs, int(segment.StartOffsetUs/1000))
+	}
+
+	assert.Equal(t, []string{
+		"frontend POST /api/checkout",
+		"frontend cart.GetCart",
+		"cart GetCart",
+		"frontend cart.GetCart",
+		"frontend POST /api/checkout",
+		"frontend payment.Charge",
+		"payment Charge",
+		"frontend payment.Charge",
+		"frontend POST /api/checkout",
+	}, path, "the segments should follow the path from the start of the request to its end")
+	assert.Equal(t, []int{0, 5, 6, 24, 25, 30, 31, 79, 80}, startMs,
+		"start_offset of each segment, in ms, in the order the tool returns them")
 }
 
 func TestGetCriticalPathHandler_BuildOutput_MissingSpan(t *testing.T) {
