@@ -203,8 +203,7 @@ func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail
 		})
 	}
 
-	// Calculate duration in microseconds
-	durationUs := span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime()).Microseconds()
+	duration := span.EndTimestamp().AsTime().Sub(span.StartTimestamp().AsTime()).String()
 
 	// Get parent span ID
 	parentSpanID := ""
@@ -220,7 +219,7 @@ func buildSpanDetail(pos jptrace.SpanIterPos, span ptrace.Span) types.SpanDetail
 		SpanName:     span.Name(),
 		SpanKind:     jptrace.SpanKindToString(span.Kind()),
 		StartTime:    span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
-		DurationUs:   durationUs,
+		Duration:     duration,
 		Status:       status,
 		Attributes:   attributes,
 		Events:       events,

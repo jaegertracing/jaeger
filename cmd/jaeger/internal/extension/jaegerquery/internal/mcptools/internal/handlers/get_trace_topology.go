@@ -157,7 +157,7 @@ func toTopologySpan(rs *rawSpan, path string, truncatedChildren int) types.Topol
 		SpanName:          rs.span.Name(),
 		SpanKind:          jptrace.SpanKindToString(rs.span.Kind()),
 		StartTime:         rs.span.StartTimestamp().AsTime().Format(time.RFC3339Nano),
-		DurationUs:        duration.Microseconds(),
+		Duration:          duration.String(),
 		Status:            rs.span.Status().Code().String(),
 		TruncatedChildren: truncatedChildren,
 	}

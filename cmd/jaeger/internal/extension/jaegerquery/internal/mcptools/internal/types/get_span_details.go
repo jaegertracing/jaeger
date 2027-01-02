@@ -29,7 +29,7 @@ type SpanDetail struct {
 	SpanName     string         `json:"span_name" jsonschema:"Span name"`
 	SpanKind     string         `json:"span_kind" jsonschema:"Span kind in lowercase: internal, server, client, producer, or consumer. Empty when the span has no kind"`
 	StartTime    string         `json:"start_time" jsonschema:"Span start time in RFC3339 format"`
-	DurationUs   int64          `json:"duration_us" jsonschema:"Span duration in microseconds"`
+	Duration     string         `json:"duration" jsonschema:"Span duration (e.g. 1.25s, 250ms)"`
 	Status       SpanStatus     `json:"status" jsonschema:"Span status information"`
 	Attributes   map[string]any `json:"attributes,omitempty" jsonschema:"Span attributes"`
 	Events       []SpanEvent    `json:"events,omitempty" jsonschema:"Span events"`
