@@ -96,6 +96,30 @@ func TestCompareAndSwap(t *testing.T) {
 	assert.Nil(t, cache.Get("B")) // Oldest, should be evicted
 }
 
+func TestCompareAndSwapUncomparableValue(t *testing.T) {
+	cache := NewLRUWithOptions(2, nil)
+
+	cache.Put("A", []string{"a"})
+	item, ok := cache.CompareAndSwap("A", []string{"a"}, []string{"b"})
+	assert.True(t, ok)
+	assert.Equal(t, []string{"b"}, item)
+	assert.Equal(t, []string{"b"}, cache.Get("A"))
+
+	item, ok = cache.CompareAndSwap("A", []string{"c"}, []string{"d"})
+	assert.False(t, ok)
+	assert.Equal(t, []string{"b"}, item)
+	assert.Equal(t, []string{"b"}, cache.Get("A"))
+
+	cache.Put("N", nil)
+	item, ok = cache.CompareAndSwap("N", nil, "Foo")
+	assert.True(t, ok)
+	assert.Equal(t, "Foo", item)
+
+	item, ok = cache.CompareAndSwap("N", nil, "Bar")
+	assert.False(t, ok)
+	assert.Equal(t, "Foo", item)
+}
+
 func TestLRUWithTTL(t *testing.T) {
 	clk := &simulatedClock{}
 	cache := NewLRUWithOptions(5, &Options{

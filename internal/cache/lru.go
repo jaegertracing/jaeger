@@ -6,6 +6,7 @@ package cache
 
 import (
 	"container/list"
+	"reflect"
 	"sync"
 	"time"
 )
@@ -85,12 +86,26 @@ func (c *LRU) CompareAndSwap(key string, oldValue, newValue any) (itemInCache an
 	if elt != nil {
 		// Entry found, compare it with that you expect.
 		entry := elt.Value.(*cacheEntry)
-		if entry.value != oldValue {
+		if !cacheValuesEqual(entry.value, oldValue) {
 			return entry.value, false
 		}
 	}
 	c.putWithMutexHold(key, newValue, elt)
 	return newValue, true
+}
+
+// cacheValuesEqual reports whether two cache values are equal. The Cache
+// interface accepts values of any type, and comparing interface values whose
+// dynamic type is uncomparable (such as slices or maps) with == panics, so
+// values of uncomparable types are compared with reflect.DeepEqual instead.
+func cacheValuesEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if reflect.TypeOf(a).Comparable() {
+		return a == b
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 // evictIfExpired removes elt if its entry has passed its TTL, calling onEvict the
