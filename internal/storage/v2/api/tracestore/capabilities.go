@@ -68,8 +68,9 @@ type SearchCapabilities struct {
 // something, so an empty FilterCapabilities says the same as no FilterCapabilities at all —
 // see IsEmpty, which is what callers ask rather than comparing against nil.
 type FilterCapabilities struct {
-	// Levels are the levels a reference may name. Empty means the Reader can serve only
-	// unqualified references.
+	// Levels are the attribute levels a reference may name. Empty means the Reader can serve
+	// only unqualified attribute references; built-in fields carry their own level and reach
+	// the Reader to be evaluated or refused per field.
 	Levels []expression.Level
 	// Operators are the operators the Reader evaluates. The boolean combinators are listed
 	// here like any other operator: a flat inverted index declares OpAnd and omits OpOr and
