@@ -66,12 +66,45 @@ func TestFindSpans_PagesWithinTheTimeRange(t *testing.T) {
 	store, base := writeTwoTraceStore(t)
 	chunk, err := findSpansPage(t, store, tracestore.SpanQueryParams{
 		StartTimeMin: base.Add(time.Millisecond),
-		StartTimeMax: base.Add(time.Millisecond),
+		StartTimeMax: base.Add(time.Millisecond + time.Nanosecond),
 		Pagination:   tracestore.Pagination{PageSize: 1},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"call-backend"}, spanNames(chunk.Results), "each bound excludes one span")
 	assert.Empty(t, chunk.NextPageToken, "nothing in the range follows the page")
+}
+
+func TestFindSpans_HalfOpenUpperBound(t *testing.T) {
+	store, base := writeTwoTraceStore(t)
+
+	t.Run("FindSpans excludes span starting at StartTimeMax", func(t *testing.T) {
+		chunk, err := findSpansPage(t, store, tracestore.SpanQueryParams{
+			StartTimeMin: base,
+			StartTimeMax: base.Add(time.Millisecond),
+		})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"GET /"}, spanNames(chunk.Results))
+	})
+
+	t.Run("FindSpans empty when StartTimeMin equals StartTimeMax", func(t *testing.T) {
+		chunk, err := findSpansPage(t, store, tracestore.SpanQueryParams{
+			StartTimeMin: base.Add(time.Millisecond),
+			StartTimeMax: base.Add(time.Millisecond),
+		})
+		require.NoError(t, err)
+		assert.Empty(t, spanNames(chunk.Results))
+	})
+
+	t.Run("FindTraceIDs empty when StartTimeMin equals StartTimeMax", func(t *testing.T) {
+		chunk, err := findTraceIDsPage(t, store, tracestore.TraceQueryParams{
+			StartTimeMin: base.Add(time.Millisecond),
+			StartTimeMax: base.Add(time.Millisecond),
+			Attributes:   pcommon.NewMap(),
+			Pagination:   &tracestore.Pagination{PageSize: 10},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, chunk.Results)
+	})
 }
 
 // TestFindSpans_CursorSurvivesWritesBetweenPages pins that a page resumes after the cursor's
