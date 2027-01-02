@@ -414,12 +414,136 @@ func TestFromDBModelErrors(t *testing.T) {
 			}},
 			err: "encoding/hex: invalid byte: U+0069 'i'",
 		},
+		{
+			name: "short non-empty ref trace-id",
+			dbSpans: []dbmodel.Span{{
+				TraceID: dbmodel.TraceID("0123456789abcdef0123456789abcdef"),
+				SpanID:  dbmodel.SpanID("0123456789abcdef"),
+				References: []dbmodel.Reference{{
+					TraceID: dbmodel.TraceID("0123456789abcdef"),
+					SpanID:  dbmodel.SpanID("0123456789abcdef"),
+				}},
+			}},
+			err: "trace ID from DB must be 32 chars",
+		},
+		{
+			name: "short non-empty ref span-id",
+			dbSpans: []dbmodel.Span{{
+				TraceID: dbmodel.TraceID("0123456789abcdef0123456789abcdef"),
+				SpanID:  dbmodel.SpanID("0123456789abcdef"),
+				References: []dbmodel.Reference{{
+					TraceID: dbmodel.TraceID("0123456789abcdef0123456789abcdef"),
+					SpanID:  dbmodel.SpanID("01234567"),
+				}},
+			}},
+			err: "span ID from DB must be 16 chars",
+		},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := FromDBModel(test.dbSpans)
 			require.ErrorContains(t, err, test.err)
+		})
+	}
+}
+
+func TestDbSpanRefsToSpanEvents(t *testing.T) {
+	traceID := [16]byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
+	spanID := [8]byte{0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF}
+	wantLink := func(tID pcommon.TraceID, sID pcommon.SpanID, refType string) ptrace.SpanLink {
+		link := ptrace.NewSpanLink()
+		link.SetTraceID(tID)
+		link.SetSpanID(sID)
+		link.Attributes().PutStr(conventions.AttributeOpentracingRefType, refType)
+		return link
+	}
+	tests := []struct {
+		name            string
+		refs            []dbmodel.Reference
+		excludeParentID dbmodel.SpanID
+		want            []ptrace.SpanLink
+		errContains     string
+	}{
+		{
+			name: "empty trace and span IDs stay zero",
+			refs: []dbmodel.Reference{{RefType: dbmodel.FollowsFrom}},
+			want: []ptrace.SpanLink{
+				wantLink(pcommon.TraceID{}, pcommon.SpanID{}, conventions.AttributeOpentracingRefTypeFollowsFrom),
+			},
+		},
+		{
+			name: "empty trace ID with valid span ID",
+			refs: []dbmodel.Reference{{
+				SpanID:  getDbSpanIdFromByteArray(spanID),
+				RefType: dbmodel.FollowsFrom,
+			}},
+			want: []ptrace.SpanLink{
+				wantLink(pcommon.TraceID{}, pcommon.SpanID(spanID), conventions.AttributeOpentracingRefTypeFollowsFrom),
+			},
+		},
+		{
+			name: "valid trace ID with empty span ID",
+			refs: []dbmodel.Reference{{
+				TraceID: getDbTraceIdFromByteArray(traceID),
+				RefType: dbmodel.FollowsFrom,
+			}},
+			want: []ptrace.SpanLink{
+				wantLink(pcommon.TraceID(traceID), pcommon.SpanID{}, conventions.AttributeOpentracingRefTypeFollowsFrom),
+			},
+		},
+		{
+			name: "empty ChildOf reference is not mistaken for a parent reference",
+			refs: []dbmodel.Reference{{RefType: dbmodel.ChildOf}},
+			want: []ptrace.SpanLink{
+				wantLink(pcommon.TraceID{}, pcommon.SpanID{}, conventions.AttributeOpentracingRefTypeChildOf),
+			},
+		},
+		{
+			name: "parent reference skipped alongside attribute-only link",
+			refs: []dbmodel.Reference{
+				{
+					TraceID: getDbTraceIdFromByteArray(traceID),
+					SpanID:  getDbSpanIdFromByteArray(spanID),
+					RefType: dbmodel.ChildOf,
+				},
+				{RefType: dbmodel.FollowsFrom},
+			},
+			excludeParentID: getDbSpanIdFromByteArray(spanID),
+			want: []ptrace.SpanLink{
+				wantLink(pcommon.TraceID{}, pcommon.SpanID{}, conventions.AttributeOpentracingRefTypeFollowsFrom),
+			},
+		},
+		{
+			name: "non-empty invalid trace ID is still validated",
+			refs: []dbmodel.Reference{{
+				TraceID: dbmodel.TraceID("0123456789abcdef"),
+				SpanID:  getDbSpanIdFromByteArray(spanID),
+			}},
+			errContains: "trace ID from DB must be 32 chars",
+		},
+		{
+			name: "non-empty invalid span ID is still validated",
+			refs: []dbmodel.Reference{{
+				TraceID: getDbTraceIdFromByteArray(traceID),
+				SpanID:  dbmodel.SpanID("01234567"),
+			}},
+			errContains: "span ID from DB must be 16 chars",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			links := ptrace.NewSpanLinkSlice()
+			err := dbSpanRefsToSpanEvents(tt.refs, tt.excludeParentID, links)
+			if tt.errContains != "" {
+				require.ErrorContains(t, err, tt.errContains)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, len(tt.want), links.Len())
+			for i, want := range tt.want {
+				require.NoError(t, ptracetest.CompareSpanLink(want, links.At(i)))
+			}
 		})
 	}
 }
@@ -904,6 +1028,37 @@ func TestSetInternalSpanStatus_DefaultCase(t *testing.T) {
 
 	assert.Equal(t, ptrace.StatusCodeUnset, status.Code())
 	assert.Empty(t, status.Message())
+}
+
+func TestRoundTrip_LinkWithOnlyAttributes(t *testing.T) {
+	td := ptrace.NewTraces()
+	span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetTraceID(pcommon.TraceID([16]byte{1}))
+	span.SetSpanID(pcommon.SpanID([8]byte{2}))
+	link := span.Links().AppendEmpty()
+	link.Attributes().PutStr("link-key", "link-value")
+
+	dbSpans := ToDBModel(td)
+	require.Len(t, dbSpans, 1)
+	require.Len(t, dbSpans[0].References, 1)
+	assert.Empty(t, dbSpans[0].References[0].TraceID)
+	assert.Empty(t, dbSpans[0].References[0].SpanID)
+
+	got, err := FromDBModel(dbSpans)
+	require.NoError(t, err)
+	gotSpan := got.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	assert.Equal(t, span.TraceID(), gotSpan.TraceID())
+	assert.Equal(t, span.SpanID(), gotSpan.SpanID())
+	require.Equal(t, 1, gotSpan.Links().Len())
+	gotLink := gotSpan.Links().At(0)
+	assert.True(t, gotLink.TraceID().IsEmpty())
+	assert.True(t, gotLink.SpanID().IsEmpty())
+	// ToDBModel stores only reference IDs and ref type, so the link's own
+	// attributes are not persisted; FromDBModel adds the default ref type back.
+	require.Equal(t, 1, gotLink.Attributes().Len())
+	refType, ok := gotLink.Attributes().Get(conventions.AttributeOpentracingRefType)
+	require.True(t, ok)
+	assert.Equal(t, conventions.AttributeOpentracingRefTypeFollowsFrom, refType.Str())
 }
 
 func TestFromDbModel_Fixtures(t *testing.T) {

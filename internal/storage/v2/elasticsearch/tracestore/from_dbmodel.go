@@ -329,24 +329,34 @@ func dbSpanLogsToSpanEvents(logs []dbmodel.Log, events ptrace.SpanEventSlice) {
 
 // dbSpanRefsToSpanEvents sets internal span links based on db references skipping excludeParentID
 func dbSpanRefsToSpanEvents(refs []dbmodel.Reference, excludeParentID dbmodel.SpanID, spanLinks ptrace.SpanLinkSlice) error {
-	if len(refs) == 0 || len(refs) == 1 && refs[0].SpanID == excludeParentID && refs[0].RefType == dbmodel.ChildOf {
+	if len(refs) == 0 || excludeParentID != "" && len(refs) == 1 && refs[0].SpanID == excludeParentID && refs[0].RefType == dbmodel.ChildOf {
 		return nil
 	}
 
 	spanLinks.EnsureCapacity(len(refs))
 	for _, ref := range refs {
-		if ref.SpanID == excludeParentID && ref.RefType == dbmodel.ChildOf {
+		if excludeParentID != "" && ref.SpanID == excludeParentID && ref.RefType == dbmodel.ChildOf {
 			continue
 		}
 
 		link := spanLinks.AppendEmpty()
-		refTraceId, err := ref.TraceID.ToOTEL()
-		if err != nil {
-			return err
+		// A link with only attributes has no trace or span ID; keep those as zero IDs
+		// while still validating any non-empty ID read from the database.
+		var refTraceId pcommon.TraceID
+		if ref.TraceID != "" {
+			var err error
+			refTraceId, err = ref.TraceID.ToOTEL()
+			if err != nil {
+				return err
+			}
 		}
-		refSpanId, err := ref.SpanID.ToOTEL()
-		if err != nil {
-			return err
+		var refSpanId pcommon.SpanID
+		if ref.SpanID != "" {
+			var err error
+			refSpanId, err = ref.SpanID.ToOTEL()
+			if err != nil {
+				return err
+			}
 		}
 		link.SetTraceID(refTraceId)
 		link.SetSpanID(refSpanId)
