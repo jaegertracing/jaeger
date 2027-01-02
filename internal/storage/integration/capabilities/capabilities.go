@@ -104,13 +104,6 @@ type Capabilities struct {
 	// searchIncludesUpperBound declares a reader whose search selects a span that starts exactly
 	// on StartTimeMax, which RFC 0027 §3.2 leaves out of the range.
 	searchIncludesUpperBound bool
-	// searchExcludesLowerBound declares a reader whose search does not select a span that starts
-	// exactly on StartTimeMin, which RFC 0027 §3.2 puts in the range.
-	searchExcludesLowerBound bool
-	// searchExcludesSpanBelowUpperBound declares a reader whose search does not select a span
-	// when StartTimeMax is less than one unit of its storage after the start of the span, which
-	// RFC 0027 §3.6 puts in the range.
-	searchExcludesSpanBelowUpperBound bool
 	// dependenciesIncludeUpperBound declares a dependency reader that returns a stored record
 	// whose timestamp is exactly EndTime (RFC 0027 §3.5).
 	dependenciesIncludeUpperBound bool
@@ -151,18 +144,6 @@ func (c Capabilities) PagingDropsTiedSpans() bool {
 // upper bound of its time range.
 func (c Capabilities) SearchIncludesUpperBound() bool {
 	return c.searchIncludesUpperBound
-}
-
-// SearchExcludesLowerBound returns true if a search does not select a span that starts exactly
-// on the lower bound of its time range.
-func (c Capabilities) SearchExcludesLowerBound() bool {
-	return c.searchExcludesLowerBound
-}
-
-// SearchExcludesSpanBelowUpperBound returns true if a search does not select a span when the
-// upper bound of its time range is less than one unit of the storage after the start of the span.
-func (c Capabilities) SearchExcludesSpanBelowUpperBound() bool {
-	return c.searchExcludesSpanBelowUpperBound
 }
 
 // DependenciesIncludeUpperBound returns true if a dependency request returns a stored record
@@ -290,9 +271,7 @@ func GRPC() Capabilities {
 // Cassandra returns the capabilities for the Cassandra storage backend.
 func Cassandra() Capabilities {
 	return Capabilities{
-		searchRequiresServiceName:         true,
-		searchExcludesLowerBound:          true,
-		searchExcludesSpanBelowUpperBound: true,
+		searchRequiresServiceName: true,
 		skipList: []string{
 			// The reader implements neither FindSpans nor continuation tokens.
 			spanOrderingTest,

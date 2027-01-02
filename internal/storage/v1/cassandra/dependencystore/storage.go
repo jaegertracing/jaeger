@@ -98,13 +98,22 @@ func (s *DependencyStore) WriteDependencies(ts time.Time, dependencies []model.D
 
 // GetDependencies returns all interservice dependencies
 func (s *DependencyStore) GetDependencies(_ context.Context, endTs time.Time, lookback time.Duration) ([]model.DependencyLink, error) {
+	if lookback <= 0 {
+		// The range is empty (RFC 0027 §3.2). Rounding its upper bound up would make it one
+		// millisecond long.
+		return nil, nil
+	}
 	startTs := endTs.Add(-1 * lookback)
+	// The driver rounds a bound down to the milliseconds of the ts column, so the exclusive upper
+	// bound is rounded up first: a record of the millisecond that contains it is not lost
+	// (RFC 0027 §3.6).
+	upperTs := endTs.Add(time.Millisecond - time.Nanosecond).Truncate(time.Millisecond)
 	var query cassandra.Query
 	switch s.version {
 	case V1:
-		query = s.session.Query(depsSelectStmtV1, startTs, endTs)
+		query = s.session.Query(depsSelectStmtV1, startTs, upperTs)
 	case V2:
-		query = s.session.Query(depsSelectStmtV2, getBuckets(startTs, endTs), startTs, endTs)
+		query = s.session.Query(depsSelectStmtV2, getBuckets(startTs, upperTs), startTs, upperTs)
 	default:
 		return nil, fmt.Errorf("unsupported schema version: %v", s.version)
 	}
