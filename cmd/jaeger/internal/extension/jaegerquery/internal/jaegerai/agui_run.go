@@ -113,11 +113,11 @@ func newIDStem() string {
 	return fmt.Sprintf("%d-%d", time.Now().UnixNano(), aguiRunIDSeq.Add(1))
 }
 
-// finishRun closes any open text message and emits RUN_FINISHED. The
-// AG-UI schema has no top-level stopReason field, so the sidecar's stop
-// reason is forwarded via the schema-supported `result` payload as
-// `{"stopReason": "<reason>"}`. Empty stop reasons are omitted so the
-// emitted event stays compact.
+// finishRun closes any open text message, emits RUN_FINISHED, and marks the
+// run closed so subsequent events are dropped. The AG-UI schema has no
+// top-level stopReason field, so the sidecar's stop reason is forwarded via
+// the schema-supported `result` payload as `{"stopReason": "<reason>"}`.
+// Empty stop reasons are omitted so the emitted event stays compact.
 func (c *aguiRun) finishRun(stopReason string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -127,19 +127,22 @@ func (c *aguiRun) finishRun(stopReason string) {
 			c.threadID, c.runID,
 			aguievents.WithResult(map[string]any{"stopReason": stopReason}),
 		))
-		return
+	} else {
+		c.emit(aguievents.NewRunFinishedEvent(c.threadID, c.runID))
 	}
-	c.emit(aguievents.NewRunFinishedEvent(c.threadID, c.runID))
+	c.closed = true
 }
 
-// failRun emits RUN_ERROR with the supplied message. It is safe to call from
-// any handler error path; an open text message is closed first so frontends
-// can finalize rendering before reporting the failure.
+// failRun emits RUN_ERROR with the supplied message and marks the run closed
+// so subsequent events are dropped. It is safe to call from any handler error
+// path; an open text message is closed first so frontends can finalize
+// rendering before reporting the failure.
 func (c *aguiRun) failRun(message string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closeText()
 	c.emit(aguievents.NewRunErrorEvent(message, aguievents.WithRunID(c.runID)))
+	c.closed = true
 }
 
 // ensureTextStart emits TEXT_MESSAGE_START when streamed assistant text is

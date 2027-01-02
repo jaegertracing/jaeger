@@ -236,6 +236,7 @@ func TestAGUIRunFinishRunClosesOpenTextAndEmitsRunFinished(t *testing.T) {
 	assert.Equal(t, "end_turn", result["stopReason"])
 	assert.False(t, c.textOpen, "textOpen should be reset after finishRun")
 	assert.Empty(t, c.messageID, "messageID should be cleared with the text message")
+	assert.True(t, c.closed, "run should be closed after finishRun")
 }
 
 func TestAGUIRunFinishRunOmitsResultWhenNoStopReason(t *testing.T) {
@@ -252,6 +253,7 @@ func TestAGUIRunFinishRunOmitsResultWhenNoStopReason(t *testing.T) {
 	_, hasResult := finishedEvent["result"]
 	assert.False(t, hasResult,
 		"result must be omitted when no stop reason is supplied so the event stays compact")
+	assert.True(t, c.closed, "run should be closed after finishRun without stopReason")
 }
 
 func TestAGUIRunFailRunEmitsRunError(t *testing.T) {
@@ -269,6 +271,83 @@ func TestAGUIRunFailRunEmitsRunError(t *testing.T) {
 	assert.Equal(t, "run-1", events[3]["runId"], "RUN_ERROR should propagate runId so the frontend can correlate")
 	assert.False(t, c.textOpen)
 	assert.Empty(t, c.messageID)
+	assert.True(t, c.closed, "run should be closed after failRun")
+}
+
+func TestAGUIRunDropsEventsAfterTerminalEvent(t *testing.T) {
+	tests := []struct {
+		name     string
+		terminal func(*aguiRun)
+		expected []string
+	}{
+		{
+			name: "finishRun with stop reason",
+			terminal: func(c *aguiRun) {
+				c.finishRun("end_turn")
+			},
+			expected: []string{"RUN_STARTED", "RUN_FINISHED"},
+		},
+		{
+			name: "finishRun without stop reason",
+			terminal: func(c *aguiRun) {
+				c.finishRun("")
+			},
+			expected: []string{"RUN_STARTED", "RUN_FINISHED"},
+		},
+		{
+			name: "failRun",
+			terminal: func(c *aguiRun) {
+				c.failRun("boom")
+			},
+			expected: []string{"RUN_STARTED", "RUN_ERROR"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+			c.startRun()
+			tt.terminal(c)
+			assert.True(t, c.closed, "run must be closed after terminal event")
+
+			c.EmitUIToolCall("tool-1", "navigate", map[string]any{"path": "/traces"})
+
+			completed := acp.ToolCallStatusCompleted
+			client := newACPClient(c)
+			require.NoError(t, client.SessionUpdate(context.Background(), acp.SessionNotification{
+				Update: acp.SessionUpdate{
+					AgentMessageChunk: &acp.SessionUpdateAgentMessageChunk{Content: acp.TextBlock("late text")},
+				},
+			}))
+			require.NoError(t, client.SessionUpdate(context.Background(), acp.SessionNotification{
+				Update: acp.SessionUpdate{
+					ToolCall: &acp.SessionUpdateToolCall{
+						ToolCallId: "tool-2",
+						Title:      "find_traces",
+						Kind:       acp.ToolKindSearch,
+						RawInput:   map[string]any{"service": "checkout"},
+					},
+				},
+			}))
+			require.NoError(t, client.SessionUpdate(context.Background(), acp.SessionNotification{
+				Update: acp.SessionUpdate{
+					ToolCallUpdate: &acp.SessionToolCallUpdate{
+						ToolCallId: "tool-2",
+						RawInput:   map[string]any{"refined": true},
+						RawOutput:  map[string]any{"hits": 1},
+						Status:     &completed,
+					},
+				},
+			}))
+
+			c.finishRun("end_turn")
+			c.failRun("late error")
+
+			assert.Equal(t, tt.expected, eventTypes(parseSSEEvents(t, rec.Body.String())),
+				"no SSE events should be written after the terminal event")
+		})
+	}
 }
 
 func TestAGUIRunEnsureTextStartIsIdempotent(t *testing.T) {
