@@ -335,14 +335,14 @@ func TestRunCalculationLoop(t *testing.T) {
 	mockStorage := &smocks.Store{}
 	mockStorage.On("GetThroughput", mock.AnythingOfType("time.Time"), mock.AnythingOfType("time.Time")).
 		Return(testThroughputs(), nil)
-	mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{}, errTestStorage())
+	mockStorage.On("GetLatestProbabilities").Return(model.ServiceOperationProbabilities{}, nil)
 	mockStorage.On("InsertProbabilitiesAndQPS", mock.AnythingOfType("string"), mock.AnythingOfType("model.ServiceOperationProbabilities"),
 		mock.AnythingOfType("model.ServiceOperationQPS")).Return(errTestStorage())
 	mockStorage.On("InsertThroughput", mock.AnythingOfType("[]*model.Throughput")).Return(errTestStorage())
 	mockEP := &epmocks.ElectionParticipant{}
 	mockEP.On("Start").Return(nil)
 	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(true)
+	mockEP.On("Leadership").Return(true, uint64(1))
 
 	cfg := Options{
 		TargetSamplesPerSecond:       1.0,
@@ -390,7 +390,7 @@ func TestRunCalculationLoop_GetThroughputError(t *testing.T) {
 	mockEP := &epmocks.ElectionParticipant{}
 	mockEP.On("Start").Return(nil)
 	mockEP.On("Close").Return(nil)
-	mockEP.On("IsLeader").Return(false)
+	mockEP.On("Leadership").Return(false, uint64(0))
 
 	cfg := Options{
 		TargetSamplesPerSecond: 1.0,

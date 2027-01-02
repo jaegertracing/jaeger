@@ -128,6 +128,59 @@ func (_c *ElectionParticipant_IsLeader_Call) RunAndReturn(run func() bool) *Elec
 	return _c
 }
 
+// Leadership provides a mock function for the type ElectionParticipant
+func (_mock *ElectionParticipant) Leadership() (bool, uint64) {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for Leadership")
+	}
+
+	var r0 bool
+	var r1 uint64
+	if returnFunc, ok := ret.Get(0).(func() (bool, uint64)); ok {
+		return returnFunc()
+	}
+	if returnFunc, ok := ret.Get(0).(func() bool); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(bool)
+	}
+	if returnFunc, ok := ret.Get(1).(func() uint64); ok {
+		r1 = returnFunc()
+	} else {
+		r1 = ret.Get(1).(uint64)
+	}
+	return r0, r1
+}
+
+// ElectionParticipant_Leadership_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'Leadership'
+type ElectionParticipant_Leadership_Call struct {
+	*mock.Call
+}
+
+// Leadership is a helper method to define mock.On call
+func (_e *ElectionParticipant_Expecter) Leadership() *ElectionParticipant_Leadership_Call {
+	return &ElectionParticipant_Leadership_Call{Call: _e.mock.On("Leadership")}
+}
+
+func (_c *ElectionParticipant_Leadership_Call) Run(run func()) *ElectionParticipant_Leadership_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *ElectionParticipant_Leadership_Call) Return(isLeader bool, term uint64) *ElectionParticipant_Leadership_Call {
+	_c.Call.Return(isLeader, term)
+	return _c
+}
+
+func (_c *ElectionParticipant_Leadership_Call) RunAndReturn(run func() (bool, uint64)) *ElectionParticipant_Leadership_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Start provides a mock function for the type ElectionParticipant
 func (_mock *ElectionParticipant) Start() error {
 	ret := _mock.Called()

@@ -90,6 +90,9 @@ type PostAggregator struct {
 	operationsCalculatedGauge     metrics.Gauge
 	calculateProbabilitiesLatency metrics.Timer
 	lastCheckedTime               time.Time
+	probabilitiesLoaded           bool
+	leaderSynced                  bool
+	leaderEpoch                   uint64
 }
 
 // newPostAggregator creates a new sampling postAggregator that generates sampling rates for service operations.
@@ -135,10 +138,34 @@ func (p *PostAggregator) Start() {
 	// NB: the first tick will be slightly delayed by the initializeThroughput call.
 	p.lastCheckedTime = time.Now().Add(p.Delay * -1)
 	p.initializeThroughput(p.lastCheckedTime)
+	isLeader, term := p.electionParticipant.Leadership()
+	if err := p.refreshProbabilities(); err == nil {
+		p.probabilitiesLoaded = true
+		if isLeader {
+			// Record the epoch observed before GetLatestProbabilities() so any concurrent
+			// transition during startup still triggers a fresh reload on the next leader tick.
+			p.leaderSynced = true
+			p.leaderEpoch = term
+		}
+	}
 }
 
-func (p *PostAggregator) isLeader() bool {
-	return p.electionParticipant.IsLeader()
+// refreshProbabilities loads persisted sampling probabilities from storage.
+func (p *PostAggregator) refreshProbabilities() error {
+	probabilities, err := p.storage.GetLatestProbabilities()
+	if err != nil {
+		if p.logger != nil {
+			p.logger.Warn("failed to initialize probabilities", zap.Error(err))
+		}
+		return err
+	}
+	if probabilities == nil {
+		probabilities = make(model.ServiceOperationProbabilities)
+	}
+	p.mu.Lock()
+	p.probabilities = probabilities
+	p.mu.Unlock()
+	return nil
 }
 
 // addJitter adds a random amount of time. Without jitter, if the host holding the leader
@@ -168,34 +195,56 @@ func (p *PostAggregator) runCalculation() {
 		endTime:    endTime,
 	})
 	p.lastCheckedTime = endTime
-	// Load the latest throughput so that if this host ever becomes leader, it
-	// has the throughput ready in memory. However, only run the actual calculations
-	// if this host becomes leader.
 	// TODO fill the throughput buffer only when we're leader
-	if p.isLeader() {
-		startTime := time.Now()
-		probabilities, qps := p.calculateProbabilitiesAndQPS()
-		p.mu.Lock()
-		p.probabilities = probabilities
-		p.qps = qps
-		p.mu.Unlock()
-		// NB: This has the potential of running into a race condition if the CalculationInterval
-		// is set to an extremely low value. The worst case scenario is that probabilities is calculated
-		// and swapped more than once before generateStrategyResponses() and saveProbabilities() are called.
-		// This will result in one or more batches of probabilities not being saved which is completely
-		// fine. This race condition should not ever occur anyway since the calculation interval will
-		// be way longer than the time to run the calculations.
-
-		p.calculateProbabilitiesLatency.Record(time.Since(startTime))
-		p.saveProbabilitiesAndQPS()
+	isLeader, term := p.electionParticipant.Leadership()
+	if !isLeader {
+		p.leaderSynced = false
+		return
 	}
+
+	// Only reload persisted probabilities when initially unsynchronized or entering a new leadership
+	// epoch. Ordinary ticks while continuously holding leadership skip GetLatestProbabilities() so
+	// lagging reads (e.g., Cassandra LOCAL_ONE) cannot roll back confirmed probabilities.
+	if !p.probabilitiesLoaded || !p.leaderSynced || term != p.leaderEpoch {
+		if err := p.refreshProbabilities(); err != nil {
+			// Clear serviceCache because prependThroughputBucket() already shifted p.throughputs, and
+			// keep leaderSynced false so the next tick retries instead of publishing stale probabilities.
+			p.leaderSynced = false
+			p.serviceCache = nil
+			return
+		}
+		p.probabilitiesLoaded = true
+		p.leaderSynced = true
+		p.leaderEpoch = term
+		p.serviceCache = nil
+	}
+
+	calcStart := time.Now()
+	probabilities, qps := p.calculateProbabilitiesAndQPS()
+	// Re-verify leadership and epoch immediately before updating and persisting probabilities so
+	// a lease that expired or rotated during refresh or calculation cannot publish stale state.
+	if curLeader, curTerm := p.electionParticipant.Leadership(); !curLeader || curTerm != term {
+		p.leaderSynced = false
+		p.serviceCache = nil
+		return
+	}
+	p.mu.Lock()
+	p.probabilities = probabilities
+	p.qps = qps
+	p.mu.Unlock()
+
+	p.calculateProbabilitiesLatency.Record(time.Since(calcStart))
+	p.saveProbabilitiesAndQPS(probabilities, qps)
 }
 
-func (p *PostAggregator) saveProbabilitiesAndQPS() {
-	p.mu.RLock()
-	defer p.mu.RUnlock()
-	if err := p.storage.InsertProbabilitiesAndQPS(p.hostname, p.probabilities, p.qps); err != nil {
-		p.logger.Warn("could not save probabilities", zap.Error(err))
+func (p *PostAggregator) saveProbabilitiesAndQPS(
+	probabilities model.ServiceOperationProbabilities,
+	qps model.ServiceOperationQPS,
+) {
+	if err := p.storage.InsertProbabilitiesAndQPS(p.hostname, probabilities, qps); err != nil {
+		if p.logger != nil {
+			p.logger.Warn("could not save probabilities", zap.Error(err))
+		}
 	}
 }
 
