@@ -17,24 +17,34 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/criticalpath"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
 // mockGetCriticalPathQueryService is a mock implementation for testing get_critical_path
 type mockGetCriticalPathQueryService struct {
-	traces []ptrace.Traces
-	err    error
+	traces    []ptrace.Traces
+	err       error
+	truncated bool
 }
 
-func (m *mockGetCriticalPathQueryService) GetTraces(
+func (m *mockGetCriticalPathQueryService) GetAggregatedTraces(
 	_ context.Context,
-	_ querysvc.GetTraceParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
+	_ ...tracestore.GetTraceParams,
+) iter.Seq2[querysvc.TraceResult, error] {
+	return func(yield func(querysvc.TraceResult, error) bool) {
 		if m.err != nil {
-			yield(nil, m.err)
+			yield(querysvc.TraceResult{}, m.err)
 			return
 		}
-		yield(m.traces, nil)
+		chunks := func(yield func([]ptrace.Traces, error) bool) {
+			yield(m.traces, nil)
+		}
+		for trace, err := range jptrace.AggregateTraces(chunks) {
+			if !yield(querysvc.TraceResult{Trace: trace, Truncated: m.truncated}, err) {
+				return
+			}
+		}
 	}
 }
 
@@ -423,4 +433,20 @@ func TestGetCriticalPathHandler_BuildOutput_MissingSpan(t *testing.T) {
 	// Should only have 1 segment for the existing span
 	assert.Len(t, output.Segments, 1)
 	assert.Equal(t, span.SpanID().String(), output.Segments[0].SpanID)
+}
+
+func TestGetCriticalPathHandler_Handle_ReportsTruncation(t *testing.T) {
+	for _, truncated := range []bool{false, true} {
+		mockQS := &mockGetCriticalPathQueryService{
+			traces:    []ptrace.Traces{createCriticalPathTestTrace()},
+			truncated: truncated,
+		}
+		handler := &getCriticalPathHandler{queryService: mockQS}
+
+		_, output, err := handler.handle(context.Background(), nil, types.GetCriticalPathInput{
+			TraceID: "00000000000000000000000000000001",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, truncated, output.Truncated)
+	}
 }

@@ -20,6 +20,10 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 )
 
+// truncatedTraceNote tells the agent what the truncated field of a single-trace tool means.
+const truncatedTraceNote = "If truncated is true, the trace has more spans than the server loads " +
+	"for one trace, and the result covers only the spans that were loaded."
+
 const findSpansToolName = "find_spans"
 
 //go:embed INSTRUCTIONS.md
@@ -137,7 +141,7 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 	mcp.AddTool(s.mcpServer, &mcp.Tool{
 		Name: "get_span_details",
 		Description: "Fetch full span data (attributes, events, links, status) for specific spans. " +
-			"Returns verbose output per span.",
+			"Returns verbose output per span. " + truncatedTraceNote,
 		Annotations: toolAnnotations,
 	}, handlers.NewGetSpanDetailsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
@@ -157,7 +161,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"Results may be truncated to the server limit; " +
 			"compare total_error_count with the number of returned spans to detect truncation. " +
 			"Spans are ordered leaf-first: errors with no errored descendants come first, deepest first, " +
-			"so a truncated subset keeps likely root causes and drops the errors they propagated into.",
+			"so a truncated subset keeps likely root causes and drops the errors they propagated into. " +
+			truncatedTraceNote,
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceErrorsHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
@@ -169,7 +174,7 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 			"Results may be truncated to the server limit, keeping a depth-first prefix " +
 			"(later roots and sibling subtrees are omitted); " +
 			"compare total_span_count with the number of returned spans to detect truncation. " +
-			"Does NOT include attributes, events, or links.",
+			"Does NOT include attributes, events, or links. " + truncatedTraceNote,
 		Annotations: toolAnnotations,
 	}, handlers.NewGetTraceTopologyHandler(s.queryAPI, s.params.MaxSpanDetailsPerRequest))
 
@@ -177,7 +182,8 @@ func registerTools(server *mcp.Server, queryAPI *querysvc.QueryService, params S
 		Name: "get_critical_path",
 		Description: "Identify the critical latency path through a trace: the chain of spans " +
 			"that determined end-to-end duration. " +
-			"Higher self_time_us values indicate where time is concentrated on the critical path.",
+			"Higher self_time_us values indicate where time is concentrated on the critical path. " +
+			truncatedTraceNote,
 		Annotations: toolAnnotations,
 	}, handlers.NewGetCriticalPathHandler(s.queryAPI))
 
