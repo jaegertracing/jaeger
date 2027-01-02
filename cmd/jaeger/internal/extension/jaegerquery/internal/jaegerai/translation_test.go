@@ -184,12 +184,12 @@ func TestFlattenToolResultContentJoinsMultipleTextBlocksWithNewline(t *testing.T
 	// boundaries while still satisfying AG-UI's single-string contract.
 	envelope := map[string]any{
 		"content": []any{
-			map[string]any{"type": "text", "text": "Found 3 services."},
+			map[string]any{"type": "text", "text": "Found 3 services.\nSecond line."},
 			map[string]any{"type": "text", "text": "Top latency: 1.2s on checkout."},
 		},
 	}
 	got := flattenToolResultContent(envelope)
-	assert.Equal(t, "Found 3 services.\nTop latency: 1.2s on checkout.", got,
+	assert.Equal(t, "Found 3 services.\nSecond line.\nTop latency: 1.2s on checkout.", got,
 		"multiple MCP text blocks must be separated by a newline so frontends can render them as distinct lines")
 }
 
@@ -224,6 +224,37 @@ func TestFlattenToolResultContentSkipsNonMapBlocks(t *testing.T) {
 		"with no concatenable text blocks the helper should JSON-encode the whole envelope")
 }
 
+func TestFlattenToolResultContentEmptyTextIsEmpty(t *testing.T) {
+	assert.Empty(t, flattenToolResultContent(map[string]any{"content": []any{}}))
+	// The caller omits TOOL_CALL_RESULT when every text block is empty.
+	envelope := map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": ""}},
+	}
+	assert.Empty(t, flattenToolResultContent(envelope))
+
+	emptyBlocks := map[string]any{"content": []any{
+		map[string]any{"type": "text", "text": ""},
+		map[string]any{"type": "text", "text": ""},
+	}}
+	assert.Empty(t, flattenToolResultContent(emptyBlocks))
+}
+
+func TestFlattenToolResultContentKeepsDataWithoutText(t *testing.T) {
+	emptyText := []any{map[string]any{"type": "text", "text": ""}}
+	for name, envelope := range map[string]map[string]any{
+		"structured content":      {"content": emptyText, "structuredContent": map[string]any{"hits": 42}},
+		"error with empty text":   {"content": emptyText, "isError": true},
+		"error without a block":   {"content": []any{}, "isError": true},
+		"image beside empty text": {"content": []any{emptyText[0], map[string]any{"type": "image", "data": "aGk="}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want, err := json.Marshal(envelope)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), flattenToolResultContent(envelope))
+		})
+	}
+}
+
 func TestFlattenToolResultContentFallsBackOnMarshalError(t *testing.T) {
 	// Non-envelope inputs go straight to json.Marshal. When that fails
 	// (e.g. channels) the helper renders the value via fmt.Sprintf so the
@@ -253,6 +284,11 @@ func TestStripUIToolPrefixFallsBackOnEmptyStrip(t *testing.T) {
 	// name must not terminate the run.
 	assert.Equal(t, UIToolPrefix, stripUIToolPrefix(UIToolPrefix),
 		"a name that is exactly the prefix must NOT strip to empty — fall back to the original")
+}
+
+func TestStripUIToolPrefixFallsBackOnEmptyName(t *testing.T) {
+	assert.Equal(t, unknownToolName, stripUIToolPrefix(""),
+		"AG-UI TOOL_CALL_START rejects an empty toolCallName")
 }
 
 func TestValidateUIToolNamesAcceptsEmptyAndValidSlices(t *testing.T) {

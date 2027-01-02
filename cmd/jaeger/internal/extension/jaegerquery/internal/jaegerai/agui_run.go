@@ -285,11 +285,13 @@ func (c *acpClient) SessionUpdate(_ context.Context, n acp.SessionNotification) 
 			))
 		}
 		if u.ToolCallUpdate.RawOutput != nil {
-			run.emit(aguievents.NewToolCallResultEvent(
-				toolResultMessageID(u.ToolCallUpdate.ToolCallId),
-				string(u.ToolCallUpdate.ToolCallId),
-				flattenToolResultContent(u.ToolCallUpdate.RawOutput),
-			))
+			if result := flattenToolResultContent(u.ToolCallUpdate.RawOutput); result != "" {
+				run.emit(aguievents.NewToolCallResultEvent(
+					toolResultMessageID(u.ToolCallUpdate.ToolCallId),
+					string(u.ToolCallUpdate.ToolCallId),
+					result,
+				))
+			}
 		}
 		status := valueOrUnknown(u.ToolCallUpdate.Status)
 		if status == string(acp.ToolCallStatusCompleted) || status == string(acp.ToolCallStatusFailed) {

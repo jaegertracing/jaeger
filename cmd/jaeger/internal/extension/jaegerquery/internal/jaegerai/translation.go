@@ -200,6 +200,9 @@ func toolResultMessageID(toolCallID acp.ToolCallId) string {
 	return "tool-msg-" + string(toolCallID)
 }
 
+// unknownToolName stands in for a tool title the agent left empty.
+const unknownToolName = "unknown_tool"
+
 // stripUIToolPrefix removes UIToolPrefix from a tool name the agent reports in
 // an ACP session/update notification, so the frontend sees the name it
 // registered rather than the namespaced name the MCP endpoint advertised.
@@ -209,8 +212,11 @@ func toolResultMessageID(toolCallID acp.ToolCallId) string {
 // events reject and which would break SSE encoding. The ACP client
 // receives agent notifications directly, so it falls back to the original
 // (still non-empty) name rather than terminating the run over a malformed
-// upstream tool name.
+// upstream tool name. An empty name gets unknownToolName for the same reason.
 func stripUIToolPrefix(name string) string {
+	if name == "" {
+		return unknownToolName
+	}
 	if stripped, ok := strings.CutPrefix(name, UIToolPrefix); ok && stripped != "" {
 		return stripped
 	}
@@ -236,8 +242,10 @@ func marshalToolArgsDelta(raw any) string {
 // collected and the result is joined with "\n" to keep block boundaries
 // readable (concatenating with no delimiter would mash distinct paragraphs
 // like "Found 3 services" + "Top latency: 1.2s" into one run-on string).
-// Anything else is JSON-encoded so the frontend always receives a
-// deterministic string instead of a nested object.
+// An envelope with nothing but empty text gives an empty string, which AG-UI
+// rejects as content, so the caller skips the event. Anything else, such as
+// structured content or an error without text, is JSON-encoded so the
+// frontend always receives a deterministic string instead of a nested object.
 func flattenToolResultContent(raw any) string {
 	if envelope, ok := raw.(map[string]any); ok {
 		if blocks, ok := envelope["content"].([]any); ok {
@@ -251,8 +259,13 @@ func flattenToolResultContent(raw any) string {
 					texts = append(texts, text)
 				}
 			}
-			if len(texts) > 0 {
-				return strings.Join(texts, "\n")
+			text := strings.Join(texts, "\n")
+			if strings.Trim(text, "\n") != "" {
+				return text
+			}
+			isError, _ := envelope["isError"].(bool)
+			if len(texts) == len(blocks) && envelope["structuredContent"] == nil && !isError {
+				return ""
 			}
 		}
 	}
