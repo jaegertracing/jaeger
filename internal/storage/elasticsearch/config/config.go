@@ -28,6 +28,9 @@ const (
 	ServiceIndexName    = "jaeger-service"
 	DependencyIndexName = "jaeger-dependencies"
 	SamplingIndexName   = "jaeger-sampling"
+	// LeasesIndexName holds the documents the Elasticsearch distributed lock
+	// uses, one per locked resource.
+	LeasesIndexName = "jaeger-leases"
 )
 
 // WriteMode selects how the Elasticsearch/OpenSearch trace writer persists spans.
