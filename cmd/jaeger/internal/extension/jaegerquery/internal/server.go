@@ -338,9 +338,26 @@ func registerOTLPProxy(r *http.ServeMux, queryOpts *QueryOptions, telset telemet
 		return fmt.Errorf("invalid OTLP proxy target %q: %w", cfg.Target, err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			telset.Logger.Warn("OTLP proxy request body too large", zap.Error(err))
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		telset.Logger.Error("OTLP proxy error", zap.Error(err))
+		w.WriteHeader(http.StatusBadGateway)
+	}
 	prefix := otlpProxyPathPrefix(queryOpts.BasePath)
+	otlpHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodConnect {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		http.StripPrefix(prefix, proxy).ServeHTTP(w, req)
+	})
 	instrumented := otelhttp.NewHandler(
-		http.StripPrefix(prefix, proxy),
+		otlpHandler,
 		"otlp.proxy",
 		otelhttp.WithTracerProvider(nooptrace.NewTracerProvider()),
 		otelhttp.WithMeterProvider(telset.MeterProvider),
