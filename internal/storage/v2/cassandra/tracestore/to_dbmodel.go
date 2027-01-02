@@ -126,12 +126,12 @@ func attributeToDbTag(key string, attr pcommon.Value) dbmodel.KeyValue {
 }
 
 func spanToDbSpan(span ptrace.Span, scope pcommon.InstrumentationScope, process dbmodel.Process) dbmodel.Span {
-	dbTraceId := dbmodel.TraceID(span.TraceID())
-	dbReferences := linksToDbSpanRefs(span.Links(), spanIDToDbSpanId(span.ParentSpanID()), dbTraceId)
+	dbTraceID := dbmodel.TraceID(span.TraceID())
+	dbReferences := linksToDbSpanRefs(span.Links(), spanIDToDbSpanID(span.ParentSpanID()), dbTraceID)
 	startTime := span.StartTimestamp().AsTime()
 	dbSpan := dbmodel.Span{
-		TraceID:       dbTraceId,
-		SpanID:        spanIDToDbSpanId(span.SpanID()),
+		TraceID:       dbTraceID,
+		SpanID:        spanIDToDbSpanID(span.SpanID()),
 		OperationName: span.Name(),
 		Refs:          dbReferences,
 		//nolint:gosec // G115 // OTLP timestamp is nanoseconds since epoch (semantically non-negative), safe to convert to int64 microseconds
@@ -144,7 +144,7 @@ func spanToDbSpan(span ptrace.Span, scope pcommon.InstrumentationScope, process 
 		//nolint:gosec // G115 // span.Flags is uint32, converting to int32 for DB storage (semantically non-negative, fits in int32)
 		Flags:       int32(span.Flags()),
 		ServiceName: process.ServiceName,
-		ParentID:    spanIDToDbSpanId(span.ParentSpanID()),
+		ParentID:    spanIDToDbSpanID(span.ParentSpanID()),
 	}
 	spanHash, _ := model.HashCode(dbSpan)
 	//nolint:gosec // G115
@@ -205,7 +205,7 @@ func getDbTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmodel.K
 	return tags
 }
 
-func spanIDToDbSpanId(spanID pcommon.SpanID) int64 {
+func spanIDToDbSpanID(spanID pcommon.SpanID) int64 {
 	//nolint:gosec // G115 // bit-preserving conversion between uint64 and int64 for opaque SpanID
 	return int64(binary.BigEndian.Uint64(spanID[:]))
 }
@@ -237,7 +237,7 @@ func linksToDbSpanRefs(links ptrace.SpanLinkSlice, parentSpanID int64, traceID d
 	for i := 0; i < links.Len(); i++ {
 		link := links.At(i)
 		linkTraceID := dbmodel.TraceID(link.TraceID())
-		linkSpanID := spanIDToDbSpanId(link.SpanID())
+		linkSpanID := spanIDToDbSpanID(link.SpanID())
 		linkRefType := dbRefTypeFromLink(link)
 		if parentSpanID != 0 && bytes.Equal(linkTraceID[:], traceID[:]) && linkSpanID == parentSpanID {
 			// We already added a reference to this span, but maybe with the wrong type, so override.

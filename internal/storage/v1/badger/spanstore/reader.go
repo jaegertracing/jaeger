@@ -312,7 +312,7 @@ func (r *TraceReader) indexSeeksToTraceIDs(plan *executionPlan, indexSeeks [][]b
 		if plan.mergeOuter == nil {
 			plan.mergeOuter = innerIDs
 		} else {
-			plan.mergeOuter = mergeJoinIds(plan.mergeOuter, innerIDs)
+			plan.mergeOuter = mergeJoinIDs(plan.mergeOuter, innerIDs)
 		}
 	}
 
@@ -419,7 +419,7 @@ func (r *TraceReader) durationQueries(plan *executionPlan, query *spanstore.Trac
 	return hashFilter
 }
 
-func mergeJoinIds(left, right [][]byte) [][]byte {
+func mergeJoinIDs(left, right [][]byte) [][]byte {
 	// len(left) or len(right) is the maximum, whichever is the smallest
 	allocateSize := min(len(right), len(left))
 

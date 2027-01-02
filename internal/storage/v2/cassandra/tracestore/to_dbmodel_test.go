@@ -355,18 +355,18 @@ func TestRefsSorting(t *testing.T) {
 			span := td.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
 			span.SetTraceID(pcommon.TraceID{1})
 			tID := pcommon.TraceID{1, 2, 3, 4, 5, 6}
-			highSpanId := pcommon.SpanID{7, 8, 9}
-			lowSpanId := pcommon.SpanID{1, 2, 3}
-			midSpanId := pcommon.SpanID{4, 5, 6}
+			highSpanID := pcommon.SpanID{7, 8, 9}
+			lowSpanID := pcommon.SpanID{1, 2, 3}
+			midSpanID := pcommon.SpanID{4, 5, 6}
 			if tt.withParentSpanID {
-				span.SetParentSpanID(highSpanId)
+				span.SetParentSpanID(highSpanID)
 			}
 			link1 := span.Links().AppendEmpty()
-			link1.SetSpanID(midSpanId)
+			link1.SetSpanID(midSpanID)
 			link1.SetTraceID(tID)
 			link1.Attributes().PutStr(otelsemconv.AttributeOpentracingRefType, otelsemconv.AttributeOpentracingRefTypeChildOf)
 			link2 := span.Links().AppendEmpty()
-			link2.SetSpanID(lowSpanId)
+			link2.SetSpanID(lowSpanID)
 			link2.SetTraceID(tID)
 			link2.Attributes().PutStr(otelsemconv.AttributeOpentracingRefType, otelsemconv.AttributeOpentracingRefTypeChildOf)
 			spans := ToDBModel(td)
@@ -375,22 +375,22 @@ func TestRefsSorting(t *testing.T) {
 			assert.NotEmpty(t, dbSpan.Refs)
 			expectedLen := 2
 			if tt.withParentSpanID {
-				assert.Equal(t, spanIDToDbSpanId(highSpanId), dbSpan.Refs[0].SpanID)
+				assert.Equal(t, spanIDToDbSpanID(highSpanID), dbSpan.Refs[0].SpanID)
 				expectedLen++
 			}
 			assert.Len(t, dbSpan.Refs, expectedLen)
-			assert.Equal(t, spanIDToDbSpanId(lowSpanId), dbSpan.Refs[expectedLen-2].SpanID)
-			assert.Equal(t, spanIDToDbSpanId(midSpanId), dbSpan.Refs[expectedLen-1].SpanID)
+			assert.Equal(t, spanIDToDbSpanID(lowSpanID), dbSpan.Refs[expectedLen-2].SpanID)
+			assert.Equal(t, spanIDToDbSpanID(midSpanID), dbSpan.Refs[expectedLen-1].SpanID)
 		})
 	}
 }
 
 func writeActualData(t *testing.T, name string, data []byte) {
-	var prettyJson bytes.Buffer
-	err := json.Indent(&prettyJson, data, "", "  ")
+	var prettyJSON bytes.Buffer
+	err := json.Indent(&prettyJSON, data, "", "  ")
 	require.NoError(t, err)
 	path := "fixtures/actual_" + name + ".json"
-	err = os.WriteFile(path, prettyJson.Bytes(), 0o644)
+	err = os.WriteFile(path, prettyJSON.Bytes(), 0o644)
 	require.NoError(t, err)
 	t.Log("Saved the actual " + name + " to " + path)
 }

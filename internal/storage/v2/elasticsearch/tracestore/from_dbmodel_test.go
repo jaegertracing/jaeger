@@ -401,16 +401,16 @@ func TestFromDBModelErrors(t *testing.T) {
 }
 
 func TestSetParentId(t *testing.T) {
-	parentSpanId := [8]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8}
-	trace, err := FromDBModel([]dbmodel.Span{{ParentSpanID: getDbSpanIdFromByteArray(parentSpanId)}})
+	parentSpanID := [8]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8}
+	trace, err := FromDBModel([]dbmodel.Span{{ParentSpanID: getDbSpanIDFromByteArray(parentSpanID)}})
 	require.NoError(t, err)
-	assert.Equal(t, pcommon.SpanID(parentSpanId), trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).ParentSpanID())
+	assert.Equal(t, pcommon.SpanID(parentSpanID), trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).ParentSpanID())
 }
 
 func TestParentIdWhenRefTraceIdIsDifferent(t *testing.T) {
-	traceId := getDbTraceIdFromByteArray([16]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x80})
-	refTraceId := getDbTraceIdFromByteArray([16]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x81})
-	trace, err := FromDBModel([]dbmodel.Span{{TraceID: traceId, References: []dbmodel.Reference{{TraceID: refTraceId}}}})
+	traceID := getDbTraceIDFromByteArray([16]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x80})
+	refTraceID := getDbTraceIDFromByteArray([16]byte{0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x81})
+	trace, err := FromDBModel([]dbmodel.Span{{TraceID: traceID, References: []dbmodel.Reference{{TraceID: refTraceID}}}})
 	require.NoError(t, err)
 	assert.True(t, trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).ParentSpanID().IsEmpty())
 }
@@ -426,8 +426,8 @@ func TestDbSpanToSpan(t *testing.T) {
 
 	baseSpan := func() dbmodel.Span {
 		return dbmodel.Span{
-			TraceID:       getDbTraceIdFromByteArray(traceID),
-			SpanID:        getDbSpanIdFromByteArray(spanID),
+			TraceID:       getDbTraceIDFromByteArray(traceID),
+			SpanID:        getDbSpanIDFromByteArray(spanID),
 			OperationName: "test-operation",
 			StartTime:     model.TimeAsEpochMicroseconds(startTime),
 			Duration:      durationMicros,
@@ -533,8 +533,8 @@ func TestDbSpanToSpan(t *testing.T) {
 				}}
 				s.References = []dbmodel.Reference{{
 					RefType: dbmodel.FollowsFrom,
-					TraceID: getDbTraceIdFromByteArray(otherTraceID),
-					SpanID:  getDbSpanIdFromByteArray(otherSpanID),
+					TraceID: getDbTraceIDFromByteArray(otherTraceID),
+					SpanID:  getDbSpanIDFromByteArray(otherSpanID),
 				}}
 			}),
 			want: wantSpan(func(span ptrace.Span) {
@@ -895,11 +895,11 @@ func TestToDbModel_Fixtures_StringTags(t *testing.T) {
 	testTraces(t, expectedTraces, td)
 }
 
-func getDbTraceIdFromByteArray(arr [16]byte) dbmodel.TraceID {
+func getDbTraceIDFromByteArray(arr [16]byte) dbmodel.TraceID {
 	return dbmodel.TraceID(hex.EncodeToString(arr[:]))
 }
 
-func getDbSpanIdFromByteArray(arr [8]byte) dbmodel.SpanID {
+func getDbSpanIDFromByteArray(arr [8]byte) dbmodel.SpanID {
 	return dbmodel.SpanID(hex.EncodeToString(arr[:]))
 }
 

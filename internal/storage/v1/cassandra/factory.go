@@ -127,13 +127,13 @@ func (f *Factory) CreateDependencyReader() (dependencystore.Reader, error) {
 
 // CreateLock implements storage.SamplingStoreFactory
 func (f *Factory) CreateLock() (distributedlock.Lock, error) {
-	hostId, err := hostname.AsIdentifier()
+	hostID, err := hostname.AsIdentifier()
 	if err != nil {
 		return nil, err
 	}
-	f.logger.Info("Using unique participantName in the distributed lock", zap.String("participantName", hostId))
+	f.logger.Info("Using unique participantName in the distributed lock", zap.String("participantName", hostID))
 
-	return caslock.NewLock(f.session, hostId), nil
+	return caslock.NewLock(f.session, hostID), nil
 }
 
 // CreateSamplingStore implements storage.SamplingStoreFactory

@@ -18,10 +18,10 @@ func TestGetAPIKey(t *testing.T) {
 	assert.False(t, ok)
 
 	// Correct string value in context (via ContextWithAPIKey)
-	expectedApiKey := "test-api-key"
-	ctxWithApiKey := ContextWithAPIKey(context.Background(), expectedApiKey)
-	apiKey, ok = GetAPIKey(ctxWithApiKey)
-	assert.Equal(t, expectedApiKey, apiKey)
+	expectedAPIKey := "test-api-key"
+	ctxWithAPIKey := ContextWithAPIKey(context.Background(), expectedAPIKey)
+	apiKey, ok = GetAPIKey(ctxWithAPIKey)
+	assert.Equal(t, expectedAPIKey, apiKey)
 	assert.True(t, ok)
 
 	// Non-string value in context (simulate misuse)
