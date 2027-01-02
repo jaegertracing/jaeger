@@ -339,6 +339,19 @@ class Call(Expr):
     def __invert__(self) -> Call:
         return not_(self)
 
+    def __bool__(self) -> bool:
+        """A predicate has no truth value, so Python's own operators are refused.
+
+        ``and``, ``or``, ``not`` and chained comparisons call ``bool()`` on a predicate,
+        which would keep one side of the expression and drop the other without saying
+        so. ``&``, ``|`` and ``~`` build the filter instead, and a range is two
+        comparisons joined with ``&``.
+        """
+        raise TypeError(
+            "a jaeger_query predicate has no truth value: combine predicates with & and |, "
+            "negate with ~, and write a range as (lo < field) & (field < hi)"
+        )
+
     def __repr__(self) -> str:
         return f"Call(op={self.op!r}, args={self.args!r})"
 
