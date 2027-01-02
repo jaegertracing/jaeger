@@ -346,7 +346,7 @@ extract_operations() {
 }
 
 count_non_zero_metrics_point() {
-  echo "$1" | jq -r '[.metrics[0].metricPoints[].gaugeValue.doubleValue | select(. != 0 and (. | tostring != "NaN"))] | length'
+  echo "$1" | jq -r '[.metrics[].metricPoints[].gaugeValue.doubleValue | select(. != 0 and (. | tostring != "NaN"))] | length'
 }
 
 check_spm() {
