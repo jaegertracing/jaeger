@@ -32,6 +32,10 @@ func (MapLayout) insertSpanSQL() string {
 	return sql.InsertSpanMapLayout
 }
 
+func (MapLayout) insertSpanSQLNoHash() string {
+	return sql.InsertSpanMapLayoutNoHash
+}
+
 func (MapLayout) selectSpansSQL() string {
 	return sql.SelectSpansMapLayout
 }

@@ -19,6 +19,10 @@ type Writer struct {
 	conn         driver.Conn
 	layout       AttributeLayout
 	writeMetrics *spanstoremetrics.WriteMetrics
+	// hasSpanHash reports whether the spans table has the span_hash column. When it does
+	// not, the writer omits the hash value from inserts so that writes to a legacy table
+	// that predates the idempotent-write migration still succeed.
+	hasSpanHash bool
 }
 
 // NewWriter returns a new Writer instance that uses the given ClickHouse connection
@@ -26,11 +30,16 @@ type Writer struct {
 //
 // The provided connection is used for writing traces.
 // This connection should not have instrumentation enabled to avoid recursively generating traces.
-func NewWriter(conn driver.Conn, layout AttributeLayout, writeMetrics *spanstoremetrics.WriteMetrics) *Writer {
+//
+// hasSpanHash reports whether the spans table has the span_hash column. When it does not,
+// the writer omits the hash value from inserts so that writes to a legacy table that
+// predates the idempotent-write migration still succeed.
+func NewWriter(conn driver.Conn, layout AttributeLayout, writeMetrics *spanstoremetrics.WriteMetrics, hasSpanHash bool) *Writer {
 	return &Writer{
 		conn:         conn,
 		layout:       layout,
 		writeMetrics: writeMetrics,
+		hasSpanHash:  hasSpanHash,
 	}
 }
 
@@ -39,7 +48,11 @@ func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) 
 	defer func() {
 		w.writeMetrics.Emit(err, time.Since(start))
 	}()
-	batch, err := w.conn.PrepareBatch(ctx, w.layout.insertSpanSQL())
+	insertSQL := w.layout.insertSpanSQL()
+	if !w.hasSpanHash {
+		insertSQL = w.layout.insertSpanSQLNoHash()
+	}
+	batch, err := w.conn.PrepareBatch(ctx, insertSQL)
 	if err != nil {
 		return fmt.Errorf("failed to prepare batch: %w", err)
 	}
@@ -72,8 +85,10 @@ func (w *Writer) WriteTraces(ctx context.Context, td ptrace.Traces) (err error) 
 				values = w.layout.bindAttributes(values, sr.ScopeAttributes)
 				// span_hash identifies the span by content, so a retried write
 				// collapses in the ReplacingMergeTree instead of adding a row.
-				spanHash := sr.Hash()
-				values = append(values, string(spanHash[:]))
+				if w.hasSpanHash {
+					spanHash := sr.Hash()
+					values = append(values, string(spanHash[:]))
+				}
 				if err = batch.Append(values...); err != nil {
 					return fmt.Errorf("failed to append span to batch: %w", err)
 				}

@@ -222,6 +222,10 @@ type Factory struct {
 	// deduplicateSpans is set when the spans table engine supports FINAL, which is what
 	// collapses the rows of a retried write.
 	deduplicateSpans bool
+	// spansHasSpanHash is set when the spans table has the span_hash column, which the
+	// writer needs for idempotent writes. A legacy table without it still accepts writes,
+	// just without deduplication.
+	spansHasSpanHash bool
 }
 
 func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Settings) (*Factory, error) {
@@ -306,10 +310,15 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 
 	// CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so the engine of the
 	// spans table decides whether FINAL, and with it the collapse of retried writes, is
-	// available.
-	deduplicateSpans, spansExists, err := spansSupportFinal(ctx, conn)
-	if err != nil {
-		return nil, err
+	// available. A probe error (for example ACCESS_DENIED when the collector credential
+	// cannot read the spans table) must not block writer creation: writers only need to
+	// insert, while readers need FINAL. Log a warning and disable deduplication instead.
+	deduplicateSpans, spansExists, probeErr := spansSupportFinal(ctx, conn)
+	if probeErr != nil {
+		telset.Logger.Warn("could not determine whether the spans table supports FINAL: " +
+			probeErr.Error() + "; retried writes are not deduplicated")
+		deduplicateSpans = false
+		spansExists = true
 	}
 	if spansExists && !deduplicateSpans {
 		telset.Logger.Warn("the spans table does not use a ReplacingMergeTree engine: " +
@@ -317,11 +326,21 @@ func NewFactory(ctx context.Context, cfg Configuration, telset telemetry.Setting
 			"to make writes idempotent")
 	}
 
+	// The writer needs span_hash for idempotent writes. Probe whether the column exists,
+	// so writes to a legacy table without it still succeed (without deduplication).
+	spansHasSpanHash, err := spansHasSpanHashColumn(ctx, conn)
+	if err != nil {
+		telset.Logger.Warn("could not determine whether the spans table has span_hash: " +
+			err.Error() + "; writes assume the column is absent")
+		spansHasSpanHash = false
+	}
+
 	success = true
 	f.conn = newDeadlineHidingConn(conn, opts.Protocol)
 	f.hoistedColumns = hoistedColumns
 	f.attributeLayout = layout
 	f.deduplicateSpans = deduplicateSpans
+	f.spansHasSpanHash = spansHasSpanHash
 	return f, nil
 }
 
@@ -362,6 +381,24 @@ var spansSupportFinal = func(ctx context.Context, conn driver.Conn) (supported, 
 	return false, true, fmt.Errorf(
 		"failed to determine whether the spans table supports FINAL within %s, "+
 			"check that it is reachable and readable: %w", spansFinalCheckTimeout, probeErr)
+}
+
+// spansHasSpanHashColumn reports whether the spans table has the span_hash column.
+// It probes with a no-op SELECT that returns no rows but validates the column name.
+var spansHasSpanHashColumn = func(ctx context.Context, conn driver.Conn) (bool, error) {
+	const probe = "SELECT span_hash FROM " + spansTable + " LIMIT 0"
+	err := conn.Exec(ctx, probe)
+	if err == nil {
+		return true, nil
+	}
+	var exception *clickhouse.Exception
+	if errors.As(err, &exception) {
+		// Code 47 is ClickHouse's UNKNOWN_COLUMN: the table exists but lacks span_hash.
+		if exception.Code == 47 {
+			return false, nil
+		}
+	}
+	return false, fmt.Errorf("failed to determine whether the spans table has span_hash: %w", err)
 }
 
 // spansTableExists reports whether the public spans table exists in the current
@@ -408,7 +445,7 @@ func (f *Factory) CreateTraceReader() (tracestore.Reader, error) {
 }
 
 func (f *Factory) CreateTraceWriter() (tracestore.Writer, error) {
-	return chtracestore.NewWriter(f.conn, f.attributeLayout, f.tableWriteMetrics(spansTable)), nil
+	return chtracestore.NewWriter(f.conn, f.attributeLayout, f.tableWriteMetrics(spansTable), f.spansHasSpanHash), nil
 }
 
 func (f *Factory) CreateDependencyReader() (depstore.Reader, error) {

@@ -1101,7 +1101,8 @@ func TestNewFactory_MergeTreeClusterWarns(t *testing.T) {
 
 // TestNewFactory_SpansFinal checks how NewFactory treats the three outcomes of the probe
 // of FINAL support: it starts quietly when supported, warns when the table engine does not
-// support it, and fails when the probe itself fails.
+// support it, and tolerates a probe failure (writers only need to insert; readers need
+// FINAL) by logging a warning and disabling deduplication.
 func TestNewFactory_SpansFinal(t *testing.T) {
 	srv := clickhousetest.NewServer(clickhousetest.FailureConfig{})
 	defer srv.Close()
@@ -1114,7 +1115,6 @@ func TestNewFactory_SpansFinal(t *testing.T) {
 		supported bool
 		exists    bool
 		probeErr  error
-		wantErrIs error
 		wantWarn  string
 	}{
 		{name: "supported", supported: true, exists: true},
@@ -1124,10 +1124,10 @@ func TestNewFactory_SpansFinal(t *testing.T) {
 			wantWarn: "does not use a ReplacingMergeTree engine",
 		},
 		{
-			name:      "probe error fails",
-			exists:    true,
-			probeErr:  assert.AnError,
-			wantErrIs: assert.AnError,
+			name:     "probe error warns and keeps deduplication off",
+			exists:   true,
+			probeErr: assert.AnError,
+			wantWarn: "could not determine whether the spans table supports FINAL",
 		},
 	}
 	for _, tt := range tests {
@@ -1145,10 +1145,6 @@ func TestNewFactory_SpansFinal(t *testing.T) {
 				Logger:  zap.New(core),
 				Metrics: metrics.NullFactory,
 			})
-			if tt.wantErrIs != nil {
-				require.ErrorIs(t, err, tt.wantErrIs)
-				return
-			}
 			require.NoError(t, err)
 			require.NoError(t, f.Close())
 			if tt.wantWarn == "" {

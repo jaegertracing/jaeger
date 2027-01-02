@@ -33,8 +33,11 @@ type AttributeLayout interface {
 	// Array(String) or Nested(key String, value String), so every string is a valid argument.
 	Declares(columnType string) bool
 
-	// insertSpanSQL returns the statement that inserts a span.
+	// insertSpanSQL returns the statement that inserts a span, with the span_hash column.
 	insertSpanSQL() string
+	// insertSpanSQLNoHash returns the statement that inserts a span without the span_hash
+	// column, for tables that predate the idempotent-write migration and do not have it.
+	insertSpanSQLNoHash() string
 	// selectSpansSQL returns the statement that reads spans, up to and including its FROM
 	// clause. Every layout selects the same columns in the same order.
 	selectSpansSQL() string
