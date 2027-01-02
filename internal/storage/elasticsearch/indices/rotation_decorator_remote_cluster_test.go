@@ -14,7 +14,7 @@ import (
 )
 
 func TestRemoteClusterRotation(t *testing.T) {
-	inner := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	inner := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 	r := NewRemoteClusterRotation(inner, []string{"cluster_one", "cluster_two"})
 
 	date := time.Date(1995, time.April, 21, 4, 0, 0, 0, time.UTC)
@@ -53,7 +53,7 @@ func TestRemoteClusterRotation_WithAlias(t *testing.T) {
 }
 
 func TestRemoteClusterRotation_NoClusters(t *testing.T) {
-	inner := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour)
+	inner := NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay)
 	r := NewRemoteClusterRotation(inner, nil)
 
 	date := time.Date(1995, time.April, 21, 4, 0, 0, 0, time.UTC)

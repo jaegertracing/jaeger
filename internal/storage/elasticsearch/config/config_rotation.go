@@ -5,7 +5,6 @@ package config
 
 import (
 	"fmt"
-	"time"
 
 	"go.opentelemetry.io/collector/config/configoptional"
 )
@@ -37,11 +36,12 @@ type RotationConfig struct {
 // a new index each time the date rolls over.
 type PeriodicRotation struct {
 	// DateLayout is the Go time format string for the date suffix.
-	// It controls index granularity: "2006-01-02" → daily, "2006-01-02-15" → hourly.
+	// It controls index granularity: "2006-01-02-15" → hourly, "2006-01-02" → daily,
+	// "2006-01" → monthly, "2006" → yearly.
 	// Defaults to "2006-01-02".
 	DateLayout string `mapstructure:"date_layout"`
-	// RolloverFrequency controls how many indices are scanned during reads.
-	// Must match DateLayout granularity: "hour" if layout includes hours, else "day".
+	// RolloverFrequency is the period covered by one index: "hour", "day", "month" or "year".
+	// Reads query one index per period, so it must match the DateLayout granularity.
 	// Defaults to "day".
 	RolloverFrequency string `mapstructure:"rollover_frequency"`
 }
@@ -136,22 +136,17 @@ func (c *Configuration) validateRotationConfig() error {
 // validate rejects a rollover frequency that reads cannot step by, and a date layout that
 // produces more than one index per step, since reads would skip the indices in between.
 func (p *PeriodicRotation) validate(indexType string) error {
-	frequency := p.RolloverFrequency
-	if frequency == "" {
-		frequency = "day"
-	}
-	if frequency != "day" && frequency != "hour" {
-		return fmt.Errorf("indices.%s: rollover_frequency must be \"day\" or \"hour\", got %q", indexType, p.RolloverFrequency)
+	period, err := ParseRolloverPeriod(p.RolloverFrequency)
+	if err != nil {
+		return fmt.Errorf("indices.%s: %w", indexType, err)
 	}
 	layout := p.DateLayout
 	if layout == "" {
 		layout = "2006-01-02"
 	}
-	stepStart := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	stepEnd := stepStart.Add(RolloverFrequencyDuration(frequency) - time.Nanosecond)
-	if stepStart.Format(layout) != stepEnd.Format(layout) {
+	if period.LayoutChangesWithin(layout) {
 		return fmt.Errorf("indices.%s: date_layout %q changes more often than rollover_frequency %q",
-			indexType, layout, frequency)
+			indexType, layout, period)
 	}
 	return nil
 }

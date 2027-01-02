@@ -49,7 +49,7 @@ func dailyRotation() indices.Rotation {
 	return indices.NewPeriodicRotation(
 		config.SamplingIndexName,
 		"2006-01-02",
-		config.RolloverFrequencyDuration("day"),
+		config.RolloverPeriodDay,
 	)
 }
 

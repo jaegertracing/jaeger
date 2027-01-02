@@ -112,6 +112,17 @@ func TestBuildRotation(t *testing.T) {
 			wantRead:  []string{"jaeger-span-2024-03-15"},
 		},
 		{
+			name: "monthly rollover frequency",
+			rc: config.RotationConfig{
+				Periodic: configoptional.Some(config.PeriodicRotation{
+					DateLayout:        "2006-01",
+					RolloverFrequency: "month",
+				}),
+			},
+			wantWrite: "jaeger-span-2024-03",
+			wantRead:  []string{"jaeger-span-2024-03"},
+		},
+		{
 			name: "data stream derives its name from the index prefix",
 			rc: config.RotationConfig{
 				DataStream: configoptional.Some(config.DataStreamRotation{}),
@@ -153,6 +164,39 @@ func TestIndexToDataStreamName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.indexName, func(t *testing.T) {
 			assert.Equal(t, tt.want, indexToDataStreamName(tt.indexName))
+		})
+	}
+}
+
+func TestBuildRotation_PeriodicReadsOneIndexPerPeriod(t *testing.T) {
+	start := time.Date(2023, time.November, 20, 0, 0, 0, 0, time.UTC)
+	end := time.Date(2024, time.February, 3, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		frequency string
+		layout    string
+		want      []string
+	}{
+		{
+			frequency: "month",
+			layout:    "2006-01",
+			want:      []string{"jaeger-span-2024-02", "jaeger-span-2024-01", "jaeger-span-2023-12", "jaeger-span-2023-11"},
+		},
+		{
+			frequency: "year",
+			layout:    "2006",
+			want:      []string{"jaeger-span-2024", "jaeger-span-2023"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.frequency, func(t *testing.T) {
+			rc := config.RotationConfig{
+				Periodic: configoptional.Some(config.PeriodicRotation{
+					DateLayout:        tt.layout,
+					RolloverFrequency: tt.frequency,
+				}),
+			}
+			r := BuildRotation("", config.SpanIndexName, rc, nil, zap.NewNop())
+			assert.Equal(t, tt.want, r.ReadTargets(start, end))
 		})
 	}
 }

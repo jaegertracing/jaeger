@@ -74,8 +74,8 @@ func withSpanWriter(fn func(w *spanWriterTest)) {
 			Logger:            logger,
 			MetricsFactory:    metricsFactory,
 			ServiceOperations: NewServiceOperationStorage(nil, logger, 0),
-			SpanRotation:      indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour),
-			ServiceRotation:   indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+			SpanRotation:      indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay),
+			ServiceRotation:   indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 		}),
 	}
 	fn(w)
@@ -95,8 +95,8 @@ func TestSpanWriterRotations(t *testing.T) {
 	}{
 		{
 			name:            "periodic rotations",
-			spanRotation:    indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", 24*time.Hour),
-			serviceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+			spanRotation:    indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02-15", config.RolloverPeriodDay),
+			serviceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 			expectedSpan:    "jaeger-span-2019-10-10-05",
 			expectedService: "jaeger-service-2019-10-10",
 		},
@@ -476,7 +476,7 @@ func TestBuildSpanItem_DataStreamOpType(t *testing.T) {
 		Logger:          logger,
 		MetricsFactory:  metricstest.NewFactory(0),
 		SpanRotation:    indices.NewDataStreamRotation("jaeger.spans", ""),
-		ServiceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+		ServiceRotation: indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 	})
 
 	item, err := writer.buildSpanItem("jaeger.spans", &dbmodel.Span{})
@@ -631,8 +631,8 @@ func TestSpanWriterParamsTTL(t *testing.T) {
 				Logger:            logger,
 				MetricsFactory:    metricsFactory,
 				ServiceOperations: NewServiceOperationStorage(nil, logger, test.serviceTTL),
-				SpanRotation:      indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", 24*time.Hour),
-				ServiceRotation:   indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", 24*time.Hour),
+				SpanRotation:      indices.NewPeriodicRotation(config.SpanIndexName, "2006-01-02", config.RolloverPeriodDay),
+				ServiceRotation:   indices.NewPeriodicRotation(config.ServiceIndexName, "2006-01-02", config.RolloverPeriodDay),
 			}
 			w := NewSpanWriter(params)
 
