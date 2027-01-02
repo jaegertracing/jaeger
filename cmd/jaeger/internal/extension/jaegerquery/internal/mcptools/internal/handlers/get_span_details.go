@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -113,6 +114,7 @@ func (h *getSpanDetailsHandler) handle(
 		for spanID := range spanIDSet {
 			missingIDs = append(missingIDs, spanID)
 		}
+		slices.Sort(missingIDs)
 		output.Error = fmt.Sprintf("spans not found: %v", missingIDs)
 	}
 
