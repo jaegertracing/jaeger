@@ -453,8 +453,10 @@ func rejectionReason(item map[string]bulkItemState, state bulkItemState) string 
 // truncateBytes returns b as a string of at most maxBytes bytes, backing up to a
 // UTF-8 rune boundary so it never emits invalid UTF-8, and appending an ellipsis
 // when it cuts. It slices before converting to string, so a large payload is
-// never copied in full — the transient allocation is bounded to maxBytes.
-func truncateBytes(b []byte, maxBytes int) string {
+// never copied in full — the transient allocation is bounded to maxBytes. It
+// accepts a string too, for the error fields esutil has already decoded; such a
+// string is already held in full, so for it the bound applies to the output only.
+func truncateBytes[T ~string | ~[]byte](b T, maxBytes int) string {
 	if len(b) <= maxBytes {
 		return string(b)
 	}
