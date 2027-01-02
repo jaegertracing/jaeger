@@ -15,9 +15,10 @@ type GetSpanDetailsInput struct {
 
 // GetSpanDetailsOutput defines the output of the get_span_details MCP tool.
 type GetSpanDetailsOutput struct {
-	TraceID string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
-	Spans   []SpanDetail `json:"spans,omitempty" jsonschema:"List of span details"`
-	Error   string       `json:"error,omitempty" jsonschema:"Error message if some spans were not found"`
+	TraceID   string       `json:"trace_id" jsonschema:"Unique identifier for the trace"`
+	Spans     []SpanDetail `json:"spans,omitempty" jsonschema:"List of span details"`
+	Error     string       `json:"error,omitempty" jsonschema:"Error message if some spans were not found"`
+	Truncated bool         `json:"truncated" jsonschema:"True if the trace exceeded the server's max_trace_size limit; spans beyond the limit were not loaded and may be reported as not found"`
 }
 
 // SpanDetail contains full OTLP span data including attributes, events, and links.

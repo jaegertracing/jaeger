@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"iter"
 
-	"go.opentelemetry.io/collector/pdata/ptrace"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -310,7 +309,7 @@ func asStatusError(err error) error {
 }
 
 func receiveTraces(
-	seq iter.Seq2[[]ptrace.Traces, error],
+	seq iter.Seq2[[]jptrace.AggregatedTrace, error],
 	sendFn func(*jptrace.TracesData) error,
 ) error {
 	for traces, err := range seq {
@@ -318,7 +317,7 @@ func receiveTraces(
 			return asStatusError(err)
 		}
 		for _, trace := range traces {
-			tracesData := jptrace.TracesData(trace)
+			tracesData := jptrace.TracesData(trace.Traces)
 			if err := sendFn(&tracesData); err != nil {
 				return status.Error(codes.Internal,
 					fmt.Sprintf("failed to send response stream chunk to client: %v", err))

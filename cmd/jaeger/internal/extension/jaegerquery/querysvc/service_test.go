@@ -151,7 +151,7 @@ func TestGetTraces_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, gotTraces, 1)
 
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	gotSpans := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	require.Equal(t, 2, gotSpans.Len())
 	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
@@ -219,7 +219,7 @@ func TestGetTraces_WithRawTraces(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Len(t, gotTraces, 1)
-			gotAttributes := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+			gotAttributes := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
 			require.Equal(t, test.expected, gotAttributes)
 		})
 	}
@@ -247,7 +247,7 @@ func TestGetTraces_TraceInArchiveStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, gotTraces, 1)
 
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	gotSpans := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	require.Equal(t, 2, gotSpans.Len())
 	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
@@ -299,14 +299,14 @@ func TestGetTraces_SplitTraceInArchiveStorage(t *testing.T) {
 	require.Len(t, gotTraces, 1, "expected one aggregated trace")
 
 	// Verify the trace was properly aggregated
-	require.Equal(t, 2, gotTraces[0].ResourceSpans().Len(), "expected 2 resource spans after aggregation")
+	require.Equal(t, 2, gotTraces[0].Traces.ResourceSpans().Len(), "expected 2 resource spans after aggregation")
 
-	gotSpan1 := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan1 := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan1.TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpan1.SpanID())
 	require.Equal(t, "span1", gotSpan1.Name())
 
-	gotSpan2 := gotTraces[0].ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
+	gotSpan2 := gotTraces[0].Traces.ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan2.TraceID())
 	require.EqualValues(t, [8]byte{2}, gotSpan2.SpanID())
 	require.Equal(t, "span2", gotSpan2.Name())
@@ -357,12 +357,12 @@ func TestGetTraces_SplitTraceInArchiveStorageWithRawTraces(t *testing.T) {
 	require.Len(t, gotTraces, 2, "expected two separate trace chunks with RawTraces=true")
 
 	// Verify chunks are NOT aggregated when RawTraces is true
-	gotSpan1 := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan1 := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan1.TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpan1.SpanID())
 	require.Equal(t, "span1", gotSpan1.Name())
 
-	gotSpan2 := gotTraces[1].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan2 := gotTraces[1].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan2.TraceID())
 	require.EqualValues(t, [8]byte{2}, gotSpan2.SpanID())
 	require.Equal(t, "span2", gotSpan2.Name())
@@ -848,11 +848,12 @@ func TestMaxSpansPerTrace(t *testing.T) {
 			require.Len(t, gotTraces, 1)
 
 			// count total spans
-			actualSpans := gotTraces[0].SpanCount()
+			actualSpans := gotTraces[0].Traces.SpanCount()
 			require.Equal(t, tt.expectedSpans, actualSpans)
+			assert.Equal(t, tt.expectWarning, gotTraces[0].Truncated)
 
 			// check warning
-			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			firstSpan := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			warningsAttr, hasWarning := firstSpan.Attributes().Get("@jaeger@warnings")
 
 			if tt.expectWarning {
@@ -984,8 +985,8 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 			spanCount := 0
 			interceptedSpanCount := 0
 			for _, trace := range gotTraces {
-				spanCount += trace.SpanCount()
-				for _, span := range jptrace.SpanIter(trace) {
+				spanCount += trace.Traces.SpanCount()
+				for _, span := range jptrace.SpanIter(trace.Traces) {
 					if _, isIntercepted := span.Attributes().Get(interceptedAttribute); isIntercepted {
 						interceptedSpanCount++
 					}
@@ -994,7 +995,8 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 			assert.Equal(t, tt.expectedSpans, spanCount)
 			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
 			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
-			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			assert.Equal(t, tt.expectedTruncated, gotTraces[0].Truncated)
+			firstSpan := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
 			assert.Equal(t, tt.expectedTruncated, hasWarning)
 		})
@@ -1025,7 +1027,9 @@ func TestGetTraces_StopsArchiveReaderAtMaxSpansPerTrace(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Len(t, gotTraces, 2)
-	assert.Equal(t, maxTraceSize, gotTraces[1].SpanCount())
+	assert.False(t, gotTraces[0].Truncated)
+	assert.Equal(t, maxTraceSize, gotTraces[1].Traces.SpanCount())
+	assert.True(t, gotTraces[1].Truncated)
 	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
 }
 
@@ -1861,7 +1865,11 @@ func TestGetTraces_SkipsArchiveAfterPrimaryContextError(t *testing.T) {
 			errs = append(errs, err)
 			continue
 		}
-		batches = append(batches, batch)
+		traces := make([]ptrace.Traces, len(batch))
+		for i, agg := range batch {
+			traces[i] = agg.Traces
+		}
+		batches = append(batches, traces)
 	}
 	assert.Equal(t, []error{context.Canceled}, errs)
 	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)

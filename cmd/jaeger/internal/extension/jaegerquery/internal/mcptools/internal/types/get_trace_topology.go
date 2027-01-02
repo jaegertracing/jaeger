@@ -19,8 +19,9 @@ type GetTraceTopologyInput struct {
 // that span (e.g. "rootID/parentID/spanID").
 type GetTraceTopologyOutput struct {
 	TraceID        string         `json:"trace_id"         jsonschema:"Unique identifier for the trace"`
-	TotalSpanCount int            `json:"total_span_count" jsonschema:"Total number of spans in the trace. With depth 0 a shorter spans list means the per-request limit cut it; with depth > 0 truncated_children marks where the depth limit cut the tree"`
+	TotalSpanCount int            `json:"total_span_count" jsonschema:"Total number of spans loaded for the trace. With depth 0 a shorter spans list means the per-request limit cut it; with depth > 0 truncated_children marks where the depth limit cut the tree. When truncated is true, this counts only the loaded subset"`
 	Spans          []TopologySpan `json:"spans"            jsonschema:"Flat depth-first list of spans (possibly truncated to server-configured limit); Path encodes parent-child relationships"`
+	Truncated      bool           `json:"truncated"        jsonschema:"True if the trace exceeded the server's max_trace_size limit; the topology and total_span_count then cover only the partial trace loaded"`
 }
 
 // TopologySpan represents a span in the flat trace topology output.

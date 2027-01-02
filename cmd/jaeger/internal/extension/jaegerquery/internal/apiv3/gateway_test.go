@@ -27,6 +27,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3/mocks"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	_ "github.com/jaegertracing/jaeger/internal/gogocodec" // force gogo codec registration
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -80,6 +81,14 @@ func asFailedSeq2[T any](err error) iter.Seq2[T, error] {
 	}
 }
 
+func asAggregatedTraces(traces ...ptrace.Traces) []jptrace.AggregatedTrace {
+	out := make([]jptrace.AggregatedTrace, len(traces))
+	for i, t := range traces {
+		out[i] = jptrace.AggregatedTrace{Traces: t}
+	}
+	return out
+}
+
 // serveFindTraces makes FindTraces answer for the rest of the test, which the query service refuses by default.
 func serveFindTraces(t *testing.T) {
 	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
@@ -102,7 +111,7 @@ func mockFindTraces(t *testing.T, qs *mocks.QueryService, query any, ids []pcomm
 		return
 	}
 	qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: requested}).
-		Return(asSeq2(traces)).Once()
+		Return(asSeq2(asAggregatedTraces(traces...))).Once()
 }
 
 type testGateway struct {
@@ -225,7 +234,7 @@ func (gw *testGateway) runGatewayGetTrace(t *testing.T) {
 	query := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}
 	gw.qs.
 		On("GetTraces", matchContext, query).
-		Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+		Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 	gw.verifyGetTraces(t, "/api/v3/traces/1", traceID)
 }
 

@@ -28,6 +28,7 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
@@ -225,7 +226,7 @@ func TestHTTPGatewayGetTrace(t *testing.T) {
 			}
 			gw.qs.
 				On("GetTraces", matchContext, expectedParams).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 
 			q := url.Values{}
 			for k, v := range tc.params {
@@ -263,7 +264,7 @@ func TestHTTPGatewayGetTracePrettyPrint(t *testing.T) {
 			gw := setupHTTPGatewayNoServer(t, "")
 			gw.qs.
 				On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 
 			r := httptest.NewRequest(http.MethodGet, "/api/v3/traces/1"+tc.query, http.NoBody)
 			w := httptest.NewRecorder()
@@ -316,7 +317,7 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 			expectedParams := querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: tc.traceID}}}
 			gw.qs.
 				On("GetTraces", matchContext, expectedParams).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 
 			r, err := http.NewRequest(http.MethodGet, tc.urlPath, http.NoBody)
 			require.NoError(t, err)
@@ -331,7 +332,7 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 func TestHTTPGatewayGetTraceEmptyResponse(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asSeq2([]ptrace.Traces{})).Once()
+		Return(asSeq2([]jptrace.AggregatedTrace{})).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)
@@ -477,7 +478,7 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 func TestHTTPGatewayGetTraceInternalErrors(t *testing.T) {
 	gw := setupHTTPGatewayNoServer(t, "")
 	gw.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
+		Return(asFailedSeq2[[]jptrace.AggregatedTrace](assert.AnError)).Once()
 
 	r, err := http.NewRequest(http.MethodGet, "/api/v3/traces/1", http.NoBody)
 	require.NoError(t, err)

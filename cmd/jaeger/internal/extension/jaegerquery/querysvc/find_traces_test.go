@@ -21,6 +21,7 @@ import (
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/adjuster"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
 	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -69,11 +70,25 @@ func traceWithSpans(traceID pcommon.TraceID, spanCount int) ptrace.Traces {
 	return trace
 }
 
+func aggregatedTraceBatches(batches ...[]ptrace.Traces) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+	return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+		for _, batch := range batches {
+			agg := make([]jptrace.AggregatedTrace, len(batch))
+			for i, trace := range batch {
+				agg[i] = jptrace.AggregatedTrace{Traces: trace}
+			}
+			if !yield(agg, nil) {
+				return
+			}
+		}
+	}
+}
+
 // stubTraceQuerier answers FindTraces without a query service behind it. It records the
 // requests for traces and answers each with traceBatches.
 type stubTraceQuerier struct {
 	findTraceIDs func(ctx context.Context) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error]
-	traceBatches iter.Seq2[[]ptrace.Traces, error]
+	traceBatches iter.Seq2[[]jptrace.AggregatedTrace, error]
 
 	gotGetTracesCtx []context.Context
 	gotGetTraces    []GetTraceParams
@@ -83,7 +98,7 @@ func (s *stubTraceQuerier) FindTraceIDs(ctx context.Context, _ TraceQueryParams)
 	return s.findTraceIDs(ctx)
 }
 
-func (s *stubTraceQuerier) GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (s *stubTraceQuerier) GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 	s.gotGetTracesCtx = append(s.gotGetTracesCtx, ctx)
 	s.gotGetTraces = append(s.gotGetTraces, params)
 	return s.traceBatches
@@ -148,7 +163,7 @@ func TestFindTraces_LoadsTheTracesOfAllChunksInOneCall(t *testing.T) {
 	require.NoError(t, err)
 	var gotIDs []pcommon.TraceID
 	for _, trace := range got {
-		gotIDs = append(gotIDs, trace.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
+		gotIDs = append(gotIDs, trace.Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).TraceID())
 	}
 	assert.Equal(t, []pcommon.TraceID{traceA, traceB, traceC}, gotIDs)
 	reader.AssertExpectations(t)
@@ -179,12 +194,14 @@ func TestFindTraces_TruncatesOnlyTheOversizedTrace(t *testing.T) {
 	got, err := jiter.FlattenWithErrors(FindTraces(context.Background(), qs, query))
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	assert.Equal(t, 3, got[0].SpanCount())
-	firstSpan := got[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	assert.Equal(t, 3, got[0].Traces.SpanCount())
+	assert.True(t, got[0].Truncated)
+	firstSpan := got[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	warnings, ok := firstSpan.Attributes().Get("@jaeger@warnings")
 	require.True(t, ok)
 	assert.Contains(t, warnings.Slice().At(0).Str(), "trace has more than 3 spans")
-	assert.Equal(t, 2, got[1].SpanCount())
+	assert.Equal(t, 2, got[1].Traces.SpanCount())
+	assert.False(t, got[1].Truncated)
 }
 
 func TestFindTraces_EmptySearchResultCausesNoRequestForTraces(t *testing.T) {
@@ -270,7 +287,7 @@ func TestFindTraces_RequestsTracesWithTheContextOfTheSearch(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			qs := &stubTraceQuerier{
 				findTraceIDs: test.findTraceIDs,
-				traceBatches: traceBatches([]ptrace.Traces{makeTestTrace()}),
+				traceBatches: aggregatedTraceBatches([]ptrace.Traces{makeTestTrace()}),
 			}
 
 			got, err := jiter.FlattenWithErrors(FindTraces(callerCtx, qs, TraceQueryParams{RawTraces: true}))
@@ -299,8 +316,8 @@ func TestFindTraces_ErrorOfTheRequestForTracesEndsTheStream(t *testing.T) {
 				}, nil)
 			}
 		},
-		traceBatches: func(yield func([]ptrace.Traces, error) bool) {
-			_ = yield(nil, assert.AnError) && yield([]ptrace.Traces{makeTestTrace()}, nil)
+		traceBatches: func(yield func([]jptrace.AggregatedTrace, error) bool) {
+			_ = yield(nil, assert.AnError) && yield([]jptrace.AggregatedTrace{{Traces: makeTestTrace()}}, nil)
 		},
 	}
 
@@ -359,7 +376,7 @@ func TestFindTraces_Success(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, gotTraces, 1)
 
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	gotSpans := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	require.Equal(t, 2, gotSpans.Len())
 	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
@@ -439,7 +456,7 @@ func TestFindTraces_WithRawTraces_PerformsAdjustment(t *testing.T) {
 			require.NoError(t, err)
 
 			require.Len(t, gotTraces, 1)
-			gotAttributes := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+			gotAttributes := gotTraces[0].Traces.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
 			require.Equal(t, test.expected, gotAttributes)
 		})
 	}
@@ -570,7 +587,11 @@ func TestFindTraces_WithRawTraces_PerformsAggregation(t *testing.T) {
 			getTracesIter := FindTraces(context.Background(), tqs.queryService, query)
 			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
 			require.NoError(t, err)
-			assert.Equal(t, test.expected, gotTraces)
+			unwrapped := make([]ptrace.Traces, len(gotTraces))
+			for i, trace := range gotTraces {
+				unwrapped[i] = trace.Traces
+			}
+			assert.Equal(t, test.expected, unwrapped)
 			assert.Equal(t, test.expectedAdjustCalls, adjustCalls)
 		})
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/mcptools/internal/types"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 )
 
 func TestGetTraceErrorsHandler_Handle_NonFiniteAttributes(t *testing.T) {
@@ -276,11 +277,11 @@ func TestGetTraceErrorsHandler_Handle_MultipleIterations(t *testing.T) {
 	})
 
 	mock := &mockQueryService{
-		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
-			return func(yield func([]ptrace.Traces, error) bool) {
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 				// Yield multiple batches successfully - they should be merged
-				yield([]ptrace.Traces{testTrace1}, nil)
-				yield([]ptrace.Traces{testTrace2}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace1}}, nil)
+				yield([]jptrace.AggregatedTrace{{Traces: testTrace2}}, nil)
 			}
 		},
 	}
@@ -460,6 +461,123 @@ func TestGetTraceErrorsHandler_Handle_LimitEnforced(t *testing.T) {
 	assert.Equal(t, 5, output.TotalErrorCount)
 	// Returned Spans are capped at exactly the limit (5 errors, limit=3 → exactly 3 spans).
 	assert.Len(t, output.Spans, 3)
+	assert.False(t, output.Truncated)
+}
+
+func TestGetTraceErrorsHandler_Handle_Truncated(t *testing.T) {
+	traceID := testTraceID
+	errTrace1 := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
+	})
+	errTrace2 := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span002", operation: "/api/error2", hasError: true, errorMessage: "err2"},
+	})
+
+	tests := []struct {
+		name            string
+		batch           []jptrace.AggregatedTrace
+		wantTruncated   bool
+		wantTotalErrors int
+	}{
+		{
+			name: "empty chunk followed by truncated trace",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: ptrace.NewTraces(), Truncated: true},
+				{Traces: errTrace1, Truncated: true},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 1,
+		},
+		{
+			name: "truncated trace followed by untruncated trace preserves truncated flag",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: true},
+				{Traces: errTrace2, Truncated: false},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 2,
+		},
+		{
+			name: "untruncated trace followed by truncated trace sets truncated flag",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: false},
+				{Traces: errTrace2, Truncated: true},
+			},
+			wantTruncated:   true,
+			wantTotalErrors: 2,
+		},
+		{
+			name: "empty truncated chunk is ignored when non-empty trace is untruncated",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: ptrace.NewTraces(), Truncated: true},
+				{Traces: errTrace1, Truncated: false},
+			},
+			wantTruncated:   false,
+			wantTotalErrors: 1,
+		},
+		{
+			name: "all untruncated traces",
+			batch: []jptrace.AggregatedTrace{
+				{Traces: errTrace1, Truncated: false},
+				{Traces: errTrace2, Truncated: false},
+			},
+			wantTruncated:   false,
+			wantTotalErrors: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockQueryService{
+				getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+					return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+						yield(tt.batch, nil)
+					}
+				},
+			}
+			handler := &getTraceErrorsHandler{
+				queryService:             mock,
+				maxSpanDetailsPerRequest: 10,
+			}
+
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+				TraceID: traceID,
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTruncated, output.Truncated)
+			assert.Equal(t, tt.wantTotalErrors, output.TotalErrorCount)
+			assert.Len(t, output.Spans, tt.wantTotalErrors)
+		})
+	}
+}
+
+func TestGetTraceErrorsHandler_Handle_ContextCancelledBeforeParentMap(t *testing.T) {
+	traceID := testTraceID
+	errTrace := createTestTraceWithSpans(traceID, []spanConfig{
+		{spanID: "span001", operation: "/api/error1", hasError: true, errorMessage: "err1"},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	mock := &mockQueryService{
+		getTracesFunc: func(_ context.Context, _ querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+			return func(yield func([]jptrace.AggregatedTrace, error) bool) {
+				if yield([]jptrace.AggregatedTrace{{Traces: errTrace}}, nil) {
+					cancel()
+				}
+			}
+		},
+	}
+	handler := &getTraceErrorsHandler{
+		queryService:             mock,
+		maxSpanDetailsPerRequest: 10,
+	}
+
+	_, _, err := handler.handle(ctx, &mcp.CallToolRequest{}, types.GetTraceErrorsInput{
+		TraceID: traceID,
+	})
+
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestGetTraceErrorsHandler_Handle_RootCausePrioritized verifies that independent error

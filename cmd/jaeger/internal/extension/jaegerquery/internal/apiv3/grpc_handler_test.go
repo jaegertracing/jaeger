@@ -173,7 +173,7 @@ func TestGetTrace(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tsc := newTestServerClient(t)
 			tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{tc.expectedQuery}}).
-				Return(asSeq2([]ptrace.Traces{makeTestTrace()})).Once()
+				Return(asSeq2(asAggregatedTraces(makeTestTrace()))).Once()
 
 			getTraceStream, err := tsc.client.GetTrace(context.Background(), &tc.request)
 			require.NoError(t, err)
@@ -193,10 +193,10 @@ func TestGetTrace(t *testing.T) {
 func TestGetTraceNotFound(t *testing.T) {
 	tests := []struct {
 		name    string
-		batches [][]ptrace.Traces
+		batches [][]jptrace.AggregatedTrace
 	}{
 		{name: "empty iterator"},
-		{name: "empty batch", batches: [][]ptrace.Traces{{}}},
+		{name: "empty batch", batches: [][]jptrace.AggregatedTrace{{}}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -217,7 +217,7 @@ func TestGetTraceNotFound(t *testing.T) {
 func TestGetTraceEmptyBatchBeforeTrace(t *testing.T) {
 	tsc := newTestServerClient(t)
 	tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asSeq2([]ptrace.Traces{}, []ptrace.Traces{makeTestTrace()})).Once()
+		Return(asSeq2([]jptrace.AggregatedTrace{}, asAggregatedTraces(makeTestTrace()))).Once()
 
 	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{TraceId: "1"})
 	require.NoError(t, err)
@@ -232,7 +232,7 @@ func TestGetTraceEmptyBatchBeforeTrace(t *testing.T) {
 func TestGetTraceStorageError(t *testing.T) {
 	tsc := newTestServerClient(t)
 	tsc.qs.On("GetTraces", matchContext, querysvc.GetTraceParams{TraceIDs: []tracestore.GetTraceParams{{TraceID: traceID}}}).
-		Return(asFailedSeq2[[]ptrace.Traces](assert.AnError)).Once()
+		Return(asFailedSeq2[[]jptrace.AggregatedTrace](assert.AnError)).Once()
 
 	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
 		TraceId: "1",

@@ -15,6 +15,7 @@ type GetCriticalPathOutput struct {
 	TotalDurationUs        uint64                `json:"total_duration_us" jsonschema:"Total trace duration in microseconds"`
 	CriticalPathDurationUs uint64                `json:"critical_path_duration_us" jsonschema:"Total duration of critical path in microseconds"`
 	Segments               []CriticalPathSegment `json:"segments" jsonschema:"Ordered list of span segments on the critical path"`
+	Truncated              bool                  `json:"truncated" jsonschema:"True if the trace exceeded the server's max_trace_size limit; the critical path then covers only the partial trace loaded"`
 }
 
 // CriticalPathSegment represents a span segment on the critical path.

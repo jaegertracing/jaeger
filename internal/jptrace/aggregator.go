@@ -11,11 +11,24 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 )
 
+// AggregatedTrace holds an aggregated trace along with whether it was truncated
+// to satisfy a span-count limit.
+type AggregatedTrace struct {
+	Traces    ptrace.Traces
+	Truncated bool
+}
+
 // AggregateTraces aggregates a sequence of trace batches into individual traces.
 //
 // The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
 func AggregateTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[ptrace.Traces, error] {
-	return AggregateTracesWithLimit(tracesSeq, 0)
+	return func(yield func(trace ptrace.Traces, err error) bool) {
+		for agg, err := range aggregateWithLimit(tracesSeq, 0, false) {
+			if !yield(agg.Traces, err) {
+				return
+			}
+		}
+	}
 }
 
 // AggregateTracesWithLimit aggregates a sequence of trace batches into individual traces
@@ -23,7 +36,7 @@ func AggregateTraces(tracesSeq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[ptra
 // limit and all spans will be included in the aggregated trace.
 //
 // The `tracesSeq` input must adhere to the chunking requirements of tracestore.Reader.GetTraces.
-func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[AggregatedTrace, error] {
 	return aggregateWithLimit(tracesSeq, maxSize, false)
 }
 
@@ -31,7 +44,7 @@ func AggregateTracesWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSi
 // trace. It stops consuming tracesSeq as soon as the trace exceeds maxSize, which
 // AggregateTracesWithLimit cannot do, because the sequence gives it no way to skip to
 // the next trace.
-func AggregateSingleTraceWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[ptrace.Traces, error] {
+func AggregateSingleTraceWithLimit(tracesSeq iter.Seq2[[]ptrace.Traces, error], maxSize int) iter.Seq2[AggregatedTrace, error] {
 	return aggregateWithLimit(tracesSeq, maxSize, true)
 }
 
@@ -39,8 +52,8 @@ func aggregateWithLimit(
 	tracesSeq iter.Seq2[[]ptrace.Traces, error],
 	maxSize int,
 	stopWhenTruncated bool,
-) iter.Seq2[ptrace.Traces, error] {
-	return func(yield func(trace ptrace.Traces, err error) bool) {
+) iter.Seq2[AggregatedTrace, error] {
+	return func(yield func(trace AggregatedTrace, err error) bool) {
 		currentTrace := ptrace.NewTraces()
 		currentTraceID := pcommon.NewTraceIDEmpty()
 		currentSpanCount := 0
@@ -49,7 +62,7 @@ func aggregateWithLimit(
 
 		tracesSeq(func(traces []ptrace.Traces, err error) bool {
 			if err != nil {
-				canYield = yield(ptrace.NewTraces(), err)
+				canYield = yield(AggregatedTrace{Traces: ptrace.NewTraces()}, err)
 				return false
 			}
 			for _, trace := range traces {
@@ -68,7 +81,7 @@ func aggregateWithLimit(
 					}
 				} else {
 					if currentSpanCount > 0 {
-						if !yield(currentTrace, nil) {
+						if !yield(AggregatedTrace{Traces: currentTrace, Truncated: currentTruncated}, nil) {
 							canYield = false
 							return false
 						}
@@ -98,7 +111,7 @@ func aggregateWithLimit(
 		// Emit the last accumulated trace if non-empty.
 		// `canYield` guards against calling yield after consumer already returned false.
 		if canYield && currentSpanCount > 0 {
-			yield(currentTrace, nil)
+			yield(AggregatedTrace{Traces: currentTrace, Truncated: currentTruncated}, nil)
 		}
 	}
 }

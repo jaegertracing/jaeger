@@ -21,7 +21,7 @@ import (
 
 // queryServiceGetCriticalPathInterface defines the interface we need from QueryService for get_critical_path
 type queryServiceGetCriticalPathInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]
 }
 
 // getCriticalPathHandler implements the get_critical_path MCP tool.
@@ -55,20 +55,27 @@ func (h *getCriticalPathHandler) handle(
 
 	tracesIter := h.queryService.GetTraces(ctx, params)
 
-	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
 	var trace ptrace.Traces
 	traceFound := false
+	truncated := false
 
-	for t, err := range aggregatedIter {
+	for batch, err := range tracesIter {
 		if err != nil {
 			return nil, types.GetCriticalPathOutput{}, fmt.Errorf("failed to get trace: %w", err)
 		}
 
-		traceFound = true
-		trace = t
-		break // We expect only one trace since we're querying by a single trace ID
+		for _, agg := range batch {
+			if agg.Traces.SpanCount() == 0 {
+				continue
+			}
+			if !traceFound {
+				trace = agg.Traces
+				traceFound = true
+			} else {
+				jptrace.MergeTraces(trace, agg.Traces)
+			}
+			truncated = truncated || agg.Truncated
+		}
 	}
 
 	if !traceFound {
@@ -83,6 +90,7 @@ func (h *getCriticalPathHandler) handle(
 
 	// Build output
 	output := h.buildOutput(input.TraceID, trace, criticalPathSections)
+	output.Truncated = truncated
 
 	return nil, output, nil
 }

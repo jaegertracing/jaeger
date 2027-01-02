@@ -8,8 +8,8 @@ import (
 	"iter"
 
 	"go.opentelemetry.io/collector/featuregate"
-	"go.opentelemetry.io/collector/pdata/ptrace"
 
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -34,7 +34,7 @@ var DisableFindTracesGate = featuregate.GlobalRegistry().MustRegister(
 // traceQuerier is the part of the query service that FindTraces calls.
 type traceQuerier interface {
 	FindTraceIDs(ctx context.Context, query TraceQueryParams) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error]
-	GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]
 }
 
 // queryContextHolder exists because the interceptor contract requires that the result hooks
@@ -89,19 +89,19 @@ func (k skipArchiveLookupKey) isSet(ctx context.Context) bool {
 // held in memory at once.
 //
 // Returned iterator behavior:
-//   - When RawTraces is false (default), each returned ptrace.Traces object contains
-//     a complete, aggregated trace. If the underlying storage returns a trace split
-//     across multiple consecutive ptrace.Traces chunks (per tracestore.Reader contract),
-//     they will be aggregated into a single ptrace.Traces object.
+//   - When RawTraces is false (default), each returned jptrace.AggregatedTrace object contains
+//     a complete, aggregated trace and reports whether it was truncated by MaxSpansPerTrace. If
+//     the underlying storage returns a trace split across multiple consecutive ptrace.Traces
+//     chunks (per tracestore.Reader contract), they will be aggregated into a single trace.
 //   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
-//     without aggregation or adjustment. A single trace may be split across multiple
-//     consecutive ptrace.Traces objects.
+//     without aggregation or adjustment (with Truncated always false). A single trace may be
+//     split across multiple consecutive objects.
 func FindTraces(
 	ctx context.Context,
 	qs traceQuerier,
 	query TraceQueryParams,
-) iter.Seq2[[]ptrace.Traces, error] {
-	return func(yield func([]ptrace.Traces, error) bool) {
+) iter.Seq2[[]jptrace.AggregatedTrace, error] {
+	return func(yield func([]jptrace.AggregatedTrace, error) bool) {
 		if DisableFindTracesGate.IsEnabled() {
 			yield(nil, ErrFindTracesDisabled)
 			return

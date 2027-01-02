@@ -16,6 +16,7 @@ import (
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	mock "github.com/stretchr/testify/mock"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -430,19 +431,19 @@ func (_c *QueryService_GetServices_Call) RunAndReturn(run func(ctx context.Conte
 }
 
 // GetTraces provides a mock function for the type QueryService
-func (_mock *QueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (_mock *QueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error] {
 	ret := _mock.Called(ctx, params)
 
 	if len(ret) == 0 {
 		panic("no return value specified for GetTraces")
 	}
 
-	var r0 iter.Seq2[[]ptrace.Traces, error]
-	if returnFunc, ok := ret.Get(0).(func(context.Context, querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]); ok {
+	var r0 iter.Seq2[[]jptrace.AggregatedTrace, error]
+	if returnFunc, ok := ret.Get(0).(func(context.Context, querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]); ok {
 		r0 = returnFunc(ctx, params)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(iter.Seq2[[]ptrace.Traces, error])
+			r0 = ret.Get(0).(iter.Seq2[[]jptrace.AggregatedTrace, error])
 		}
 	}
 	return r0
@@ -478,12 +479,12 @@ func (_c *QueryService_GetTraces_Call) Run(run func(ctx context.Context, params 
 	return _c
 }
 
-func (_c *QueryService_GetTraces_Call) Return(seq2 iter.Seq2[[]ptrace.Traces, error]) *QueryService_GetTraces_Call {
+func (_c *QueryService_GetTraces_Call) Return(seq2 iter.Seq2[[]jptrace.AggregatedTrace, error]) *QueryService_GetTraces_Call {
 	_c.Call.Return(seq2)
 	return _c
 }
 
-func (_c *QueryService_GetTraces_Call) RunAndReturn(run func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error]) *QueryService_GetTraces_Call {
+func (_c *QueryService_GetTraces_Call) RunAndReturn(run func(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]jptrace.AggregatedTrace, error]) *QueryService_GetTraces_Call {
 	_c.Call.Return(run)
 	return _c
 }
