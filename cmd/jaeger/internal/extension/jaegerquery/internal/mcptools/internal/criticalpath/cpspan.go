@@ -49,13 +49,26 @@ func CreateCPSpanMap(traces ptrace.Traces) map[pcommon.SpanID]CPSpan {
 		spans = append(spans, span)
 	}
 
-	// First pass: build children map
+	kinds := make(map[pcommon.SpanID]ptrace.SpanKind, len(spans))
+	for _, span := range spans {
+		kinds[span.SpanID()] = span.Kind()
+	}
+
+	// First pass: build children map. A CONSUMER child of a PRODUCER does not
+	// block its parent, matching jaeger-ui, so that child and its subtree stay
+	// off the critical path.
 	childrenMap := make(map[pcommon.SpanID][]pcommon.SpanID)
 	for _, span := range spans {
-		if !span.ParentSpanID().IsEmpty() {
-			parentID := span.ParentSpanID()
-			childrenMap[parentID] = append(childrenMap[parentID], span.SpanID())
+		parentID := span.ParentSpanID()
+		if parentID.IsEmpty() {
+			continue
 		}
+		if span.Kind() == ptrace.SpanKindConsumer {
+			if parentKind, ok := kinds[parentID]; ok && parentKind == ptrace.SpanKindProducer {
+				continue
+			}
+		}
+		childrenMap[parentID] = append(childrenMap[parentID], span.SpanID())
 	}
 
 	// Second pass: create CPSpan objects with child relationships
