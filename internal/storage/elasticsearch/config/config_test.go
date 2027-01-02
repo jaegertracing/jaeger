@@ -6,6 +6,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,8 @@ func TestTagKeysAsFields(t *testing.T) {
 
 	pwdFile := filepath.Join(t.TempDir(), "pwd")
 	require.NoError(t, os.WriteFile(pwdFile, []byte(pwd1), 0o600))
+	oversizedLineFile := filepath.Join(t.TempDir(), "oversized")
+	require.NoError(t, os.WriteFile(oversizedLineFile, []byte(strings.Repeat("a", 65*1024)), 0o600))
 	tests := []struct {
 		name         string
 		config       *Configuration
@@ -79,6 +82,17 @@ func TestTagKeysAsFields(t *testing.T) {
 			config: &Configuration{
 				Indices: Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{
 					File:    "/invalid/path/to/file.txt",
+					Include: "",
+				}}},
+			},
+			expectedTags: nil,
+			expectError:  true,
+		},
+		{
+			name: "Scanner token too long error",
+			config: &Configuration{
+				Indices: Indices{Spans: SpanIndexOptions{Tags: TagsAsFields{
+					File:    oversizedLineFile,
 					Include: "",
 				}}},
 			},
