@@ -43,9 +43,11 @@ var _ = featuregate.GlobalRegistry().MustRegister(
 // ToDBModel translates internal trace data into a slice of DB Spans.
 func ToDBModel(td ptrace.Traces) []dbmodel.Span {
 	resourceSpans := td.ResourceSpans()
-
 	if resourceSpans.Len() == 0 {
 		return nil
+	}
+	if resourceSpans.Len() == 1 {
+		return resourceSpansToDbSpans(resourceSpans.At(0))
 	}
 
 	batches := make([]dbmodel.Span, 0, resourceSpans.Len())
@@ -56,7 +58,6 @@ func ToDBModel(td ptrace.Traces) []dbmodel.Span {
 			batches = append(batches, batch...)
 		}
 	}
-
 	return batches
 }
 
@@ -111,30 +112,22 @@ func appendTagsFromAttributes(dest []dbmodel.KeyValue, attrs pcommon.Map) []dbmo
 }
 
 func attributeToDbTag(key string, attr pcommon.Value) dbmodel.KeyValue {
-	var tag dbmodel.KeyValue
 	switch attr.Type() {
-	case pcommon.ValueTypeBytes:
-		tag = dbmodel.KeyValue{Key: key, Value: hex.EncodeToString(attr.Bytes().AsRaw())}
-	case pcommon.ValueTypeMap, pcommon.ValueTypeSlice:
-		tag = dbmodel.KeyValue{Key: key, Value: attr.AsString()}
-	case pcommon.ValueTypeDouble:
-		tag = dbmodel.KeyValue{Key: key, Value: doubleToDbValue(attr.Double())}
-	default:
-		tag = dbmodel.KeyValue{Key: key, Value: attr.AsRaw()}
-	}
-	switch attr.Type() {
+	case pcommon.ValueTypeStr:
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.StringType, Value: attr.Str()}
 	case pcommon.ValueTypeInt:
-		tag.Type = dbmodel.Int64Type
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.Int64Type, Value: attr.Int()}
 	case pcommon.ValueTypeBool:
-		tag.Type = dbmodel.BoolType
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.BoolType, Value: attr.Bool()}
 	case pcommon.ValueTypeDouble:
-		tag.Type = dbmodel.Float64Type
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.Float64Type, Value: doubleToDbValue(attr.Double())}
 	case pcommon.ValueTypeBytes:
-		tag.Type = dbmodel.BinaryType
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.BinaryType, Value: hex.EncodeToString(attr.Bytes().AsRaw())}
+	case pcommon.ValueTypeMap, pcommon.ValueTypeSlice:
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.StringType, Value: attr.AsString()}
 	default:
-		tag.Type = dbmodel.StringType
+		return dbmodel.KeyValue{Key: key, Type: dbmodel.StringType, Value: attr.AsRaw()}
 	}
-	return tag
 }
 
 // doubleToDbValue returns a finite double unchanged. NaN and the infinities
@@ -173,31 +166,34 @@ func spanToDbSpan(span ptrace.Span, libraryTags pcommon.InstrumentationScope, pr
 }
 
 func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmodel.KeyValue {
-	var spanKindTag, statusCodeTag, statusMsgTag dbmodel.KeyValue
-	var spanKindTagFound, statusCodeTagFound, statusMsgTagFound bool
+	ilTags := getTagsFromInstrumentationLibrary(scope)
 
-	libraryTags, libraryTagsFound := getTagsFromInstrumentationLibrary(scope)
+	tagsCount := span.Attributes().Len()
+	if ilTags.hasName {
+		tagsCount++
+	}
+	if ilTags.hasVersion {
+		tagsCount++
+	}
 
-	tagsCount := span.Attributes().Len() + len(libraryTags)
-
-	spanKindTag, spanKindTagFound = getTagFromSpanKind(span.Kind())
+	spanKindTag, spanKindTagFound := getTagFromSpanKind(span.Kind())
 	if spanKindTagFound {
 		tagsCount++
 	}
 	status := span.Status()
-	statusCodeTag, statusCodeTagFound = getTagFromStatusCode(status.Code())
+	statusCodeTag, statusCodeTagFound := getTagFromStatusCode(status.Code())
 	if statusCodeTagFound {
 		tagsCount++
 	}
 
-	statusMsgTag, statusMsgTagFound = getTagFromStatusMsg(status.Message())
+	statusMsgTag, statusMsgTagFound := getTagFromStatusMsg(status.Message())
 	if statusMsgTagFound {
 		tagsCount++
 	}
 
-	traceStateTags, traceStateTagsFound := getTagsFromTraceState(span.TraceState().AsRaw())
-	if traceStateTagsFound {
-		tagsCount += len(traceStateTags)
+	traceStateTag, traceStateTagFound := getTagFromTraceState(span.TraceState().AsRaw())
+	if traceStateTagFound {
+		tagsCount++
 	}
 
 	if tagsCount == 0 {
@@ -205,8 +201,11 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 	}
 
 	tags := make([]dbmodel.KeyValue, 0, tagsCount)
-	if libraryTagsFound {
-		tags = append(tags, libraryTags...)
+	if ilTags.hasName {
+		tags = append(tags, ilTags.nameTag)
+	}
+	if ilTags.hasVersion {
+		tags = append(tags, ilTags.versionTag)
 	}
 	tags = appendTagsFromAttributes(tags, span.Attributes())
 	if spanKindTagFound {
@@ -218,8 +217,8 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 	if statusMsgTagFound {
 		tags = append(tags, statusMsgTag)
 	}
-	if traceStateTagsFound {
-		tags = append(tags, traceStateTags...)
+	if traceStateTagFound {
+		tags = append(tags, traceStateTag)
 	}
 	return tags
 }
@@ -327,40 +326,44 @@ func getTagFromStatusMsg(statusMsg string) (dbmodel.KeyValue, bool) {
 	}, true
 }
 
-func getTagsFromTraceState(traceState string) ([]dbmodel.KeyValue, bool) {
-	var keyValues []dbmodel.KeyValue
-	exists := traceState != ""
-	if exists {
-		// TODO Bring this inline with solution for jaegertracing/jaeger-client-java #702 once available
-		kv := dbmodel.KeyValue{
-			Key:   tagW3CTraceState,
-			Value: traceState,
-			Type:  dbmodel.StringType,
-		}
-		keyValues = append(keyValues, kv)
+func getTagFromTraceState(traceState string) (dbmodel.KeyValue, bool) {
+	if traceState == "" {
+		return dbmodel.KeyValue{}, false
 	}
-	return keyValues, exists
+	// TODO Bring this inline with solution for jaegertracing/jaeger-client-java #702 once available
+	return dbmodel.KeyValue{
+		Key:   tagW3CTraceState,
+		Value: traceState,
+		Type:  dbmodel.StringType,
+	}, true
 }
 
-func getTagsFromInstrumentationLibrary(il pcommon.InstrumentationScope) ([]dbmodel.KeyValue, bool) {
-	var keyValues []dbmodel.KeyValue
+type instrumentationLibraryTags struct {
+	nameTag    dbmodel.KeyValue
+	versionTag dbmodel.KeyValue
+	hasName    bool
+	hasVersion bool
+}
+
+func getTagsFromInstrumentationLibrary(il pcommon.InstrumentationScope) instrumentationLibraryTags {
+	var res instrumentationLibraryTags
 	if ilName := il.Name(); ilName != "" {
-		kv := dbmodel.KeyValue{
+		res.nameTag = dbmodel.KeyValue{
 			Key:   conventions.AttributeOtelScopeName,
 			Type:  dbmodel.StringType,
 			Value: ilName,
 		}
-		keyValues = append(keyValues, kv)
+		res.hasName = true
 	}
 	if ilVersion := il.Version(); ilVersion != "" {
-		kv := dbmodel.KeyValue{
+		res.versionTag = dbmodel.KeyValue{
 			Key:   conventions.AttributeOtelScopeVersion,
 			Type:  dbmodel.StringType,
 			Value: ilVersion,
 		}
-		keyValues = append(keyValues, kv)
+		res.hasVersion = true
 	}
-	return keyValues, len(keyValues) > 0
+	return res
 }
 
 func refTypeFromLink(link ptrace.SpanLink) dbmodel.ReferenceType {
