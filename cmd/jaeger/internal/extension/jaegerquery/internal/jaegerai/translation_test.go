@@ -239,6 +239,22 @@ func TestFlattenToolResultContentEmptyTextIsEmpty(t *testing.T) {
 	assert.Empty(t, flattenToolResultContent(emptyBlocks))
 }
 
+func TestFlattenToolResultContentKeepsDataWithoutText(t *testing.T) {
+	emptyText := []any{map[string]any{"type": "text", "text": ""}}
+	for name, envelope := range map[string]map[string]any{
+		"structured content":      {"content": emptyText, "structuredContent": map[string]any{"hits": 42}},
+		"error with empty text":   {"content": emptyText, "isError": true},
+		"error without a block":   {"content": []any{}, "isError": true},
+		"image beside empty text": {"content": []any{emptyText[0], map[string]any{"type": "image", "data": "aGk="}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			want, err := json.Marshal(envelope)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), flattenToolResultContent(envelope))
+		})
+	}
+}
+
 func TestFlattenToolResultContentFallsBackOnMarshalError(t *testing.T) {
 	// Non-envelope inputs go straight to json.Marshal. When that fails
 	// (e.g. channels) the helper renders the value via fmt.Sprintf so the
