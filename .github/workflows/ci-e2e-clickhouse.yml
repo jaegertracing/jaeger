@@ -18,16 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        storage_test:
-        - e2e
-        - direct
         clickhouse_version:
         - lts-march
         - lts-august
         setup:
         - single-node
         - distributed
-    name: clickhouse ${{ matrix.storage_test }} ${{ matrix.clickhouse_version }} ${{ matrix.setup }}
+    name: clickhouse ${{ matrix.clickhouse_version }} ${{ matrix.setup }}
     steps:
     - name: Harden Runner
       uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
@@ -40,19 +37,55 @@ jobs:
       with:
         build-cache: test
 
-    - name: Run ClickHouse integration tests
-      id: test-execution
-      run: bash scripts/e2e/clickhouse.sh ${{ matrix.storage_test }} ${{ matrix.clickhouse_version }} ${{ matrix.setup }}
+    - name: Setup ClickHouse
+      id: setup
+      run: bash scripts/e2e/clickhouse.sh setup ${{ matrix.clickhouse_version }} ${{ matrix.setup }}
 
-    - uses: ./.github/actions/verify-metrics-snapshot
-      if: matrix.storage_test == 'e2e'
+    - name: Run ClickHouse direct integration tests
+      id: direct
+      continue-on-error: true
+      run: STORAGE=clickhouse make storage-integration-test
+
+    - name: Upload direct coverage to codecov
+      if: steps.direct.outcome == 'success'
+      uses: ./.github/actions/upload-codecov
+      with:
+        flag: clickhouse-direct-${{ matrix.clickhouse_version }}-${{ matrix.setup }}
+
+    - name: Clean coverage before e2e tests
+      run: rm -f .cover/cover.out
+
+    - name: Run ClickHouse e2e integration tests
+      id: e2e
+      continue-on-error: true
+      run: STORAGE=clickhouse make jaeger-v2-storage-integration-test
+
+    - name: Verify metrics snapshot
+      id: metrics
+      if: steps.e2e.outcome == 'success'
+      continue-on-error: true
+      uses: ./.github/actions/verify-metrics-snapshot
       with:
         snapshot: metrics_snapshot_clickhouse
         artifact_key: metrics_snapshot_clickhouse_${{ matrix.clickhouse_version }}_${{ matrix.setup }}
 
-    - name: Upload coverage to codecov
+    - name: Upload e2e coverage to codecov
+      if: steps.e2e.outcome == 'success'
       uses: ./.github/actions/upload-codecov
       with:
-        flag: clickhouse-${{ matrix.storage_test }}-${{ matrix.clickhouse_version }}-${{ matrix.setup }}
+        flag: clickhouse-e2e-${{ matrix.clickhouse_version }}-${{ matrix.setup }}
 
+    - name: Teardown ClickHouse
+      if: always()
+      env:
+        DUMP_LOGS: ${{ steps.setup.outcome == 'failure' || steps.direct.outcome == 'failure' || steps.e2e.outcome == 'failure' }}
+      run: bash scripts/e2e/clickhouse.sh teardown ${{ matrix.clickhouse_version }} ${{ matrix.setup }}
 
+    - name: Check test outcomes
+      if: steps.direct.outcome == 'failure' || steps.e2e.outcome == 'failure' || steps.metrics.outcome == 'failure'
+      run: |
+        echo "ClickHouse integration test failed:"
+        echo "  direct:  ${{ steps.direct.outcome }}"
+        echo "  e2e:     ${{ steps.e2e.outcome }}"
+        echo "  metrics: ${{ steps.metrics.outcome }}"
+        exit 1

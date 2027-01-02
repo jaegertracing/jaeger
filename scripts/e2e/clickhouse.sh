@@ -48,20 +48,12 @@ teardown_clickhouse() {
     docker compose -f "$compose_file" down
 }
 
-run_integration_test() {
-    local storage_test=$1
-    local clickhouse_version=$2
-    local setup=$3
+configure_clickhouse() {
+    local clickhouse_version=$1
+    local setup=$2
     if [[ "${setup}" == "single-node" ]]; then
         compose_file="docker-compose/clickhouse/docker-compose-${clickhouse_version}.yml"
     elif [[ "${setup}" == "distributed" ]]; then
-        if [[ "${storage_test}" == "compat" ]]; then
-            # The compat test starts Jaeger with cmd/jaeger/config-clickhouse.yaml as it is. That
-            # file has the table engine of a single node, and the cluster has no jaeger database
-            # until a test creates one.
-            echo "ERROR: storage_test=compat does not run with setup=distributed"
-            exit 1
-        fi
         compose_file="docker-compose/clickhouse/docker-compose-cluster.yml"
         # The cluster takes its image from the single-node compose file of the same version, so
         # that the cluster adds no pin of its own.
@@ -82,6 +74,46 @@ run_integration_test() {
         echo "ERROR: Compose file not found: $compose_file"
         exit 1
     fi
+}
+
+run_setup() {
+    local clickhouse_version=$1
+    local setup=$2
+    configure_clickhouse "$clickhouse_version" "$setup"
+    setup_clickhouse
+    healthcheck_clickhouse
+    if [[ -n "${GITHUB_ENV:-}" ]]; then
+        if [[ -n "${CLICKHOUSE_IMAGE:-}" ]]; then
+            echo "CLICKHOUSE_IMAGE=${CLICKHOUSE_IMAGE}" >> "$GITHUB_ENV"
+        fi
+        if [[ -n "${CLICKHOUSE_CLUSTER_NAME:-}" ]]; then
+            echo "CLICKHOUSE_CLUSTER_NAME=${CLICKHOUSE_CLUSTER_NAME}" >> "$GITHUB_ENV"
+        fi
+    fi
+}
+
+run_teardown() {
+    local clickhouse_version=$1
+    local setup=$2
+    configure_clickhouse "$clickhouse_version" "$setup"
+    if [[ "${DUMP_LOGS:-false}" == "true" ]]; then
+        dump_logs
+    fi
+    docker compose -f "$compose_file" down
+}
+
+run_integration_test() {
+    local storage_test=$1
+    local clickhouse_version=$2
+    local setup=$3
+    if [[ "${storage_test}" == "compat" && "${setup}" == "distributed" ]]; then
+        # The compat test starts Jaeger with cmd/jaeger/config-clickhouse.yaml as it is. That
+        # file has the table engine of a single node, and the cluster has no jaeger database
+        # until a test creates one.
+        echo "ERROR: storage_test=compat does not run with setup=distributed"
+        exit 1
+    fi
+    configure_clickhouse "$clickhouse_version" "$setup"
     setup_clickhouse
     trap teardown_clickhouse EXIT
     healthcheck_clickhouse
@@ -100,14 +132,22 @@ run_integration_test() {
 
 main() {
     if [ $# -lt 2 ] || [ $# -gt 3 ]; then
-        echo "Usage: $0 <e2e|direct|compat> <lts-march|lts-august> [single-node|distributed]"
+        echo "Usage: $0 <e2e|direct|compat|setup|teardown> <lts-march|lts-august> [single-node|distributed]"
         exit 1
     fi
     local storage_test=$1
     local clickhouse_version=$2
     local setup=${3:-single-node}
-    echo "Executing ClickHouse ${storage_test} integration tests (${clickhouse_version}, ${setup})"
-    run_integration_test "${storage_test}" "${clickhouse_version}" "${setup}"
+    if [[ "${storage_test}" == "setup" ]]; then
+        echo "Setting up ClickHouse (${clickhouse_version}, ${setup})"
+        run_setup "${clickhouse_version}" "${setup}"
+    elif [[ "${storage_test}" == "teardown" ]]; then
+        echo "Tearing down ClickHouse (${clickhouse_version}, ${setup})"
+        run_teardown "${clickhouse_version}" "${setup}"
+    else
+        echo "Executing ClickHouse ${storage_test} integration tests (${clickhouse_version}, ${setup})"
+        run_integration_test "${storage_test}" "${clickhouse_version}" "${setup}"
+    fi
 }
 
 main "$@"

@@ -25,7 +25,7 @@ runs:
       shell: bash
       run: |
         set -x
-        mkdir -p /tmp/coverage-staging
+        rm -rf /tmp/coverage-staging && mkdir -p /tmp/coverage-staging
         IFS=',' read -ra FILES <<< "${{ inputs.files }}"
         echo "Staging ${#FILES[@]} coverage file(s): ${{ inputs.files }}"
         for f in "${FILES[@]}"; do
