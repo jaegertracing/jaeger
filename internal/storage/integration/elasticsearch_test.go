@@ -7,7 +7,9 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,8 @@ import (
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.uber.org/zap"
+
+	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/jptrace"
@@ -381,6 +385,502 @@ func (s *ESStorageIntegration) testSyncBulkWriter(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "1 of 1 bulk items rejected")
 	assert.Contains(t, err.Error(), "id=sb-4", "the rejected item's _id aids debugging")
+}
+
+// TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings is a regression
+// test for issue #3900: when tags-as-fields is active, the span index has no
+// nested mapping at "tags", "process.tags", or "logs.fields". The reader must
+// still return spans when searching by attribute value; without ignore_unmapped:true
+// on the nested query clauses, Elasticsearch returns HTTP 400 and FindTraceIDs
+// fails entirely.
+//
+// The test creates an index with a minimal explicit mapping that maps traceID and
+// spanID as keyword (required by the terms aggregation in FindTraceIDs) but
+// intentionally omits the nested mappings at "tags", "process.tags", and
+// "logs.fields". It then writes two traces with different "environment" attribute
+// values and asserts that FindTraces with an attribute filter returns only the
+// matching trace, proving both that ignore_unmapped allows the query to succeed
+// and that the filter is actually applied.
+//
+// This test requires a live Elasticsearch or OpenSearch backend. It is guarded
+// by SkipUnlessEnv and is intended to run in the CI integration-test job via
+// STORAGE=elasticsearch make storage-integration-test.
+func TestElasticsearchStorage_AllTagsAsFieldsWithoutNestedMappings(t *testing.T) {
+	SkipUnlessEnv(t, StorageElasticsearch, StorageOpenSearch)
+	t.Cleanup(func() {
+		testutils.VerifyGoLeaksOnce(t)
+	})
+	c := getESHttpClient(t)
+	require.NoError(t, healthCheck(c))
+
+	const noNestedPrefix = indexPrefix + "-no-nested"
+
+	cfg := esv2.DefaultConfig()
+	// Disable template creation so the span index has no nested mapping at
+	// "tags", "process.tags", or "logs.fields" — this is the condition that triggers #3900.
+	cfg.CreateIndexTemplates = false
+	cfg.WriteMode = escfg.WriteModeSync
+	cfg.Indices.Spans.Tags.AllAsFields = true
+	// Use a unique prefix to avoid colliding with the standard test indices.
+	cfg.Indices.IndexPrefix = noNestedPrefix
+
+	f, err := esv2.NewFactory(context.Background(), cfg, telemetry.NoopSettings(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, f.Close()) })
+
+	// Capture a single UTC timestamp so both the index name and the span timestamps
+	// use the same wall-clock instant. If two separate time.Now() calls straddled
+	// midnight they could produce different dates, causing the writer to target a
+	// different index than the one the test created.
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// Determine today's index name: the factory writes to a date-rotated index whose
+	// name is <prefix>-jaeger-span-<date>. Create that index explicitly with a minimal
+	// mapping before writing any spans so that traceID and spanID are keyword (required
+	// by the terms aggregation in FindTraceIDs), while tags/process.tags/logs.fields are
+	// deliberately absent (the condition that triggers #3900).
+	spanIndexName := fmt.Sprintf("%s-%s-%s",
+		noNestedPrefix,
+		escfg.SpanIndexName,
+		now.Format(indexDateLayout),
+	)
+	serviceIndexName := fmt.Sprintf("%s-%s-%s",
+		noNestedPrefix,
+		escfg.ServiceIndexName,
+		now.Format(indexDateLayout),
+	)
+	testClient := newESTestClient(t)
+	// Pre-test cleanup: delete any leftover indices from a prior run. Missing indices return 200
+	// with IgnoreUnavailableIndex:true, so this never fails for genuinely absent indices.
+	require.NoError(t, testClient.indices.DeleteIndices(context.Background(), []esclient.Index{
+		{Index: spanIndexName},
+		{Index: serviceIndexName},
+	}))
+	t.Cleanup(func() {
+		require.NoError(t, testClient.indices.DeleteIndices(
+			context.Background(),
+			[]esclient.Index{
+				{Index: spanIndexName},
+				{Index: serviceIndexName},
+			},
+		))
+	})
+	// The minimal mapping ensures traceID/spanID are keyword (required by terms
+	// aggregation in FindTraceIDs), while tags/process.tags/logs.fields are absent —
+	// Elasticsearch will never auto-create a nested mapping for them.
+	minimalMapping := `{
+		"mappings": {
+			"dynamic_templates": [],
+			"properties": {
+				"traceID":         {"type": "keyword"},
+				"spanID":          {"type": "keyword"},
+				"operationName":   {"type": "keyword"},
+				"startTime":       {"type": "long"},
+				"startTimeMillis": {"type": "date", "format": "epoch_millis"},
+				"duration":        {"type": "long"},
+				"process": {
+					"properties": {
+						"serviceName": {"type": "keyword"},
+						"tag":         {"type": "object"}
+					}
+				},
+				"tag": {"type": "object"}
+			}
+		}
+	}`
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPut,
+		queryURL+"/"+spanIndexName, strings.NewReader(minimalMapping))
+	require.NoError(t, err)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode,
+		"failed to create index %s with minimal mapping", spanIndexName)
+
+	traceWriter, err := f.CreateTraceWriter()
+	require.NoError(t, err)
+	traceReader, err := f.CreateTraceReader()
+	require.NoError(t, err)
+
+	ctx := context.Background()
+
+	// Trace A — environment=production — must be returned by the filtered query.
+	tIDA := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x01})
+	tracesA := ptrace.NewTraces()
+	rsA := tracesA.ResourceSpans().AppendEmpty()
+	rsA.Resource().Attributes().PutStr("service.name", "issue3900_svc")
+	spanA := rsA.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	spanA.SetName("issue3900_op_prod")
+	spanA.SetTraceID(tIDA)
+	spanA.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 0x01})
+	spanA.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+	spanA.SetEndTimestamp(pcommon.NewTimestampFromTime(now))
+	spanA.Attributes().PutStr("environment", "production")
+	require.NoError(t, traceWriter.WriteTraces(ctx, tracesA))
+
+	// Trace B — environment=development — must NOT be returned by the filtered query.
+	tIDB := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x02})
+	tracesB := ptrace.NewTraces()
+	rsB := tracesB.ResourceSpans().AppendEmpty()
+	rsB.Resource().Attributes().PutStr("service.name", "issue3900_svc")
+	spanB := rsB.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	spanB.SetName("issue3900_op_dev")
+	spanB.SetTraceID(tIDB)
+	spanB.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 0x02})
+	spanB.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+	spanB.SetEndTimestamp(pcommon.NewTimestampFromTime(now))
+	spanB.Attributes().PutStr("environment", "development")
+	require.NoError(t, traceWriter.WriteTraces(ctx, tracesB))
+
+	// Data-presence check: before the negative/positive controls, verify via
+	// FindTraces that both Trace A and Trace B are searchable. Using FindTraces
+	// (instead of a raw match_all) means the same code path that the fix exercises
+	// also verifies data presence, and we can check trace IDs directly without
+	// parsing raw JSON. An unfiltered query (no Attributes, no Filter) retrieves
+	// all traces in the time window.
+	//
+	// This prevents a false pass where the controls would trivially "succeed"
+	// because no data was indexed.
+	s := &ESStorageIntegration{}
+	unfiltered := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var allTraces []ptrace.Traces
+	var dataErr error
+	dataPresent := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, unfiltered)
+		var iterErr error
+		allTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		dataErr = iterErr // always capture the latest iteration's error
+		if iterErr != nil {
+			t.Logf("data-presence FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		if len(allTraces) < 2 {
+			return false
+		}
+		// Verify both expected trace IDs are present, not just any two traces.
+		foundA, foundB := false, false
+		for _, tr := range allTraces {
+			id := jptrace.GetTraceID(tr)
+			if id == tIDA {
+				foundA = true
+			}
+			if id == tIDB {
+				foundB = true
+			}
+		}
+		return foundA && foundB
+	})
+	require.True(t, dataPresent,
+		"data-presence check: both Trace A (%s) and Trace B (%s) must be searchable "+
+			"in index %s before control queries run; got %d traces, last error: %v",
+		tIDA, tIDB, spanIndexName, len(allTraces), dataErr)
+
+	// Step B — Jaeger query with the fix: FindTraces with an attribute filter that
+	// causes the production code to generate nested queries with ignore_unmapped:true.
+	attrs := pcommon.NewMap()
+	attrs.PutStr("environment", "production")
+	query := tracestore.TraceQueryParams{
+		ServiceName:  "issue3900_svc",
+		Attributes:   attrs,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+
+	var gotTraces []ptrace.Traces
+	// Both traces are written synchronously before the first FindTraces call.
+	// The poll retries to handle the ES refresh interval (~1s) that controls
+	// search visibility after durable writes.
+	var lastErr error
+	found := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, query)
+		var iterErr error
+		gotTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErr = iterErr // always capture the latest iteration's error
+		if iterErr != nil {
+			t.Logf("FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		return len(gotTraces) > 0
+	})
+	require.True(t, found,
+		"issue #3900 regression: FindTraces with an attribute filter must succeed "+
+			"even when the index has no nested mapping at 'tags' (last error: %v)", lastErr)
+
+	// Assert that the filter is applied: Trace A (environment=production) is returned,
+	// Trace B (environment=development) is not.
+	require.Len(t, gotTraces, 1,
+		"FindTraces must return exactly one trace when filtering by environment=production")
+	gotID := jptrace.GetTraceID(gotTraces[0])
+	assert.Equal(t, tIDA, gotID,
+		"FindTraces must return Trace A (environment=production), not Trace B")
+	assert.NotEqual(t, tIDB, gotID,
+		"FindTraces must not return Trace B (environment=development)")
+
+	// Phase 2 — filter.go call site coverage: the query above used the legacy
+	// TraceQueryParams.Attributes path, which exercises reader.go:buildNestedQuery.
+	// The RFC 0005 Filter path exercises filter.go:attributeQuery (OpEq) and
+	// filter.go:buildAttributeExists (OpExists) — two separate IgnoreUnmapped(true)
+	// call sites that the legacy path does not reach. These assertions MUST fail if
+	// IgnoreUnmapped(true) is removed from either filter.go call site.
+
+	// filter.go:attributeQuery path — attribute equality via RFC 0005 Filter.
+	// This builds a nested query via filter.go's attributeQuery function, which
+	// calls .IgnoreUnmapped(true) on the NestedQuery it builds for the "tags" and
+	// "process.tags" nested paths. Without the flag this returns HTTP 400.
+	filterEq := &expression.Call{
+		Op: expression.OpEq,
+		Args: []expression.Expression{
+			&expression.AttributeRef{Key: "environment", Level: expression.LevelSpan},
+			&expression.AnyValue{Value: "production"},
+		},
+	}
+	filterQueryEq := tracestore.TraceQueryParams{
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
+		Filter:       filterEq,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var filterEqTraces []ptrace.Traces
+	var lastErrFilter error
+	foundFilter := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, filterQueryEq)
+		var iterErr error
+		filterEqTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErrFilter = iterErr // always capture the latest iteration's error
+		if iterErr != nil {
+			t.Logf("filter.go/attributeQuery FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		return len(filterEqTraces) > 0
+	})
+	require.True(t, foundFilter,
+		"filter.go:attributeQuery path: FindTraces with RFC 0005 equality filter must succeed "+
+			"on an index without nested mapping (last error: %v)", lastErrFilter)
+	require.Len(t, filterEqTraces, 1,
+		"filter.go:attributeQuery path: must return exactly Trace A (environment=production)")
+	assert.Equal(t, tIDA, jptrace.GetTraceID(filterEqTraces[0]),
+		"filter.go:attributeQuery path: must return Trace A")
+
+	// filter.go:buildAttributeExists path — attribute exists check via RFC 0005 Filter.
+	// This builds a nested query via filter.go's buildAttributeExists function, which
+	// also calls .IgnoreUnmapped(true). It returns both traces (both have "environment"
+	// set), so we assert count >= 2 rather than discriminating between them.
+	filterExists := &expression.Call{
+		Op: expression.OpExists,
+		Args: []expression.Expression{
+			&expression.AttributeRef{Key: "environment", Level: expression.LevelSpan},
+		},
+	}
+	filterQueryExists := tracestore.TraceQueryParams{
+		Attributes:   pcommon.NewMap(), // required: pcommon.Map zero-value panics in accessors
+		Filter:       filterExists,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	var filterExistsTraces []ptrace.Traces
+	var lastErrExists error
+	foundExists := s.waitForCondition(t, func(t *testing.T) bool {
+		iterTraces := traceReader.FindTraces(ctx, filterQueryExists)
+		var iterErr error
+		filterExistsTraces, iterErr = jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+		lastErrExists = iterErr // always capture the latest iteration's error
+		if iterErr != nil {
+			t.Logf("filter.go/buildAttributeExists FindTraces error (will retry): %v", iterErr)
+			return false
+		}
+		return len(filterExistsTraces) >= 2
+	})
+	require.True(t, foundExists,
+		"filter.go:buildAttributeExists path: FindTraces with RFC 0005 exists filter must succeed "+
+			"on an index without nested mapping (last error: %v)", lastErrExists)
+	assert.GreaterOrEqual(t, len(filterExistsTraces), 2,
+		"filter.go:buildAttributeExists path: both traces have 'environment' set, so both must be returned")
+
+	// filter.go:attributeQuery path — LevelEvent attribute filter exercises the
+	// logs.fields nested path with IgnoreUnmapped(true).
+	//
+	// In the main test body spanA has NO events, so logs.fields is never dynamically
+	// mapped in spanIndexName. This exercises the genuinely-unmapped case: ignore_unmapped:true
+	// must return 0 hits (not HTTP 400) across all backends — the primary #3900 regression.
+	filterEventAttr := &expression.Call{
+		Op: expression.OpEq,
+		Args: []expression.Expression{
+			&expression.AttributeRef{Key: "event-attr", Level: expression.LevelEvent},
+			&expression.AnyValue{Value: "event-value"},
+		},
+	}
+	filterQueryEventAttr := tracestore.TraceQueryParams{
+		Attributes:   pcommon.NewMap(),
+		Filter:       filterEventAttr,
+		StartTimeMin: now.Add(-time.Minute),
+		StartTimeMax: now.Add(time.Minute),
+		SearchDepth:  10,
+	}
+	iterEventAttr := traceReader.FindTraces(ctx, filterQueryEventAttr)
+	eventAttrTraces, eventAttrErr := jiter.CollectWithErrors(jptrace.AggregateTraces(iterEventAttr))
+	require.NoError(t, eventAttrErr,
+		"filter.go logs.fields path: FindTraces with LevelEvent filter must not return an error "+
+			"when logs.fields is absent from the index (ignore_unmapped:true prevents HTTP 400)")
+	assert.Len(t, eventAttrTraces, 0,
+		"filter.go logs.fields path: event-attr query returns 0 hits because spanIndexName "+
+			"has no events — logs.fields is genuinely absent (not object-mapped)")
+
+	// Subtest: object-mapped logs.fields limitation.
+	//
+	// When a span WITH an event is indexed into an un-templated index, Elasticsearch/OpenSearch
+	// dynamically maps logs.fields as type:object (not nested). The behaviour then diverges:
+	//   - ES 8.x/9.x: ignore_unmapped:true causes the nested query to return 0 hits (HTTP 200).
+	//   - ES 7.x/OpenSearch 1–3: NestedQueryBuilder inspects the existing object mapper and
+	//     throws HTTP 400 ("[nested] nested object under path [logs.fields] is not of nested type")
+	//     even when ignore_unmapped:true is set — documented limitation.
+	// The primary #3900 regression (above) is verified against a genuinely unmapped logs.fields
+	// path and works across ALL backends.
+	t.Run("ObjectMappedLogsFields", func(t *testing.T) {
+		eventObjPrefix := noNestedPrefix + "-event-obj"
+		eventIndexName := fmt.Sprintf("%s-%s-%s",
+			eventObjPrefix,
+			escfg.SpanIndexName,
+			now.Format(indexDateLayout),
+		)
+		eventServiceIndexName := fmt.Sprintf("%s-%s-%s",
+			eventObjPrefix,
+			escfg.ServiceIndexName,
+			now.Format(indexDateLayout),
+		)
+		// Pre-subtest cleanup.
+		require.NoError(t, testClient.indices.DeleteIndices(ctx, []esclient.Index{
+			{Index: eventIndexName},
+			{Index: eventServiceIndexName},
+		}))
+		t.Cleanup(func() {
+			require.NoError(t, testClient.indices.DeleteIndices(context.Background(), []esclient.Index{
+				{Index: eventIndexName},
+				{Index: eventServiceIndexName},
+			}))
+		})
+
+		// Create the span index with the same minimal mapping (no logs/logs.fields).
+		// Writing a span with an event will dynamically map logs.fields as object.
+		reqEvent, err := http.NewRequestWithContext(ctx, http.MethodPut,
+			queryURL+"/"+eventIndexName, strings.NewReader(minimalMapping))
+		require.NoError(t, err)
+		reqEvent.Header.Set("Content-Type", "application/json")
+		respEvent, err := c.Do(reqEvent)
+		require.NoError(t, err)
+		respEvent.Body.Close()
+		require.Equal(t, http.StatusOK, respEvent.StatusCode,
+			"failed to create event-obj index %s", eventIndexName)
+
+		cfg2 := esv2.DefaultConfig()
+		cfg2.CreateIndexTemplates = false
+		cfg2.WriteMode = escfg.WriteModeSync
+		cfg2.Indices.Spans.Tags.AllAsFields = true
+		cfg2.Indices.IndexPrefix = escfg.IndexPrefix(eventObjPrefix)
+
+		f2, err := esv2.NewFactory(context.Background(), cfg2, telemetry.NoopSettings(), nil)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, f2.Close()) })
+
+		tw2, err := f2.CreateTraceWriter()
+		require.NoError(t, err)
+		tr2, err := f2.CreateTraceReader()
+		require.NoError(t, err)
+
+		// Write a span with an event — this triggers dynamic logs.fields object mapping.
+		tIDEvent := pcommon.TraceID([16]byte{0, 0, 0, 0, 0, 0, 0, 0x39, 0, 0, 0, 0, 0, 0, 0, 0x03})
+		tracesEvent := ptrace.NewTraces()
+		rsEvent := tracesEvent.ResourceSpans().AppendEmpty()
+		rsEvent.Resource().Attributes().PutStr("service.name", "event_obj_svc")
+		spanEvent := rsEvent.ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+		spanEvent.SetName("event_obj_op")
+		spanEvent.SetTraceID(tIDEvent)
+		spanEvent.SetSpanID([8]byte{0, 0, 0, 0, 0, 0, 0, 0x03})
+		spanEvent.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+		spanEvent.SetEndTimestamp(pcommon.NewTimestampFromTime(now))
+		ev := spanEvent.Events().AppendEmpty()
+		ev.SetName("test-event")
+		ev.Attributes().PutStr("event-attr", "event-value")
+		require.NoError(t, tw2.WriteTraces(ctx, tracesEvent))
+
+		// Data-presence check: use a ServiceName-only query (no Attributes, no Filter)
+		// to confirm the span is indexed. A ServiceName-only FindTraces query does NOT
+		// emit nested queries (buildFindTraceIDsQuery only adds nested clauses for
+		// Tags or Filter), so this check is safe regardless of the logs.fields mapping.
+		s2 := &ESStorageIntegration{}
+		unfilteredEvent := tracestore.TraceQueryParams{
+			ServiceName:  "event_obj_svc",
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: now.Add(-time.Minute),
+			StartTimeMax: now.Add(time.Minute),
+			SearchDepth:  10,
+		}
+		eventDataPresent := s2.waitForCondition(t, func(t *testing.T) bool {
+			iterTraces := tr2.FindTraces(ctx, unfilteredEvent)
+			traces, iterErr := jiter.CollectWithErrors(jptrace.AggregateTraces(iterTraces))
+			if iterErr != nil {
+				t.Logf("event data-presence FindTraces error (will retry): %v", iterErr)
+				return false
+			}
+			return len(traces) >= 1
+		})
+		require.True(t, eventDataPresent,
+			"event-obj subtest: span with event must be indexed in %s", eventIndexName)
+
+		// Now query with a LevelEvent attribute filter, which produces a nested query
+		// against logs.fields — which is now object-mapped.
+		filterEventAttr2 := &expression.Call{
+			Op: expression.OpEq,
+			Args: []expression.Expression{
+				&expression.AttributeRef{Key: "event-attr", Level: expression.LevelEvent},
+				&expression.AnyValue{Value: "event-value"},
+			},
+		}
+		filterQueryEvent2 := tracestore.TraceQueryParams{
+			Attributes:   pcommon.NewMap(),
+			Filter:       filterEventAttr2,
+			StartTimeMin: now.Add(-time.Minute),
+			StartTimeMax: now.Add(time.Minute),
+			SearchDepth:  10,
+		}
+		iterEvent2 := tr2.FindTraces(ctx, filterQueryEvent2)
+		eventAttrTraces2, eventAttrErr2 := jiter.CollectWithErrors(jptrace.AggregateTraces(iterEvent2))
+
+		// On ES 8.x/9.x: NestedLookup returns nil for object-mapped fields, so ignore_unmapped:true
+		// degrades to MatchNoDocsQuery — the query succeeds with 0 hits.
+		// On ES 7.x and OpenSearch 1-3: NestedQueryBuilder inspects the existing object mapper,
+		// finds it is not a nested type, and throws HTTP 400 regardless of ignore_unmapped:true.
+		// This is the documented limitation of this fix for those backend versions.
+		if testClient.backendVersion().UsesV8API() {
+			// ES 8.x / 9.x: nested query against object-mapped logs.fields succeeds with 0 hits.
+			require.NoError(t, eventAttrErr2,
+				"event-obj subtest (ES 8.x/9.x): nested query against object-mapped logs.fields "+
+					"must not error (ignore_unmapped:true degrades to 0 hits)")
+			assert.Len(t, eventAttrTraces2, 0,
+				"event-obj subtest (ES 8.x/9.x): nested query against object-mapped logs.fields "+
+					"returns 0 hits — documented limitation")
+		} else {
+			// ES 7.x and OpenSearch 1-3: NestedQueryBuilder inspects the existing object mapper
+			// at logs.fields and throws HTTP 400 regardless of ignore_unmapped:true.
+			// This is the documented limitation. Assert the exact HTTP status and error text.
+			var respErr esclient.ResponseError
+			require.ErrorAs(t, eventAttrErr2, &respErr,
+				"event-obj subtest (ES 7.x/OS 1-3): error must be an esclient.ResponseError (HTTP 400)")
+			assert.Equal(t, http.StatusBadRequest, respErr.StatusCode,
+				"event-obj subtest (ES 7.x/OS 1-3): nested query against object-mapped logs.fields must return HTTP 400")
+			assert.Contains(t, string(respErr.Body), "not of nested type",
+				"event-obj subtest (ES 7.x/OS 1-3): response body must contain nested-type error")
+		}
+	})
 }
 
 // testArchiveTrace validates that a trace with a start time older than maxSpanAge
