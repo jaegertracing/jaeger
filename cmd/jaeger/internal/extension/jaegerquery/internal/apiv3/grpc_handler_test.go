@@ -155,6 +155,21 @@ func TestGetTrace(t *testing.T) {
 			api_v3.GetTraceRequest{TraceId: "1"},
 		},
 		{
+			"16-character hex",
+			tracestore.GetTraceParams{TraceID: traceID},
+			api_v3.GetTraceRequest{TraceId: "0000000000000001"},
+		},
+		{
+			"32-character hex",
+			tracestore.GetTraceParams{TraceID: traceID},
+			api_v3.GetTraceRequest{TraceId: "00000000000000000000000000000001"},
+		},
+		{
+			"128-bit hex",
+			tracestore.GetTraceParams{TraceID: pcommon.TraceID{7: 1, 15: 2}},
+			api_v3.GetTraceRequest{TraceId: "10000000000000002"},
+		},
+		{
 			"TestGetTraceWithTimeWindow",
 			tracestore.GetTraceParams{
 				TraceID: traceID,
@@ -244,18 +259,29 @@ func TestGetTraceStorageError(t *testing.T) {
 }
 
 func TestGetTraceTraceIDError(t *testing.T) {
-	tsc := newTestServerClient(t)
+	tests := []struct {
+		name    string
+		traceID string
+		wantErr string
+	}{
+		{"invalid short ID", "Z", `trace ID "Z" is not valid hex`},
+		{"invalid full-width ID", "0000000000000000000000000000000Z", `trace ID "0000000000000000000000000000000Z" is not valid hex`},
+		{"overlong ID", "100000000000000000000000000000000", "trace ID must be 32 hex characters, got 33"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tsc := newTestServerClient(t)
 
-	getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
-		TraceId:   "Z",
-		StartTime: time.Now().Add(-2 * time.Hour),
-		EndTime:   time.Now(),
-	})
-	require.NoError(t, err)
-	recv, err := getTraceStream.Recv()
-	require.ErrorContains(t, err, "strconv.ParseUint:")
-	assert.Equal(t, codes.InvalidArgument, status.Code(err))
-	assert.Nil(t, recv)
+			getTraceStream, err := tsc.client.GetTrace(context.Background(), &api_v3.GetTraceRequest{
+				TraceId: tc.traceID,
+			})
+			require.NoError(t, err)
+			recv, err := getTraceStream.Recv()
+			require.ErrorContains(t, err, tc.wantErr)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err))
+			assert.Nil(t, recv)
+		})
+	}
 }
 
 func TestFindTraces(t *testing.T) {

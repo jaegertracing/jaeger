@@ -7,15 +7,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/gogo/protobuf/proto"
+	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
@@ -28,7 +31,6 @@ import (
 	"github.com/jaegertracing/jaeger/internal/proto/api_v3"
 	"github.com/jaegertracing/jaeger/internal/storage/v1/api/spanstore"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
-	"github.com/jaegertracing/jaeger/internal/storage/v2/v1adapter"
 )
 
 const (
@@ -211,7 +213,7 @@ func (h *HTTPGateway) getTrace(w http.ResponseWriter, r *http.Request) {
 	request := querysvc.GetTraceParams{
 		TraceIDs: []tracestore.GetTraceParams{
 			{
-				TraceID: v1adapter.FromV1TraceID(traceID),
+				TraceID: traceID,
 			},
 		},
 	}
@@ -342,15 +344,16 @@ func (h *HTTPGateway) getOperations(w http.ResponseWriter, r *http.Request) {
 }
 
 // TraceIDFromString parses a trace ID from either a hex string or a base64 string.
+// It normalizes short hex and 8-byte IDs to the full 16-byte representation.
 // It supports both standard and URL-safe base64, with or without padding.
-func TraceIDFromString(s string) (model.TraceID, error) {
-	traceID, err := model.TraceIDFromString(s)
+func TraceIDFromString(s string) (pcommon.TraceID, error) {
+	traceID, err := traceIDFromHexString(s)
 	if err == nil {
 		return traceID, nil
 	}
 	// 128-bit trace ID = 24 base64 chars with padding, 22 without.
 	if len(s) > 24 {
-		return model.TraceID{}, err
+		return pcommon.TraceID{}, err
 	}
 	encodings := []*base64.Encoding{
 		base64.StdEncoding,
@@ -360,10 +363,30 @@ func TraceIDFromString(s string) (model.TraceID, error) {
 	}
 	for _, enc := range encodings {
 		if b, b64Err := enc.DecodeString(s); b64Err == nil {
-			return model.TraceIDFromBytes(b)
+			if len(b) != 8 && len(b) != 16 {
+				return pcommon.TraceID{}, fmt.Errorf("trace ID must be 8 or 16 bytes, got %d", len(b))
+			}
+			var id pcommon.TraceID
+			copy(id[len(id)-len(b):], b)
+			return id, nil
 		}
 	}
-	return model.TraceID{}, err
+	return pcommon.TraceID{}, err
+}
+
+// traceIDFromHexString accepts legacy short hex IDs only at the API boundary.
+// All-zero hex IDs remain accepted for compatibility with model.TraceIDFromString.
+func traceIDFromHexString(s string) (pcommon.TraceID, error) {
+	const hexLength = 2 * len(pcommon.TraceID{})
+	if s == "" || len(s) >= hexLength {
+		return jptrace.TraceIDFromString(s)
+	}
+
+	id, err := jptrace.TraceIDFromString(strings.Repeat("0", hexLength-len(s)) + s)
+	if invalidByte, ok := errors.AsType[hex.InvalidByteError](err); ok {
+		return pcommon.TraceID{}, fmt.Errorf("trace ID %q is not valid hex: %w", s, invalidByte)
+	}
+	return id, err
 }
 
 // getCapabilities serves GET /api/v3/capabilities, the HTTP binding of

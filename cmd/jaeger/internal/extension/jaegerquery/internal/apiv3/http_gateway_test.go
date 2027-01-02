@@ -6,6 +6,8 @@ package apiv3
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -292,6 +294,11 @@ func TestHTTPGatewayGetTraceBase64(t *testing.T) {
 		traceID pcommon.TraceID
 	}{
 		{
+			name:    "8-byte base64",
+			urlPath: "/api/v3/traces/AAAAAAAAAAE=",
+			traceID: traceID,
+		},
+		{
 			name:    "standard base64 with padding",
 			urlPath: "/api/v3/traces/AAAAAAAAAAAAAAAAAAAAAQ==",
 			traceID: traceID, // [16]byte{0,...,0,1}
@@ -430,6 +437,11 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 			expectedError: "malformed parameter trace_id",
 		},
 		{
+			name:          "bad short hex trace ID reports original input",
+			requestUrl:    "/api/v3/traces/12Z!",
+			expectedError: `malformed parameter trace_id: trace ID \"12Z!\" is not valid hex`,
+		},
+		{
 			name:          "invalid startTime (canonical)",
 			requestUrl:    "/api/v3/traces/1?startTime=abc",
 			expectedError: "malformed parameter startTime",
@@ -469,6 +481,7 @@ func TestHTTPGatewayGetTraceMalformedInputErrors(t *testing.T) {
 			require.NoError(t, err)
 			w := httptest.NewRecorder()
 			gw.router.ServeHTTP(w, r)
+			assert.Equal(t, http.StatusBadRequest, w.Code)
 			assert.Contains(t, w.Body.String(), tc.expectedError)
 		})
 	}
@@ -940,6 +953,56 @@ func TestTraceIDFromString(t *testing.T) {
 			wantLo: 1,
 		},
 		{
+			name:   "hex 16 characters",
+			input:  "0123456789abcdef",
+			wantLo: 0x0123456789abcdef,
+		},
+		{
+			name:   "hex odd length above 64 bits",
+			input:  "123456789abcdef01",
+			wantHi: 1,
+			wantLo: 0x23456789abcdef01,
+		},
+		{
+			name:   "uppercase hex",
+			input:  "ABCDEF",
+			wantLo: 0xabcdef,
+		},
+		{
+			name:  "zero hex",
+			input: "0",
+		},
+		{
+			name:   "base64 8 bytes with padding",
+			input:  "AAAAAAAAAAE=",
+			wantLo: 1,
+		},
+		{
+			name:   "base64 8 bytes without padding",
+			input:  "AAAAAAAAAAQ",
+			wantLo: 4,
+		},
+		{
+			name:   "hex takes precedence over base64",
+			input:  "AAAAAAAAAAE",
+			wantLo: 0xaaaaaaaaaae,
+		},
+		{
+			name:    "empty",
+			input:   "",
+			wantErr: true,
+		},
+		{
+			name:    "base64 wrong byte length",
+			input:   "AQ==",
+			wantErr: true,
+		},
+		{
+			name:    "hex too long",
+			input:   "100000000000000000000000000000000",
+			wantErr: true,
+		},
+		{
 			name:   "hex 128-bit",
 			input:  "00000000000000010000000000000002",
 			wantHi: 1,
@@ -1003,11 +1066,15 @@ func TestTraceIDFromString(t *testing.T) {
 			tid, err := TraceIDFromString(tc.input)
 			if tc.wantErr {
 				require.Error(t, err)
+				assert.Equal(t, pcommon.TraceID{}, tid)
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantHi, tid.High)
-			assert.Equal(t, tc.wantLo, tid.Low)
+			var want pcommon.TraceID
+			binary.BigEndian.PutUint64(want[:8], tc.wantHi)
+			binary.BigEndian.PutUint64(want[8:], tc.wantLo)
+			assert.Equal(t, want, tid)
+			assert.Equal(t, fmt.Sprintf("%016x%016x", tc.wantHi, tc.wantLo), hex.EncodeToString(tid[:]))
 		})
 	}
 }
