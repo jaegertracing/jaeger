@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -144,11 +145,13 @@ func (*getCriticalPathHandler) buildOutput(
 		}
 	}
 
-	// Convert critical path sections to output format
+	// Convert critical path sections to output format. The algorithm walks the
+	// path from the end of the trace backwards, as the UI does; the segments are
+	// reported in the order the path ran, from the start of the trace.
 	segments := make([]types.CriticalPathSegment, 0, len(criticalPathSections))
 	var criticalPathDuration uint64
 
-	for _, section := range criticalPathSections {
+	for _, section := range slices.Backward(criticalPathSections) {
 		span, ok := spanMap[section.SpanID]
 		if !ok {
 			continue // Skip if span not found

@@ -10,6 +10,7 @@ import (
 
 	"github.com/open-telemetry/opentelemetry-collector-contrib/extension/storage/storagetest"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/component/componenttest"
@@ -23,12 +24,12 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerstorage"
 	"github.com/jaegertracing/jaeger/internal/grpctest"
+	storagev2 "github.com/jaegertracing/jaeger/internal/proto-gen/storage/v2"
 	"github.com/jaegertracing/jaeger/internal/storage/v1"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore"
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
@@ -45,7 +46,9 @@ func (ff fakeTraceStorageFactory) CreateTraceReader() (tracestore.Reader, error)
 	if ff.name == "need-trace-reader-error" {
 		return nil, assert.AnError
 	}
-	return &tracestoremocks.Reader{}, nil
+	reader := &tracestoremocks.Reader{}
+	reader.On("GetServices", mock.Anything).Return([]string{}, nil)
+	return reader, nil
 }
 
 func (ff fakeTraceStorageFactory) CreateTraceWriter() (tracestore.Writer, error) {
@@ -148,13 +151,13 @@ func TestServerTenancyOptions(t *testing.T) {
 			t.Cleanup(func() {
 				require.NoError(t, conn.Close())
 			})
-			checkHealthAs := func(tenant string) error {
+			getServicesAs := func(tenant string) error {
 				ctx := metadata.AppendToOutgoingContext(t.Context(), "x-tenant", tenant)
-				_, err := grpc_health_v1.NewHealthClient(conn).Check(ctx, &grpc_health_v1.HealthCheckRequest{})
+				_, err := storagev2.NewTraceReaderClient(conn).GetServices(ctx, &storagev2.GetServicesRequest{})
 				return err
 			}
-			require.NoError(t, checkHealthAs(test.expectedTenant))
-			require.Equal(t, codes.PermissionDenied, status.Code(checkHealthAs(test.rejectedTenant)))
+			require.NoError(t, getServicesAs(test.expectedTenant))
+			require.Equal(t, codes.PermissionDenied, status.Code(getServicesAs(test.rejectedTenant)))
 		})
 	}
 }
