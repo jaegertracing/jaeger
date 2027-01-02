@@ -112,6 +112,9 @@ type Span struct {
 	// data stream path; other rotation strategies leave it empty. It has to be the
 	// string form rather than a number (RFC 0004 §3.3).
 	Timestamp string `json:"@timestamp,omitempty"`
+
+	// SpanKind is the OTLP kind used when writing service documents.
+	SpanKind string `json:"-"`
 }
 
 // Reference is a reference from one span to another
@@ -146,6 +149,8 @@ type KeyValue struct {
 type Service struct {
 	ServiceName   string `json:"serviceName"`
 	OperationName string `json:"operationName"`
+	// An empty kind is indexed for unspecified spans. Older documents omit the field.
+	SpanKind string `json:"spanKind"`
 }
 
 // Operation is the struct for span operation properties.

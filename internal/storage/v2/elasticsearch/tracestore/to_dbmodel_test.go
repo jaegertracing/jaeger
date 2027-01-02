@@ -59,78 +59,47 @@ func TestGetTagFromStatusCode(t *testing.T) {
 	}
 }
 
-func TestGetTagFromSpanKind(t *testing.T) {
+func TestSpanToDbSpanKind(t *testing.T) {
 	tests := []struct {
 		name string
 		kind ptrace.SpanKind
-		tag  dbmodel.KeyValue
-		ok   bool
+		want string
 	}{
-		{
-			name: "unspecified",
-			kind: ptrace.SpanKindUnspecified,
-			tag:  dbmodel.KeyValue{},
-			ok:   false,
-		},
-		{
-			name: "client",
-			kind: ptrace.SpanKindClient,
-			tag: dbmodel.KeyValue{
-				Key:   model.SpanKindKey,
-				Type:  dbmodel.StringType,
-				Value: string(model.SpanKindClient),
-			},
-			ok: true,
-		},
-		{
-			name: "server",
-			kind: ptrace.SpanKindServer,
-			tag: dbmodel.KeyValue{
-				Key:   model.SpanKindKey,
-				Type:  dbmodel.StringType,
-				Value: string(model.SpanKindServer),
-			},
-			ok: true,
-		},
-		{
-			name: "producer",
-			kind: ptrace.SpanKindProducer,
-			tag: dbmodel.KeyValue{
-				Key:   model.SpanKindKey,
-				Type:  dbmodel.StringType,
-				Value: string(model.SpanKindProducer),
-			},
-			ok: true,
-		},
-		{
-			name: "consumer",
-			kind: ptrace.SpanKindConsumer,
-			tag: dbmodel.KeyValue{
-				Key:   model.SpanKindKey,
-				Type:  dbmodel.StringType,
-				Value: string(model.SpanKindConsumer),
-			},
-			ok: true,
-		},
-		{
-			name: "internal",
-			kind: ptrace.SpanKindInternal,
-			tag: dbmodel.KeyValue{
-				Key:   model.SpanKindKey,
-				Type:  dbmodel.StringType,
-				Value: string(model.SpanKindInternal),
-			},
-			ok: true,
-		},
+		{name: "unspecified", kind: ptrace.SpanKindUnspecified},
+		{name: "client", kind: ptrace.SpanKindClient, want: "client"},
+		{name: "server", kind: ptrace.SpanKindServer, want: "server"},
+		{name: "producer", kind: ptrace.SpanKindProducer, want: "producer"},
+		{name: "consumer", kind: ptrace.SpanKindConsumer, want: "consumer"},
+		{name: "internal", kind: ptrace.SpanKindInternal, want: "internal"},
+		{name: "unknown enum value", kind: ptrace.SpanKind(99)},
 	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			span := ptrace.NewSpan()
+			span.SetKind(tt.kind)
+			span.Attributes().PutStr(model.SpanKindKey, "server")
+			converted := spanToDbSpan(span, pcommon.NewInstrumentationScope(), dbmodel.Process{})
+			assert.Equal(t, tt.want, converted.SpanKind)
 
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			got, ok := getTagFromSpanKind(test.kind)
-			assert.Equal(t, test.ok, ok)
-			assert.Equal(t, test.tag, got)
+			wantTags := []dbmodel.KeyValue{{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: "server"}}
+			if tt.want != "" {
+				wantTags = append(wantTags, dbmodel.KeyValue{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: tt.want})
+			}
+			assert.Equal(t, wantTags, converted.Tags)
 		})
 	}
+}
+
+func TestSpanToDbSpanKindWithBinaryAttribute(t *testing.T) {
+	span := ptrace.NewSpan()
+	span.Attributes().PutEmptyBytes(model.SpanKindKey).FromRaw([]byte{0xab, 0xcd})
+
+	converted := spanToDbSpan(span, pcommon.NewInstrumentationScope(), dbmodel.Process{})
+
+	assert.Empty(t, converted.SpanKind)
+	assert.Equal(t, []dbmodel.KeyValue{
+		{Key: model.SpanKindKey, Type: dbmodel.BinaryType, Value: "abcd"},
+	}, converted.Tags)
 }
 
 func TestLinksToDbSpanRefs(t *testing.T) {
@@ -713,7 +682,7 @@ func TestDbSpanTagsWithStatusAndTraceState(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			span := tt.setupSpan()
-			tags := getDbSpanTags(span, pcommon.NewInstrumentationScope())
+			tags := spanToDbSpan(span, pcommon.NewInstrumentationScope(), dbmodel.Process{}).Tags
 
 			assert.Len(t, tags, len(tt.expectedTagKeys), tt.description)
 			for i, expectedKey := range tt.expectedTagKeys {

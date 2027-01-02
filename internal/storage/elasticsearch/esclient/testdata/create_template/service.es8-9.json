@@ -37,6 +37,16 @@
           "serviceName": {
             "ignore_above": 256,
             "type": "keyword"
+          },
+          "spanKind": {
+            "fields": {
+              "keyword": {
+                "ignore_above": 256,
+                "type": "keyword"
+              }
+            },
+            "index": false,
+            "type": "text"
           }
         }
       },

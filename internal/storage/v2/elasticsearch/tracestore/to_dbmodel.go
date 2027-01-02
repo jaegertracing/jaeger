@@ -156,41 +156,38 @@ func doubleToDbValue(f float64) any {
 
 func spanToDbSpan(span ptrace.Span, libraryTags pcommon.InstrumentationScope, process dbmodel.Process) dbmodel.Span {
 	startTime := span.StartTimestamp().AsTime()
+	spanKind := spanKindToDB(span.Kind())
 	return dbmodel.Span{
 		TraceID:         dbmodel.TraceID(span.TraceID().String()),
 		SpanID:          dbmodel.SpanID(span.SpanID().String()),
 		ParentSpanID:    dbmodel.SpanID(span.ParentSpanID().String()),
 		OperationName:   span.Name(),
+		SpanKind:        spanKind,
 		References:      linksToDbSpanRefs(span.Links()),
 		StartTime:       model.TimeAsEpochMicroseconds(startTime),
 		StartTimeMillis: model.TimeAsEpochMicroseconds(startTime) / 1000,
 		Duration:        model.DurationAsMicroseconds(span.EndTimestamp().AsTime().Sub(startTime)),
-		Tags:            getDbSpanTags(span, libraryTags),
+		Tags:            getDbSpanTags(span, libraryTags, spanKind),
 		Logs:            spanEventsToDbSpanLogs(span.Events()),
 		Process:         process,
 		Flags:           span.Flags(),
 	}
 }
 
-func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmodel.KeyValue {
-	var spanKindTag, statusCodeTag, statusMsgTag dbmodel.KeyValue
-	var spanKindTagFound, statusCodeTagFound, statusMsgTagFound bool
-
+func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope, spanKind string) []dbmodel.KeyValue {
 	libraryTags, libraryTagsFound := getTagsFromInstrumentationLibrary(scope)
 
 	tagsCount := span.Attributes().Len() + len(libraryTags)
-
-	spanKindTag, spanKindTagFound = getTagFromSpanKind(span.Kind())
-	if spanKindTagFound {
+	if spanKind != "" {
 		tagsCount++
 	}
 	status := span.Status()
-	statusCodeTag, statusCodeTagFound = getTagFromStatusCode(status.Code())
+	statusCodeTag, statusCodeTagFound := getTagFromStatusCode(status.Code())
 	if statusCodeTagFound {
 		tagsCount++
 	}
 
-	statusMsgTag, statusMsgTagFound = getTagFromStatusMsg(status.Message())
+	statusMsgTag, statusMsgTagFound := getTagFromStatusMsg(status.Message())
 	if statusMsgTagFound {
 		tagsCount++
 	}
@@ -209,8 +206,8 @@ func getDbSpanTags(span ptrace.Span, scope pcommon.InstrumentationScope) []dbmod
 		tags = append(tags, libraryTags...)
 	}
 	tags = appendTagsFromAttributes(tags, span.Attributes())
-	if spanKindTagFound {
-		tags = append(tags, spanKindTag)
+	if spanKind != "" {
+		tags = append(tags, dbmodel.KeyValue{Key: model.SpanKindKey, Type: dbmodel.StringType, Value: spanKind})
 	}
 	if statusCodeTagFound {
 		tags = append(tags, statusCodeTag)
@@ -271,28 +268,21 @@ func spanEventsToDbSpanLogs(events ptrace.SpanEventSlice) []dbmodel.Log {
 	return logs
 }
 
-func getTagFromSpanKind(spanKind ptrace.SpanKind) (dbmodel.KeyValue, bool) {
-	var tagStr string
+func spanKindToDB(spanKind ptrace.SpanKind) string {
 	switch spanKind {
 	case ptrace.SpanKindClient:
-		tagStr = string(model.SpanKindClient)
+		return string(model.SpanKindClient)
 	case ptrace.SpanKindServer:
-		tagStr = string(model.SpanKindServer)
+		return string(model.SpanKindServer)
 	case ptrace.SpanKindProducer:
-		tagStr = string(model.SpanKindProducer)
+		return string(model.SpanKindProducer)
 	case ptrace.SpanKindConsumer:
-		tagStr = string(model.SpanKindConsumer)
+		return string(model.SpanKindConsumer)
 	case ptrace.SpanKindInternal:
-		tagStr = string(model.SpanKindInternal)
+		return string(model.SpanKindInternal)
 	default:
-		return dbmodel.KeyValue{}, false
+		return ""
 	}
-
-	return dbmodel.KeyValue{
-		Key:   model.SpanKindKey,
-		Type:  dbmodel.StringType,
-		Value: tagStr,
-	}, true
 }
 
 func getTagFromStatusCode(statusCode ptrace.StatusCode) (dbmodel.KeyValue, bool) {
