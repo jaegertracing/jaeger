@@ -16,9 +16,10 @@ import (
 )
 
 type worker struct {
-	tracers []trace.Tracer
-	running *uint32 // pointer to shared flag that indicates it's time to stop the test
-	id      int     // worker id
+	tracers      []trace.Tracer
+	running      *uint32        // pointer to shared flag that indicates it's time to stop the test
+	traceCounter *atomic.Uint64 // shared counter to distribute traces across services
+	id           int            // worker id
 	Config
 	wg     *sync.WaitGroup // notify when done
 	logger *zap.Logger
@@ -35,7 +36,7 @@ const (
 
 func (w *worker) simulateTraces() {
 	for atomic.LoadUint32(w.running) == 1 {
-		svcNo := w.traceNo % len(w.tracers)
+		svcNo := w.nextServiceIndex()
 		w.simulateOneTrace(w.tracers[svcNo])
 		w.traceNo++
 		if w.Traces != 0 {
@@ -46,6 +47,17 @@ func (w *worker) simulateTraces() {
 	}
 	w.logger.Info(fmt.Sprintf("Worker %d generated %d traces", w.id, w.traceNo))
 	w.wg.Done()
+}
+
+func (w *worker) nextServiceIndex() int {
+	if len(w.tracers) <= 1 {
+		return 0
+	}
+	if w.traceCounter != nil {
+		idx := w.traceCounter.Add(1) - 1
+		return int(idx % uint64(len(w.tracers)))
+	}
+	return w.traceNo % len(w.tracers)
 }
 
 func (w *worker) simulateOneTrace(tracer trace.Tracer) {

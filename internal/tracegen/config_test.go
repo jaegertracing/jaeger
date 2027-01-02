@@ -4,12 +4,15 @@
 package tracegen
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 )
@@ -157,4 +160,77 @@ func Test_Flags(t *testing.T) {
 
 	config.Flags(fs)
 	assert.Equal(t, expectedConfig, config)
+}
+
+func Test_Run_ServiceDistribution(t *testing.T) {
+	tests := []struct {
+		name     string
+		workers  int
+		services int
+		traces   int
+		expected []int
+	}{
+		{
+			name:     "single worker across four services",
+			workers:  1,
+			services: 4,
+			traces:   4,
+			expected: []int{1, 1, 1, 1},
+		},
+		{
+			name:     "four workers one trace each across four services",
+			workers:  4,
+			services: 4,
+			traces:   1,
+			expected: []int{1, 1, 1, 1},
+		},
+		{
+			name:     "two workers two traces each across four services",
+			workers:  2,
+			services: 4,
+			traces:   2,
+			expected: []int{1, 1, 1, 1},
+		},
+		{
+			name:     "three workers two traces each across four services",
+			workers:  3,
+			services: 4,
+			traces:   2,
+			expected: []int{2, 2, 1, 1},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			exporters := make([]*tracetest.InMemoryExporter, tt.services)
+			tracers := make([]trace.Tracer, tt.services)
+			for i := 0; i < tt.services; i++ {
+				exp := tracetest.NewInMemoryExporter()
+				tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exp))
+				t.Cleanup(func() {
+					assert.NoError(t, tp.Shutdown(context.Background()))
+				})
+				exporters[i] = exp
+				tracers[i] = tp.Tracer("tracegen")
+			}
+
+			cfg := &Config{
+				Workers:    tt.workers,
+				Services:   tt.services,
+				Traces:     tt.traces,
+				ChildSpans: 0,
+				Attributes: 0,
+				AttrKeys:   1,
+				AttrValues: 1,
+				Pause:      0,
+			}
+			require.NoError(t, Run(cfg, tracers, zap.NewNop()))
+
+			counts := make([]int, tt.services)
+			for i, exp := range exporters {
+				counts[i] = len(exp.GetSpans())
+			}
+			assert.ElementsMatch(t, tt.expected, counts)
+		})
+	}
 }
