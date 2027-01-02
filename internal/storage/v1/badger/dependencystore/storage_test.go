@@ -175,3 +175,63 @@ func TestDependencyReaderDependencyGraphGateDisabled(t *testing.T) {
 		}, links)
 	})
 }
+
+func TestDependencyReaderStopsWhenCancelled(t *testing.T) {
+	runFactoryTest(t, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+		span := model.Span{
+			TraceID:   model.TraceID{Low: 1, High: 1},
+			SpanID:    model.SpanID(1),
+			Process:   &model.Process{ServiceName: "frontend"},
+			StartTime: time.Now().Add(-time.Minute),
+		}
+		require.NoError(t, sw.WriteSpan(context.Background(), &span))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		links, err := dr.GetDependencies(ctx, time.Now(), time.Hour)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, links)
+	})
+}
+
+func BenchmarkGetDependencies(b *testing.B) {
+	for _, traces := range []int{1000, 10000} {
+		// inWindowPct of the traces are inside the lookback window; the rest are older.
+		for _, inWindowPct := range []int{100, 10} {
+			b.Run(fmt.Sprintf("traces=%d/inWindow=%d%%", traces, inWindowPct), func(b *testing.B) {
+				runFactoryTest(b, func(_ testing.TB, sw spanstore.Writer, dr dependencystore.Reader) {
+					now := time.Now()
+					for i := range traces {
+						st := now.Add(-time.Minute)
+						if i*100 >= traces*inWindowPct {
+							st = now.Add(-3 * time.Hour)
+						}
+						tid := model.TraceID{High: 1, Low: uint64(i)}
+						for j := range 5 {
+							s := model.Span{
+								TraceID:       tid,
+								SpanID:        model.SpanID(j + 1),
+								OperationName: "op",
+								Process:       &model.Process{ServiceName: fmt.Sprintf("svc-%d", j)},
+								StartTime:     st.Add(time.Duration(j) * time.Microsecond),
+							}
+							if j > 0 {
+								s.References = []model.SpanRef{model.NewChildOfRef(tid, model.SpanID(j))}
+							}
+							if err := sw.WriteSpan(context.Background(), &s); err != nil {
+								b.Fatal(err)
+							}
+						}
+					}
+					b.ReportAllocs()
+					b.ResetTimer()
+					for range b.N {
+						if _, err := dr.GetDependencies(context.Background(), now, time.Hour); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			})
+		}
+	}
+}
