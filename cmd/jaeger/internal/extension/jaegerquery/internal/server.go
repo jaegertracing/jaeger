@@ -237,10 +237,11 @@ func initRouter(
 		timeout: queryOpts.RequestTimeout,
 	}
 	(&apiv3.HTTPGateway{
-		QueryService: querySvc,
-		Logger:       telset.Logger,
-		Tracer:       telset.TracerProvider,
-		BasePath:     queryOpts.BasePath,
+		DependencyQuery: queryOpts.DependencyQuery,
+		QueryService:    querySvc,
+		Logger:          telset.Logger,
+		Tracer:          telset.TracerProvider,
+		BasePath:        queryOpts.BasePath,
 	}).RegisterRoutes(queryRoutes)
 
 	apiHandler.RegisterRoutes(queryRoutes)

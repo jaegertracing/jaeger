@@ -269,19 +269,10 @@ func validateMetricFilters(filters map[string]string, dims []metricstore.Dimensi
 }
 
 func (*APIHandler) deduplicateDependencies(dependencies []model.DependencyLink) []ui.DependencyLink {
-	type Key struct {
-		parent string
-		child  string
-	}
-	links := make(map[Key]uint64)
-
-	for _, l := range dependencies {
-		links[Key{l.Parent, l.Child}] += l.CallCount
-	}
-
+	links, _ := querysvc.MergeDependencies(dependencies, 0)
 	result := make([]ui.DependencyLink, 0, len(links))
-	for k, v := range links {
-		result = append(result, ui.DependencyLink{Parent: k.parent, Child: k.child, CallCount: v})
+	for _, link := range links {
+		result = append(result, ui.DependencyLink{Parent: link.Parent, Child: link.Child, CallCount: link.CallCount})
 	}
 
 	return result

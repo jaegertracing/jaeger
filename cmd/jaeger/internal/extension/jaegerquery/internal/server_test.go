@@ -1278,6 +1278,56 @@ func TestServerGRPC_RecoversFromPanic(t *testing.T) {
 	assert.Equal(t, 2, logs.FilterMessage("Recovered from panic in gRPC handler").Len())
 }
 
+func TestInitRouter_DependencyQueryLimits(t *testing.T) {
+	opts := DefaultQueryOptions()
+	opts.DependencyQuery.MaxLookback = time.Hour
+	opts.DependencyQuery.MaxResults = 1
+	svc := makeQuerySvc()
+	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
+	handler, cs, err := initRouter(t.Context(), svc.qs, nil, &opts, noBackendCaps, noopTenancyMgr(), telset)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, cs.Close()) })
+
+	const path = "/api/v3/dependencies?startTime=2026-10-26T00:00:00Z&endTime="
+	query := func(end string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path+end, http.NoBody)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	t.Run("reject one nanosecond over the limit before storage", func(t *testing.T) {
+		rec := query("2026-10-26T01:00:00.000000001Z")
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "max_lookback")
+		svc.dependencyReader.AssertNumberOfCalls(t, "GetDependencies", 0)
+	})
+
+	const end = "2026-10-26T01:00:00Z"
+	t.Run("count repeated snapshots as one pair at the exact limits", func(t *testing.T) {
+		svc.dependencyReader.On("GetDependencies", mock.Anything, mock.Anything).
+			Return([]model.DependencyLink{
+				{Parent: "frontend", Child: "backend", CallCount: 10},
+				{Parent: "frontend", Child: "backend", CallCount: 5},
+			}, nil).Once()
+		rec := query(end)
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"dependencies":[{"parent":"frontend","child":"backend","callCount":"15"}]}`, rec.Body.String())
+	})
+
+	t.Run("reject excess results without returning partial data", func(t *testing.T) {
+		svc.dependencyReader.On("GetDependencies", mock.Anything, mock.Anything).
+			Return([]model.DependencyLink{
+				{Parent: "frontend", Child: "backend", CallCount: 10},
+				{Parent: "backend", Child: "frontend", CallCount: 5},
+			}, nil).Once()
+		rec := query(end)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Contains(t, rec.Body.String(), "max_results")
+		assert.NotContains(t, rec.Body.String(), "frontend")
+	})
+}
+
 func TestInitRouter_HeaderForwarding(t *testing.T) {
 	telset := initTelSet(zaptest.NewLogger(t), nooptrace.NewTracerProvider())
 	traceReader := &tracestoremocks.Reader{}

@@ -93,6 +93,10 @@ var (
 			path:   "/api/v3/operations?service=svc",
 		},
 		{
+			method: http.MethodGet,
+			path:   "/api/v3/dependencies?startTime=1970-01-01T00:00:00Z&endTime=1970-01-02T00:00:00Z",
+		},
+		{
 			method: http.MethodPost,
 			path:   archivePath,
 		},

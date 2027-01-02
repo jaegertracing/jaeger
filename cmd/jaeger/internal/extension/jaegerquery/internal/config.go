@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/collector/config/configoptional"
 	"go.opentelemetry.io/collector/featuregate"
 
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/apiv3"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
 	"github.com/jaegertracing/jaeger/internal/headerforwarding"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
@@ -77,6 +78,8 @@ type QueryOptions struct {
 	// RequestTimeout is the maximum duration of one request to the query API over HTTP or gRPC.
 	// A client can set a shorter deadline for its request but not a longer one.
 	RequestTimeout time.Duration `mapstructure:"request_timeout"`
+	// DependencyQuery limits the time range and response size of GET /api/v3/dependencies.
+	DependencyQuery apiv3.DependencyQueryConfig `mapstructure:"dependency_query"`
 	// EnableTracing determines whether traces will be emitted by jaeger-query.
 	EnableTracing bool `mapstructure:"enable_tracing"`
 	// HTTP holds the HTTP configuration that the query service uses to serve requests.
@@ -97,6 +100,7 @@ const DefaultRequestTimeout = 60 * time.Second
 
 func DefaultQueryOptions() QueryOptions {
 	return QueryOptions{
+		DependencyQuery:    apiv3.DefaultDependencyQueryConfig(),
 		MaxClockSkewAdjust: 0, // disabled by default
 		RequestTimeout:     DefaultRequestTimeout,
 		AI: configoptional.Default(jaegerai.Config{

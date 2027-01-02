@@ -596,6 +596,29 @@ func (qs QueryService) GetDependencies(ctx context.Context, endTs time.Time, loo
 	})
 }
 
+// MergeDependencies sums snapshots for each directed service pair in first-seen
+// order. A positive limit bounds the number of distinct pairs. If another pair
+// would exceed it, the result is nil and ok is false.
+func MergeDependencies(deps []model.DependencyLink, limit int) (links []model.DependencyLink, ok bool) {
+	type pair struct{ parent, child string }
+	indices := make(map[pair]int)
+	for _, dep := range deps {
+		key := pair{dep.Parent, dep.Child}
+		if i, found := indices[key]; found {
+			links[i].CallCount += dep.CallCount
+			continue
+		}
+		if limit > 0 && len(links) == limit {
+			return nil, false
+		}
+		indices[key] = len(links)
+		links = append(links, model.DependencyLink{
+			Parent: dep.Parent, Child: dep.Child, CallCount: dep.CallCount,
+		})
+	}
+	return links, true
+}
+
 func (qs QueryService) receiveTraces(
 	seq iter.Seq2[[]ptrace.Traces, error],
 	yield func([]ptrace.Traces, error) bool,

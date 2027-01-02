@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gogo/protobuf/jsonpb"
 	"github.com/gogo/protobuf/proto"
@@ -32,21 +33,46 @@ import (
 )
 
 const (
-	routeGetTrace      = "/api/v3/traces/{" + paramTraceID + "}"
-	routeFindTraces    = "/api/v3/traces"
-	routeFindSummaries = "/api/v3/trace-summaries"
-	routeFindSpans     = "/api/v3/spans"
-	routeGetServices   = "/api/v3/services"
-	routeGetOperations = "/api/v3/operations"
-	routeCapabilities  = "/api/v3/capabilities"
+	routeGetTrace        = "/api/v3/traces/{" + paramTraceID + "}"
+	routeFindTraces      = "/api/v3/traces"
+	routeFindSummaries   = "/api/v3/trace-summaries"
+	routeFindSpans       = "/api/v3/spans"
+	routeGetServices     = "/api/v3/services"
+	routeGetOperations   = "/api/v3/operations"
+	routeCapabilities    = "/api/v3/capabilities"
+	routeGetDependencies = "/api/v3/dependencies"
 )
+
+// DependencyQueryConfig bounds requests to GET /api/v3/dependencies.
+type DependencyQueryConfig struct {
+	MaxLookback time.Duration `mapstructure:"max_lookback"`
+	MaxResults  int           `mapstructure:"max_results"`
+}
+
+func DefaultDependencyQueryConfig() DependencyQueryConfig {
+	return DependencyQueryConfig{
+		MaxLookback: 30 * 24 * time.Hour,
+		MaxResults:  10_000,
+	}
+}
+
+func (c DependencyQueryConfig) Validate() error {
+	if c.MaxLookback <= 0 {
+		return errors.New("max_lookback must be positive")
+	}
+	if c.MaxResults <= 0 {
+		return errors.New("max_results must be positive")
+	}
+	return nil
+}
 
 // HTTPGateway exposes APIv3 HTTP endpoints.
 type HTTPGateway struct {
-	QueryService QueryService
-	Logger       *zap.Logger
-	Tracer       trace.TracerProvider
-	BasePath     string
+	QueryService    QueryService
+	Logger          *zap.Logger
+	Tracer          trace.TracerProvider
+	BasePath        string
+	DependencyQuery DependencyQueryConfig
 }
 
 // httpRouter is an interface and not *http.ServeMux because the server registers these routes
@@ -73,6 +99,7 @@ func (h *HTTPGateway) RegisterRoutes(router httpRouter) {
 	h.addRoute(router, h.getServices, routeGetServices, http.MethodGet)
 	h.addRoute(router, h.getOperations, routeGetOperations, http.MethodGet)
 	h.addRoute(router, h.getCapabilities, routeCapabilities, http.MethodGet)
+	h.addRoute(router, h.getDependencies, routeGetDependencies, http.MethodGet)
 }
 
 // addRoute adds a new endpoint to the router with given path and handler function.
@@ -375,4 +402,54 @@ func (h *HTTPGateway) getCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.marshalResponse(&api_v3.GetCapabilitiesResponse{Search: toSearchCapabilities(caps)}, w, r)
+}
+
+// getDependencies serves GET /api/v3/dependencies, the HTTP counterpart of the
+// GetDependencies RPC. Both startTime and endTime are required RFC3339Nano
+// timestamps; endTime must be strictly after startTime.
+func (h *HTTPGateway) getDependencies(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+
+	startTime, err := parseTimeQueryParam(q.Get(paramStartTime), paramStartTime)
+	if h.tryHandleError(w, err, http.StatusBadRequest) {
+		return
+	}
+
+	endTime, err := parseTimeQueryParam(q.Get(paramEndTime), paramEndTime)
+	if h.tryHandleError(w, err, http.StatusBadRequest) {
+		return
+	}
+
+	if startTime.IsZero() {
+		h.tryHandleError(w, fmt.Errorf("parameter %s is required", paramStartTime), http.StatusBadRequest)
+		return
+	}
+
+	if endTime.IsZero() {
+		h.tryHandleError(w, fmt.Errorf("parameter %s is required", paramEndTime), http.StatusBadRequest)
+		return
+	}
+
+	if !endTime.After(startTime) {
+		h.tryHandleError(w, fmt.Errorf("parameter %s must be after %s", paramEndTime, paramStartTime), http.StatusBadRequest)
+		return
+	}
+
+	// Compare timestamps before subtracting: Time.Sub saturates for ranges
+	// that cannot be represented by a time.Duration.
+	if startTime.Before(endTime.Add(-h.DependencyQuery.MaxLookback)) {
+		h.tryHandleError(w, fmt.Errorf("time range exceeds max_lookback of %s", h.DependencyQuery.MaxLookback), http.StatusBadRequest)
+		return
+	}
+
+	deps, err := h.QueryService.GetDependencies(r.Context(), endTime, endTime.Sub(startTime))
+	if h.tryHandleError(w, err, backendFailureStatus(r.Context())) {
+		return
+	}
+	resp, err := dependenciesResponse(deps, h.DependencyQuery.MaxResults)
+	if h.tryHandleError(w, err, http.StatusBadRequest) {
+		return
+	}
+
+	h.marshalResponse(resp, w, r)
 }

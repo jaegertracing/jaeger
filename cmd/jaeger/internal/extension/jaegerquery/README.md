@@ -18,6 +18,36 @@ The optional `storage_extension` setting holds the ID of the `jaeger_storage` ex
 
 The `request_timeout` setting limits the duration of one request to the query API, over HTTP or gRPC. The default is `60s`, and the value must be above 0. A client can set a shorter deadline for its own request. A request that is stopped at its deadline fails with the gRPC status `DEADLINE_EXCEEDED` or the HTTP status 504. A request can last longer than the limit when the storage backend does not stop its query at the deadline. On ClickHouse, a limit above `5m` gives more time only to a query that is sent over HTTP and starts to return its response within 5 minutes, because the driver fails every other query after that time. The setting does not apply to the UI, the AI and MCP endpoints, the OTLP proxy, or the gRPC health and reflection services.
 
+### HTTP dependency queries
+
+`GET /api/v3/dependencies` requires two RFC3339 timestamps, `startTime` and
+`endTime`. The end must be later than the start. To query one day, use
+`/api/v3/dependencies?startTime=2026-10-26T00:00:00Z&endTime=2026-10-27T00:00:00Z`.
+
+The storage backend determines whether records exactly at either boundary
+are included. Adjacent queries can count a record twice or miss it.
+See [RFC 0027](../../../../../docs/rfc/0027-time-range-semantics.md) for backend differences.
+
+Both this endpoint and the v3 `GetDependencies` gRPC method sum call counts
+across snapshots for each parent-child pair. Calls in the opposite direction
+count as a separate pair.
+
+The following defaults apply only to this HTTP endpoint. Each setting must be positive.
+
+```yaml
+jaeger_query:
+  dependency_query:
+    max_lookback: 720h
+    max_results: 10000
+```
+
+- `max_lookback` limits the width of the requested time range. A wider request
+  returns HTTP 400 before Jaeger queries storage.
+- `max_results` limits the number of distinct parent-child pairs in a response.
+  If the pair count exceeds the limit, Jaeger returns HTTP 400 with no partial
+  results. Retry with a narrower time range.
+  The storage reader still loads the matching links before Jaeger counts pairs.
+
 ## Authentication and data policy
 
 `jaeger-query` has no login of its own. The deployment pattern that gives it per-user
