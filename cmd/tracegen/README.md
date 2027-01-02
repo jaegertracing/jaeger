@@ -6,10 +6,10 @@ Traces are produced concurrently from one or more worker goroutines. Run with `-
 The binary is available from the Releases page, as well as a Docker image:
 
 ```sh
-$ docker run jaegertracing/jaeger-tracegen -service abcd -traces 10
+$ docker run cr.jaegertracing.io/jaegertracing/jaeger-tracegen -service abcd -traces 10
 ```
 
-The generator can be configured to export traces in different formats, via `-exporter` flag.
+The generator can be configured to export traces in different formats, via the `-trace-exporter` flag: `otlp-http` (the default, an alias of `otlp`), `otlp-grpc`, or `stdout`.
 By default, the exporters send data to `localhost`. If running in a container, this refers
 to the networking namespace of the container itself, so to export to another container,
 the exporters need to be provided with appropriate location.
