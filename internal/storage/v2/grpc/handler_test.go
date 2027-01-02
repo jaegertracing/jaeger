@@ -126,11 +126,11 @@ func TestHandler_GetTraces(t *testing.T) {
 				sendErr: test.sendErr,
 			}
 			err := server.GetTraces(&storage.GetTracesRequest{
-				Query: []*storage.GetTraceParams{
+				TraceIds: []*storage.GetTraceParams{
 					{
-						TraceId:   []byte{1},
-						StartTime: start,
-						EndTime:   end,
+						TraceId:       []byte{1},
+						StartTimeHint: start,
+						EndTimeHint:   end,
 					},
 				},
 			}, stream)
@@ -170,11 +170,11 @@ func TestHandler_GetTraces_EightByteTraceID(t *testing.T) {
 	server := NewHandler(reader, writer, depReader)
 	stream := &testStream{}
 	err := server.GetTraces(&storage.GetTracesRequest{
-		Query: []*storage.GetTraceParams{
+		TraceIds: []*storage.GetTraceParams{
 			{
-				TraceId:   []byte{1, 2, 3, 4, 5, 6, 7, 8},
-				StartTime: start,
-				EndTime:   end,
+				TraceId:       []byte{1, 2, 3, 4, 5, 6, 7, 8},
+				StartTimeHint: start,
+				EndTimeHint:   end,
 			},
 		},
 	}, stream)

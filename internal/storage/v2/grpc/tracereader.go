@@ -81,18 +81,18 @@ func (tr *TraceReader) GetTraces(
 	traceIDs ...tracestore.GetTraceParams,
 ) iter.Seq2[[]ptrace.Traces, error] {
 	return func(yield func([]ptrace.Traces, error) bool) {
-		query := []*storage.GetTraceParams{}
+		params := []*storage.GetTraceParams{}
 		for _, traceID := range traceIDs {
-			query = append(query, &storage.GetTraceParams{
-				TraceId:   traceID.TraceID[:],
-				StartTime: traceID.Start,
-				EndTime:   traceID.End,
+			params = append(params, &storage.GetTraceParams{
+				TraceId:       traceID.TraceID[:],
+				StartTimeHint: traceID.Start,
+				EndTimeHint:   traceID.End,
 			})
 		}
 		rpcCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stream, err := tr.client.GetTraces(rpcCtx, &storage.GetTracesRequest{
-			Query: query,
+			TraceIds: params,
 		})
 		if err != nil {
 			yield(nil, fmt.Errorf("failed to execute GetTraces: %w", err))
