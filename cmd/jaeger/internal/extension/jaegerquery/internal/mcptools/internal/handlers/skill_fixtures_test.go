@@ -24,7 +24,8 @@ import (
 const (
 	skillFixtureDir = "testdata/skills"
 	// Large enough that no fixture is truncated: these tests are about what the
-	// tools report, not about the per-request cap.
+	// tools report, not about the per-request cap. get_trace_topology does not use
+	// it, because the skills call that tool without max_spans.
 	skillFixtureSpanLimit = 200
 )
 
@@ -78,16 +79,16 @@ func skillFixtureNames(t *testing.T) []string {
 	return names
 }
 
+// topologyOf calls get_trace_topology the way the skills do, without max_spans, so the
+// fixtures run at the tool's default and a lower default that cuts one fails here.
 func topologyOf(t *testing.T, name string) (types.GetTraceTopologyOutput, skillFixture) {
 	t.Helper()
 	traces, manifest := loadSkillFixture(t, name)
-	h := &getTraceTopologyHandler{
-		queryService:             newMockYieldingTraces(traces),
-		maxSpanDetailsPerRequest: skillFixtureSpanLimit,
-	}
+	h := &getTraceTopologyHandler{queryService: newMockYieldingTraces(traces)}
 	_, out, err := h.handle(context.Background(), &mcp.CallToolRequest{},
 		types.GetTraceTopologyInput{TraceID: manifest.TraceID})
 	require.NoError(t, err)
+	require.False(t, out.Truncated, "the default max_spans must return the whole fixture")
 	return out, manifest
 }
 

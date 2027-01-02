@@ -15,6 +15,7 @@ const (
 	DefaultServerName               = "jaeger"
 	DefaultMaxSpanDetailsPerRequest = 20
 	DefaultMaxSearchResults         = 100
+	DefaultMaxTopologySpans         = 1000
 	DefaultMaxReadFileSize          = 512 * 1024
 
 	// Upper bounds an operator may raise a tunable to, preserved from the
@@ -24,6 +25,7 @@ const (
 	// default cannot drift apart.
 	MaxSpanDetailsPerRequestLimit = 100
 	MaxSearchResultsLimit         = 1000
+	MaxTopologySpansLimit         = 10000
 	MaxReadFileSizeLimit          = 10 * 1024 * 1024
 )
 
@@ -36,6 +38,8 @@ type ServerParams struct {
 	ServerVersion            string
 	MaxSpanDetailsPerRequest int
 	MaxSearchResults         uint32
+	// MaxTopologySpans caps the max_spans an agent may ask get_trace_topology for.
+	MaxTopologySpans int
 	// MaxReadFileSize bounds the size (bytes) of a file served by read_skill.
 	MaxReadFileSize int64
 	// CustomSkillsFS is the operator's skills directory (ai.skills_dir),
@@ -84,6 +88,7 @@ func DefaultServerParams() ServerParams {
 		ServerVersion:            ver,
 		MaxSpanDetailsPerRequest: DefaultMaxSpanDetailsPerRequest,
 		MaxSearchResults:         DefaultMaxSearchResults,
+		MaxTopologySpans:         DefaultMaxTopologySpans,
 		MaxReadFileSize:          DefaultMaxReadFileSize,
 	}
 }

@@ -6,6 +6,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"iter"
 	"testing"
 	"time"
@@ -706,8 +707,8 @@ func TestGetTraceTopologyHandler_Handle_LimitEnforced(t *testing.T) {
 	// Set limit to 3: the full trace is walked (for the count and correct
 	// roots-first ordering) but only the first 3 spans are emitted.
 	handler := &getTraceTopologyHandler{
-		queryService:             mock,
-		maxSpanDetailsPerRequest: 3,
+		queryService:     mock,
+		maxTopologySpans: 3,
 	}
 
 	input := types.GetTraceTopologyInput{TraceID: traceID}
@@ -718,6 +719,7 @@ func TestGetTraceTopologyHandler_Handle_LimitEnforced(t *testing.T) {
 	assert.Len(t, output.Spans, 3)
 	// TotalSpanCount must reflect the full trace size so callers can detect truncation.
 	assert.Equal(t, 6, output.TotalSpanCount)
+	assert.True(t, output.Truncated)
 	// The root must be emitted first; truncation should drop trailing leaves, not the root.
 	assert.Equal(t, "root", output.Spans[0].SpanName)
 }
@@ -743,8 +745,8 @@ func TestGetTraceTopologyHandler_Handle_LimitPreservesRootWhenLast(t *testing.T)
 	mock := newMockYieldingTraces(testTrace)
 
 	handler := &getTraceTopologyHandler{
-		queryService:             mock,
-		maxSpanDetailsPerRequest: 3,
+		queryService:     mock,
+		maxTopologySpans: 3,
 	}
 
 	input := types.GetTraceTopologyInput{TraceID: traceID}
@@ -776,8 +778,8 @@ func TestGetTraceTopologyHandler_Handle_LimitDropsLaterRoot(t *testing.T) {
 	mock := newMockYieldingTraces(testTrace)
 
 	handler := &getTraceTopologyHandler{
-		queryService:             mock,
-		maxSpanDetailsPerRequest: 3,
+		queryService:     mock,
+		maxTopologySpans: 3,
 	}
 
 	input := types.GetTraceTopologyInput{TraceID: traceID}
@@ -800,8 +802,8 @@ func TestGetTraceTopologyHandler_Handle_ParentCycle(t *testing.T) {
 		{spanID: "spanB01", parentSpanID: "spanA01", operation: "b"},
 	}
 	handler := &getTraceTopologyHandler{
-		queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
-		maxSpanDetailsPerRequest: 20,
+		queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
+		maxTopologySpans: 20,
 	}
 
 	input := types.GetTraceTopologyInput{TraceID: testTraceID}
@@ -820,8 +822,8 @@ func TestGetTraceTopologyHandler_Handle_SelfParent(t *testing.T) {
 		{spanID: "spanA01", parentSpanID: "spanA01", operation: "a"},
 	}
 	handler := &getTraceTopologyHandler{
-		queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
-		maxSpanDetailsPerRequest: 20,
+		queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
+		maxTopologySpans: 20,
 	}
 
 	input := types.GetTraceTopologyInput{TraceID: testTraceID}
@@ -862,8 +864,8 @@ func TestGetTraceTopologyHandler_Handle_UnreachedSpans(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := &getTraceTopologyHandler{
-				queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
-				maxSpanDetailsPerRequest: tt.maxSpans,
+				queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
+				maxTopologySpans: tt.maxSpans,
 			}
 
 			input := types.GetTraceTopologyInput{TraceID: testTraceID, Depth: tt.depth}
@@ -922,8 +924,8 @@ func TestGetTraceTopologyHandler_Handle_UnreachedSpansTruncatedChildren(t *testi
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			handler := &getTraceTopologyHandler{
-				queryService:             newMockYieldingTraces(createTestTraceWithSpans(testTraceID, tt.spans)),
-				maxSpanDetailsPerRequest: 20,
+				queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, tt.spans)),
+				maxTopologySpans: 20,
 			}
 
 			input := types.GetTraceTopologyInput{TraceID: testTraceID, Depth: tt.depth}
@@ -984,8 +986,8 @@ func TestGetTraceTopologyHandler_Handle_UnreachedSpansStartTimeOrder(t *testing.
 		t.Run(tt.name, func(t *testing.T) {
 			td := withStartOrder(createTestTraceWithSpans(testTraceID, tt.spans), tt.startOrder...)
 			handler := &getTraceTopologyHandler{
-				queryService:             newMockYieldingTraces(td),
-				maxSpanDetailsPerRequest: 20,
+				queryService:     newMockYieldingTraces(td),
+				maxTopologySpans: 20,
 			}
 
 			input := types.GetTraceTopologyInput{TraceID: testTraceID}
@@ -1024,4 +1026,104 @@ func withStartOrder(td ptrace.Traces, spanIDs ...string) ptrace.Traces {
 		}
 	}
 	return td
+}
+
+// chainOfSpans returns a root followed by n-1 children of it.
+func chainOfSpans(n int) []spanConfig {
+	spans := []spanConfig{{spanID: "root001", operation: "root"}}
+	for i := 1; i < n; i++ {
+		spans = append(spans, spanConfig{spanID: fmt.Sprintf("s%06d", i), parentSpanID: "root001", operation: "child"})
+	}
+	return spans
+}
+
+func TestGetTraceTopologyHandler_Handle_MaxSpans(t *testing.T) {
+	tests := []struct {
+		name             string
+		traceSpans       int
+		maxTopologySpans int
+		maxSpans         int
+		expectedSpans    int
+		expectedTrunc    bool
+	}{
+		{name: "default without a server cap", traceSpans: 250, expectedSpans: defaultTopologySpans, expectedTrunc: true},
+		{name: "request without a server cap is not reduced", traceSpans: 250, maxSpans: 5000, expectedSpans: 250},
+		{name: "default under the server cap", traceSpans: 250, maxTopologySpans: 1000, expectedSpans: defaultTopologySpans, expectedTrunc: true},
+		{name: "default returns a smaller trace whole", traceSpans: 40, maxTopologySpans: 1000, expectedSpans: 40},
+		{name: "server cap below the default", traceSpans: 250, maxTopologySpans: 50, expectedSpans: 50, expectedTrunc: true},
+		{name: "larger request", traceSpans: 250, maxTopologySpans: 1000, maxSpans: 300, expectedSpans: 250},
+		{name: "request above the server cap is reduced", traceSpans: 250, maxTopologySpans: 220, maxSpans: 300, expectedSpans: 220, expectedTrunc: true},
+		{name: "smaller request", traceSpans: 250, maxTopologySpans: 1000, maxSpans: 5, expectedSpans: 5, expectedTrunc: true},
+		{name: "request equal to the trace size", traceSpans: 5, maxTopologySpans: 1000, maxSpans: 5, expectedSpans: 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &getTraceTopologyHandler{
+				queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, chainOfSpans(tt.traceSpans))),
+				maxTopologySpans: tt.maxTopologySpans,
+			}
+
+			input := types.GetTraceTopologyInput{TraceID: testTraceID, MaxSpans: tt.maxSpans}
+			_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.traceSpans, output.TotalSpanCount)
+			assert.Len(t, output.Spans, tt.expectedSpans)
+			assert.Equal(t, tt.expectedTrunc, output.Truncated)
+			assert.Equal(t, "root", output.Spans[0].SpanName)
+		})
+	}
+}
+
+// TestGetTraceTopologyHandler_Handle_TruncatedIgnoresDepthCut covers max_spans left at the
+// default, equal to what the depth cut returns, and above the whole trace.
+func TestGetTraceTopologyHandler_Handle_TruncatedIgnoresDepthCut(t *testing.T) {
+	handler := &getTraceTopologyHandler{
+		queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, chainOfSpans(5))),
+		maxTopologySpans: 1000,
+	}
+
+	for _, maxSpans := range []int{0, 1, 50} {
+		input := types.GetTraceTopologyInput{TraceID: testTraceID, Depth: 1, MaxSpans: maxSpans}
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+
+		require.NoError(t, err)
+		require.Len(t, output.Spans, 1)
+		assert.Equal(t, 4, output.Spans[0].TruncatedChildren)
+		assert.False(t, output.Truncated, "max_spans=%d: a depth cut is reported by truncated_children, not truncated", maxSpans)
+	}
+}
+
+// TestGetTraceTopologyHandler_Handle_TruncatedAtUnreachedSpans covers a cap that the
+// tree fills exactly while a parent cycle is still left: the cycle is cut, not the tree.
+func TestGetTraceTopologyHandler_Handle_TruncatedAtUnreachedSpans(t *testing.T) {
+	spanConfigs := []spanConfig{
+		{spanID: "root001", operation: "root"},
+		{spanID: "root002", parentSpanID: "root001", operation: "child"},
+		{spanID: "spanA01", parentSpanID: "spanB01", operation: "a"},
+		{spanID: "spanB01", parentSpanID: "spanA01", operation: "b"},
+	}
+	handler := &getTraceTopologyHandler{
+		queryService:     newMockYieldingTraces(createTestTraceWithSpans(testTraceID, spanConfigs)),
+		maxTopologySpans: 1000,
+	}
+
+	for maxSpans, expectedTrunc := range map[int]bool{2: true, 4: false} {
+		input := types.GetTraceTopologyInput{TraceID: testTraceID, MaxSpans: maxSpans}
+		_, output, err := handler.handle(context.Background(), &mcp.CallToolRequest{}, input)
+
+		require.NoError(t, err)
+		assert.Len(t, output.Spans, maxSpans)
+		assert.Equal(t, expectedTrunc, output.Truncated, "max_spans=%d", maxSpans)
+	}
+}
+
+func TestGetTraceTopologyHandler_Handle_NegativeMaxSpans(t *testing.T) {
+	handler := NewGetTraceTopologyHandler(nil, 1000)
+
+	input := types.GetTraceTopologyInput{TraceID: testTraceID, MaxSpans: -1}
+	_, _, err := handler(context.Background(), &mcp.CallToolRequest{}, input)
+
+	require.ErrorContains(t, err, "max_spans must not be negative")
 }
