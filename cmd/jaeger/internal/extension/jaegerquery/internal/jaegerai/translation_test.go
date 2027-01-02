@@ -224,6 +224,61 @@ func TestFlattenToolResultContentSkipsNonMapBlocks(t *testing.T) {
 		"with no concatenable text blocks the helper should JSON-encode the whole envelope")
 }
 
+func TestFlattenToolResultContentReturnsEmptyForEmptyTextBlocks(t *testing.T) {
+	tests := []struct {
+		name     string
+		envelope map[string]any
+		want     string
+	}{
+		{
+			name: "single empty text block",
+			envelope: map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": ""}},
+			},
+			want: "",
+		},
+		{
+			name: "multiple empty text blocks do not join into newline",
+			envelope: map[string]any{
+				"content": []any{
+					map[string]any{"type": "text", "text": ""},
+					map[string]any{"type": "text", "text": ""},
+				},
+			},
+			want: "",
+		},
+		{
+			name: "empty text block mixed with non-empty text block",
+			envelope: map[string]any{
+				"content": []any{
+					map[string]any{"type": "text", "text": ""},
+					map[string]any{"type": "text", "text": "ok"},
+				},
+			},
+			want: "ok",
+		},
+		{
+			name: "whitespace-only text block is preserved",
+			envelope: map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": "   "}},
+			},
+			want: "   ",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, flattenToolResultContent(tt.envelope))
+		})
+	}
+}
+
+func TestFlattenToolResultContentJSONEncodesNonTextBlocks(t *testing.T) {
+	envelope := map[string]any{
+		"content": []any{map[string]any{"type": "image", "data": "abc"}},
+	}
+	assert.JSONEq(t, `{"content":[{"type":"image","data":"abc"}]}`, flattenToolResultContent(envelope))
+}
+
 func TestFlattenToolResultContentFallsBackOnMarshalError(t *testing.T) {
 	// Non-envelope inputs go straight to json.Marshal. When that fails
 	// (e.g. channels) the helper renders the value via fmt.Sprintf so the
@@ -243,6 +298,11 @@ func TestStripUIToolPrefixStripsRealName(t *testing.T) {
 func TestStripUIToolPrefixPassesThroughUnprefixed(t *testing.T) {
 	assert.Equal(t, "find_traces", stripUIToolPrefix("find_traces"),
 		"built-in MCP tool names must not be touched")
+}
+
+func TestStripUIToolPrefixFallsBackOnEmptyName(t *testing.T) {
+	assert.Equal(t, "unknown", stripUIToolPrefix(""),
+		"an empty tool name must fall back to \"unknown\" so AG-UI TOOL_CALL_START validates")
 }
 
 func TestStripUIToolPrefixFallsBackOnEmptyStrip(t *testing.T) {

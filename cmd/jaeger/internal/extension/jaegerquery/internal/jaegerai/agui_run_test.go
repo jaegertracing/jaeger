@@ -788,6 +788,39 @@ func TestACPClientSessionUpdateToolCallStripsUIPrefixForName(t *testing.T) {
 		"contextual tool names must have %q stripped before being sent to the frontend", UIToolPrefix)
 }
 
+func TestACPClientSessionUpdateEmptyToolTitleFinishesRun(t *testing.T) {
+	rec := httptest.NewRecorder()
+	run := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+	run.startRun()
+	require.NoError(t, newACPClient(run).SessionUpdate(context.Background(), acp.SessionNotification{
+		Update: acp.SessionUpdate{ToolCall: &acp.SessionUpdateToolCall{ToolCallId: "tool-1"}},
+	}))
+	run.finishRun("end_turn")
+	events := parseSSEEvents(t, rec.Body.String())
+	require.Equal(t, []string{"RUN_STARTED", "TOOL_CALL_START", "RUN_FINISHED"}, eventTypes(events))
+	assert.Equal(t, "unknown", events[1]["toolCallName"])
+}
+
+func TestACPClientSessionUpdateEmptyToolResultFinishesRun(t *testing.T) {
+	for _, rawOutput := range []any{
+		map[string]any{"content": []any{map[string]any{"type": "text", "text": ""}}},
+		map[string]any{"content": []any{map[string]any{"type": "text", "text": ""}, map[string]any{"type": "text", "text": ""}}},
+	} {
+		rec := httptest.NewRecorder()
+		run := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
+		run.startRun()
+		completed := acp.ToolCallStatusCompleted
+		require.NoError(t, newACPClient(run).SessionUpdate(context.Background(), acp.SessionNotification{
+			Update: acp.SessionUpdate{ToolCallUpdate: &acp.SessionToolCallUpdate{
+				ToolCallId: "tool-1", RawOutput: rawOutput, Status: &completed,
+			}},
+		}))
+		run.finishRun("end_turn")
+		assert.Equal(t, []string{"RUN_STARTED", "TOOL_CALL_END", "RUN_FINISHED"},
+			eventTypes(parseSSEEvents(t, rec.Body.String())))
+	}
+}
+
 func TestACPClientSessionUpdateToolCallUpdateEmitsResultAndEnd(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c := newAGUIRun(context.Background(), rec, "thread-1", "run-1")
