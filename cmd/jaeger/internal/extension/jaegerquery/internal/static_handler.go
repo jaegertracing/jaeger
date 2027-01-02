@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,6 +31,8 @@ var (
 	configJsPattern     = regexp.MustCompile(`(?im)^\s*//\s*JAEGER_CONFIG_JS.*\n.*`)
 	versionPattern      = regexp.MustCompile("JAEGER_VERSION *= *DEFAULT_VERSION;")
 	capabilitiesPattern = regexp.MustCompile("JAEGER_BACKEND_CAPABILITIES *= *DEFAULT_BACKEND_CAPABILITIES;")
+	// headTagPattern matches the opening <head> tag, after which serveSPA inserts a <base>.
+	headTagPattern = regexp.MustCompile(`(?i)<head(\s[^>]*)?>`)
 )
 
 // uiConfigReloadInterval is the TTL on the cached UI config: deriveIndexHTML
@@ -177,8 +181,8 @@ func (h *staticAssetsHandler) getUIConfig() *loadedConfig {
 // capabilities. Called per request so values that can change at runtime are
 // always current.
 //
-// The <base href> is not injected here. The UI detects its own mount-point
-// prefix at page-load time via an inline script in index.html (see ADR-009).
+// The <base href> is not injected here, since it depends on the request path;
+// serveSPA adds it (see ADR-009).
 func (h *staticAssetsHandler) deriveIndexHTML(r *http.Request) []byte {
 	out := h.indexHTMLRaw
 	if cfg := h.getUIConfig(); cfg != nil {
@@ -287,11 +291,81 @@ func (h *staticAssetsHandler) registerRoutes(router *http.ServeMux) {
 }
 
 func (h *staticAssetsHandler) serveSPA(w http.ResponseWriter, r *http.Request) {
+	segments := segmentsBelowMount(h.basePath, r.URL.EscapedPath())
+	// The UI's pages never sit under a static directory below the mount point, so a
+	// request there is an asset URL resolved against the wrong base, such as
+	// /trace/static/index.js. Answering it with index.html would only hide the mistake.
+	if isUnderStaticDir(segments) {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// The page carries capabilities decided for this caller, so a shared cache must
 	// not hand one caller's page to another. The assets under /static stay cacheable.
 	w.Header().Set("Cache-Control", "no-store")
-	_, _ = w.Write(h.deriveIndexHTML(r))
+	depth := max(len(segments)-1, 0)
+	_, _ = w.Write(insertBaseHref(h.deriveIndexHTML(r), relativeBaseHref(depth)))
+}
+
+// segmentsBelowMount splits escapedPath into the path segments below the UI's mount
+// point. The mount point is removed one segment at a time, comparing each request
+// segment unescaped with the configured basePath, so that a prefix such as /café
+// matches the /caf%C3%A9 a browser sends. The segments that remain stay escaped, so
+// an encoded slash (%2F) inside one does not split it.
+func segmentsBelowMount(basePath, escapedPath string) []string {
+	segments := strings.Split(strings.TrimPrefix(escapedPath, "/"), "/")
+	for _, want := range strings.Split(strings.Trim(basePath, "/"), "/") {
+		if want == "" || len(segments) == 0 {
+			break
+		}
+		got, err := url.PathUnescape(segments[0])
+		if err != nil || got != want {
+			break
+		}
+		segments = segments[1:]
+	}
+	return segments
+}
+
+// pathDepth returns how many directories below the UI's mount point the document at
+// escapedPath is, e.g. 1 for /trace/{id}.
+func pathDepth(basePath, escapedPath string) int {
+	return max(len(segmentsBelowMount(basePath, escapedPath))-1, 0)
+}
+
+// isUnderStaticDir reports whether a directory among segments, below the mount
+// point and above the last segment, is named static.
+func isUnderStaticDir(segments []string) bool {
+	for _, segment := range segments[:max(len(segments)-1, 0)] {
+		if name, err := url.PathUnescape(segment); err == nil && name == "static" {
+			return true
+		}
+	}
+	return false
+}
+
+// relativeBaseHref returns the UI's mount point as a URL relative to a document
+// depth directories below it, e.g. "../" for /trace/{id}. Being relative, it
+// resolves correctly behind a proxy that adds a prefix this server never sees.
+func relativeBaseHref(depth int) string {
+	if depth == 0 {
+		return "./"
+	}
+	return strings.Repeat("../", depth)
+}
+
+// insertBaseHref inserts <base href> right after the opening <head> tag. The
+// UI's inline script also adds a <base>, but only once it runs, which is after
+// the browser's preload scanner has already resolved the relative asset URLs
+// in <head> against the document URL. A <base> present in the markup is seen
+// by the scanner, and being first it is also the one the UI reads.
+func insertBaseHref(html []byte, href string) []byte {
+	loc := headTagPattern.FindIndex(html)
+	if loc == nil {
+		return html
+	}
+	tag := []byte(`<base href="` + href + `" />`)
+	return slices.Concat(html[:loc[1]], tag, html[loc[1]:])
 }
 
 // Close is a no-op; the handler holds no resources that need explicit
