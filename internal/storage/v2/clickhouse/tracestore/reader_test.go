@@ -745,7 +745,7 @@ func TestBuildFindTraceIDsQuery_DefaultSearchDepthExceedsMax(t *testing.T) {
 	_, _, err := reader.buildFindTraceIDsQuery(context.Background(), tracestore.TraceQueryParams{
 		Attributes: pcommon.NewMap(),
 	})
-	require.EqualError(t, err, "search depth 1001 exceeds maximum allowed 1000")
+	require.EqualError(t, err, "invalid query: search depth 1001 exceeds maximum allowed 1000")
 }
 
 func TestFindTraceIDs(t *testing.T) {
@@ -827,6 +827,7 @@ func TestFindTraceIDs_SearchDepthExceedsMax(t *testing.T) {
 		SearchDepth: 10000,
 	})
 	_, err := flattenPageChunks(iter)
+	require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
 	require.ErrorContains(t, err, "search depth 10000 exceeds maximum allowed 1000")
 }
 

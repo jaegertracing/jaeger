@@ -625,7 +625,7 @@ func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 		},
 
 		"search depth above the maximum": {
-			query:   window(TraceQueryParams{SearchDepth: tracestore.MaxSearchDepth + 1}),
+			query:   window(TraceQueryParams{SearchDepth: DefaultMaxTracesPerPage + 1}),
 			wantErr: "search depth must be in [0, 10000]",
 		},
 	}
@@ -644,7 +644,7 @@ func TestFindTraces_EnvelopeIsSettledOnce(t *testing.T) {
 	}{
 		"an unset search depth gets the default": {depth: 0, want: DefaultSearchDepth},
 		"an explicit search depth is kept":       {depth: 42, want: 42},
-		"the maximum search depth is allowed":    {depth: tracestore.MaxSearchDepth, want: tracestore.MaxSearchDepth},
+		"the maximum search depth is allowed":    {depth: DefaultMaxTracesPerPage, want: DefaultMaxTracesPerPage},
 	}
 	for name, test := range dispatched {
 		t.Run(name, func(t *testing.T) {

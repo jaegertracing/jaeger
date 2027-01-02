@@ -140,8 +140,8 @@ func (g *GRPCHandler) FindTraces(r *api_v2.FindTracesRequest, stream api_v2.Quer
 	if query == nil {
 		return status.Errorf(codes.InvalidArgument, "missing query")
 	}
-	if query.SearchDepth < 0 || query.SearchDepth > int32(tracestore.MaxSearchDepth) {
-		err := fmt.Errorf("%w: search depth must be in [0, %d]", tracestore.ErrInvalidQuery, tracestore.MaxSearchDepth)
+	if query.SearchDepth < 0 {
+		err := fmt.Errorf("%w: search depth must not be negative", tracestore.ErrInvalidQuery)
 		return status.Error(tracestore.RefusalCode(err), err.Error())
 	}
 	queryParams := querysvc.TraceQueryParams{

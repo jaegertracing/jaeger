@@ -4,6 +4,7 @@
 package jaegerquery
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	queryapp "github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
+	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
 )
@@ -35,7 +37,11 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "Non empty-config",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{RequestTimeout: queryapp.DefaultRequestTimeout},
+				QueryOptions: queryapp.QueryOptions{
+					RequestTimeout:   queryapp.DefaultRequestTimeout,
+					MaxSpansPerPage:  uint(querysvc.DefaultMaxSpansPerPage),
+					MaxTracesPerPage: uint(querysvc.DefaultMaxTracesPerPage),
+				},
 				Storage: Storage{
 					TracesPrimary: "some-storage",
 				},
@@ -53,8 +59,13 @@ func Test_Validate(t *testing.T) {
 		{
 			name: "BasePath trailing slash normalized",
 			config: &Config{
-				QueryOptions: queryapp.QueryOptions{BasePath: "/jaeger/", RequestTimeout: queryapp.DefaultRequestTimeout},
-				Storage:      Storage{TracesPrimary: "some-storage"},
+				QueryOptions: queryapp.QueryOptions{
+					BasePath:         "/jaeger/",
+					RequestTimeout:   queryapp.DefaultRequestTimeout,
+					MaxSpansPerPage:  uint(querysvc.DefaultMaxSpansPerPage),
+					MaxTracesPerPage: uint(querysvc.DefaultMaxTracesPerPage),
+				},
+				Storage: Storage{TracesPrimary: "some-storage"},
 			},
 			expectedErr:      "",
 			expectedBasePath: "/jaeger",
@@ -104,8 +115,10 @@ func TestValidateLegacyTenancy(t *testing.T) {
 	cfg := &Config{
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
-			RequestTimeout: queryapp.DefaultRequestTimeout,
-			TenancyLegacy:  tenancy.Options{Enabled: true},
+			RequestTimeout:   queryapp.DefaultRequestTimeout,
+			MaxSpansPerPage:  uint(querysvc.DefaultMaxSpansPerPage),
+			MaxTracesPerPage: uint(querysvc.DefaultMaxTracesPerPage),
+			TenancyLegacy:    tenancy.Options{Enabled: true},
 		},
 	}
 
@@ -121,6 +134,8 @@ func TestValidateMaxSpansPerTraceAtStartupValidation(t *testing.T) {
 		Storage: Storage{TracesPrimary: "some-storage"},
 		QueryOptions: queryapp.QueryOptions{
 			RequestTimeout:     queryapp.DefaultRequestTimeout,
+			MaxSpansPerPage:    uint(querysvc.DefaultMaxSpansPerPage),
+			MaxTracesPerPage:   uint(querysvc.DefaultMaxTracesPerPage),
 			MaxSpansPerTrace:   configoptional.Some[uint](500),
 			LegacyMaxTraceSize: configoptional.Some(300),
 		},
@@ -173,6 +188,49 @@ func TestRequestTimeoutConfig(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, tt.expected, cfg.RequestTimeout)
+		})
+	}
+}
+
+func TestPageLimitsConfig(t *testing.T) {
+	for _, setting := range []struct {
+		key      string
+		maxValue uint
+		value    func(cfg *Config) uint
+	}{
+		{key: "max_spans_per_page", maxValue: 4294967295, value: func(cfg *Config) uint { return cfg.MaxSpansPerPage }},
+		{key: "max_traces_per_page", maxValue: 2147483647, value: func(cfg *Config) uint { return cfg.MaxTracesPerPage }},
+	} {
+		rangeError := fmt.Sprintf("%s must be between 1 and %d", setting.key, setting.maxValue)
+		for _, tt := range []struct {
+			name        string
+			config      map[string]any
+			expected    uint
+			expectedErr string
+		}{
+			{name: "default", config: map[string]any{}, expected: 10000},
+			{name: "smallest", config: map[string]any{setting.key: 1}, expected: 1},
+			{name: "largest", config: map[string]any{setting.key: setting.maxValue}, expected: setting.maxValue},
+			{name: "zero", config: map[string]any{setting.key: 0}, expectedErr: rangeError},
+			{name: "above the maximum", config: map[string]any{setting.key: setting.maxValue + 1}, expectedErr: rangeError},
+		} {
+			t.Run(setting.key+"/"+tt.name, func(t *testing.T) {
+				cfg := createDefaultConfig().(*Config)
+				cfg.Storage.TracesPrimary = "some-storage"
+				require.NoError(t, confmap.NewFromStringMap(tt.config).Unmarshal(cfg))
+				err := confmap.Validate(cfg)
+				if tt.expectedErr != "" {
+					require.ErrorContains(t, err, tt.expectedErr)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tt.expected, setting.value(cfg))
+			})
+		}
+		t.Run(setting.key+"/negative", func(t *testing.T) {
+			cfg := createDefaultConfig().(*Config)
+			err := confmap.NewFromStringMap(map[string]any{setting.key: -1}).Unmarshal(cfg)
+			require.ErrorContains(t, err, setting.key, "a negative value fails while the configuration is decoded")
 		})
 	}
 }

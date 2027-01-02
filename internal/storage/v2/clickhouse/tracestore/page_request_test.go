@@ -22,7 +22,6 @@ func TestNewPageRequest_FingerprintError(t *testing.T) {
 		func() ([]byte, error) { return nil, errFingerprint },
 		tracestore.Pagination{PageSize: 10},
 		defaultSpanSort(t),
-		tracestore.MaxPageSize,
 	)
 	require.ErrorIs(t, err, errFingerprint)
 	assert.Equal(t, pageRequest{}, page)

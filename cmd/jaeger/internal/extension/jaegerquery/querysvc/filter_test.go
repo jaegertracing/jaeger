@@ -45,7 +45,7 @@ func filterQuery(filter *expression.Call) TraceQueryParams {
 // readerQuery is the reader-side shape of a request, for tests whose subject is the capability
 // shaping that runs after the request has been converted.
 func readerQuery(t *testing.T, q TraceQueryParams) tracestore.TraceQueryParams {
-	query, err := q.toReaderQuery()
+	query, err := q.toReaderQuery(DefaultMaxTracesPerPage)
 	require.NoError(t, err)
 	return query
 }

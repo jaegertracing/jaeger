@@ -115,7 +115,7 @@ func TestParseFindTracesQuery(t *testing.T) {
 	})
 
 	t.Run("search depth at zero and max", func(t *testing.T) {
-		for _, depth := range []uint32{0, tracestore.MaxSearchDepth} {
+		for _, depth := range []uint32{0, querysvc.DefaultMaxTracesPerPage} {
 			q := url.Values{}
 			q.Set(paramTimeMin, goodMin)
 			q.Set(paramTimeMax, goodMax)

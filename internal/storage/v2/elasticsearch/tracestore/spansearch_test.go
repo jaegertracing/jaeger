@@ -6,6 +6,7 @@ package tracestore
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -74,14 +75,20 @@ func TestTraceReader_FindSpans(t *testing.T) {
 	assert.Equal(t, 1, second.Results.ResourceSpans().Len())
 	assert.Empty(t, second.NextPageToken)
 
-	// A page size past the maximum is clamped to it.
-	coreReader.On("FindSpans", mock.Anything, mock.MatchedBy(func(q dbmodel.SpanQueryParameters) bool {
-		return q.PageSize == int(tracestore.MaxPageSize)
-	})).Return(dbmodel.SpanPage{}, nil).Once()
-	oversized := spanQuery()
-	oversized.Pagination.PageSize = tracestore.MaxPageSize + 1
-	_, err = collectSpanPage(t, reader.FindSpans(context.Background(), oversized))
-	require.NoError(t, err)
+	// A page size above the default maximum of the query service reaches the core reader, which
+	// applies max_doc_count.
+	for requestedPageSize, wantPageSize := range map[uint32]int{
+		50000:          50000,
+		math.MaxUint32: math.MaxInt32 - 1,
+	} {
+		coreReader.On("FindSpans", mock.Anything, mock.MatchedBy(func(q dbmodel.SpanQueryParameters) bool {
+			return q.PageSize == wantPageSize
+		})).Return(dbmodel.SpanPage{}, nil).Once()
+		largePageQuery := spanQuery()
+		largePageQuery.Pagination.PageSize = requestedPageSize
+		_, err = collectSpanPage(t, reader.FindSpans(context.Background(), largePageQuery))
+		require.NoError(t, err)
+	}
 
 	// An equivalent explicit default order shares the fingerprint, so the token still applies.
 	query.OrderBy = append(query.OrderBy, tracestore.OrderBySpanField(expression.SpanFieldStartTime, tracestore.SortDescending))

@@ -22,14 +22,11 @@ type pageRequest struct {
 	size  uint32
 }
 
-// newPageRequest validates the pagination of a query whose rows are ordered by sort. It clamps
-// the page size to maxSize, as the query service does, so that a caller that reaches the reader
-// directly gets the same bound (RFC 0014 §4).
+// newPageRequest validates the pagination of a query whose rows are ordered by sort.
 func newPageRequest(
 	queryFingerprint func() ([]byte, error),
 	pagination tracestore.Pagination,
 	sort []sortTerm,
-	maxSize uint32,
 ) (pageRequest, error) {
 	fingerprint, err := queryFingerprint()
 	if err != nil {
@@ -38,7 +35,7 @@ func newPageRequest(
 	page := pageRequest{
 		fingerprint: fingerprint,
 		sort:        sort,
-		size:        min(pagination.PageSize, maxSize),
+		size:        pagination.PageSize,
 	}
 	if pagination.PageToken != "" {
 		raw, err := pagination.PageToken.Cursor(fingerprint)

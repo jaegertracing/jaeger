@@ -101,7 +101,7 @@ func TestTraceQueryParams_EveryFieldReachesTheReader(t *testing.T) {
 			request := TraceQueryParams{StartTimeMin: testWindowStart, StartTimeMax: testWindowEnd}
 			reflect.ValueOf(&request).Elem().Field(i).Set(distinctValue(t, field))
 
-			query, err := request.toReaderQuery()
+			query, err := request.toReaderQuery(100)
 			require.NoError(t, err)
 			got := reflect.ValueOf(query).FieldByName(field.Name)
 			require.True(t, got.IsValid(), "the reader's query has no field %s", field.Name)
@@ -131,7 +131,7 @@ func TestSpanQueryParams_EveryFieldReachesTheReader(t *testing.T) {
 			request := SpanQueryParams{StartTimeMin: testWindowStart, StartTimeMax: testWindowEnd}
 			reflect.ValueOf(&request).Elem().Field(i).Set(distinctValue(t, field))
 
-			query, err := request.toReaderQuery()
+			query, err := request.toReaderQuery(100)
 			require.NoError(t, err)
 			got := reflect.ValueOf(query).FieldByName(field.Name)
 			require.True(t, got.IsValid(), "the reader's query has no field %s", field.Name)

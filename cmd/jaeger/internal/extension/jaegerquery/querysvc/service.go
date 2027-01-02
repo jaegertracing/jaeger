@@ -4,6 +4,7 @@
 package querysvc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,6 +33,14 @@ const DefaultSearchDepth uint32 = 100
 // a query without one. It is applied here for the same reason as DefaultSearchDepth.
 const DefaultPageSize uint32 = DefaultSearchDepth
 
+// DefaultMaxSpansPerPage is the value of QueryServiceOptions.MaxSpansPerPage unless an operator
+// sets another.
+const DefaultMaxSpansPerPage uint32 = 10000
+
+// DefaultMaxTracesPerPage is the value of QueryServiceOptions.MaxTracesPerPage unless an operator
+// sets another.
+const DefaultMaxTracesPerPage uint32 = 10000
+
 // QueryServiceOptions holds the configuration options for the query service.
 type QueryServiceOptions struct {
 	// ArchiveTraceReader is used to read archived traces from the storage.
@@ -43,6 +52,16 @@ type QueryServiceOptions struct {
 	// MaxSpansPerTrace is the maximum number of spans allowed per trace. A value of 0 (default) means unlimited.
 	// If a trace has more spans than this limit, it will be truncated and a warning will be added.
 	MaxSpansPerTrace int
+	// MaxSpansPerPage is the maximum number of spans in one page of a response to FindSpans, the
+	// search for spans by filter. A larger PageSize is reduced to this value. 0 means
+	// DefaultMaxSpansPerPage.
+	MaxSpansPerPage uint32
+	// MaxTracesPerPage is the maximum number of traces in one response to a search for traces by
+	// filter, such as FindTraceSummaries. It does not limit the number of trace IDs that a request
+	// contains. A larger PageSize is reduced to this value. A larger SearchDepth, which a request
+	// sets instead of Pagination when it does not paginate, is refused. 0 means
+	// DefaultMaxTracesPerPage.
+	MaxTracesPerPage uint32
 	// Interceptors are the query-interceptor extensions this deployment configured, in the order
 	// it named them. The query service invokes their OnTraceQuery around every trace search and their
 	// OnTraceResult around every batch of loaded traces. Most deployments configure none.
@@ -86,7 +105,8 @@ type SpanQueryParams struct {
 	// Filter is the structured query filter (RFC 0005), the only predicate a span search takes.
 	Filter  *expression.Call
 	OrderBy []tracestore.SpanSortOrder
-	// Pagination is the only bound on the result (RFC 0016 §6): a zero PageSize means the default.
+	// Pagination is the only bound on the result (RFC 0016 §6): a zero PageSize means
+	// DefaultPageSize, or the configured maximum when that is lower.
 	Pagination Pagination
 	// Projection lists the columns the caller selected, as references (RFC 0016 §5.2). Sparse
 	// spans, the result a reference-only projection shapes, are not implemented yet (RFC 0016
@@ -109,7 +129,8 @@ type TraceQueryParams struct {
 	StartTimeMax time.Time
 	DurationMin  time.Duration
 	DurationMax  time.Duration
-	// SearchDepth bounds an unpaginated search; zero means DefaultSearchDepth.
+	// SearchDepth bounds an unpaginated search; zero means DefaultSearchDepth, or the
+	// configured maximum when that is lower.
 	SearchDepth uint32
 	// Filter is the structured query filter (RFC 0005). It is mutually exclusive with the
 	// predicate fields above; the query service refuses a request that carries both.
@@ -136,6 +157,8 @@ func NewQueryService(
 	dependencyReader depstore.Reader,
 	options QueryServiceOptions,
 ) *QueryService {
+	options.MaxSpansPerPage = cmp.Or(options.MaxSpansPerPage, DefaultMaxSpansPerPage)
+	options.MaxTracesPerPage = cmp.Or(options.MaxTracesPerPage, DefaultMaxTracesPerPage)
 	qsvc := &QueryService{
 		traceReader:      traceReader,
 		dependencyReader: dependencyReader,
@@ -276,7 +299,7 @@ func (qs QueryService) prepareSearchQuery(
 	ctx context.Context,
 	request TraceQueryParams,
 ) (context.Context, tracestore.TraceQueryParams, error) {
-	query, err := request.toReaderQuery()
+	query, err := request.toReaderQuery(qs.options.MaxTracesPerPage)
 	if err != nil {
 		return ctx, query, err
 	}
@@ -334,7 +357,7 @@ func (qs QueryService) prepareSpanSearchQuery(
 	ctx context.Context,
 	request SpanQueryParams,
 ) (context.Context, tracestore.SpanQueryParams, error) {
-	query, err := request.toReaderQuery()
+	query, err := request.toReaderQuery(qs.options.MaxSpansPerPage)
 	if err != nil {
 		return ctx, query, err
 	}

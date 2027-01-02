@@ -69,6 +69,16 @@ func TestValidateRequestTimeout(t *testing.T) {
 	require.EqualError(t, ValidateRequestTimeout(&QueryOptions{RequestTimeout: -time.Second}), "request_timeout must be above 0, got -1s")
 }
 
+func TestValidateMaxSpansPerPage(t *testing.T) {
+	require.NoError(t, ValidateMaxSpansPerPage(&QueryOptions{MaxSpansPerPage: 1}))
+	require.EqualError(t, ValidateMaxSpansPerPage(&QueryOptions{}), "max_spans_per_page must be between 1 and 4294967295, got 0")
+}
+
+func TestValidateMaxTracesPerPage(t *testing.T) {
+	require.NoError(t, ValidateMaxTracesPerPage(&QueryOptions{MaxTracesPerPage: 1}))
+	require.EqualError(t, ValidateMaxTracesPerPage(&QueryOptions{}), "max_traces_per_page must be between 1 and 2147483647, got 0")
+}
+
 func TestValidateMaxSpansPerTrace(t *testing.T) {
 	tests := []struct {
 		name        string

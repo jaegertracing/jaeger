@@ -74,11 +74,15 @@ func declaresSearchWithoutServiceName(reader *tracestoremocks.Reader, withoutSer
 }
 
 func initializeBareTestQueryService() testQueryService {
+	return initializeTestQueryServiceWithOptions(QueryServiceOptions{})
+}
+
+func initializeTestQueryServiceWithOptions(options QueryServiceOptions) testQueryService {
 	tqs := testQueryService{
 		traceReader: &tracestoremocks.Reader{},
 		depsReader:  &depstoremocks.Reader{},
 	}
-	tqs.queryService = NewQueryService(tqs.traceReader, tqs.depsReader, QueryServiceOptions{})
+	tqs.queryService = NewQueryService(tqs.traceReader, tqs.depsReader, options)
 	return tqs
 }
 
@@ -503,12 +507,24 @@ func TestFindSpans_Pagination(t *testing.T) {
 		tqs.traceReader.AssertExpectations(t)
 	})
 
-	t.Run("oversized page size is clamped", func(t *testing.T) {
-		tqs := initializeBareTestQueryService()
-		expectDispatch(tqs, spanSearch, spanQuery(tracestore.Pagination{PageSize: tracestore.MaxPageSize}))
-		require.NoError(t, findSpans(tqs, spanQuery(tracestore.Pagination{PageSize: tracestore.MaxPageSize + 1})))
-		tqs.traceReader.AssertExpectations(t)
-	})
+	for _, tc := range []struct {
+		name              string
+		maxSpansPerPage   uint32
+		requestedPageSize uint32
+		wantPageSize      uint32
+	}{
+		{name: "page size above the maximum is clamped", maxSpansPerPage: 500, requestedPageSize: 501, wantPageSize: 500},
+		{name: "page size at the maximum is kept", maxSpansPerPage: 500, requestedPageSize: 500, wantPageSize: 500},
+		{name: "raised maximum lets a larger page through", maxSpansPerPage: 50000, requestedPageSize: 40000, wantPageSize: 40000},
+		{name: "default page size is clamped to a lower maximum", maxSpansPerPage: 10, requestedPageSize: 0, wantPageSize: 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tqs := initializeTestQueryServiceWithOptions(QueryServiceOptions{MaxSpansPerPage: tc.maxSpansPerPage})
+			expectDispatch(tqs, spanSearch, spanQuery(tracestore.Pagination{PageSize: tc.wantPageSize}))
+			require.NoError(t, findSpans(tqs, spanQuery(tracestore.Pagination{PageSize: tc.requestedPageSize})))
+			tqs.traceReader.AssertExpectations(t)
+		})
+	}
 
 	t.Run("token refused while the gate is disabled", func(t *testing.T) {
 		setPagination(t, false)

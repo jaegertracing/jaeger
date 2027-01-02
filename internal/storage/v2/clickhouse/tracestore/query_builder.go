@@ -181,7 +181,7 @@ func (r *Reader) searchDepth(query tracestore.TraceQueryParams) (uint32, error) 
 		depth = r.config.DefaultSearchDepth
 	}
 	if depth > r.config.MaxSearchDepth {
-		return 0, fmt.Errorf("search depth %d exceeds maximum allowed %d", depth, r.config.MaxSearchDepth)
+		return 0, fmt.Errorf("%w: search depth %d exceeds maximum allowed %d", tracestore.ErrInvalidQuery, depth, r.config.MaxSearchDepth)
 	}
 	return depth, nil
 }

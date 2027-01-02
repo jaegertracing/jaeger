@@ -131,25 +131,98 @@ func TestPrepareSearchQuery_EmptyPaginationIsRefused(t *testing.T) {
 	assert.False(t, next.summaryCalled, "storage must not be queried")
 }
 
-// TestPrepareSearchQuery_PageSizeClampedToMax pins that a page size above tracestore.MaxPageSize
-// is clamped down rather than refused, the treatment RFC 0014 §4 (and AIP-158) prescribes. The
-// clamp is the query service's, so every API gets it without deciding it on the wire.
+// TestPrepareSearchQuery_PageSizeClampedToMax pins that the page size of a trace search above
+// MaxTracesPerPage is clamped down rather than refused, the treatment RFC 0014 §4 (and
+// AIP-158) prescribes. The clamp is the query service's, so every API gets it without deciding it
+// on the wire.
 func TestPrepareSearchQuery_PageSizeClampedToMax(t *testing.T) {
 	enablePagination(t)
 	next := &fakeReader{summaries: []tracestore.TraceSummary{{RootServiceName: "svc"}}}
 	next.capabilities = &tracestore.SearchCapabilities{WithoutServiceName: true, Paginated: true}
 	qs := interceptedService(next, fakeInterceptor{})
-	sent := &Pagination{PageSize: tracestore.MaxPageSize + 1000, PageToken: "cursor"}
+	sent := &Pagination{PageSize: DefaultMaxTracesPerPage + 1000, PageToken: "cursor"}
 	query := searchQuery(TraceQueryParams{Pagination: sent})
 
 	for _, err := range qs.FindTraceSummaries(context.Background(), query) {
 		require.NoError(t, err)
 	}
 	assert.True(t, next.summaryCalled)
-	assert.Equal(t, &tracestore.Pagination{PageSize: tracestore.MaxPageSize, PageToken: "cursor"},
+	assert.Equal(t, &tracestore.Pagination{PageSize: DefaultMaxTracesPerPage, PageToken: "cursor"},
 		next.gotSummaryQuery.Pagination)
-	assert.Equal(t, tracestore.MaxPageSize+1000, sent.PageSize,
+	assert.Equal(t, DefaultMaxTracesPerPage+1000, sent.PageSize,
 		"the caller's request is left as sent; the clamp lands on the reader's query")
+}
+
+func TestFindTraceSummaries_MaxTracesPerPage(t *testing.T) {
+	enablePagination(t)
+	for _, tc := range []struct {
+		name              string
+		maxTracesPerPage  uint32
+		searchDepth       uint32
+		requestedPageSize uint32
+		wantSearchDepth   uint32
+		wantPageSize      uint32
+		wantErr           string
+	}{
+		{
+			name:             "search depth above a lowered maximum is refused",
+			maxTracesPerPage: 50,
+			searchDepth:      51,
+			wantErr:          "search depth must be in [0, 50]",
+		},
+		{
+			name:             "search depth at a lowered maximum is kept",
+			maxTracesPerPage: 50,
+			searchDepth:      50,
+			wantSearchDepth:  50,
+		},
+		{
+			name:             "default search depth is reduced to a lowered maximum",
+			maxTracesPerPage: 50,
+			wantSearchDepth:  50,
+		},
+		{
+			name:             "raised maximum lets a larger search depth through",
+			maxTracesPerPage: 50000,
+			searchDepth:      40000,
+			wantSearchDepth:  40000,
+		},
+		{
+			name:              "page size above a lowered maximum is reduced",
+			maxTracesPerPage:  50,
+			requestedPageSize: 51,
+			wantPageSize:      50,
+		},
+		{
+			name:              "raised maximum lets a larger page size through",
+			maxTracesPerPage:  50000,
+			requestedPageSize: 40000,
+			wantPageSize:      40000,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := &fakeReader{capabilities: &tracestore.SearchCapabilities{WithoutServiceName: true, Paginated: true}}
+			qs := NewQueryService(reader, nil, QueryServiceOptions{MaxTracesPerPage: tc.maxTracesPerPage})
+			query := searchQuery(TraceQueryParams{SearchDepth: tc.searchDepth})
+			if tc.requestedPageSize != 0 {
+				query.Pagination = &Pagination{PageSize: tc.requestedPageSize}
+			}
+			_, err := jiter.CollectWithErrors(qs.FindTraceSummaries(context.Background(), query))
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, tracestore.ErrInvalidQuery)
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.False(t, reader.summaryCalled, "storage must not be queried")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantSearchDepth, reader.gotSummaryQuery.SearchDepth)
+			if tc.wantPageSize == 0 {
+				assert.Nil(t, reader.gotSummaryQuery.Pagination)
+				return
+			}
+			assert.Equal(t, &tracestore.Pagination{PageSize: tc.wantPageSize}, reader.gotSummaryQuery.Pagination)
+		})
+	}
 }
 
 // TestPrepareSearchQuery_PageSizeFoldedIntoSearchDepthWhenUnsupported checks that a page-size-only

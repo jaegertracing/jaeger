@@ -47,6 +47,7 @@ import (
 	depstoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/depstore/mocks"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
+	"github.com/jaegertracing/jaeger/internal/storage/v2/memory"
 	"github.com/jaegertracing/jaeger/internal/telemetry"
 	"github.com/jaegertracing/jaeger/internal/tenancy"
 	"github.com/jaegertracing/jaeger/internal/testutils"
@@ -905,4 +906,66 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 			}
 		})
 	}
+}
+
+// memoryStorageExt is a storage extension whose trace storage is the memory storage.
+type memoryStorageExt struct {
+	fakeStorageExt
+	factory *memory.Factory
+}
+
+func (s memoryStorageExt) TraceStorageFactory(string) (tracestore.Factory, error) {
+	return s.factory, nil
+}
+
+func TestServerStartWiresPageLimits(t *testing.T) {
+	testutils.SetFeatureGate(t, querysvc.PaginationGate, true)
+	t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+	factory, err := memory.NewFactory(memory.Configuration{MaxTraces: 10}, telemetry.NoopSettings(), tenancy.Options{})
+	require.NoError(t, err)
+	writer, err := factory.CreateTraceWriter()
+	require.NoError(t, err)
+	now := time.Now()
+	traces := ptrace.NewTraces()
+	spans := traces.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for i := range 3 {
+		span := spans.AppendEmpty()
+		span.SetTraceID(pcommon.TraceID{1})
+		span.SetSpanID(pcommon.SpanID{byte(i + 1)})
+		span.SetStartTimestamp(pcommon.NewTimestampFromTime(now))
+	}
+	require.NoError(t, writer.WriteTraces(t.Context(), traces))
+
+	cfg := createDefaultConfig().(*Config)
+	cfg.MaxSpansPerPage = 2
+	cfg.MaxTracesPerPage = 5
+	cfg.Storage.TracesPrimary = "memory"
+	cfg.HTTP.NetAddr.Endpoint = "localhost:0"
+	cfg.GRPC.NetAddr.Endpoint = "localhost:0"
+	srv := newServer(cfg, component.TelemetrySettings{
+		Logger:         zaptest.NewLogger(t),
+		MeterProvider:  noopmetric.NewMeterProvider(),
+		TracerProvider: nooptrace.NewTracerProvider(),
+	})
+	host := storagetest.NewStorageHost().WithExtension(jaegerstorage.ID, memoryStorageExt{factory: factory})
+	require.NoError(t, srv.Start(t.Context(), host))
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
+
+	chunks, err := jiter.CollectWithErrors(srv.QueryService().FindSpans(t.Context(), querysvc.SpanQueryParams{
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now.Add(time.Hour),
+		Pagination:   querysvc.Pagination{PageSize: 3},
+	}))
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	assert.Equal(t, 2, chunks[0].Results.SpanCount())
+	assert.NotEmpty(t, chunks[0].NextPageToken)
+
+	_, err = jiter.CollectWithErrors(srv.QueryService().FindTraceSummaries(t.Context(), querysvc.TraceQueryParams{
+		Attributes:   pcommon.NewMap(),
+		StartTimeMin: now.Add(-time.Hour),
+		StartTimeMax: now.Add(time.Hour),
+		SearchDepth:  6,
+	}))
+	require.ErrorContains(t, err, "search depth must be in [0, 5]")
 }

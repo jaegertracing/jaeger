@@ -173,15 +173,15 @@ func TestFindSpans_TimeRangeOnly(t *testing.T) {
 	assert.Equal(t, []any{now.Add(-time.Hour).UnixNano(), now.UnixNano(), uint64(6)}, conn.RecordedArgs[0])
 }
 
-func TestFindSpans_PageSizeIsClamped(t *testing.T) {
+// The page size is above the default maximum of the query service, which an operator can raise.
+func TestFindSpans_LargePageSize(t *testing.T) {
 	conn, _ := spanSearchConn()
 	reader := NewReader(conn, NestedLayout{}, testReaderConfig, telemetry.NoopSettings())
-	query := spanSearchQuery(tracestore.MaxPageSize+1, "")
-	names, token := findSpans(t, reader, query)
+	names, token := findSpans(t, reader, spanSearchQuery(50000, ""))
 	assert.Empty(t, names)
 	assert.Empty(t, token)
 	require.Len(t, conn.RecordedArgs, 1)
-	assert.Equal(t, uint64(tracestore.MaxPageSize)+1, conn.RecordedArgs[0][len(conn.RecordedArgs[0])-1])
+	assert.Equal(t, uint64(50001), conn.RecordedArgs[0][len(conn.RecordedArgs[0])-1])
 }
 
 func TestFindSpans_Refusals(t *testing.T) {
