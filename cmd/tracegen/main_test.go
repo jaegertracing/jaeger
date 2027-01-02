@@ -5,6 +5,15 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,4 +79,74 @@ func TestCreateTracersDebugSampling(t *testing.T) {
 			assert.Equal(t, tt.wantSampled, child.SpanContext().IsSampled(), "child span")
 		})
 	}
+}
+
+func TestTracegenExitCodeOnExportResult(t *testing.T) {
+	binary := filepath.Join(t.TempDir(), "tracegen")
+	build := exec.Command("go", "build", "-o", binary, ".")
+	build.Env = os.Environ()
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build tracegen: %v\n%s", err, out)
+	}
+
+	var status atomic.Int32
+	status.Store(http.StatusOK)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.WriteHeader(int(status.Load()))
+	}))
+	t.Cleanup(server.Close)
+
+	// Drop inherited OpenTelemetry settings so the parent environment cannot
+	// change sampling or redirect exports away from the test server.
+	var baseEnv []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "OTEL_") {
+			baseEnv = append(baseEnv, kv)
+		}
+	}
+
+	run := func(code int, extraEnv ...string) (int, string) {
+		status.Store(int32(code))
+		cmd := exec.Command(binary, "-trace-exporter", "otlp-http", "-traces", "1")
+		cmd.Env = append(append([]string{}, baseEnv...), "OTEL_EXPORTER_OTLP_ENDPOINT="+server.URL)
+		cmd.Env = append(cmd.Env, extraEnv...)
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return 0, string(out)
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode(), string(out)
+		}
+		t.Fatalf("run tracegen: %v\n%s", err, out)
+		return -1, string(out)
+	}
+
+	if code, out := run(http.StatusOK); code != 0 {
+		t.Fatalf("successful export exit code = %d, want 0\n%s", code, out)
+	}
+	if code, out := run(http.StatusNotFound); code == 0 {
+		t.Fatalf("rejected export exit code = 0, want nonzero\n%s", out)
+	}
+	// The SDK reports an unsupported sampler and falls back to its default, so
+	// spans are still exported and the exit code must stay 0.
+	if code, out := run(http.StatusOK, "OTEL_TRACES_SAMPLER=unsupported_sampler"); code != 0 {
+		t.Fatalf("unsupported sampler exit code = %d, want 0\n%s", code, out)
+	}
+}
+
+func TestExportFailuresKeepFirstErrorAndCount(t *testing.T) {
+	failures := &exportFailures{}
+	require.NoError(t, failures.Err())
+
+	first := errors.New("first export failure")
+	failures.record(first)
+	require.EqualError(t, failures.Err(), "first export failure")
+
+	failures.record(errors.New("second export failure"))
+	failures.record(errors.New("third export failure"))
+	require.EqualError(t, failures.Err(), "first export failure (3 failed exports)")
+	assert.ErrorIs(t, failures.Err(), first)
 }
