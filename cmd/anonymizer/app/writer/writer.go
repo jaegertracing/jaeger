@@ -60,7 +60,7 @@ func New(config Config, logger *zap.Logger) (*Writer, error) {
 
 	af, err := os.OpenFile(config.AnonymizedFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.ModePerm)
 	if err != nil {
-		return nil, fmt.Errorf("cannot create output file: %w", err)
+		return nil, errors.Join(fmt.Errorf("cannot create output file: %w", err), cf.Close())
 	}
 	logger.Sugar().Infof("Writing anonymized spans to file %s", config.AnonymizedFile)
 
