@@ -198,10 +198,13 @@ func (s *SpanReader) readTrace(ctx context.Context, traceID dbmodel.TraceID) ([]
 	return spans, err
 }
 
-func (s *SpanReader) readTraceInSpan(_ context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error) {
+func (s *SpanReader) readTraceInSpan(ctx context.Context, traceID dbmodel.TraceID) ([]dbmodel.Span, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	q := s.session.Query(querySpanByTraceID, traceID)
-	i := q.Iter()
+	i := q.IterContext(ctx)
 	var traceIDFromSpan dbmodel.TraceID
 	var startTime, spanID, duration, parentID int64
 	var flags int32
@@ -211,7 +214,7 @@ func (s *SpanReader) readTraceInSpan(_ context.Context, traceID dbmodel.TraceID)
 	var tags []dbmodel.KeyValue
 	var logs []dbmodel.Log
 	var spans []dbmodel.Span
-	for i.Scan(&traceIDFromSpan, &spanID, &parentID, &operationName, &flags, &startTime, &duration, &tags, &logs, &refs, &dbProcess) {
+	for ctx.Err() == nil && i.Scan(&traceIDFromSpan, &spanID, &parentID, &operationName, &flags, &startTime, &duration, &tags, &logs, &refs, &dbProcess) {
 		spans = append(spans, dbmodel.Span{
 			TraceID:       traceIDFromSpan,
 			SpanID:        spanID,
@@ -228,7 +231,7 @@ func (s *SpanReader) readTraceInSpan(_ context.Context, traceID dbmodel.TraceID)
 		})
 	}
 
-	err := i.Close()
+	err := closeIter(ctx, i)
 	s.metrics.readTraces.Emit(err, time.Since(start))
 	if err != nil {
 		return nil, fmt.Errorf("error reading traces from storage: %w", err)
@@ -342,7 +345,7 @@ func (s *SpanReader) queryByTagsAndLogs(ctx context.Context, tq *tracestore.Trac
 			model.TimeAsEpochMicroseconds(tq.StartTimeMax),
 			tq.SearchDepth*limitMultiple,
 		).PageSize(0)
-		t, err := s.executeQuery(childSpan, query, s.metrics.queryTagIndex)
+		t, err := s.executeQuery(ctx, childSpan, query, s.metrics.queryTagIndex)
 		childSpan.End()
 		if err != nil {
 			return nil, err
@@ -396,7 +399,7 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 				traceQuery.SearchDepth*limitMultiple,
 			)
 		}
-		t, err := s.executeQuery(childSpan, query, s.metrics.queryDurationIndex)
+		t, err := s.executeQuery(ctx, childSpan, query, s.metrics.queryDurationIndex)
 		childSpan.End()
 		if err != nil {
 			return nil, err
@@ -415,7 +418,7 @@ func (s *SpanReader) queryByDuration(ctx context.Context, traceQuery *tracestore
 }
 
 func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
-	_, span := s.startSpanForQuery(ctx, "queryByServiceNameAndOperation", queryByServiceAndOperationName)
+	ctx, span := s.startSpanForQuery(ctx, "queryByServiceNameAndOperation", queryByServiceAndOperationName)
 	defer span.End()
 	query := s.session.Query(
 		queryByServiceAndOperationName,
@@ -425,11 +428,11 @@ func (s *SpanReader) queryByServiceNameAndOperation(ctx context.Context, tq *tra
 		model.TimeAsEpochMicroseconds(tq.StartTimeMax),
 		tq.SearchDepth*limitMultiple,
 	).PageSize(0)
-	return s.executeQuery(span, query, s.metrics.queryServiceOperationIndex)
+	return s.executeQuery(ctx, span, query, s.metrics.queryServiceOperationIndex)
 }
 
 func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQueryParams) (dbmodel.UniqueTraceIDs, error) {
-	_, span := s.startSpanForQuery(ctx, "queryByService", queryByServiceAndOperationName)
+	ctx, span := s.startSpanForQuery(ctx, "queryByService", queryByServiceAndOperationName)
 	defer span.End()
 	query := s.session.Query(
 		queryByServiceName,
@@ -438,18 +441,21 @@ func (s *SpanReader) queryByService(ctx context.Context, tq *tracestore.TraceQue
 		model.TimeAsEpochMicroseconds(tq.StartTimeMax),
 		tq.SearchDepth*limitMultiple,
 	).PageSize(0)
-	return s.executeQuery(span, query, s.metrics.queryServiceNameIndex)
+	return s.executeQuery(ctx, span, query, s.metrics.queryServiceNameIndex)
 }
 
-func (s *SpanReader) executeQuery(span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (dbmodel.UniqueTraceIDs, error) {
+func (s *SpanReader) executeQuery(ctx context.Context, span trace.Span, query cassandra.Query, tableMetrics *casmetrics.Table) (dbmodel.UniqueTraceIDs, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	start := time.Now()
-	i := query.Iter()
+	i := query.IterContext(ctx)
 	retMe := dbmodel.UniqueTraceIDs{}
 	var traceID dbmodel.TraceID
-	for i.Scan(&traceID) {
+	for ctx.Err() == nil && i.Scan(&traceID) {
 		retMe.Add(traceID)
 	}
-	err := i.Close()
+	err := closeIter(ctx, i)
 	tableMetrics.Emit(err, time.Since(start))
 	if err != nil {
 		logErrorToSpan(span, err)
@@ -467,6 +473,20 @@ func (s *SpanReader) startSpanForQuery(ctx context.Context, name, query string) 
 		attribute.Key("component").String("gocql"),
 	)
 	return ctx, span
+}
+
+// closeIter closes the iterator and also reports a canceled context. If Close
+// already returned the context error, it is not added a second time.
+func closeIter(ctx context.Context, i cassandra.Iterator) error {
+	err := i.Close()
+	ctxErr := ctx.Err()
+	if ctxErr == nil || errors.Is(err, ctxErr) {
+		return err
+	}
+	if err == nil {
+		return ctxErr
+	}
+	return errors.Join(err, ctxErr)
 }
 
 func logErrorToSpan(span trace.Span, err error) {

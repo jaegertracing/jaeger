@@ -151,7 +151,7 @@ func TestSpanReaderGetTrace(t *testing.T) {
 
 				query := &mocks.Query{}
 				query.On("Consistency", cassandra.One).Return(query)
-				query.On("Iter").Return(iter)
+				query.On("IterContext", mock.Anything).Return(iter)
 
 				r.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
 
@@ -177,7 +177,7 @@ func TestSpanReaderGetTrace_TraceNotFound(t *testing.T) {
 
 		query := &mocks.Query{}
 		query.On("Consistency", cassandra.One).Return(query)
-		query.On("Iter").Return(iter)
+		query.On("IterContext", mock.Anything).Return(iter)
 
 		r.session.On("Query", mock.AnythingOfType("string"), mock.Anything).Return(query)
 
@@ -186,6 +186,94 @@ func TestSpanReaderGetTrace_TraceNotFound(t *testing.T) {
 		assert.Nil(t, spans)
 		require.NoError(t, err)
 	})
+}
+
+func TestSpanReaderGetTraceCanceledBeforeRead(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		spans, err := r.reader.GetTrace(ctx, dbmodel.TraceID{})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, spans)
+		r.session.AssertNotCalled(t, "Query", querySpanByTraceID, mock.Anything)
+	})
+}
+
+func TestSpanReaderGetTraceCanceledDuringRead(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		iter := mocks.NewIterator(t)
+		iter.On("Scan", mock.Anything).Run(func(mock.Arguments) { cancel() }).Return(true).Once()
+		iter.On("Close").Return(nil).Once()
+		query := mocks.NewQuery(t)
+		query.On("IterContext", mock.MatchedBy(func(got context.Context) bool {
+			return got.Done() == ctx.Done()
+		})).Return(iter).Once()
+		r.session.On("Query", querySpanByTraceID, mock.Anything).Return(query).Once()
+
+		spans, err := r.reader.GetTrace(ctx, dbmodel.TraceID{})
+		require.ErrorIs(t, err, context.Canceled)
+		require.Nil(t, spans)
+		iter.AssertNumberOfCalls(t, "Scan", 1)
+	})
+}
+
+func TestSpanReaderFindTraceIDsCancellation(t *testing.T) {
+	for _, kind := range []string{"service", "operation", "tag", "duration"} {
+		for _, before := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/before=%v", kind, before), func(t *testing.T) {
+				withSpanReader(t, func(r *spanReaderTest) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					params := &tracestore.TraceQueryParams{
+						ServiceName: "service-a", SearchDepth: 10,
+						StartTimeMin: time.Now().Add(-3 * time.Hour), StartTimeMax: time.Now(),
+						Attributes: pcommon.NewMap(),
+					}
+					statement := queryByServiceName
+					switch kind {
+					case "service":
+						// Service-only search uses the default statement.
+					case "operation":
+						statement = queryByServiceAndOperationName
+						params.OperationName = "operation-a"
+					case "tag":
+						statement = queryByTag
+						params.Attributes.PutStr("first", "value")
+						params.Attributes.PutStr("second", "value")
+					case "duration":
+						statement = queryByDuration
+						params.DurationMin = time.Millisecond
+					default:
+						t.Fatalf("unknown search kind %q", kind)
+					}
+					query := mocks.NewQuery(t)
+					if kind != "duration" {
+						query.On("PageSize", 0).Return(query).Once()
+					}
+					r.session.On("Query", statement, mock.Anything).Return(query).Once()
+					if before {
+						cancel()
+					} else {
+						iter := mocks.NewIterator(t)
+						iter.On("Scan", mock.Anything).Run(func(mock.Arguments) { cancel() }).Return(true).Once()
+						iter.On("Close").Return(nil).Once()
+						query.On("IterContext", mock.MatchedBy(func(got context.Context) bool {
+							return got.Done() == ctx.Done()
+						})).Return(iter).Once()
+						query.On("String").Return(statement).Once()
+					}
+
+					ids, err := r.reader.FindTraceIDs(ctx, params)
+					require.ErrorIs(t, err, context.Canceled)
+					require.Nil(t, ids)
+					r.session.AssertExpectations(t)
+				})
+			})
+		}
+	}
 }
 
 func TestSpanReaderFindTraceIDsBadRequest(t *testing.T) {
@@ -331,7 +419,7 @@ func TestSpanReaderFindTraceIDs(t *testing.T) {
 					query.On("Bind", mock.Anything).Return(query)
 					query.On("Consistency", cassandra.One).Return(query)
 					query.On("PageSize", 0).Return(query)
-					query.On("Iter").Return(iter)
+					query.On("IterContext", mock.Anything).Return(iter)
 					query.On("String").Return("queryString")
 
 					return query
@@ -421,7 +509,7 @@ func TestSpanReaderFindTraceIDsDurationStopsAtSearchDepth(t *testing.T) {
 
 		bucketQueries := 0
 		query := &mocks.Query{}
-		query.On("Iter").Run(func(mock.Arguments) { bucketQueries++ }).Return(iter)
+		query.On("IterContext", mock.Anything).Run(func(mock.Arguments) { bucketQueries++ }).Return(iter)
 		r.session.On("Query", queryByDuration, mock.Anything).Return(query)
 
 		now := time.Now()
@@ -448,7 +536,7 @@ func TestSpanReaderFindTraceIDsDurationBoundsStartTime(t *testing.T) {
 		iter.On("Scan", mock.Anything).Return(false)
 		iter.On("Close").Return(nil)
 		query := &mocks.Query{}
-		query.On("Iter").Return(iter)
+		query.On("IterContext", mock.Anything).Return(iter)
 
 		var bound []any
 		r.session.On("Query", queryByDuration, mock.MatchedBy(func(args []any) bool {
@@ -483,7 +571,7 @@ func TestSpanReaderFindTraceIDsDurationWindowGateDisabled(t *testing.T) {
 		iter.On("Scan", mock.Anything).Return(false)
 		iter.On("Close").Return(nil)
 		query := &mocks.Query{}
-		query.On("Iter").Return(iter)
+		query.On("IterContext", mock.Anything).Return(iter)
 
 		var bound []any
 		r.session.On("Query", queryByDurationLegacy, mock.MatchedBy(func(args []any) bool {
@@ -545,4 +633,34 @@ func TestTraceQueryParameterValidation(t *testing.T) {
 	tsp.StartTimeMax = time.Time{}
 	err = validateQuery(tsp)
 	require.EqualError(t, err, ErrStartAndEndTimeNotSet.Error())
+}
+
+func TestCloseIter(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	closeErr := errors.New("close error")
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		closeErr error
+		want     string
+	}{
+		{name: "no error", ctx: t.Context()},
+		{name: "close error only", ctx: t.Context(), closeErr: closeErr, want: "close error"},
+		{name: "canceled, close returns nil", ctx: canceled, want: "context canceled"},
+		{name: "canceled, close returns the cancel error", ctx: canceled, closeErr: context.Canceled, want: "context canceled"},
+		{name: "canceled, close returns another error", ctx: canceled, closeErr: closeErr, want: "close error\ncontext canceled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			iter := mocks.NewIterator(t)
+			iter.On("Close").Return(tt.closeErr).Once()
+			err := closeIter(tt.ctx, iter)
+			if tt.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, tt.want)
+		})
+	}
 }
