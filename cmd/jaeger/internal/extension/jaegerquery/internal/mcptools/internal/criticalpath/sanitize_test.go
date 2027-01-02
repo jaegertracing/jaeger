@@ -341,3 +341,87 @@ func TestSanitizeOverFlowingChildren_MultipleChildren(t *testing.T) {
 	_, ok4 := result[[8]byte{4}]
 	assert.False(t, ok4)
 }
+
+func TestSpanDepths_DuplicateChild(t *testing.T) {
+	// A span listed as a child of two parents must not be visited twice;
+	// the second occurrence is skipped by the duplicate-child check in spanDepths.
+	input := map[pcommon.SpanID]CPSpan{
+		[8]byte{1}: {
+			SpanID:       [8]byte{1},
+			StartTime:    0,
+			Duration:     100,
+			ChildSpanIDs: []pcommon.SpanID{[8]byte{3}},
+		},
+		[8]byte{2}: {
+			SpanID:       [8]byte{2},
+			StartTime:    0,
+			Duration:     100,
+			ChildSpanIDs: []pcommon.SpanID{[8]byte{3}}, // same child as parent 1
+		},
+		[8]byte{3}: {
+			SpanID:       [8]byte{3},
+			ParentSpanID: [8]byte{1},
+			StartTime:    10,
+			Duration:     10,
+		},
+	}
+
+	result := removeOverflowingChildren(input)
+	// All spans should be present; span 3 is sanitized against its first-seen parent.
+	_, ok1 := result[[8]byte{1}]
+	assert.True(t, ok1, "root span 1 should be present")
+	_, ok2 := result[[8]byte{2}]
+	assert.True(t, ok2, "root span 2 should be present")
+	_, ok3 := result[[8]byte{3}]
+	assert.True(t, ok3, "span 3 should be present")
+}
+
+func TestSpanDepths_MissingChildID(t *testing.T) {
+	// A span lists a child ID that does not exist in the span map;
+	// spanDepths skips it without panicking.
+	input := map[pcommon.SpanID]CPSpan{
+		[8]byte{1}: {
+			SpanID:       [8]byte{1},
+			StartTime:    0,
+			Duration:     100,
+			ChildSpanIDs: []pcommon.SpanID{[8]byte{99}}, // not in map
+		},
+		[8]byte{2}: {
+			SpanID:    [8]byte{2},
+			StartTime: 0,
+			Duration:  100,
+		},
+	}
+
+	result := removeOverflowingChildren(input)
+	_, ok1 := result[[8]byte{1}]
+	assert.True(t, ok1, "root span 1 should be present")
+	_, ok2 := result[[8]byte{2}]
+	assert.True(t, ok2, "root span 2 should be present")
+}
+
+func TestSpanDepths_UnreachedSpan(t *testing.T) {
+	// A span whose parent is missing from the span map is not reached by the BFS;
+	// it is assigned depth 0 in the final loop of spanDepths.
+	input := map[pcommon.SpanID]CPSpan{
+		[8]byte{1}: {
+			SpanID:    [8]byte{1},
+			StartTime: 0,
+			Duration:  100,
+		},
+		[8]byte{2}: {
+			SpanID:       [8]byte{2},
+			ParentSpanID: [8]byte{99}, // parent does not exist
+			StartTime:    10,
+			Duration:     10,
+		},
+	}
+
+	result := removeOverflowingChildren(input)
+	// Span 1 is a root and stays; span 2 has no existing parent and is dropped,
+	// but spanDepths still assigned it depth 0 before the deletion.
+	_, ok1 := result[[8]byte{1}]
+	assert.True(t, ok1, "root span 1 should be present")
+	_, ok2 := result[[8]byte{2}]
+	assert.False(t, ok2, "span 2 with missing parent should be dropped")
+}
