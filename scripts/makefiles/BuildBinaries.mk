@@ -153,7 +153,8 @@ _build-platform-binaries: \
 		build-anonymizer \
 		build-esmapping-generator \
 		build-es-index-cleaner \
-		build-es-rollover
+		build-es-rollover \
+		build-storage-integration-tester
 # invoke make recursively such that DEBUG_BINARY=1 can take effect
 # skip debug builds if SKIP_DEBUG_BINARIES is set to 1 (e.g., during PRs to save CI time)
 ifneq ($(SKIP_DEBUG_BINARIES),1)
@@ -188,3 +189,11 @@ build-ocb: $(OCB)
 	@echo "Compiling ocb-built Jaeger"
 	cd cmd/jaeger/_build && go mod tidy && $(GOBUILD_EXEC) $(BUILD_INFO) -o jaeger .
 	@echo "✅ ocb build successful: cmd/jaeger/_build/jaeger"
+
+# Compile the storage integration suite into a standalone test binary.
+# Third-party gRPC storage backends run it with STORAGE=grpc and, for an
+# external backend, REMOTE_STORAGE_ENDPOINT plus PURGER_ENDPOINT.
+.PHONY: build-storage-integration-tester
+build-storage-integration-tester:
+	mkdir -p ./cmd/storage-integration-tester
+	CGO_ENABLED=0 GOOS=$(GOOS) GOARCH=$(GOARCH) go test -c ./internal/storage/integration/ -o ./cmd/storage-integration-tester/jaeger-storage-integration-tester-$(GOOS)-$(GOARCH)

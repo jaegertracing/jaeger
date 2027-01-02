@@ -287,6 +287,14 @@ func GRPC() Capabilities {
 	return Memory()
 }
 
+// ExternalGRPC returns the capabilities for an external gRPC storage backend.
+// It requires the half-open time range of RFC 0027, unlike the memory store.
+func ExternalGRPC() Capabilities {
+	c := GRPC()
+	c.searchIncludesUpperBound = false
+	return c
+}
+
 // Cassandra returns the capabilities for the Cassandra storage backend.
 func Cassandra() Capabilities {
 	return Capabilities{
