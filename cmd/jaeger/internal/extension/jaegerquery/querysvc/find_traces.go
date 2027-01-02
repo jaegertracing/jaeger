@@ -22,7 +22,7 @@ var DisableFindTracesGate = featuregate.GlobalRegistry().MustRegister(
 	featuregate.WithRegisterFromVersion("v2.24.0"),
 	featuregate.WithRegisterDescription(
 		"When enabled (the default), the jaeger_query extension refuses the FindTraces call of "+
-			"its gRPC query services with the status Unimplemented, and the HTTP endpoint "+
+			"its gRPC query service with the status Unimplemented, and the HTTP endpoint "+
 			"GET /api/v3/traces with the status 501; search for trace summaries or spans "+
 			"instead, and then request the traces by ID. Disable the gate with "+
 			"--feature-gates=-jaeger.query.disableFindTraces to serve FindTraces again. The "+
@@ -79,7 +79,7 @@ func (k skipArchiveLookupKey) isSet(ctx context.Context) bool {
 	return ctx.Value(k) != nil
 }
 
-// FindTraces serves the FindTraces call that api_v3 and api_v2 keep for their existing
+// FindTraces serves the FindTraces call that api_v3 keeps for its existing
 // clients. It is a function over an interface and not a method of the query service, so that
 // a handler can call it through an interface of the query service that has no FindTraces method.
 //

@@ -32,7 +32,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jaegertracing/jaeger-idl/model/v1"
-	"github.com/jaegertracing/jaeger-idl/proto-gen/api_v2"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/internal/jaegerai"
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
@@ -223,7 +222,6 @@ func newTimeoutTestServer(
 	failsCapabilities bool,
 	configure func(*QueryOptions),
 ) *Server {
-	serveAPIV2QueryService(t)
 	testutils.SetFeatureGate(t, querysvc.DisableFindTracesGate, false)
 	storage := &stubStorage{
 		storageCallResult: storageCallResult,
@@ -389,7 +387,6 @@ func TestRequestTimeout_GRPCStatus(t *testing.T) {
 		StartTimeMin: start,
 		StartTimeMax: end,
 	}
-	v2TraceID := model.NewTraceID(0, 1)
 	type call struct {
 		name string
 		do   func(ctx context.Context, conn *grpc.ClientConn) error
@@ -457,61 +454,6 @@ func TestRequestTimeout_GRPCStatus(t *testing.T) {
 				return err
 			},
 			ownTimeoutCode: codes.DeadlineExceeded,
-		},
-		{
-			name: "v2 GetTrace",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				return firstReceiveError(api_v2.NewQueryServiceClient(conn).GetTrace(ctx, &api_v2.GetTraceRequest{TraceID: v2TraceID}))
-			},
-			ownTimeoutCode: codes.Internal,
-		},
-		{
-			name: "v2 ArchiveTrace",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				_, err := api_v2.NewQueryServiceClient(conn).ArchiveTrace(ctx, &api_v2.ArchiveTraceRequest{TraceID: v2TraceID})
-				return err
-			},
-			ownTimeoutCode: codes.Internal,
-		},
-		{
-			name: "v2 FindTraces",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				return firstReceiveError(api_v2.NewQueryServiceClient(conn).FindTraces(ctx, &api_v2.FindTracesRequest{
-					Query: &api_v2.TraceQueryParameters{
-						ServiceName:  "svc",
-						StartTimeMin: start,
-						StartTimeMax: end,
-					},
-				}))
-			},
-			ownTimeoutCode: codes.Internal,
-		},
-		{
-			name: "v2 GetServices",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				_, err := api_v2.NewQueryServiceClient(conn).GetServices(ctx, &api_v2.GetServicesRequest{})
-				return err
-			},
-			ownTimeoutCode: codes.Internal,
-		},
-		{
-			name: "v2 GetOperations",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				_, err := api_v2.NewQueryServiceClient(conn).GetOperations(ctx, &api_v2.GetOperationsRequest{Service: "svc"})
-				return err
-			},
-			ownTimeoutCode: codes.Internal,
-		},
-		{
-			name: "v2 GetDependencies",
-			do: func(ctx context.Context, conn *grpc.ClientConn) error {
-				_, err := api_v2.NewQueryServiceClient(conn).GetDependencies(ctx, &api_v2.GetDependenciesRequest{
-					StartTime: start,
-					EndTime:   end,
-				})
-				return err
-			},
-			ownTimeoutCode: codes.Internal,
 		},
 	}
 	getCapabilities := call{
