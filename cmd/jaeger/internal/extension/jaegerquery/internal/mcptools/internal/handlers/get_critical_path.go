@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"iter"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/collector/pdata/ptrace"
@@ -19,16 +18,11 @@ import (
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
-// queryServiceGetCriticalPathInterface defines the interface we need from QueryService for get_critical_path
-type queryServiceGetCriticalPathInterface interface {
-	GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error]
-}
-
 // getCriticalPathHandler implements the get_critical_path MCP tool.
 // This tool identifies the sequence of spans forming the critical latency path
 // (the blocking execution path) in a distributed trace.
 type getCriticalPathHandler struct {
-	queryService queryServiceGetCriticalPathInterface
+	queryService queryServiceGetTracesInterface
 }
 
 // NewGetCriticalPathHandler creates a new get_critical_path handler and returns the handler function.
@@ -53,37 +47,24 @@ func (h *getCriticalPathHandler) handle(
 		return nil, types.GetCriticalPathOutput{}, err
 	}
 
-	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
-	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
-
-	// Wrap with AggregateTraces to ensure each ptrace.Traces contains a complete trace
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
-	var trace ptrace.Traces
-	traceFound := false
-
-	for t, err := range aggregatedIter {
-		if err != nil {
-			return nil, types.GetCriticalPathOutput{}, fmt.Errorf("failed to get trace: %w", err)
-		}
-
-		traceFound = true
-		trace = t
-		break // We expect only one trace since we're querying by a single trace ID
-	}
-
-	if !traceFound {
-		return nil, types.GetCriticalPathOutput{}, errors.New("trace not found")
+	trace, err := loadTrace(ctx, h.queryService, params)
+	if err != nil {
+		return nil, types.GetCriticalPathOutput{}, err
 	}
 
 	// Compute critical path
-	criticalPathSections, err := criticalpath.ComputeCriticalPathFromTraces(trace)
+	criticalPathSections, err := criticalpath.ComputeCriticalPathFromTraces(trace.Spans)
 	if err != nil {
+		if trace.Truncated {
+			// The root span can be among the spans that were not loaded.
+			err = fmt.Errorf("trace is truncated: %w", err)
+		}
 		return nil, types.GetCriticalPathOutput{}, fmt.Errorf("failed to compute critical path: %w", err)
 	}
 
 	// Build output
-	output := h.buildOutput(input.TraceID, trace, criticalPathSections)
+	output := h.buildOutput(input.TraceID, trace.Spans, criticalPathSections)
+	output.TraceTruncated = trace.Truncated
 
 	return nil, output, nil
 }

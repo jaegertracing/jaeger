@@ -20,7 +20,7 @@ import (
 
 func computeSummaries(seq iter.Seq2[[]tracestore.TraceChunk, error], adj adjuster.Adjuster) iter.Seq2[[]tracestore.TraceSummary, error] {
 	return func(yield func([]tracestore.TraceSummary, error) bool) {
-		for trace, err := range aggregateTraceChunks(seq) {
+		for trace, err := range AggregateTraceChunks(seq) {
 			if err != nil {
 				yield(nil, err)
 				return

@@ -1,6 +1,6 @@
 # RFC 0025: Limits on Queries
 
-- **Status:** Draft
+- **Status:** Partially Implemented, M3 and M9 done
 - **Author:** Yuri Shkuro
 - **Created:** 2026-12-19
 - **Last Updated:** 2026-12-31
@@ -309,7 +309,7 @@ Each milestone will be one or more PRs and will leave `main` working. A mileston
 | --- | --- | --- |
 | M1 | The new signature of `GetTraces` of the storage API in every reader (3.3). The query service will pass its limit to the reader (3.5) and will honor `Truncated` of a chunk (3.4). No reader will stop at the limit yet, so no response will change. | M2 |
 | M2 | Partly delivered in [#10737](https://github.com/jaegertracing/jaeger/pull/10737), without entry 6.5.12 of RFC 0027: the limit on the spans of a trace in the query service (3.4, 3.5), on what `GetTraces` of the storage API returns today, with `TraceChunk` in Go and `truncated` of a trace summary in Go and in `api_v3`. M2 will deliver entry 6.5.12 of RFC 0027, and will close entry 7.1.8 of RFC 0026 and the part of entry 7.1.4 that concerns `raw_traces`. It will add to the inventory of RFC 0026 the readers that load spans above the limit, the summaries of Elasticsearch/OpenSearch, the response of `ArchiveTrace`, and a raw trace of `GetTrace` without the warning. Breaking (3.1). | — |
-| M3 | Partly delivered in [#10738](https://github.com/jaegertracing/jaeger/pull/10738), without the MCP tools: `GetTraces` of `api_v3` over gRPC, with the limit on trace IDs, and the MCP tools (3.6). M3 will add the missing limit on the size of a message to the inventory of RFC 0026. | M2 |
+| ✅ M3 | Implemented in [#10738](https://github.com/jaegertracing/jaeger/pull/10738) and [#10739](https://github.com/jaegertracing/jaeger/pull/10739): `GetTraces` of `api_v3` over gRPC, with the limit on trace IDs, and the MCP tools (3.6). M3 will add the missing limit on the size of a message to the inventory of RFC 0026. | M2 |
 | M4 | The UI (3.6), which can reach `GetTraces` only over HTTP. | M3 and M11 |
 | M5 | Readers that stop at the limit (3.3), one PR for each backend: ClickHouse first, then Elasticsearch/OpenSearch. No other backend is planned. Each PR will remove its reader from the inventory of RFC 0026. | M1 |
 | M6 | The limit and the report of a truncated trace or summary in the remote storage API, in Jaeger's client and in the remote storage server (3.7). | M1 and M2 |

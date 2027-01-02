@@ -397,7 +397,7 @@ func TestAggregateTraceChunks(t *testing.T) {
 				}
 			}
 			var got []string
-			for trace, err := range aggregateTraceChunks(seq) {
+			for trace, err := range AggregateTraceChunks(seq) {
 				require.NoError(t, err)
 				got = append(got, describeChunk(trace))
 			}
@@ -412,14 +412,14 @@ func TestAggregateTraceChunks_Error(t *testing.T) {
 	}
 	t.Run("consumer continues", func(t *testing.T) {
 		var errs []error
-		for trace, err := range aggregateTraceChunks(seq) {
+		for trace, err := range AggregateTraceChunks(seq) {
 			assert.Zero(t, trace)
 			errs = append(errs, err)
 		}
 		assert.Equal(t, []error{assert.AnError}, errs)
 	})
 	t.Run("consumer stops", func(t *testing.T) {
-		for _, err := range aggregateTraceChunks(seq) {
+		for _, err := range AggregateTraceChunks(seq) {
 			require.ErrorIs(t, err, assert.AnError)
 			break
 		}
@@ -435,7 +435,7 @@ func TestAggregateTraceChunks_ErrorInsideATrace(t *testing.T) {
 			yield([]tracestore.TraceChunk{chunkOf(traceIDA, 2)}, nil)
 	}
 	var got []string
-	for trace, err := range aggregateTraceChunks(seq) {
+	for trace, err := range AggregateTraceChunks(seq) {
 		if err != nil {
 			got = append(got, err.Error())
 			continue
@@ -455,7 +455,7 @@ func TestAggregateTraceChunks_ConsumerStops(t *testing.T) {
 			}
 		}
 	}
-	for trace, err := range aggregateTraceChunks(seq) {
+	for trace, err := range AggregateTraceChunks(seq) {
 		require.NoError(t, err)
 		assert.Equal(t, traceIDA, trace.TraceID)
 		break

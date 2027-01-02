@@ -40,7 +40,8 @@ duration, typically database queries or RPC calls.
    work that happens to share a name.
 6. Report: the parent span (service, operation), the repeated child operation,
    the count, the elapsed window and the summed duration that established the
-   calls were serial.
+   calls were serial. If `trace_truncated` is true, say that the count is a lower
+   bound.
 
 ## Gotchas
 

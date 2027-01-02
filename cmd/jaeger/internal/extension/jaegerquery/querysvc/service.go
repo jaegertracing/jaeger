@@ -713,7 +713,7 @@ func (qs QueryService) receiveTraces(
 	if rawTraces {
 		seq(processTraces)
 	} else {
-		aggregateTraceChunks(seq)(func(trace tracestore.TraceChunk, err error) bool {
+		AggregateTraceChunks(seq)(func(trace tracestore.TraceChunk, err error) bool {
 			if err == nil {
 				qs.adjuster.Adjust(trace.Spans)
 			}

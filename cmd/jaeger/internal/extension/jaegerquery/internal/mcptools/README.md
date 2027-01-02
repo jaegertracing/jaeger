@@ -48,3 +48,9 @@ The bounds are per call, not per client: they bound what one call returns, and
 do not cap what a client can ask for across many requests. They apply after the
 data is loaded, so a tool whose cap is small, such as `get_trace_topology`, may
 still read the whole trace before trimming its answer.
+
+`max_spans_per_trace` of the query extension limits how many spans of a trace are
+loaded. When a trace has more spans than that, the answer of a tool that loads
+one trace has `trace_truncated` set to `true`. A summary from `find_traces` has it
+too when the query service computed the summary from the loaded spans. A summary
+that the storage backend computes itself does not depend on this limit.

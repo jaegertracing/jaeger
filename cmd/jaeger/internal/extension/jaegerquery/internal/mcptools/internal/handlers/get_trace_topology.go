@@ -64,33 +64,19 @@ func (h *getTraceTopologyHandler) handle(
 		return nil, types.GetTraceTopologyOutput{}, err
 	}
 
-	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
-	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
-
-	// AggregateTraces reassembles the full trace so TotalSpanCount counts every span and
-	// the tree is built from all of them. Capping here, in container order, would drop a
-	// root stored after its children and promote them to roots. The per-request cap is
-	// applied later in the DFS walk, which keeps a DFS prefix: later roots and later
-	// sibling subtrees are omitted, and TruncatedChildren only reports the depth cut.
-	aggregatedIter := jptrace.AggregateTraces(tracesIter)
-
-	var spans []rawSpan
-	traceFound := false
-
-	for trace, err := range aggregatedIter {
-		if err != nil {
-			return nil, types.GetTraceTopologyOutput{}, fmt.Errorf("failed to get trace: %w", err)
-		}
-
-		traceFound = true
-
-		for pos, span := range jptrace.SpanIter(trace) {
-			spans = append(spans, extractRawSpan(pos, span))
-		}
+	trace, err := loadTrace(ctx, h.queryService, params)
+	if err != nil {
+		return nil, types.GetTraceTopologyOutput{}, err
 	}
 
-	if !traceFound {
-		return nil, types.GetTraceTopologyOutput{}, errors.New("trace not found")
+	// TotalSpanCount counts every loaded span and the tree is built from all of them.
+	// Capping here, in container order, would drop a root stored after its children and
+	// promote them to roots. The per-request cap is applied later in the DFS walk, which
+	// keeps a DFS prefix: later roots and later sibling subtrees are omitted, and
+	// TruncatedChildren only reports the depth cut.
+	var spans []rawSpan
+	for pos, span := range jptrace.SpanIter(trace.Spans) {
+		spans = append(spans, extractRawSpan(pos, span))
 	}
 
 	totalSpans := len(spans)
@@ -100,6 +86,7 @@ func (h *getTraceTopologyHandler) handle(
 		TraceID:        input.TraceID,
 		TotalSpanCount: totalSpans,
 		Spans:          topology,
+		TraceTruncated: trace.Truncated,
 	}
 
 	return nil, output, nil

@@ -23,8 +23,8 @@ originating failure, not just the symptoms.
 2. Use `get_trace_topology` to see the full span tree and identify
    parent-child relationships among the error spans.
 3. `get_trace_errors` prioritizes error spans without errored descendants, then deeper spans.
-   If the result is truncated (`total_error_count > len(spans)`), treat the returned spans as
-   candidates rather than a conclusion.
+   If the result is truncated (`total_error_count > len(spans)`, or `trace_truncated` is true),
+   treat the returned spans as candidates rather than a conclusion.
 4. Walk from each candidate toward the leaves of the tree. Before accepting one, look at its
    non-error children: if one ran for nearly the whole of the candidate's duration, the candidate
    may have given up waiting and the cause may lie in that child. Descend into it and repeat until

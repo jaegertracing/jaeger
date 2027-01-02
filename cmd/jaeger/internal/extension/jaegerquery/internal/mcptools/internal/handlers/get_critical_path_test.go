@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -424,4 +425,36 @@ func TestGetCriticalPathHandler_BuildOutput_MissingSpan(t *testing.T) {
 	// Should only have 1 segment for the existing span
 	assert.Len(t, output.Segments, 1)
 	assert.Equal(t, span.SpanID().String(), output.Segments[0].SpanID)
+}
+
+func TestGetCriticalPathHandler_Handle_TraceTruncated(t *testing.T) {
+	for _, tt := range truncationTestCases {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &getCriticalPathHandler{
+				queryService: newQueryServiceWithBatches(makeSpanBatches(tt.storedSpans)...),
+			}
+
+			_, output, err := handler.handle(
+				context.Background(), nil, types.GetCriticalPathInput{TraceID: testTraceID},
+			)
+
+			require.NoError(t, err)
+			spanIDs := make(map[string]struct{})
+			for _, segment := range output.Segments {
+				spanIDs[segment.SpanID] = struct{}{}
+			}
+			assert.Len(t, spanIDs, tt.loadedSpans)
+			assert.Equal(t, tt.expectTruncated, output.TraceTruncated)
+		})
+	}
+}
+
+func TestGetCriticalPathHandler_Handle_RootSpanNotLoaded(t *testing.T) {
+	batches := makeSpanBatches(testMaxSpansPerTrace + 1)
+	slices.Reverse(batches) // the root span is stored last
+	handler := &getCriticalPathHandler{queryService: newQueryServiceWithBatches(batches...)}
+
+	_, _, err := handler.handle(context.Background(), nil, types.GetCriticalPathInput{TraceID: testTraceID})
+
+	require.EqualError(t, err, "failed to compute critical path: trace is truncated: no root span found in trace")
 }

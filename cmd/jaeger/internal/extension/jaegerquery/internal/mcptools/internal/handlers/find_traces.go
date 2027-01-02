@@ -100,15 +100,16 @@ func toMCPTraceSummary(s tracestore.TraceSummary) types.TraceSummary {
 		durationUs = s.MaxEndTime.Sub(s.MinStartTime).Microseconds()
 	}
 	return types.TraceSummary{
-		TraceID:      s.TraceID.String(),
-		RootService:  s.RootServiceName,
-		RootSpanName: s.RootOperationName,
-		StartTime:    startTime,
-		DurationUs:   durationUs,
-		SpanCount:    s.SpanCount,
-		ServiceCount: len(s.Services),
-		Services:     svcNames,
-		HasErrors:    s.ErrorSpanCount > 0,
+		TraceID:        s.TraceID.String(),
+		RootService:    s.RootServiceName,
+		RootSpanName:   s.RootOperationName,
+		StartTime:      startTime,
+		DurationUs:     durationUs,
+		SpanCount:      s.SpanCount,
+		ServiceCount:   len(s.Services),
+		Services:       svcNames,
+		HasErrors:      s.ErrorSpanCount > 0,
+		TraceTruncated: s.Truncated,
 	}
 }
 
