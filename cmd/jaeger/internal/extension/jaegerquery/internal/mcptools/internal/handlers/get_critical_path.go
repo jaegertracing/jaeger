@@ -25,8 +25,10 @@ type queryServiceGetCriticalPathInterface interface {
 }
 
 // getCriticalPathHandler implements the get_critical_path MCP tool.
-// This tool identifies the sequence of spans forming the critical latency path
-// (the blocking execution path) in a distributed trace.
+// This tool identifies the sequence of spans forming the critical latency
+// path (the blocking execution path) in a distributed trace. A trace may
+// hold several independent root spans, so each root's tree contributes its
+// own critical path sections.
 type getCriticalPathHandler struct {
 	queryService queryServiceGetCriticalPathInterface
 }
@@ -158,6 +160,8 @@ func (*getCriticalPathHandler) buildOutput(
 		serviceName := serviceMap[section.SpanID]
 
 		selfTime := section.SectionEnd - section.SectionStart
+		// Independent roots may overlap in time, so this is the total span time
+		// on the critical paths, not wall-clock time; it can exceed TotalDurationUs.
 		criticalPathDuration += selfTime
 
 		segments = append(segments, types.CriticalPathSegment{
