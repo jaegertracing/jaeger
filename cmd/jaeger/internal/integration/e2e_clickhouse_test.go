@@ -43,9 +43,7 @@ func runClickHouseStorageSuite(t *testing.T, configOverlays []string, envVars ma
 
 func TestClickHouseStorage(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
-	if integration.ClickHouseClusterName() != "" {
-		integration.RecreateClickHouseDatabase(t, "jaeger")
-	}
+	integration.RecreateClickHouseDatabase(t, "jaeger")
 	runClickHouseStorageSuite(t, nil, nil, "clickhouse")
 }
 
