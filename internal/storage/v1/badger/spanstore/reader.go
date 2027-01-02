@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/dgraph-io/badger/v4"
 	"golang.org/x/exp/maps"
@@ -53,6 +54,7 @@ const (
 	defaultNumTraces = 100
 	sizeOfTraceID    = 16
 	encodingTypeBits = 0x0F
+	errorTag         = "error"
 )
 
 // TraceReader reads traces from the local badger store
@@ -264,6 +266,14 @@ func serviceQueries(query *spanstore.TraceQueryParameters, indexSeeks [][]byte) 
 		indexSearchKey := make([]byte, 0, 64) // 64 is a magic guess
 		tagQueryUsed := false
 		for k, v := range query.Tags {
+			if k == errorTag {
+				if isError, err := strconv.ParseBool(v); err == nil {
+					if !isError {
+						continue
+					}
+					v = "true"
+				}
+			}
 			tagSearch := []byte(query.ServiceName + k + v)
 			tagSearchKey := make([]byte, 0, len(tagSearch)+1)
 			tagSearchKey = append(tagSearchKey, tagIndexKey)
@@ -348,7 +358,7 @@ func filterIDs(plan *executionPlan, innerIDs [][]byte) []model.TraceID {
 			items++
 		}
 
-		if items == plan.limit {
+		if plan.limit > 0 && items == plan.limit {
 			return traces
 		}
 	}
@@ -476,10 +486,18 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 	endStampBytes := make([]byte, 8)
 	binary.BigEndian.PutUint64(endStampBytes, model.TimeAsEpochMicroseconds(query.StartTimeMax))
 
+	isErrorVal, hasBoolError := parseErrorFilter(query.Tags)
+	excludeError := hasBoolError && !isErrorVal
+
+	planLimit := query.NumTraces
+	if excludeError {
+		planLimit = 0
+	}
+
 	plan := &executionPlan{
 		startTimeMin: startStampBytes,
 		startTimeMax: endStampBytes,
-		limit:        query.NumTraces,
+		limit:        planLimit,
 	}
 
 	if query.DurationMax != 0 || query.DurationMin != 0 {
@@ -491,11 +509,135 @@ func (r *TraceReader) FindTraceIDs(_ context.Context, query *spanstore.TraceQuer
 		if err != nil {
 			return nil, err
 		}
+		if excludeError {
+			return r.filterNonErrorTraceIDs(keys, query, plan, query.NumTraces)
+		}
 
 		return keys, nil
 	}
 
 	return r.scanTimeRange(plan)
+}
+
+func parseErrorFilter(tags map[string]string) (isError bool, ok bool) {
+	v, exists := tags[errorTag]
+	if !exists {
+		return false, false
+	}
+	parsed, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, false
+	}
+	return parsed, true
+}
+
+func (r *TraceReader) filterNonErrorTraceIDs(
+	candidates []model.TraceID,
+	query *spanstore.TraceQueryParameters,
+	plan *executionPlan,
+	limit uint32,
+) ([]model.TraceID, error) {
+	if len(candidates) == 0 {
+		return candidates, nil
+	}
+
+	errorKey := make([]byte, 0, 1+len(query.ServiceName)+len(errorTag)+len("true"))
+	errorKey = append(errorKey, tagIndexKey)
+	errorKey = append(errorKey, query.ServiceName...)
+	errorKey = append(errorKey, errorTag...)
+	errorKey = append(errorKey, "true"...)
+
+	errorIDBytes, err := r.scanIndexKeys(errorKey, plan)
+	if err != nil {
+		return nil, err
+	}
+	errorTraceIDs := make(map[model.TraceID]struct{}, len(errorIDBytes))
+	for _, idBytes := range errorIDBytes {
+		errorTraceIDs[bytesToTraceID(idBytes)] = struct{}{}
+	}
+
+	result := make([]model.TraceID, 0)
+	var matched uint32
+	for _, traceID := range candidates {
+		if _, hasError := errorTraceIDs[traceID]; hasError {
+			traces, traceErr := r.getTraces([]model.TraceID{traceID})
+			if traceErr != nil {
+				return nil, traceErr
+			}
+			if len(traces) == 0 || !traceMatchesNonErrorQuery(traces[0], query) {
+				continue
+			}
+		}
+		result = append(result, traceID)
+		matched++
+		if limit > 0 && matched == limit {
+			break
+		}
+	}
+	return result, nil
+}
+
+func traceMatchesNonErrorQuery(trace *model.Trace, query *spanstore.TraceQueryParameters) bool {
+	minStart := model.TimeAsEpochMicroseconds(query.StartTimeMin)
+	maxStart := model.TimeAsEpochMicroseconds(query.StartTimeMax)
+	minDur := model.DurationAsMicroseconds(query.DurationMin)
+	maxDur := model.DurationAsMicroseconds(query.DurationMax)
+
+	// The indexes intersect by trace ID, so eligible spans can satisfy different predicates.
+	remainingTags := make(map[string]string, len(query.Tags))
+	for key, value := range query.Tags {
+		if key != errorTag {
+			remainingTags[key] = value
+		}
+	}
+	operationMatched := query.OperationName == ""
+	durationMatched := false
+
+	for _, span := range trace.Spans {
+		if span.Process == nil || span.Process.ServiceName != query.ServiceName {
+			continue
+		}
+		spanStart := model.TimeAsEpochMicroseconds(span.StartTime)
+		if spanStart < minStart || spanStart > maxStart || spanHasTag(span, errorTag, "true") {
+			continue
+		}
+
+		operationMatched = operationMatched || span.OperationName == query.OperationName
+		spanDur := model.DurationAsMicroseconds(span.Duration)
+		durationMatched = durationMatched || (spanDur >= minDur && (maxDur == 0 || spanDur <= maxDur))
+		for key, value := range remainingTags {
+			if spanHasTag(span, key, value) {
+				delete(remainingTags, key)
+			}
+		}
+		if operationMatched && durationMatched && len(remainingTags) == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func spanHasTag(span *model.Span, key, val string) bool {
+	for _, kv := range span.Tags {
+		if kv.Key == key && kv.AsString() == val {
+			return true
+		}
+	}
+	if span.Process != nil {
+		for _, kv := range span.Process.Tags {
+			if kv.Key == key && kv.AsString() == val {
+				return true
+			}
+		}
+	}
+	for _, log := range span.Logs {
+		for _, kv := range log.Fields {
+			if kv.Key == key && kv.AsString() == val {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validateQuery returns an error if certain restrictions are not met
