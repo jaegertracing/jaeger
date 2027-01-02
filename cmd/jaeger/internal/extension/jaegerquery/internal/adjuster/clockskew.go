@@ -19,6 +19,7 @@ const (
 	warningMissingParentSpanID = "parent span ID=%s is not in the trace; skipping clock skew adjustment"
 	warningMaxDeltaExceeded    = "max clock skew adjustment delta of %v exceeded; not applying calculated delta of %v"
 	warningSkewAdjustDisabled  = "clock skew adjustment disabled; not applying calculated delta of %v"
+	warningParentCycle         = "parent span chain has a cycle; skipping clock skew adjustment"
 )
 
 // CorrectClockSkew returns an Adjuster that corrects span timestamps for clock skew.
@@ -48,6 +49,12 @@ func CorrectClockSkew(maxDelta time.Duration) Adjuster {
 			skew := clockSkew{hostKey: root.hostKey}
 			adjuster.adjustNode(root, nil, skew)
 		}
+		// No root reaches a span whose parent chain loops back on itself.
+		for _, n := range adjuster.spans {
+			if !n.visited {
+				jptrace.AddWarnings(n.span, warningParentCycle)
+			}
+		}
 	})
 }
 
@@ -67,6 +74,7 @@ type node struct {
 	span     ptrace.Span
 	children []*node
 	hostKey  string
+	visited  bool
 }
 
 // hostKey derives a unique string representation of a host based on resource attributes.
@@ -156,6 +164,7 @@ func (a *clockSkewAdjuster) adjustNode(n *node, parent *node, skew clockSkew) {
 				delta:   a.calculateSkew(n, parent),
 			}
 		}
+		n.visited = true
 		a.adjustTimestamps(n, skew)
 
 		// Descend through the first child directly and retain only branches
