@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/internal/jconfmap"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 type batchingWriter struct {
@@ -52,7 +53,7 @@ func TestShippedExporterBatchingFlushes(t *testing.T) {
 			sink := new(consumertest.TracesSink)
 			exp, err := NewFactory().CreateTraces(context.Background(), exportertest.NewNopSettings(ID.Type()), cfg)
 			require.NoError(t, err)
-			require.NoError(t, exp.Start(context.Background(), hostWith(cfg.TraceStorage, writerFactory(batchingWriter{sink}))))
+			require.NoError(t, exp.Start(context.Background(), hostWith(cfg.TraceStorage, writerFactory(batchingWriter{sink}), tenancy.Options{})))
 			shutdown := sync.OnceValue(func() error { return exp.Shutdown(context.Background()) })
 			t.Cleanup(func() { require.NoError(t, shutdown()) })
 

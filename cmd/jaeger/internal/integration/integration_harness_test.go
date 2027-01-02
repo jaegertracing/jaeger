@@ -25,6 +25,14 @@ func validateConfig(t *testing.T, configFile string, storage string) {
 	createStorageCleanerConfig(t, configFile, storage)
 }
 
+func TestArgs(t *testing.T) {
+	s := &E2EStorageIntegration{FeatureGates: []string{"gate"}}
+	assert.Equal(t,
+		[]string{"jaeger", "--config", "main.yaml", "--config", "overlay.yaml", "--feature-gates=gate"},
+		s.args([]string{"main.yaml", "overlay.yaml"}),
+	)
+}
+
 func fakeEnv(m map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		v, ok := m[key]

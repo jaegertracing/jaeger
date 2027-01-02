@@ -16,7 +16,7 @@ func TestJaegerQueryService(t *testing.T) {
 	// Start instance of Jaeger with jaeger_query reading from Remote Storage, which
 	// will be started in GRPCStorageIntegration below
 	query := &E2EStorageIntegration{
-		FeatureGates:       paginationGates,
+		FeatureGates:       queryGates,
 		ConfigFile:         "../../config-query.yaml",
 		SkipStorageCleaner: true,
 	}
@@ -30,7 +30,7 @@ func TestJaegerQueryService(t *testing.T) {
 		MetricsPort:     8887,
 		StorageIntegration: integration.StorageIntegration{
 			CleanUp:      purge,
-			Capabilities: capabilities.Capabilities{}.WithoutSpanSearch(),
+			Capabilities: capabilities.Memory().WithoutSpanSearch(),
 		},
 	}
 	collector.e2eInitialize(t, "memory")

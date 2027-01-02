@@ -191,7 +191,7 @@ class Query:
         return params
 
     def to_query_string(self) -> str:
-        """Render as a percent-encoded query string for ``GET /api/v3/traces``."""
+        """Render as a percent-encoded query string for ``GET /api/v3/trace-summaries``."""
         return urlencode(self.to_url_params())
 
     def __repr__(self) -> str:

@@ -128,6 +128,8 @@ storage:
         max_traces: 100000
 ```
 
+The top-level `multi_tenancy` block also applies to the storage backends. A gRPC backend sends the tenant to its remote storage server in the tenancy header when the top-level block is enabled. A `multi_tenancy` block inside a gRPC backend is deprecated: it is used, with a warning in the log, only while the top-level block is not enabled, and it is ignored with a warning when both are enabled. With the feature gate `jaeger.tenancy.config.rejectLegacyLocations` enabled, a configuration that enables the block inside a gRPC backend fails validation.
+
 Enabling `multi_tenancy` does not authenticate callers. See [Trust boundary](#trust-boundary).
 
 ## Trust boundary
@@ -135,6 +137,8 @@ Enabling `multi_tenancy` does not authenticate callers. See [Trust boundary](#tr
 The gRPC port is a trusted interface. `jaeger-remote-storage` and the [`remote_storage` extension](../jaeger/internal/extension/remotestorage/README.md#trust-boundary) serve the same API. The default endpoint is `:17271`, which listens on every interface. This binary has no caller authentication. Unless `multi_tenancy` is enabled with a `tenants` allowlist, anyone who can reach the port can read and write the backend. The allowlist rejects a missing or unlisted tenant, but it does not authenticate the caller, so mTLS with `client_ca_file` plus network policy are the controls.
 
 The tenant header is not authentication. When `multi_tenancy` is enabled, the header (default `x-tenant`) identifies the tenant for the call. It does not authenticate the caller. A client that can reach the port and present a tenant name the server accepts is served, including a name listed under `tenants`.
+
+When using the memory backend, enabling `multi_tenancy` requires a non-empty `tenants` allow-list. Memory allocates a trace ring for each tenant and cannot safely accept an unbounded tenant set.
 
 Server TLS is the `grpc.tls` block. Setting `client_ca_file` makes the server require and verify a client certificate. Network policy must admit only the Jaeger processes that use the backend.
 

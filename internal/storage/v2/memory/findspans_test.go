@@ -17,6 +17,7 @@ import (
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/internal/jiter"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	"github.com/jaegertracing/jaeger/internal/tenancy"
 )
 
 // spanNames collects every span's name from a ptrace.Traces, across however
@@ -36,7 +37,7 @@ func spanNames(td ptrace.Traces) []string {
 
 func writeTwoTraceStore(t *testing.T) (*Store, time.Time) {
 	t.Helper()
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 
 	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
@@ -138,7 +139,7 @@ func TestFindSpans_NoMatchesYieldsEmptyChunk(t *testing.T) {
 }
 
 // TestFindSpans_ResultIsIndependentOfStore proves the clone contract FindSpans
-// shares with GetTraces/FindTraces: mutating what a caller received must not
+// shares with GetTraces: mutating what a caller received must not
 // rewrite what the store holds for the next caller.
 func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
@@ -165,7 +166,7 @@ func TestFindSpans_ResultIsIndependentOfStore(t *testing.T) {
 // its source: a caller rewriting a bytes-valued attribute in a FindSpans result must not rewrite
 // the stored span.
 func TestFindSpans_BytesAttributeIsIndependentOfStore(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	traces := ptrace.NewTraces()
 	rs := traces.ResourceSpans().AppendEmpty()
@@ -205,7 +206,7 @@ func TestFindSpans_CloneFailureIsReturned(t *testing.T) {
 // filtered on resource.schemaURL or scope.schemaURL, and a caller reading the field back off
 // the result, both depend on it surviving the copy.
 func TestFindSpans_PreservesSchemaURLs(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 
 	traces := ptrace.NewTraces()
@@ -257,7 +258,7 @@ func TestFindSpans_InvalidFilterShapeReturnsError(t *testing.T) {
 }
 
 func TestSearchCapabilities_DeclareSpanSearchAndFilter(t *testing.T) {
-	store, err := NewStore(Configuration{MaxTraces: 10})
+	store, err := NewStore(Configuration{MaxTraces: 10}, tenancy.Options{})
 	require.NoError(t, err)
 	caps, err := store.SearchCapabilities(context.Background())
 	require.NoError(t, err)
@@ -291,7 +292,7 @@ func TestDeclaredOperatorsAreEvaluated(t *testing.T) {
 }
 
 // TestFindTraces_StructuredFilter pins that a TraceQueryParams.Filter reaches
-// the same evaluator FindSpans uses: FindTraces looks for a trace with at
+// the same evaluator FindSpans uses: a trace search looks for a trace with at
 // least one matching span, not the matching spans themselves.
 func TestFindTraces_StructuredFilter(t *testing.T) {
 	store, _ := writeTwoTraceStore(t)
@@ -299,7 +300,7 @@ func TestFindTraces_StructuredFilter(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("call-backend"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {
@@ -310,7 +311,7 @@ func TestFindTraces_StructuredFilter(t *testing.T) {
 
 	names := spanNames(traces[0])
 	assert.ElementsMatch(t, []string{"GET /", "call-backend"}, names,
-		"FindTraces returns every span of a matched trace, unlike FindSpans")
+		"a trace search returns every span of a matched trace, unlike FindSpans")
 }
 
 func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
@@ -319,7 +320,7 @@ func TestFindTraces_StructuredFilterNoMatch(t *testing.T) {
 	filter := p.Span().Name.Eq(p.String("nonexistent"))
 
 	var traces []ptrace.Traces
-	for batch, err := range store.FindTraces(context.Background(), tracestore.TraceQueryParams{
+	for batch, err := range findTraces(context.Background(), store, tracestore.TraceQueryParams{
 		Filter:      filter,
 		SearchDepth: 10,
 	}) {

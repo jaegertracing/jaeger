@@ -232,7 +232,13 @@ type Configuration struct {
 	CreateIndexTemplates bool `mapstructure:"create_mappings"`
 
 	// ---- jaeger-specific configs ----
-	// MaxDocCount Defines maximum number of results to fetch from storage per query.
+	// MaxDocCount is the largest number of documents that Jaeger asks Elasticsearch
+	// to return for one search, which is the "size" of the search. It limits Jaeger's
+	// own requests to the storage and not what a query to Jaeger returns: Jaeger loads
+	// a trace with more spans than this with several searches. When one request loads
+	// several traces, their searches share this limit. The same value limits the
+	// number of services and of operations that Jaeger lists.
+	// It must not exceed the index setting index.max_result_window.
 	MaxDocCount int `mapstructure:"max_doc_count"`
 	// SpanSearchTieBreakByID makes a span search (RFC 0016) sort on the document _id after the
 	// caller's ordering terms and the backing index, which lets a page resume exactly after its

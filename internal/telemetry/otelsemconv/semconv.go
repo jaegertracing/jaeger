@@ -24,8 +24,9 @@ const (
 	ServiceInstanceIDKey = string(semconv.ServiceInstanceIDKey)
 
 	// Database
-	DBQueryTextKey = string(semconv.DBQueryTextKey)
-	DBSystemKey    = "db.system"
+	DBQueryTextKey          = string(semconv.DBQueryTextKey)
+	DBResponseStatusCodeKey = string(semconv.DBResponseStatusCodeKey)
+	DBSystemKey             = "db.system"
 
 	// Network
 	PeerServiceKey = string(semconv.ServicePeerNameKey)

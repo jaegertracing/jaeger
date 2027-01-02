@@ -8,7 +8,6 @@ set -euxf -o pipefail
 success="false"
 timeout=600
 end_time=$((SECONDS + timeout))
-container_name="clickhouse"
 
 setup_clickhouse() {
     echo "Starting ClickHouse with $compose_file"
@@ -16,20 +15,23 @@ setup_clickhouse() {
     docker compose -f "$compose_file" up -d
 }
 
+# healthcheck_clickhouse waits for every container of the compose file, because the tests
+# against a cluster create their databases on all of its nodes.
 healthcheck_clickhouse() {
     local wait_seconds=10
+    local statuses
 
     while [ $SECONDS -lt $end_time ]; do
-        status=$(docker inspect -f '{{ .State.Health.Status }}' "${container_name}")
-        if [[ ${status} == "healthy" ]]; then
-            echo "✅ $container_name is healthy"
+        statuses=$(docker compose -f "$compose_file" ps --all --format '{{ .Name }}={{ .Health }}')
+        if ! grep -qv '=healthy$' <<< "$statuses"; then
+            echo "✅ ClickHouse is healthy: ${statuses//$'\n'/ }"
             return 0
         fi
-        echo "Waiting for $container_name to be healthy. Current status: $status"
+        echo "Waiting for ClickHouse to be healthy. Current status: ${statuses//$'\n'/ }"
         sleep $wait_seconds
     done
 
-    echo "❌ ERROR: $container_name did not become healthy in time"
+    echo "❌ ERROR: ClickHouse did not become healthy in time"
     exit 1
 }
 
@@ -49,7 +51,33 @@ teardown_clickhouse() {
 run_integration_test() {
     local storage_test=$1
     local clickhouse_version=$2
-    compose_file="docker-compose/clickhouse/docker-compose-${clickhouse_version}.yml"
+    local setup=$3
+    if [[ "${setup}" == "single-node" ]]; then
+        compose_file="docker-compose/clickhouse/docker-compose-${clickhouse_version}.yml"
+    elif [[ "${setup}" == "distributed" ]]; then
+        if [[ "${storage_test}" == "compat" ]]; then
+            # The compat test starts Jaeger with cmd/jaeger/config-clickhouse.yaml as it is. That
+            # file has the table engine of a single node, and the cluster has no jaeger database
+            # until a test creates one.
+            echo "ERROR: storage_test=compat does not run with setup=distributed"
+            exit 1
+        fi
+        compose_file="docker-compose/clickhouse/docker-compose-cluster.yml"
+        # The cluster takes its image from the single-node compose file of the same version, so
+        # that the cluster adds no pin of its own.
+        CLICKHOUSE_IMAGE=$(docker compose -f "docker-compose/clickhouse/docker-compose-${clickhouse_version}.yml" config --images)
+        if [[ $(grep -c . <<< "$CLICKHOUSE_IMAGE") -ne 1 ]]; then
+            echo "ERROR: Expected one image in docker-compose-${clickhouse_version}.yml, found: '${CLICKHOUSE_IMAGE}'"
+            exit 1
+        fi
+        export CLICKHOUSE_IMAGE
+        # The value must be the name that docker-compose/clickhouse/cluster.yaml gives the cluster
+        # under remote_servers.
+        export CLICKHOUSE_CLUSTER_NAME=jaeger_cluster
+    else
+        echo "ERROR: Invalid argument value setup=${setup}, expecting single-node or distributed"
+        exit 1
+    fi
     if [ ! -f "$compose_file" ]; then
         echo "ERROR: Compose file not found: $compose_file"
         exit 1
@@ -71,14 +99,15 @@ run_integration_test() {
 }
 
 main() {
-    if [ $# -ne 2 ]; then
-        echo "Usage: $0 <e2e|direct|compat> <lts-march|lts-august>"
+    if [ $# -lt 2 ] || [ $# -gt 3 ]; then
+        echo "Usage: $0 <e2e|direct|compat> <lts-march|lts-august> [single-node|distributed]"
         exit 1
     fi
     local storage_test=$1
     local clickhouse_version=$2
-    echo "Executing ClickHouse ${storage_test} integration tests (${clickhouse_version})"
-    run_integration_test "${storage_test}" "${clickhouse_version}"
+    local setup=${3:-single-node}
+    echo "Executing ClickHouse ${storage_test} integration tests (${clickhouse_version}, ${setup})"
+    run_integration_test "${storage_test}" "${clickhouse_version}" "${setup}"
 }
 
 main "$@"

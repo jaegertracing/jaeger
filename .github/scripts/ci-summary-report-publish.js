@@ -144,13 +144,14 @@ function computeMetrics(s) {
 /**
  * Derive coverage conclusion and display text from the parsed ci-summary artifact.
  * @param {object} s - Parsed ci-summary.json
- * @returns {{ skipped: boolean, conclusion: string, text: string }}
+ * @returns {{ skipped: boolean, conclusion: string, decreaseWaived: boolean, text: string }}
  */
 function computeCoverage(s) {
   const skipped    = s.coverage_skipped === true || s.coverage_conclusion === 'skipped';
   const conclusion = (skipped || s.coverage_conclusion === 'success') ? 'success' : 'failure';
   const pct        = safeNum(s.coverage_percentage);
   const baseline   = safeNum(s.coverage_baseline);
+  const decreaseWaived = !skipped && conclusion === 'success' && s.coverage_decrease_waived === true;
 
   let text;
   if (skipped) {
@@ -160,9 +161,12 @@ function computeCoverage(s) {
     const baselineStr = baseline !== null ? ` (baseline ${baseline}%)` : ' (no baseline)';
     const icon        = conclusion === 'success' ? '✅' : '❌';
     text              = `${icon} Coverage ${pctStr}${baselineStr}`;
+    if (decreaseWaived) {
+      text = `⚠️ Coverage ${pctStr}${baselineStr}; the decrease is waived by the \`accept-coverage-decrease\` label`;
+    }
   }
 
-  return { skipped, conclusion, text };
+  return { skipped, conclusion, decreaseWaived, text };
 }
 
 /**
@@ -449,7 +453,7 @@ async function handler({ github, core, context, fs }) {
     // Always update an existing comment so stale failure messages don't linger
     // after a green run.  Only create a new comment when there is something to report.
     const hasIssues = metrics.conclusion === 'failure' || coverage.conclusion === 'failure'
-                      || metrics.totalChanges > 0;
+                      || metrics.totalChanges > 0 || coverage.decreaseWaived;
     const body = buildCommentBody(metrics.text, coverage.text, footer, {
       metricsSnapshots: metrics.snapshots,
       ciRunUrl,
