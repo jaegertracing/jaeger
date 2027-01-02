@@ -547,9 +547,9 @@ func TestBuildFilterQueryRefused(t *testing.T) {
 		},
 		{
 			name:    "a built-in field this schema has no field for",
-			filter:  p.Span().Kind.Eq("server"),
+			filter:  p.Link().TraceID.Eq("0af7651916cd43dd8448eb211c80319c"),
 			wantErr: tracestore.ErrFilterUnsupported,
-			wantMsg: `built-in field "kind" of the "span" level`,
+			wantMsg: `built-in field "traceID" of the "link" level`,
 		},
 		{
 			name:    "the trace identifier is a keyword, so it carries no order",
@@ -895,10 +895,115 @@ func TestFindTraceIDsRefusesUnservableFilter(t *testing.T) {
 		_, err := r.reader.FindTraceIDs(context.Background(), dbmodel.TraceQueryParameters{
 			StartTimeMin: now,
 			StartTimeMax: now.Add(time.Hour),
-			Filter:       p.Span().Kind.Eq("server"),
+			Filter:       p.Link().TraceID.Eq("0af7651916cd43dd8448eb211c80319c"),
 		})
 		require.ErrorIs(t, err, tracestore.ErrFilterUnsupported)
 	})
+}
+
+func TestBuildFilterQuery_AdditionalBuiltinSpanFields(t *testing.T) {
+	var p builder.Predicate
+	tests := []struct {
+		name        string
+		filter      *expression.Call
+		wantContain []string
+		wantMustLen int
+		wantErr     error
+	}{
+		{
+			name:        "span kind server",
+			filter:      p.Span().Kind.Eq("server"),
+			wantContain: []string{`"span.kind"`, `"server"`},
+		},
+		{
+			name:        "span kind unspecified excludes concrete kinds",
+			filter:      p.Span().Kind.Eq("unspecified"),
+			wantContain: []string{`"must_not"`, `"client"`, `"server"`, `"producer"`, `"consumer"`, `"internal"`},
+		},
+		{
+			name:        "span kind regex matching unspecified includes non-concrete kinds",
+			filter:      p.Span().Kind.Matches("^unspecified$"),
+			wantContain: []string{`"should"`, `"must_not"`, `"client"`, `"server"`},
+		},
+		{
+			name:        "span kind ne requires spanID and excludes kind",
+			filter:      p.Span().Kind.Ne("server"),
+			wantContain: []string{`"spanID"`, `"must_not"`, `"server"`},
+		},
+		{
+			name:        "span status ok excludes error tag",
+			filter:      p.Span().Status.Eq("ok"),
+			wantContain: []string{`"must_not"`, `"error"`, `"otel.status_code"`, `"OK"`},
+		},
+		{
+			name:        "span status error matches error tag or otel.status_code",
+			filter:      p.Span().Status.Eq("error"),
+			wantContain: []string{`"should"`, `"error"`, `"otel.status_code"`, `"ERROR"`},
+		},
+		{
+			name:        "span status unset negates ok and error",
+			filter:      p.Span().Status.Eq("unset"),
+			wantContain: []string{`"must_not"`, `"otel.status_code"`, `"error"`},
+		},
+		{
+			name:    "span status regex is unsupported",
+			filter:  p.Span().Status.Matches("ok"),
+			wantErr: tracestore.ErrFilterUnsupported,
+		},
+		{
+			name:        "span statusMessage equality excludes empty",
+			filter:      p.Span().StatusMessage.Eq("timeout"),
+			wantContain: []string{`"otel.status_description"`, `"timeout"`, `"tags.type"`, `"string"`, `"must_not"`, `""`, `"otel.status_code"`, `"error"`},
+			wantMustLen: 2,
+		},
+		{
+			name:        "span statusMessage exists checks non-empty per location",
+			filter:      p.Span().StatusMessage.Exists(),
+			wantContain: []string{`"exists"`, `"otel.status_description"`, `"tags.type"`, `"string"`, `"must_not"`, `""`, `"otel.status_code"`, `"error"`},
+			wantMustLen: 2,
+		},
+		{
+			name:        "span traceState equality excludes empty",
+			filter:      p.Span().TraceState.Eq("rojo=00f067aa0ba902b7"),
+			wantContain: []string{`"w3c.tracestate"`, `"rojo=00f067aa0ba902b7"`, `"tags.type"`, `"string"`, `"must_not"`, `""`},
+		},
+		{
+			name:        "span traceState exists checks non-empty per location",
+			filter:      p.Span().TraceState.Exists(),
+			wantContain: []string{`"exists"`, `"w3c.tracestate"`, `"tags.type"`, `"string"`, `"must_not"`, `""`},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withSpanReader(t, func(r *spanReaderTest) {
+				query, err := r.reader.buildFilterQuery(tt.filter)
+				if tt.wantErr != nil {
+					assert.Nil(t, query)
+					require.ErrorIs(t, err, tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				require.NotNil(t, query)
+				src, err := query.Source()
+				require.NoError(t, err)
+				raw, err := json.Marshal(src)
+				require.NoError(t, err)
+				for _, substr := range tt.wantContain {
+					assert.Contains(t, string(raw), substr)
+				}
+				if tt.wantMustLen > 0 {
+					var parsed map[string]any
+					require.NoError(t, json.Unmarshal(raw, &parsed))
+					boolClause, ok := parsed["bool"].(map[string]any)
+					require.True(t, ok, "expected outer bool query")
+					mustClauses, ok := boolClause["must"].([]any)
+					require.True(t, ok, "expected outer bool.must conjunction")
+					assert.Len(t, mustClauses, tt.wantMustLen)
+				}
+			})
+		})
+	}
 }
 
 // TestBuildFilterQueryRefusalFromWithin checks that a refusal deep in the tree is the
