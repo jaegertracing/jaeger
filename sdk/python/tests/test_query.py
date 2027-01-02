@@ -115,6 +115,37 @@ def test_a_filter_cannot_be_mixed_with_a_legacy_predicate_field(legacy):
         legacy(a_query()).where(attr("error").eq(True))
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"service_name": "cart"},
+        {"operation_name": "GET /orders"},
+        {"attributes": {"env": "prod"}},
+        {"duration_min": 0},
+        {"duration_min": "1s"},
+        {"duration_max": 0},
+        {"duration_max": "5s"},
+    ],
+)
+def test_constructor_rejects_mixing_filter_with_legacy_predicate_fields(kwargs):
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        Query(filter=attr("error").eq(True), **kwargs)
+
+
+def test_constructor_allows_filter_with_envelope_fields():
+    query = Query(
+        filter=attr("error").eq(True),
+        start_time_min=START,
+        start_time_max=END,
+        search_depth=10,
+        raw_traces=True,
+    )
+    rendered = query.to_dict()
+    assert rendered["searchDepth"] == 10
+    assert rendered["rawTraces"] is True
+    assert "filter" in rendered
+
+
 def test_a_zero_duration_bound_still_counts_as_a_legacy_field():
     # to_dict() renders durationMin: "0s", so the exclusivity check has to see it;
     # reading the bound for truthiness instead would let it travel beside a filter.
