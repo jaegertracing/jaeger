@@ -4,6 +4,7 @@
 package integration
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -113,7 +114,14 @@ func TestCompareReleaseVersions(t *testing.T) {
 }
 
 func TestOldRevisionConfig(t *testing.T) {
-	oldDir := "/tmp/jaeger-old/cmd/jaeger"
+	oldDir := t.TempDir()
+	hoisted := "config-overlays/clickhouse-hoisted-attributes.yaml"
+	layout := "config-overlays/clickhouse-layout.yaml"
+	oldOverlayDir := filepath.Join(oldDir, "internal", "integration", "config-overlays")
+	require.NoError(t, os.MkdirAll(oldOverlayDir, 0o755))
+	for _, overlay := range []string{hoisted, layout} {
+		require.NoError(t, os.WriteFile(filepath.Join(oldDir, "internal", "integration", overlay), nil, 0o644))
+	}
 
 	t.Run("without overlays", func(t *testing.T) {
 		config, overlays := oldRevisionConfig(oldDir, "../../config-clickhouse.yaml", nil)
@@ -130,6 +138,17 @@ func TestOldRevisionConfig(t *testing.T) {
 		assert.Equal(t, []string{
 			filepath.Join(oldDir, "internal", "integration", "config-overlays", "clickhouse-hoisted-attributes.yaml"),
 			filepath.Join(oldDir, "internal", "integration", "config-overlays", "clickhouse-layout.yaml"),
+		}, overlays)
+	})
+
+	t.Run("overlay missing from the earlier checkout comes from this checkout", func(t *testing.T) {
+		missing := "config-overlays/clickhouse-cluster.yaml"
+		config, overlays := oldRevisionConfig(oldDir, "../../config-clickhouse.yaml", []string{hoisted, missing, layout})
+		assert.Equal(t, filepath.Join(oldDir, "config-clickhouse.yaml"), config)
+		assert.Equal(t, []string{
+			filepath.Join(oldDir, "internal", "integration", hoisted),
+			missing,
+			filepath.Join(oldDir, "internal", "integration", layout),
 		}, overlays)
 	})
 }

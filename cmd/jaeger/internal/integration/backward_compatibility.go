@@ -137,11 +137,20 @@ func runBackwardCompatibilityTests(t *testing.T, storage string, suite E2EStorag
 // oldRevisionConfig maps the suite's configuration file and overlays to their copies in the
 // earlier checkout, whose cmd/jaeger directory is oldConfigDir. The configuration file sits in
 // cmd/jaeger, and an overlay path is relative to this package's directory, as it is for the
-// binary of this revision.
+// binary of this revision. When the earlier checkout has no copy of an overlay, as when the
+// change that adds the scenario also adds the overlay, the writer runs this checkout's copy.
 func oldRevisionConfig(oldConfigDir, configFile string, overlays []string) (string, []string) {
 	oldOverlays := make([]string, 0, len(overlays))
 	for _, overlay := range overlays {
-		oldOverlays = append(oldOverlays, filepath.Join(oldConfigDir, "internal", "integration", overlay))
+		oldOverlay := filepath.Join(oldConfigDir, "internal", "integration", overlay)
+		file, err := os.OpenInRoot(oldConfigDir, filepath.Join("internal", "integration", overlay))
+		if os.IsNotExist(err) {
+			oldOverlay = overlay
+		}
+		if file != nil {
+			_ = file.Close()
+		}
+		oldOverlays = append(oldOverlays, oldOverlay)
 	}
 	return filepath.Join(oldConfigDir, filepath.Base(configFile)), oldOverlays
 }
