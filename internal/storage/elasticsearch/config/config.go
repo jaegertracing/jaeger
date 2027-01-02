@@ -399,7 +399,7 @@ func (c *Configuration) TagKeysAsFields() ([]string, error) {
 		scanErr := scanner.Err()
 		closeErr := file.Close()
 		if err := errors.Join(scanErr, closeErr); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("failed to read tags file %q: %w", tagsAsFields.File, err)
 		}
 	}
 
