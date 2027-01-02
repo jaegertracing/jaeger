@@ -112,19 +112,25 @@ func TestCompareReleaseVersions(t *testing.T) {
 	}
 }
 
-func TestWriteConfigFile(t *testing.T) {
+func TestOldRevisionConfig(t *testing.T) {
 	oldDir := "/tmp/jaeger-old/cmd/jaeger"
-	suiteConfig := "../../config-clickhouse.yaml"
 
-	t.Run("defaults to earlier checkout copy", func(t *testing.T) {
-		got := writeConfigFile(suiteConfig, oldDir, "")
-		assert.Equal(t, filepath.Join(oldDir, "config-clickhouse.yaml"), got)
+	t.Run("without overlays", func(t *testing.T) {
+		config, overlays := oldRevisionConfig(oldDir, "../../config-clickhouse.yaml", nil)
+		assert.Equal(t, filepath.Join(oldDir, "config-clickhouse.yaml"), config)
+		assert.Empty(t, overlays)
 	})
 
-	t.Run("generated write config wins", func(t *testing.T) {
-		generated := "/tmp/generated/config-clickhouse-map.yaml"
-		got := writeConfigFile(suiteConfig, oldDir, generated)
-		assert.Equal(t, generated, got)
+	t.Run("overlays come from the earlier checkout", func(t *testing.T) {
+		config, overlays := oldRevisionConfig(oldDir, "../../config-clickhouse.yaml", []string{
+			"config-overlays/clickhouse-hoisted-attributes.yaml",
+			"config-overlays/clickhouse-layout.yaml",
+		})
+		assert.Equal(t, filepath.Join(oldDir, "config-clickhouse.yaml"), config)
+		assert.Equal(t, []string{
+			filepath.Join(oldDir, "internal", "integration", "config-overlays", "clickhouse-hoisted-attributes.yaml"),
+			filepath.Join(oldDir, "internal", "integration", "config-overlays", "clickhouse-layout.yaml"),
+		}, overlays)
 	})
 }
 
@@ -139,6 +145,9 @@ func TestRunBackwardCompatibilityTests_SkipsPredatingWriter(t *testing.T) {
 	}, compatScenario{
 		Name:             "requires a newer writer",
 		MinWriterVersion: "v2.24.0",
-		Capabilities:     capabilities.Memory(),
+		Setup: func(t *testing.T) {
+			t.Error("Setup must not run for a scenario that skips")
+		},
+		Capabilities: capabilities.Memory(),
 	})
 }

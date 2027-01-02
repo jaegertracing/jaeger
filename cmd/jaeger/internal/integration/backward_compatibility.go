@@ -52,11 +52,10 @@ type compatScenario struct {
 	// scenario is skipped. The main baseline is never skipped for this reason: it can write a
 	// format as soon as the option merges. Empty means every baseline can write the format.
 	MinWriterVersion string
-	// WriteConfigFile, when set, is the config file the earlier binary runs with instead of that
-	// revision's copy of suite.ConfigFile. Use it when the scenario's config is generated in the
-	// test and does not exist in the earlier checkout (for example ClickHouse attribute_layout:
-	// map).
-	WriteConfigFile string
+	// Setup, when set, runs once the scenario is admitted and before its write phase, so that a
+	// scenario that skips for its writer version leaves the storage untouched. A ClickHouse
+	// scenario uses it to create its database anew.
+	Setup func(t *testing.T)
 }
 
 // runBackwardCompatibilityTests writes the corpus with a Jaeger built from an earlier revision,
@@ -84,6 +83,9 @@ func runBackwardCompatibilityTests(t *testing.T, storage string, suite E2EStorag
 			if skip {
 				t.Skip(reason)
 			}
+			if scenario.Setup != nil {
+				scenario.Setup(t)
+			}
 
 			// Both phases share one corpus for this scenario, so that the reader compares against
 			// the timestamps the writer wrote: loading a fixture moves its dates to a recent day,
@@ -102,13 +104,11 @@ func runBackwardCompatibilityTests(t *testing.T, storage string, suite E2EStorag
 				writePhase := scenarioSuite
 				writePhase.BinaryName = "jaeger-old"
 				writePhase.BinaryPath = oldBinary
-				// The earlier binary runs that revision's copy of the same configuration file, because a
-				// file written for this revision may name settings it does not understand. It also runs
-				// without the storage cleaner, which belongs to the jaeger-e2e harness binary rather
-				// than to ./cmd/jaeger. A scenario whose config is generated in the test passes it
-				// through WriteConfigFile instead, so the write phase does not look for that file in
-				// the earlier checkout.
-				writePhase.ConfigFile = writeConfigFile(suite.ConfigFile, oldConfigDir, scenario.WriteConfigFile)
+				// The earlier binary runs that revision's copy of the same configuration file and
+				// overlays, because a file written for this revision may name settings it does not
+				// understand. It also runs without the storage cleaner, which belongs to the jaeger-e2e
+				// harness binary rather than to ./cmd/jaeger.
+				writePhase.ConfigFile, writePhase.ConfigOverlays = oldRevisionConfig(oldConfigDir, suite.ConfigFile, suite.ConfigOverlays)
 				writePhase.FeatureGates = scenario.OldGates
 				writePhase.EnvVarOverrides = scenario.OldEnv
 				writePhase.Capabilities = scenario.Capabilities
@@ -134,13 +134,16 @@ func runBackwardCompatibilityTests(t *testing.T, storage string, suite E2EStorag
 	}
 }
 
-// writeConfigFile chooses the config the earlier binary runs with. A generated WriteConfigFile
-// wins; otherwise the earlier checkout's copy of suiteConfigFile is used.
-func writeConfigFile(suiteConfigFile, oldConfigDir, writeConfigFile string) string {
-	if writeConfigFile != "" {
-		return writeConfigFile
+// oldRevisionConfig maps the suite's configuration file and overlays to their copies in the
+// earlier checkout, whose cmd/jaeger directory is oldConfigDir. The configuration file sits in
+// cmd/jaeger, and an overlay path is relative to this package's directory, as it is for the
+// binary of this revision.
+func oldRevisionConfig(oldConfigDir, configFile string, overlays []string) (string, []string) {
+	oldOverlays := make([]string, 0, len(overlays))
+	for _, overlay := range overlays {
+		oldOverlays = append(oldOverlays, filepath.Join(oldConfigDir, "internal", "integration", overlay))
 	}
-	return filepath.Join(oldConfigDir, filepath.Base(suiteConfigFile))
+	return filepath.Join(oldConfigDir, filepath.Base(configFile)), oldOverlays
 }
 
 // mustSkipForWriterVersion reports whether the scenario should skip because the earlier

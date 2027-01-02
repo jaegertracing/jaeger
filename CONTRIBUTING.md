@@ -293,7 +293,7 @@ Some storage settings change the on-disk or in-index shape of spans (for example
 Compatibility promise by stability level:
 
   * **Experimental** — no compatibility promise. A scenario is not required. Direct and e2e coverage of the option is enough.
-  * **Leaving experimental (promoted / becoming the supported default)** — a backward-compatibility scenario is required as a condition of the promotion. The scenario names the first release that can write the format via `MinWriterVersion`, so the latest-release baseline skips until that release exists and the `main` baseline can run as soon as the option merges. When the scenario's config is generated inside the test rather than checked in under `cmd/jaeger`, pass it through `WriteConfigFile` so the write phase does not look for that file in the earlier checkout.
+  * **Leaving experimental (promoted / becoming the supported default)** — a backward-compatibility scenario is required as a condition of the promotion. The scenario names the first release that can write the format via `MinWriterVersion`, so the latest-release baseline skips until that release exists and the `main` baseline can run as soon as the option merges. The write phase runs the earlier checkout's copies of the scenario's configuration file and overlays, so both must be checked in under `cmd/jaeger`.
 
 When adding such an option, record it in the [storage-option compatibility tracker](https://github.com/jaegertracing/jaeger/issues/10254) with the release that first ships it. The release checklist in `RELEASE.md` reviews that tracker the same way it reviews feature-gate transitions.
 

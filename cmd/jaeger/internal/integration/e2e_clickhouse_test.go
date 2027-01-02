@@ -97,24 +97,37 @@ func TestClickHouseStorage_BackwardCompatibility(t *testing.T) {
 	})
 }
 
-// TestClickHouseStorage_BackwardCompatibility_MapLayout writes the corpus into a map-layout
-// table with an earlier binary and reads it back with this revision. The map layout first
-// ships in v2.24.0, so the latest-release baseline skips until that release exists; the main
-// baseline runs as soon as main can write the format. The config is generated in the test, so
-// the write phase receives it through WriteConfigFile rather than looking for it in the earlier
-// checkout.
+// TestClickHouseStorage_BackwardCompatibility_MapLayout writes the corpus into tables in the
+// map attribute layout, with the hoisted columns, with an earlier binary and reads it back with
+// this revision. It runs with the overlays of TestClickHouseStorage_MapLayout over a database of
+// its own, which it creates anew once the scenario is admitted. The map layout first ships in
+// v2.24.0, so the latest-release baseline skips until that release exists, while the main
+// baseline runs.
 func TestClickHouseStorage_BackwardCompatibility_MapLayout(t *testing.T) {
 	integration.SkipUnlessEnv(t, integration.StorageClickHouse)
-	integration.RecreateClickHouseDatabase(t, "jaeger_compat_map")
-	config := writeClickHouseHoistedConfig(t, "jaeger_compat_map", "map")
+	const database = "jaeger_compat_map"
+	env := map[string]string{
+		"CLICKHOUSE_DATABASE":         database,
+		"CLICKHOUSE_ATTRIBUTE_LAYOUT": "map",
+	}
 	runBackwardCompatibilityTests(t, "clickhouse", E2EStorageIntegration{
-		ConfigFile: config,
+		ConfigFile: clickHouseConfigFile,
+		ConfigOverlays: []string{
+			"config-overlays/clickhouse-hoisted-attributes.yaml",
+			"config-overlays/clickhouse-layout.yaml",
+		},
 	}, compatScenario{
 		Name:             "map attribute layout",
 		MinWriterVersion: "v2.24.0",
-		WriteConfigFile:  config,
+		Setup: func(t *testing.T) {
+			integration.RecreateClickHouseDatabase(t, database)
+		},
+		OldEnv:   env,
+		NewEnv:   env,
+		NewGates: queryGates,
 		Capabilities: capabilities.
-			E2EWithoutNativeFilters().
+			ClickHouse().
+			WithoutNativeFilters().
 			WithoutPagination().
 			WithoutSpanSorting(),
 	})
