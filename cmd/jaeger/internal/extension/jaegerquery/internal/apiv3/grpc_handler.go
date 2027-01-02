@@ -286,13 +286,29 @@ func (h *Handler) GetDependencies(ctx context.Context, request *api_v3.GetDepend
 	if err != nil {
 		return nil, err
 	}
-	links := make([]*api_v3.Dependency, len(deps))
-	for i, dep := range deps {
-		links[i] = &api_v3.Dependency{
+	// Storage backends such as Elasticsearch and Cassandra return one link per
+	// stored snapshot, so the same caller/callee pair can appear several times
+	// within the lookback window. Merge them into a single edge per pair,
+	// keeping the order in which each pair is first seen.
+	type edgeKey struct {
+		parent string
+		child  string
+	}
+	merged := make(map[edgeKey]*api_v3.Dependency, len(deps))
+	links := make([]*api_v3.Dependency, 0, len(deps))
+	for _, dep := range deps {
+		key := edgeKey{parent: dep.Parent, child: dep.Child}
+		if existing, ok := merged[key]; ok {
+			existing.CallCount += dep.CallCount
+			continue
+		}
+		link := &api_v3.Dependency{
 			Parent:    dep.Parent,
 			Child:     dep.Child,
 			CallCount: dep.CallCount,
 		}
+		merged[key] = link
+		links = append(links, link)
 	}
 	return &api_v3.DependenciesResponse{Dependencies: links}, nil
 }

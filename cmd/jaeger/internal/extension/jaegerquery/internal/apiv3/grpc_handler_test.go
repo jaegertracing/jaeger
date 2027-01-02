@@ -114,15 +114,15 @@ func mockGRPCFindQueries() (*api_v3.TraceQueryParameters, querysvc.TraceQueryPar
 	tMin := time.Now().Add(-2 * time.Hour).UTC()
 	tMax := time.Now().UTC()
 	return &api_v3.TraceQueryParameters{
-		ServiceName:  "myservice",
-		StartTimeMin: tMin,
-		StartTimeMax: tMax,
-	}, querysvc.TraceQueryParams{
-		ServiceName:  "myservice",
-		Attributes:   pcommon.NewMap(),
-		StartTimeMin: tMin,
-		StartTimeMax: tMax,
-	}
+			ServiceName:  "myservice",
+			StartTimeMin: tMin,
+			StartTimeMax: tMax,
+		}, querysvc.TraceQueryParams{
+			ServiceName:  "myservice",
+			Attributes:   pcommon.NewMap(),
+			StartTimeMin: tMin,
+			StartTimeMax: tMax,
+		}
 }
 
 // mockGRPCFindSpansQuery returns a span search over a time range, and the equivalent querysvc.SpanQueryParams that the
@@ -131,12 +131,12 @@ func mockGRPCFindSpansQuery() (*api_v3.SpanQueryParameters, querysvc.SpanQueryPa
 	tMin := time.Now().Add(-2 * time.Hour).UTC()
 	tMax := time.Now().UTC()
 	return &api_v3.SpanQueryParameters{
-		StartTimeMin: tMin,
-		StartTimeMax: tMax,
-	}, querysvc.SpanQueryParams{
-		StartTimeMin: tMin,
-		StartTimeMax: tMax,
-	}
+			StartTimeMin: tMin,
+			StartTimeMax: tMax,
+		}, querysvc.SpanQueryParams{
+			StartTimeMin: tMin,
+			StartTimeMax: tMax,
+		}
 }
 
 func TestGetTrace(t *testing.T) {
@@ -837,6 +837,39 @@ func TestGetDependencies(t *testing.T) {
 	assert.Equal(t, "frontend", response.GetDependencies()[0].Parent)
 	assert.Equal(t, "backend", response.GetDependencies()[0].Child)
 	assert.Equal(t, uint64(100), response.GetDependencies()[0].CallCount)
+}
+
+func TestGetDependenciesMergesSnapshots(t *testing.T) {
+	tsc := newTestServerClient(t)
+	endTime := time.Now().UTC()
+	lookback := 48 * time.Hour
+
+	// Storage returns one link per snapshot, so the same pair appears twice.
+	expectedDeps := []model.DependencyLink{
+		{Parent: "frontend", Child: "payment", CallCount: 100},
+		{Parent: "payment", Child: "db", CallCount: 7},
+		{Parent: "frontend", Child: "payment", CallCount: 40},
+		{Parent: "payment", Child: "frontend", CallCount: 3},
+	}
+
+	tsc.qs.On("GetDependencies", matchContext, endTime, lookback).Return(expectedDeps, nil).Once()
+
+	response, err := tsc.client.GetDependencies(context.Background(), &api_v3.GetDependenciesRequest{
+		StartTime: endTime.Add(-lookback),
+		EndTime:   endTime,
+	})
+	require.NoError(t, err)
+	require.Len(t, response.GetDependencies(), 3)
+	assert.Equal(t, "frontend", response.GetDependencies()[0].Parent)
+	assert.Equal(t, "payment", response.GetDependencies()[0].Child)
+	assert.Equal(t, uint64(140), response.GetDependencies()[0].CallCount)
+	assert.Equal(t, "payment", response.GetDependencies()[1].Parent)
+	assert.Equal(t, "db", response.GetDependencies()[1].Child)
+	assert.Equal(t, uint64(7), response.GetDependencies()[1].CallCount)
+	// The reverse edge is a different pair and stays separate.
+	assert.Equal(t, "payment", response.GetDependencies()[2].Parent)
+	assert.Equal(t, "frontend", response.GetDependencies()[2].Child)
+	assert.Equal(t, uint64(3), response.GetDependencies()[2].CallCount)
 }
 
 func TestGetDependenciesStorageError(t *testing.T) {
