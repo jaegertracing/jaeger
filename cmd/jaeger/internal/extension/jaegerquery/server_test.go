@@ -821,7 +821,7 @@ func TestServerReportsSearchCapabilityToUI(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			})
 			require.NoError(t, srv.Start(t.Context(), host))
-			t.Cleanup(func() { require.NoError(t, srv.Shutdown(t.Context())) })
+			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
 
 			var body string
 			require.Eventually(t, func() bool {
@@ -891,7 +891,7 @@ func TestServerStartWiresSearchCapability(t *testing.T) {
 				TracerProvider: nooptrace.NewTracerProvider(),
 			})
 			require.NoError(t, srv.Start(t.Context(), host))
-			t.Cleanup(func() { require.NoError(t, srv.Shutdown(t.Context())) })
+			t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
 
 			_, err := jiter.FlattenWithErrors(querysvc.FindTraces(t.Context(), srv.QueryService(), querysvc.TraceQueryParams{
 				Attributes:   pcommon.NewMap(),
