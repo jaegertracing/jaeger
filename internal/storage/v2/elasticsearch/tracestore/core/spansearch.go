@@ -188,7 +188,7 @@ func (s *SpanReader) buildSpanSearchRequest(
 		s.buildStartTimeQuery(query.StartTimeMin, query.StartTimeMax),
 		esquery.NewRangeQuery(startTimeField).
 			Gte(model.TimeAsEpochMicroseconds(query.StartTimeMin)).
-			Lte(model.TimeAsEpochMicroseconds(query.StartTimeMax)),
+			Lt(ceilEpochMicroseconds(query.StartTimeMax)),
 	)
 	if query.Filter != nil {
 		filterQuery, err := s.buildFilterQuery(query.Filter)

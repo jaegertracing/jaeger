@@ -372,7 +372,6 @@ func Elasticsearch() Capabilities {
 		traceStateRefused: true,
 		// The summary aggregation cannot tell whether the parent of a span is in the trace.
 		summaryOrphanCountAlwaysZero:  true,
-		searchIncludesUpperBound:      true,
 		dependenciesIncludeUpperBound: true,
 		skipList: []string{
 			// FindSpans orders by the built-in fields (RFC 0016 M4, M11), not yet by an attribute.

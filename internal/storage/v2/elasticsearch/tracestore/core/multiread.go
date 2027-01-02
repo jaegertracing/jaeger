@@ -147,7 +147,7 @@ func (s *SpanReader) buildTraceSearch(requestedTrace traceTimeRanges, size int, 
 		if timeRange.End.After(latestEnd) {
 			latestEnd = timeRange.End
 		}
-		timeRangeQueries[i] = s.buildStartTimeQuery(timeRange.Start.Add(-s.maxTraceDuration), timeRange.End.Add(s.maxTraceDuration))
+		timeRangeQueries[i] = s.buildInclusiveStartTimeQuery(timeRange.Start.Add(-s.maxTraceDuration), timeRange.End.Add(s.maxTraceDuration))
 	}
 	timeFilter := timeRangeQueries[0]
 	if len(timeRangeQueries) > 1 {

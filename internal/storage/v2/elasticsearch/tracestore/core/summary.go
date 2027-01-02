@@ -143,7 +143,7 @@ func (s *SpanReader) buildTraceSummariesByIDsQuery(traceIDs []dbmodel.TraceID, s
 	// are included, and so this filter window matches the indices selected by
 	// ReadTargets above (otherwise spans in adjacent indices would be filtered in but
 	// never searched, yielding partial summaries).
-	startTimeQuery := s.buildStartTimeQuery(startMin.Add(-s.maxTraceDuration), startMax.Add(s.maxTraceDuration))
+	startTimeQuery := s.buildInclusiveStartTimeQuery(startMin.Add(-s.maxTraceDuration), startMax.Add(s.maxTraceDuration))
 	return esquery.NewBoolQuery().
 		Must(esquery.NewTermsQuery(traceIDField, ids...)).
 		Must(startTimeQuery)

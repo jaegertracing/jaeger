@@ -357,3 +357,61 @@ func TestSpanSearchRequestSnapshots(t *testing.T) {
 		snapshottest.AssertByVersion(t, "testdata/"+name, byVersion)
 	}
 }
+
+func TestBuildSpanSearchRequest_TimeRangeRounding(t *testing.T) {
+	withSpanReader(t, func(r *spanReaderTest) {
+		start := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+		for _, tc := range []struct {
+			name           string
+			endOffset      time.Duration
+			expectedMillis uint64
+			expectedMicros uint64
+		}{
+			{
+				name:           "whole millisecond and microsecond",
+				endOffset:      time.Second,
+				expectedMillis: 1577934246000,
+				expectedMicros: 1577934246000000,
+			},
+			{
+				name:           "sub-microsecond rounds both up",
+				endOffset:      time.Second + time.Nanosecond,
+				expectedMillis: 1577934246001,
+				expectedMicros: 1577934246000001,
+			},
+			{
+				name:           "whole microsecond within sub-millisecond rounds millis up only",
+				endOffset:      time.Second + time.Microsecond,
+				expectedMillis: 1577934246001,
+				expectedMicros: 1577934246000001,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				query := spanSearchQuery()
+				query.StartTimeMin = start
+				query.StartTimeMax = start.Add(tc.endOffset)
+				req, err := r.reader.buildSpanSearchRequest(query, nil, nil, 10)
+				require.NoError(t, err)
+				src, err := req.Query.Source()
+				require.NoError(t, err)
+				must := src.(map[string]any)["bool"].(map[string]any)["must"].([]any)
+				assert.EqualValues(t, map[string]any{
+					"range": map[string]any{
+						"startTimeMillis": map[string]any{
+							"gte": uint64(1577934245000),
+							"lt":  tc.expectedMillis,
+						},
+					},
+				}, must[0])
+				assert.EqualValues(t, map[string]any{
+					"range": map[string]any{
+						"startTime": map[string]any{
+							"gte": uint64(1577934245000000),
+							"lt":  tc.expectedMicros,
+						},
+					},
+				}, must[1])
+			})
+		}
+	})
+}
