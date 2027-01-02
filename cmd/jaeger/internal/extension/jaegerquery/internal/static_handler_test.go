@@ -39,7 +39,7 @@ func TestNotExistingUiConfig(t *testing.T) {
 		noBackendCaps,
 		zap.NewNop(),
 	)
-	require.ErrorContains(t, err, "no such file or directory")
+	require.ErrorIs(t, err, os.ErrNotExist)
 	assert.Nil(t, handler)
 }
 
@@ -59,7 +59,7 @@ func TestRegisterStaticHandlerPanic(t *testing.T) {
 		defer closer.Close()
 	})
 	assert.Contains(t, buf.String(), "Could not create static assets handler")
-	assert.Contains(t, buf.String(), "no such file or directory")
+	assert.Contains(t, buf.String(), "cannot load index.html")
 }
 
 func TestRegisterStaticHandler(t *testing.T) {
