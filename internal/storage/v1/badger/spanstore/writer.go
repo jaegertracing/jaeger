@@ -67,33 +67,10 @@ func (w *SpanWriter) WriteSpan(_ context.Context, span *model.Span) error {
 		return err
 	}
 
-	entriesToStore = append(
-		entriesToStore,
-		trace,
-		w.createBadgerEntry(createIndexKey(serviceNameIndexKey, []byte(span.Process.ServiceName), startTime, span.TraceID), nil, expireTime),
-		w.createBadgerEntry(createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), startTime, span.TraceID), nil, expireTime),
-	)
-
-	// It doesn't matter if we overwrite Duration index keys, everything is read at Trace level in any case
-	durationValue := make([]byte, 8)
-	binary.BigEndian.PutUint64(durationValue, uint64(model.DurationAsMicroseconds(span.Duration)))
-	entriesToStore = append(entriesToStore, w.createBadgerEntry(createIndexKey(durationIndexKey, durationValue, startTime, span.TraceID), nil, expireTime))
-
-	for _, kv := range span.Tags {
-		// Convert everything to string since queries are done that way also
-		// KEY: it<serviceName><tagsKey><traceId> VALUE: <tagsValue>
-		entriesToStore = append(entriesToStore, w.createBadgerEntry(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID), nil, expireTime))
-	}
-
-	for _, kv := range span.Process.Tags {
-		entriesToStore = append(entriesToStore, w.createBadgerEntry(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID), nil, expireTime))
-	}
-
-	for _, log := range span.Logs {
-		for _, kv := range log.Fields {
-			entriesToStore = append(entriesToStore, w.createBadgerEntry(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID), nil, expireTime))
-		}
-	}
+	entriesToStore = append(entriesToStore, trace)
+	visitIndexKeys(span, startTime, func(key []byte) {
+		entriesToStore = append(entriesToStore, w.createBadgerEntry(key, nil, expireTime))
+	})
 
 	err = w.store.Update(func(txn *badger.Txn) error {
 		// Write the entries
@@ -118,6 +95,32 @@ func (w *SpanWriter) WriteSpan(_ context.Context, span *model.Span) error {
 	w.cache.Update(span.Process.ServiceName, span.OperationName, expireTime)
 
 	return nil
+}
+
+func visitIndexKeys(span *model.Span, startTime uint64, visit func([]byte)) {
+	visit(createIndexKey(serviceNameIndexKey, []byte(span.Process.ServiceName), startTime, span.TraceID))
+	visit(createIndexKey(operationNameIndexKey, []byte(span.Process.ServiceName+span.OperationName), startTime, span.TraceID))
+
+	// It doesn't matter if we overwrite Duration index keys, everything is read at Trace level in any case
+	durationValue := make([]byte, 8)
+	binary.BigEndian.PutUint64(durationValue, uint64(model.DurationAsMicroseconds(span.Duration)))
+	visit(createIndexKey(durationIndexKey, durationValue, startTime, span.TraceID))
+
+	for _, kv := range span.Tags {
+		// Convert everything to string since queries are done that way also
+		// KEY: it<serviceName><tagsKey><traceId> VALUE: <tagsValue>
+		visit(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID))
+	}
+
+	for _, kv := range span.Process.Tags {
+		visit(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID))
+	}
+
+	for _, log := range span.Logs {
+		for _, kv := range log.Fields {
+			visit(createIndexKey(tagIndexKey, []byte(span.Process.ServiceName+kv.Key+kv.AsString()), startTime, span.TraceID))
+		}
+	}
 }
 
 func createIndexKey(indexPrefixKey byte, value []byte, startTime uint64, traceID model.TraceID) []byte {

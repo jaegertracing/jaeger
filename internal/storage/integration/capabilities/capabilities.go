@@ -343,7 +343,6 @@ func Badger() Capabilities {
 		searchRequiresServiceName: true,
 		// TODO: remove this once Badger supports returning spanKind from GetOperations
 		getOperationsMissingSpanKind: true,
-		searchIncludesUpperBound:     true,
 		skipList: []string{
 			// The reader implements neither FindSpans nor continuation tokens.
 			spanOrderingTest,
