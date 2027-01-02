@@ -252,7 +252,7 @@ lint-jaeger-idl-versions:
 
 .PHONY: run-all-in-one
 run-all-in-one: build-ui
-	go run ./cmd/all-in-one --log-level debug
+	go run ./cmd/jaeger --config ./cmd/jaeger/config.yaml
 
 .PHONY: changelog
 changelog:
