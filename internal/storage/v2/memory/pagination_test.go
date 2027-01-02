@@ -70,7 +70,7 @@ func TestFindSpans_PagesWithinTheTimeRange(t *testing.T) {
 		Pagination:   tracestore.Pagination{PageSize: 1},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"call-backend"}, spanNames(chunk.Results), "each bound excludes one span")
+	assert.Empty(t, spanNames(chunk.Results), "equal bounds make an empty half-open range")
 	assert.Empty(t, chunk.NextPageToken, "nothing in the range follows the page")
 }
 
