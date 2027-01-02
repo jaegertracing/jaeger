@@ -61,6 +61,68 @@ func TestDriver_Query_WhitespaceNormalization(t *testing.T) {
 	assert.Equal(t, rows, got)
 }
 
+func TestDriver_Query_EqualLengthTieIsDeterministic(t *testing.T) {
+	rowsA := &Rows[string]{Data: []string{"a"}}
+	rowsB := &Rows[string]{Data: []string{"b"}}
+	d := &Driver{
+		QueryResponses: map[string]*QueryResponse{
+			"FROM b": {Rows: rowsA},
+			"a FROM": {Rows: rowsB},
+		},
+	}
+	for range 20 {
+		got, err := d.Query(context.Background(), "SELECT a FROM b")
+		require.NoError(t, err)
+		// Equal-length keys are resolved by key order, not map iteration order.
+		assert.Same(t, rowsA, got)
+	}
+}
+
+func TestDriver_Query_SequenceAdvancesAndRepeatsLast(t *testing.T) {
+	first := &Rows[string]{Data: []string{"first"}}
+	last := &Rows[string]{Data: []string{"last"}}
+	d := &Driver{
+		QuerySequences: map[string][]*QueryResponse{
+			"SELECT foo": {
+				{Rows: first},
+				{Rows: last},
+			},
+		},
+	}
+	ctx := context.Background()
+
+	got, err := d.Query(ctx, "SELECT foo FROM bar")
+	require.NoError(t, err)
+	assert.Same(t, first, got)
+
+	got, err = d.Query(ctx, "SELECT foo FROM bar")
+	require.NoError(t, err)
+	assert.Same(t, last, got)
+	// Consume the rows so the cursor is exhausted before the next call.
+	require.True(t, last.Next())
+	assert.False(t, last.Next())
+
+	got, err = d.Query(ctx, "SELECT foo FROM bar")
+	require.NoError(t, err)
+	assert.Same(t, last, got)
+	// The repeated last response starts a fresh cursor and yields its rows again.
+	assert.Equal(t, 0, last.Index)
+	assert.True(t, last.Next())
+	assert.Equal(t, "last", last.Data[0])
+}
+
+func TestDriver_Query_SequenceEmptyKeyMatches(t *testing.T) {
+	rows := &Rows[string]{Data: []string{"a"}}
+	d := &Driver{
+		QuerySequences: map[string][]*QueryResponse{
+			"": {{Rows: rows}},
+		},
+	}
+	got, err := d.Query(context.Background(), "SELECT anything")
+	require.NoError(t, err)
+	assert.Same(t, rows, got)
+}
+
 func TestDriver_PrepareBatch_Match(t *testing.T) {
 	batch := &Batch{}
 	d := &Driver{
