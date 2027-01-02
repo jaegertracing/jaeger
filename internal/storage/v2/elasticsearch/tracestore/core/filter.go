@@ -172,6 +172,9 @@ func (s *SpanReader) buildFilterQuery(predicate *expression.Call) (esquery.Query
 		if err != nil {
 			return nil, err
 		}
+		if isError, ok := asErrorTagBool(ref, value); ok {
+			return s.errorTagQuery(ref, !isError), nil
+		}
 		present, err := s.buildExists(ref)
 		if err != nil {
 			return nil, err
@@ -189,6 +192,10 @@ func (s *SpanReader) buildFilterQuery(predicate *expression.Call) (esquery.Query
 		ref, err := refArg(predicate)
 		if err != nil {
 			return nil, err
+		}
+		// Handle here rather than buildExists so non-boolean error ne/not_in still require a physical tag.
+		if isErrorTag(ref) {
+			return esquery.NewMatchAllQuery(), nil
 		}
 		return s.buildExists(ref)
 
@@ -250,11 +257,19 @@ func (s *SpanReader) buildMembership(predicate *expression.Call) (esquery.Query,
 			fieldType = field.Type
 		}
 	}
+	var hasErrorTrue, hasErrorFalse bool
 	members := make([]esquery.Query, 0, len(list.Values))
 	for _, value := range list.Values {
 		element, err := tracestore.ReadFilterElement(list, fieldType, value)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", tracestore.ErrFilterInvalid, err)
+		}
+		if predicate.Op == expression.OpNotIn {
+			if isError, ok := asErrorTagBool(ref, element); ok {
+				hasErrorTrue = hasErrorTrue || isError
+				hasErrorFalse = hasErrorFalse || !isError
+				continue
+			}
 		}
 		member, err := s.buildComparison(expression.OpEq, ref, element)
 		if err != nil {
@@ -264,6 +279,9 @@ func (s *SpanReader) buildMembership(predicate *expression.Call) (esquery.Query,
 	}
 	if predicate.Op == expression.OpIn {
 		return anyOf(members), nil
+	}
+	if hasErrorTrue || hasErrorFalse {
+		return s.errorTagNotIn(ref, hasErrorTrue, hasErrorFalse, members), nil
 	}
 	return holdsSomethingElse(present, anyOf(members)), nil
 }
@@ -437,11 +455,7 @@ func (s *SpanReader) buildAttributeComparison(
 		// (getTagFromStatusCode), so a span that succeeded carries no error tag and matching
 		// error=false literally returns nothing. Read it as the complement — every span that
 		// is not an error — as the legacy tag search and the in-memory store both do (#9096).
-		errored := s.attributeQuery(locations, ref.name, termMatch("true"))
-		if isError {
-			return errored, nil
-		}
-		return esquery.NewBoolQuery().MustNot(errored), nil
+		return s.errorTagQuery(ref, isError), nil
 	}
 	match, err := s.attributeValueMatch(op, ref, value)
 	if err != nil {
@@ -679,6 +693,44 @@ func buildStartTimeComparison(op expression.Operator, value expression.Expressio
 	return compare(startTimeField, model.TimeAsEpochMicroseconds(instant)), nil
 }
 
+// errorTagQuery matches spans with error=true when isError is true, or excludes them when false.
+func (s *SpanReader) errorTagQuery(ref reference, isError bool) esquery.Query {
+	errored := s.attributeQuery(attributeLocations[ref.level], ref.name, termMatch("true"))
+	if isError {
+		return errored
+	}
+	return esquery.NewBoolQuery().MustNot(errored)
+}
+
+// errorTagNotIn lowers not_in when the list contains one or more boolean error values.
+func (s *SpanReader) errorTagNotIn(ref reference, hasTrue, hasFalse bool, others []esquery.Query) esquery.Query {
+	if hasTrue && hasFalse {
+		return esquery.NewBoolQuery().MustNot(esquery.NewMatchAllQuery())
+	}
+	errored := s.errorTagQuery(ref, true)
+	if hasFalse {
+		if len(others) == 0 {
+			return errored
+		}
+		return esquery.NewBoolQuery().Must(errored).MustNot(anyOf(others))
+	}
+	return esquery.NewBoolQuery().MustNot(anyOf(append([]esquery.Query{errored}, others...)))
+}
+
+// isErrorTag reports whether ref targets the span-level or unqualified error attribute.
+func isErrorTag(ref reference) bool {
+	return ref.attribute && ref.name == errorTag && (ref.level == "" || ref.level == expression.LevelSpan)
+}
+
+// asErrorTagBool reports whether value is a boolean text constant comparing against the error tag.
+func asErrorTagBool(ref reference, value expression.Expression) (isError bool, ok bool) {
+	text, err := constantText(value)
+	if err != nil {
+		return false, false
+	}
+	return asErrorTagEquality(expression.OpEq, ref, text)
+}
+
 // asErrorTagEquality reports through ok whether a predicate tests the error tag for a
 // boolean, the one attribute whose absence carries meaning, and through isError which side of
 // it was asked for. The tag is written on the span, so a resource-level reference is not it.
@@ -687,10 +739,7 @@ func asErrorTagEquality(
 	ref reference,
 	value string,
 ) (isError bool, ok bool) {
-	if op != expression.OpEq || ref.name != errorTag {
-		return false, false
-	}
-	if ref.level != "" && ref.level != expression.LevelSpan {
+	if op != expression.OpEq || !isErrorTag(ref) {
 		return false, false
 	}
 	isError, err := strconv.ParseBool(value)
