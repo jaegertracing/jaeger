@@ -12,6 +12,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	"github.com/jaegertracing/jaeger/cmd/jaeger/internal/extension/jaegerquery/querysvc"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
 )
 
@@ -51,11 +52,26 @@ type mockQueryService struct {
 	findSpansFunc          func(ctx context.Context, query querysvc.SpanQueryParams) iter.Seq2[tracestore.PageChunk[ptrace.Traces], error]
 }
 
-func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]ptrace.Traces, error] {
+func (m *mockQueryService) GetTraces(ctx context.Context, params querysvc.GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error] {
 	if m.getTracesFunc != nil {
-		return m.getTracesFunc(ctx, params)
+		return chunksFromTraces(m.getTracesFunc(ctx, params))
 	}
-	return func(_ func([]ptrace.Traces, error) bool) {}
+	return func(_ func([]tracestore.TraceChunk, error) bool) {}
+}
+
+// chunksFromTraces lets a test describe the result of the query service as traces only.
+func chunksFromTraces(seq iter.Seq2[[]ptrace.Traces, error]) iter.Seq2[[]tracestore.TraceChunk, error] {
+	return func(yield func([]tracestore.TraceChunk, error) bool) {
+		for traces, err := range seq {
+			var chunks []tracestore.TraceChunk
+			for _, spans := range traces {
+				chunks = append(chunks, tracestore.TraceChunk{TraceID: jptrace.GetTraceID(spans), Spans: spans})
+			}
+			if !yield(chunks, err) {
+				return
+			}
+		}
+	}
 }
 
 func (m *mockQueryService) FindTraceSummaries(ctx context.Context, query querysvc.TraceQueryParams) iter.Seq2[querysvc.PageChunk[[]tracestore.TraceSummary], error] {

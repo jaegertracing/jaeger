@@ -8,17 +8,22 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/ptrace"
 
 	expression "github.com/jaegertracing/jaeger-idl/query/expression/v1"
 	"github.com/jaegertracing/jaeger/components/extension/jaegerquery/queryinterceptor"
+	"github.com/jaegertracing/jaeger/internal/jiter"
+	"github.com/jaegertracing/jaeger/internal/jptrace"
 	"github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore"
+	tracestoremocks "github.com/jaegertracing/jaeger/internal/storage/v2/api/tracestore/mocks"
 )
 
 // fakeReader is a minimal tracestore.Reader that records the query and the context it received
@@ -286,8 +291,8 @@ func firstSpanAttr(t *testing.T, batch []ptrace.Traces, key string) string {
 	return v.Str()
 }
 
-func collectTraces(it iter.Seq2[[]ptrace.Traces, error]) ([][]ptrace.Traces, error) {
-	var out [][]ptrace.Traces
+func collectTraces[T any](it iter.Seq2[[]T, error]) ([][]T, error) {
+	var out [][]T
 	for batch, err := range it {
 		if err != nil {
 			return out, err
@@ -765,7 +770,7 @@ func TestGetTraces_AppliesResultHook(t *testing.T) {
 	}))
 	require.NoError(t, err)
 	require.Len(t, out, 1)
-	assert.Equal(t, "REDACTED", firstSpanAttr(t, out[0], "secret"))
+	assert.Equal(t, "REDACTED", firstSpanAttr(t, []ptrace.Traces{out[0][0].Spans}, "secret"))
 }
 
 func TestGetTraces_ResultErrorAborts(t *testing.T) {
@@ -796,7 +801,7 @@ func TestGetTraces_ContinuesAfterError(t *testing.T) {
 			errs++
 			continue
 		}
-		assert.Equal(t, "REDACTED", firstSpanAttr(t, batch, "secret"))
+		assert.Equal(t, "REDACTED", firstSpanAttr(t, []ptrace.Traces{batch[0].Spans}, "secret"))
 		batches++
 	}
 	assert.Equal(t, 1, errs)
@@ -807,7 +812,7 @@ func TestGetTraces_ContinuesAfterError(t *testing.T) {
 // that keeps ranging after the error must never receive a later batch, and OnTraceResult must not run
 // again. This guards the redaction/authorization use case, where emitting a later batch after a
 // failed sanitize would leak data.
-func assertResultErrorStops(t *testing.T, call func(*QueryService) iter.Seq2[[]ptrace.Traces, error]) {
+func assertResultErrorStops[T any](t *testing.T, call func(*QueryService) iter.Seq2[[]T, error]) {
 	sentinel := errors.New("sanitize failed")
 	next := &multiBatchReader{
 		fakeReader: &fakeReader{},
@@ -843,7 +848,7 @@ func TestFindTraces_ResultErrorStopsIteration(t *testing.T) {
 }
 
 func TestGetTraces_ResultErrorStopsIteration(t *testing.T) {
-	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]ptrace.Traces, error] {
+	assertResultErrorStops(t, func(qs *QueryService) iter.Seq2[[]tracestore.TraceChunk, error] {
 		return qs.GetTraces(t.Context(), GetTraceParams{
 			TraceIDs:  []tracestore.GetTraceParams{{}},
 			RawTraces: true,
@@ -1539,4 +1544,354 @@ func TestFindTraceSummaries_FallbackAppliesResultHook(t *testing.T) {
 	}
 	require.ErrorIs(t, err, assert.AnError, "the fallback's traces pass through OnTraceResult")
 	assert.Equal(t, 1, onQueryCalls, "the fallback reuses the query the interceptor already saw")
+}
+
+func chunkSlices(batches ...[]tracestore.TraceChunk) iter.Seq2[[]tracestore.TraceChunk, error] {
+	return func(yield func([]tracestore.TraceChunk, error) bool) {
+		for _, chunks := range batches {
+			if !yield(chunks, nil) {
+				return
+			}
+		}
+	}
+}
+
+func chunkOf(traceID pcommon.TraceID, spanIDs ...byte) tracestore.TraceChunk {
+	return tracestore.TraceChunk{TraceID: traceID, Spans: spansOf(traceID, spanIDs...)}
+}
+
+func truncatedChunkOf(traceID pcommon.TraceID, spanIDs ...byte) tracestore.TraceChunk {
+	chunk := chunkOf(traceID, spanIDs...)
+	chunk.Truncated = true
+	return chunk
+}
+
+// hideSpans returns an interceptor function that removes the spans with the given IDs and leaves
+// the emptied elements in its result.
+func hideSpans(spanIDs ...byte) func([]ptrace.Traces) ([]ptrace.Traces, error) {
+	return func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+		for _, spans := range traces {
+			for _, resource := range spans.ResourceSpans().All() {
+				for _, scope := range resource.ScopeSpans().All() {
+					scope.Spans().RemoveIf(func(span ptrace.Span) bool {
+						return slices.Contains(spanIDs, span.SpanID()[0])
+					})
+				}
+			}
+		}
+		return traces, nil
+	}
+}
+
+func TestInterceptChunks(t *testing.T) {
+	tests := []struct {
+		name      string
+		chunks    [][]tracestore.TraceChunk
+		intercept func([]ptrace.Traces) ([]ptrace.Traces, error)
+		want      [][]string
+	}{
+		{
+			name:      "no change",
+			chunks:    [][]tracestore.TraceChunk{{chunkOf(traceIDA, 1), truncatedChunkOf(traceIDA, 2), chunkOf(traceIDB, 3)}},
+			intercept: hideSpans(),
+			want:      [][]string{{"a[1]", "a[2] truncated", "b[3]"}},
+		},
+		{
+			name:   "a trace out of order is returned without the flag",
+			chunks: [][]tracestore.TraceChunk{{truncatedChunkOf(traceIDA, 1), chunkOf(traceIDB, 2)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				slices.Reverse(traces)
+				return traces, nil
+			},
+			want: [][]string{{"b[2]", "a[1]"}},
+		},
+		{
+			name:   "a trace after an added trace is returned without the flag",
+			chunks: [][]tracestore.TraceChunk{{truncatedChunkOf(traceIDA, 1)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				return []ptrace.Traces{spansOf(traceIDB, 2), traces[0]}, nil
+			},
+			want: [][]string{{"b[2]", "a[1]"}},
+		},
+		{
+			name: "several truncated traces",
+			chunks: [][]tracestore.TraceChunk{{
+				chunkOf(traceIDA, 1), truncatedChunkOf(traceIDA, 2), chunkOf(traceIDB, 3), truncatedChunkOf(testTraceID, 4),
+			}},
+			intercept: hideSpans(),
+			want:      [][]string{{"a[1]", "a[2] truncated", "b[3]", "1[4] truncated"}},
+		},
+		{
+			name: "a truncated trace is dropped between two others",
+			chunks: [][]tracestore.TraceChunk{{
+				truncatedChunkOf(traceIDA, 1), chunkOf(traceIDB, 2), truncatedChunkOf(traceIDB, 3), truncatedChunkOf(testTraceID, 4),
+			}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				return slices.Delete(traces, 1, 3), nil
+			},
+			want: [][]string{{"a[1] truncated", "1[4] truncated"}},
+		},
+		{
+			name:   "one element of a truncated trace is split into two",
+			chunks: [][]tracestore.TraceChunk{{truncatedChunkOf(traceIDA, 1, 2), truncatedChunkOf(traceIDB, 3)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				return []ptrace.Traces{spansOf(traceIDA, 1), spansOf(traceIDA, 2), traces[1]}, nil
+			},
+			want: [][]string{{"a[1]", "a[2] truncated", "b[3] truncated"}},
+		},
+		{
+			name: "the last chunk of a trace is emptied after a batch of the trace was hidden",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDB, 1), chunkOf(traceIDA, 2)},
+				{chunkOf(traceIDA, 3)},
+				{truncatedChunkOf(traceIDA, 4), truncatedChunkOf(testTraceID, 5)},
+			},
+			intercept: hideSpans(3, 4),
+			want:      [][]string{{"b[1]", "a[2]"}, {"a[] truncated", "1[5] truncated"}},
+		},
+		{
+			name:   "reversed elements of one trace",
+			chunks: [][]tracestore.TraceChunk{{chunkOf(traceIDA, 1), truncatedChunkOf(traceIDA, 2)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				slices.Reverse(traces)
+				return traces, nil
+			},
+			want: [][]string{{"a[2]", "a[1] truncated"}},
+		},
+		{
+			name:   "merged elements of one trace",
+			chunks: [][]tracestore.TraceChunk{{chunkOf(traceIDA, 1), truncatedChunkOf(traceIDA, 2), chunkOf(traceIDB, 3)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				jptrace.MergeTraces(traces[0], traces[1])
+				return slices.Delete(traces, 1, 2), nil
+			},
+			want: [][]string{{"a[1 2] truncated", "b[3]"}},
+		},
+		{
+			name:      "the truncated chunk is emptied and an earlier chunk of the same slice remains",
+			chunks:    [][]tracestore.TraceChunk{{chunkOf(traceIDA, 1), truncatedChunkOf(traceIDA, 2)}},
+			intercept: hideSpans(2),
+			want:      [][]string{{"a[1] truncated"}},
+		},
+		{
+			name: "the truncated chunk is emptied after spans of the trace were returned",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDA, 1)},
+				{truncatedChunkOf(traceIDA, 2), chunkOf(traceIDB, 3)},
+			},
+			intercept: hideSpans(2),
+			want:      [][]string{{"a[1]"}, {"a[] truncated", "b[3]"}},
+		},
+		{
+			name: "the truncated chunk is removed after spans of the trace were returned",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDA, 1)},
+				{truncatedChunkOf(traceIDA, 2)},
+			},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				return slices.DeleteFunc(traces, func(spans ptrace.Traces) bool {
+					return hasSpan(spans, 2)
+				}), nil
+			},
+			want: [][]string{{"a[1]"}, {"a[] truncated"}},
+		},
+		{
+			name: "every chunk of a slice is emptied after spans of the trace were returned",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDA, 1)},
+				{chunkOf(traceIDA, 2), truncatedChunkOf(traceIDA, 3), chunkOf(traceIDB, 4)},
+			},
+			intercept: hideSpans(2, 3),
+			want:      [][]string{{"a[1]"}, {"a[] truncated", "b[4]"}},
+		},
+		{
+			name: "a hidden trace is not revealed",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDA, 1)},
+				{truncatedChunkOf(traceIDA, 2), chunkOf(traceIDB, 3)},
+			},
+			intercept: hideSpans(1, 2),
+			want:      [][]string{{"b[3]"}},
+		},
+		{
+			name: "an emptied chunk that is not truncated is dropped",
+			chunks: [][]tracestore.TraceChunk{
+				{chunkOf(traceIDA, 1)},
+				{chunkOf(traceIDA, 2)},
+				{chunkOf(traceIDA, 3)},
+			},
+			intercept: hideSpans(2),
+			want:      [][]string{{"a[1]"}, {"a[3]"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, describeChunks(interceptChunks(chunkSlices(tt.chunks...), tt.intercept)))
+		})
+	}
+}
+
+func hasSpan(spans ptrace.Traces, spanID byte) bool {
+	for _, span := range jptrace.SpanIter(spans) {
+		if span.SpanID()[0] == spanID {
+			return true
+		}
+	}
+	return false
+}
+
+func TestInterceptChunks_ConsumerStops(t *testing.T) {
+	interceptCalls := 0
+	for _, err := range interceptChunks(
+		chunkSlices(
+			[]tracestore.TraceChunk{chunkOf(traceIDA, 1)},
+			[]tracestore.TraceChunk{chunkOf(traceIDB, 2)},
+		),
+		func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+			interceptCalls++
+			return traces, nil
+		},
+	) {
+		require.NoError(t, err)
+		break
+	}
+	assert.Equal(t, 1, interceptCalls)
+}
+
+// TestGetTraces_LimitsSpansBeforeInterceptors covers an interceptor that removes one of the spans
+// within the limit: the removed span is not replaced by one from beyond the limit.
+func TestGetTraces_LimitsSpansBeforeInterceptors(t *testing.T) {
+	var interceptedSpans int
+	reader := &multiBatchReader{
+		fakeReader: &fakeReader{},
+		batches:    [][]ptrace.Traces{{spansOf(traceIDA, 1, 2, 3, 4, 5)}},
+	}
+	qs := NewQueryService(reader, nil, QueryServiceOptions{
+		MaxSpansPerTrace: 3,
+		Interceptors: []queryinterceptor.Interceptor{fakeInterceptor{
+			onResult: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				for _, spans := range traces {
+					interceptedSpans += spans.SpanCount()
+				}
+				return hideSpans(1)(traces)
+			},
+		}},
+	})
+
+	chunks, err := jiter.FlattenWithErrors(qs.GetTraces(t.Context(), GetTraceParams{
+		TraceIDs: []tracestore.GetTraceParams{{TraceID: traceIDA}},
+	}))
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	assert.Equal(t, "a[2 3] truncated", describeChunk(chunks[0]))
+	assert.Equal(t, 3, interceptedSpans)
+	var warnings [][]string
+	for _, span := range jptrace.SpanIter(chunks[0].Spans) {
+		warnings = append(warnings, jptrace.GetWarnings(span))
+	}
+	assert.Equal(t, [][]string{{"too many spans, showing first 3 only"}, nil}, warnings)
+}
+
+// TestGetTraces_LimitKeepsTheBatchesOfTheReader covers traces at the limit, which are held back
+// until the reader shows whether they have more spans. An interceptor must still receive the
+// batches of the reader, neither split nor joined.
+func TestGetTraces_LimitKeepsTheBatchesOfTheReader(t *testing.T) {
+	tests := []struct {
+		name             string
+		maxSpansPerTrace int
+		batches          [][]ptrace.Traces
+		intercept        func([]ptrace.Traces) ([]ptrace.Traces, error)
+		want             []string
+	}{
+		{
+			name:             "a trace is hidden because of the span that reaches the limit",
+			maxSpansPerTrace: 3,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2), spansOf(traceIDA, 3)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				if slices.ContainsFunc(traces, func(spans ptrace.Traces) bool { return hasSpan(spans, 3) }) {
+					return nil, nil
+				}
+				return traces, nil
+			},
+		},
+		{
+			name:             "the elements of each batch are reversed",
+			maxSpansPerTrace: 2,
+			batches:          [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDB, 1)}, {spansOf(traceIDB, 2)}},
+			intercept: func(traces []ptrace.Traces) ([]ptrace.Traces, error) {
+				slices.Reverse(traces)
+				return traces, nil
+			},
+			want: []string{"a[1 2]", "b[1 2]"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &multiBatchReader{fakeReader: &fakeReader{}, batches: tt.batches}
+			qs := NewQueryService(reader, nil, QueryServiceOptions{
+				MaxSpansPerTrace: tt.maxSpansPerTrace,
+				Interceptors:     []queryinterceptor.Interceptor{fakeInterceptor{onResult: tt.intercept}},
+			})
+			chunks, err := jiter.FlattenWithErrors(qs.GetTraces(t.Context(), GetTraceParams{
+				TraceIDs: []tracestore.GetTraceParams{{TraceID: traceIDA}, {TraceID: traceIDB}},
+			}))
+			require.NoError(t, err)
+			var got []string
+			for _, chunk := range chunks {
+				got = append(got, describeChunk(chunk))
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestGetTraces_RawTraceWithoutSpansIsNotReturned covers a raw load of a trace whose spans an
+// interceptor removed: the result does not show that the trace exists.
+func TestGetTraces_RawTraceWithoutSpansIsNotReturned(t *testing.T) {
+	reader := &multiBatchReader{fakeReader: &fakeReader{}, batches: [][]ptrace.Traces{{spansOf(traceIDA, 1)}}}
+	qs := interceptedService(reader, fakeInterceptor{onResult: hideSpans(1)})
+	assert.Empty(t, describeChunks(qs.GetTraces(t.Context(), GetTraceParams{
+		TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}},
+		RawTraces: true,
+	})))
+}
+
+// TestLoadsWithoutLimit covers the loads that return or use every span although the operator
+// configured a limit on spans per trace.
+func TestLoadsWithoutLimit(t *testing.T) {
+	newReader := func() *multiBatchReader {
+		return &multiBatchReader{
+			fakeReader: &fakeReader{summaryErr: errors.ErrUnsupported},
+			batches:    [][]ptrace.Traces{{spansOf(traceIDA, 1, 2)}, {spansOf(traceIDA, 3, 4)}},
+		}
+	}
+	t.Run("raw traces", func(t *testing.T) {
+		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3})
+		got := describeChunks(qs.GetTraces(t.Context(), GetTraceParams{
+			TraceIDs:  []tracestore.GetTraceParams{{TraceID: traceIDA}},
+			RawTraces: true,
+		}))
+		assert.Equal(t, [][]string{{"a[1 2]"}, {"a[3 4]"}}, got)
+	})
+	t.Run("archived trace", func(t *testing.T) {
+		archivedSpans := 0
+		writer := new(tracestoremocks.Writer)
+		writer.On("WriteTraces", mock.Anything, mock.AnythingOfType("ptrace.Traces")).
+			Run(func(args mock.Arguments) { archivedSpans += args.Get(1).(ptrace.Traces).SpanCount() }).
+			Return(nil)
+		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3, ArchiveTraceWriter: writer})
+		require.NoError(t, qs.ArchiveTrace(t.Context(), tracestore.GetTraceParams{TraceID: traceIDA}))
+		assert.Equal(t, 4, archivedSpans)
+	})
+	t.Run("summary computed by the query service", func(t *testing.T) {
+		qs := NewQueryService(newReader(), nil, QueryServiceOptions{MaxSpansPerTrace: 3})
+		var spanCounts []int
+		for page, err := range qs.FindTraceSummaries(t.Context(), searchQuery(TraceQueryParams{})) {
+			require.NoError(t, err)
+			for _, summary := range page.Results {
+				spanCounts = append(spanCounts, summary.SpanCount)
+			}
+		}
+		assert.Equal(t, []int{4}, spanCounts)
+	})
 }

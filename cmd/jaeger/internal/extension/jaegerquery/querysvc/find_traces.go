@@ -34,7 +34,7 @@ var DisableFindTracesGate = featuregate.GlobalRegistry().MustRegister(
 // traceQuerier is the part of the query service that FindTraces calls.
 type traceQuerier interface {
 	FindTraceIDs(ctx context.Context, query TraceQueryParams) iter.Seq2[PageChunk[[]tracestore.FoundTraceID], error]
-	GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]ptrace.Traces, error]
+	GetTraces(ctx context.Context, params GetTraceParams) iter.Seq2[[]tracestore.TraceChunk, error]
 }
 
 // queryContextHolder exists because the interceptor contract requires that the result hooks
@@ -89,13 +89,9 @@ func (k skipArchiveLookupKey) isSet(ctx context.Context) bool {
 // held in memory at once.
 //
 // Returned iterator behavior:
-//   - When RawTraces is false (default), each returned ptrace.Traces object contains
-//     a complete, aggregated trace. If the underlying storage returns a trace split
-//     across multiple consecutive ptrace.Traces chunks (per tracestore.Reader contract),
-//     they will be aggregated into a single ptrace.Traces object.
-//   - When RawTraces is true, ptrace.Traces chunks are returned as-is from storage
-//     without aggregation or adjustment. A single trace may be split across multiple
-//     consecutive ptrace.Traces objects.
+//   - A trace may be split across several consecutive ptrace.Traces objects, whether or not
+//     RawTraces is set. An object without spans is never returned.
+//   - The traces are adjusted unless RawTraces is true.
 func FindTraces(
 	ctx context.Context,
 	qs traceQuerier,
@@ -128,7 +124,7 @@ func FindTraces(
 			TraceIDs:  traceIDs,
 			RawTraces: query.RawTraces,
 		}
-		for traces, err := range qs.GetTraces(loadCtx, params) {
+		for traces, err := range UnwrapChunksForLegacyEndpoints(qs.GetTraces(loadCtx, params)) {
 			if !yield(traces, err) || err != nil {
 				return
 			}

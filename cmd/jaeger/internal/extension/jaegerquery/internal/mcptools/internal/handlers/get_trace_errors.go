@@ -67,7 +67,8 @@ func (h *getTraceErrorsHandler) handle(
 		return nil, types.GetTraceErrorsOutput{}, err
 	}
 
-	tracesIter := h.queryService.GetTraces(ctx, params)
+	// TODO: https://github.com/jaegertracing/jaeger/pull/10739 replaces this call and returns the truncated flag to the caller.
+	tracesIter := querysvc.UnwrapChunksForLegacyEndpoints(h.queryService.GetTraces(ctx, params))
 
 	// AggregateTraces reassembles the full trace so TotalErrorCount reflects every error span.
 	aggregatedIter := jptrace.AggregateTraces(tracesIter)

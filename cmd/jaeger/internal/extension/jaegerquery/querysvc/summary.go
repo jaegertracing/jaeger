@@ -18,15 +18,15 @@ import (
 	"github.com/jaegertracing/jaeger/internal/telemetry/otelsemconv"
 )
 
-func computeSummaries(seq iter.Seq2[[]ptrace.Traces, error], adj adjuster.Adjuster) iter.Seq2[[]tracestore.TraceSummary, error] {
+func computeSummaries(seq iter.Seq2[[]tracestore.TraceChunk, error], adj adjuster.Adjuster) iter.Seq2[[]tracestore.TraceSummary, error] {
 	return func(yield func([]tracestore.TraceSummary, error) bool) {
-		for traces, err := range jptrace.AggregateTraces(seq) {
+		for trace, err := range aggregateTraceChunks(seq) {
 			if err != nil {
 				yield(nil, err)
 				return
 			}
-			adj.Adjust(traces)
-			if !yield([]tracestore.TraceSummary{summarizeTrace(traces)}, nil) {
+			adj.Adjust(trace.Spans)
+			if !yield([]tracestore.TraceSummary{summarizeTrace(trace.Spans)}, nil) {
 				return
 			}
 		}

@@ -147,11 +147,11 @@ func TestGetTraces_Success(t *testing.T) {
 		})).Once()
 
 	getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+	gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 	require.NoError(t, err)
-	require.Len(t, gotTraces, 1)
+	require.Len(t, gotChunks, 1)
 
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	gotSpans := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	require.Equal(t, 2, gotSpans.Len())
 	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
@@ -215,11 +215,11 @@ func TestGetTraces_WithRawTraces(t *testing.T) {
 				Return(responseIter).Once()
 
 			getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+			gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 			require.NoError(t, err)
 
-			require.Len(t, gotTraces, 1)
-			gotAttributes := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
+			require.Len(t, gotChunks, 1)
+			gotAttributes := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0).Attributes()
 			require.Equal(t, test.expected, gotAttributes)
 		})
 	}
@@ -243,11 +243,11 @@ func TestGetTraces_TraceInArchiveStorage(t *testing.T) {
 		})).Once()
 
 	getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+	gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 	require.NoError(t, err)
-	require.Len(t, gotTraces, 1)
+	require.Len(t, gotChunks, 1)
 
-	gotSpans := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans()
+	gotSpans := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans()
 	require.Equal(t, 2, gotSpans.Len())
 	require.Equal(t, testTraceID, gotSpans.At(0).TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpans.At(0).SpanID())
@@ -294,19 +294,19 @@ func TestGetTraces_SplitTraceInArchiveStorage(t *testing.T) {
 		})).Once()
 
 	getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+	gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 	require.NoError(t, err)
-	require.Len(t, gotTraces, 1, "expected one aggregated trace")
+	require.Len(t, gotChunks, 1, "expected one aggregated trace")
 
 	// Verify the trace was properly aggregated
-	require.Equal(t, 2, gotTraces[0].ResourceSpans().Len(), "expected 2 resource spans after aggregation")
+	require.Equal(t, 2, gotChunks[0].Spans.ResourceSpans().Len(), "expected 2 resource spans after aggregation")
 
-	gotSpan1 := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan1 := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan1.TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpan1.SpanID())
 	require.Equal(t, "span1", gotSpan1.Name())
 
-	gotSpan2 := gotTraces[0].ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
+	gotSpan2 := gotChunks[0].Spans.ResourceSpans().At(1).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan2.TraceID())
 	require.EqualValues(t, [8]byte{2}, gotSpan2.SpanID())
 	require.Equal(t, "span2", gotSpan2.Name())
@@ -352,17 +352,17 @@ func TestGetTraces_SplitTraceInArchiveStorageWithRawTraces(t *testing.T) {
 		})).Once()
 
 	getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-	gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+	gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 	require.NoError(t, err)
-	require.Len(t, gotTraces, 2, "expected two separate trace chunks with RawTraces=true")
+	require.Len(t, gotChunks, 2, "expected two separate trace chunks with RawTraces=true")
 
 	// Verify chunks are NOT aggregated when RawTraces is true
-	gotSpan1 := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan1 := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan1.TraceID())
 	require.EqualValues(t, [8]byte{1}, gotSpan1.SpanID())
 	require.Equal(t, "span1", gotSpan1.Name())
 
-	gotSpan2 := gotTraces[1].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+	gotSpan2 := gotChunks[1].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 	require.Equal(t, testTraceID, gotSpan2.TraceID())
 	require.EqualValues(t, [8]byte{2}, gotSpan2.SpanID())
 	require.Equal(t, "span2", gotSpan2.Name())
@@ -747,12 +747,12 @@ func TestGetDependenciesForwardsTheReaderError(t *testing.T) {
 // Consolidate Underlimit, Overlimit and Exactly at limit tests
 func TestMaxSpansPerTrace(t *testing.T) {
 	tests := []struct {
-		name           string
-		maxTraceSize   int
-		createTraces   func() []ptrace.Traces
-		expectedSpans  int
-		expectWarning  bool
-		warningPattern string
+		name          string
+		maxTraceSize  int
+		createTraces  func() []ptrace.Traces
+		expectedSpans int
+		expectWarning bool
+		warning       string
 	}{
 		{
 			name:         "under_limit",
@@ -794,9 +794,9 @@ func TestMaxSpansPerTrace(t *testing.T) {
 				}
 				return []ptrace.Traces{trace1, trace2}
 			},
-			expectedSpans:  3,
-			expectWarning:  true,
-			warningPattern: "trace has more than 3 spans",
+			expectedSpans: 3,
+			expectWarning: true,
+			warning:       "too many spans, showing first 3 only",
 		},
 		{
 			name:         "exactly_at_limit",
@@ -843,29 +843,68 @@ func TestMaxSpansPerTrace(t *testing.T) {
 				Return(responseIter).Once()
 
 			getTracesIter := tqs.queryService.GetTraces(context.Background(), params)
-			gotTraces, err := jiter.FlattenWithErrors(getTracesIter)
+			gotChunks, err := jiter.FlattenWithErrors(getTracesIter)
 			require.NoError(t, err)
-			require.Len(t, gotTraces, 1)
+			require.Len(t, gotChunks, 1)
+			require.Equal(t, tt.expectWarning, gotChunks[0].Truncated)
 
 			// count total spans
-			actualSpans := gotTraces[0].SpanCount()
+			actualSpans := gotChunks[0].Spans.SpanCount()
 			require.Equal(t, tt.expectedSpans, actualSpans)
 
 			// check warning
-			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			firstSpan := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			warningsAttr, hasWarning := firstSpan.Attributes().Get("@jaeger@warnings")
 
 			if tt.expectWarning {
 				require.True(t, hasWarning, "expected warning but none found")
 				require.Equal(t, pcommon.ValueTypeSlice, warningsAttr.Type())
-				warnings := warningsAttr.Slice()
-				require.Positive(t, warnings.Len())
-				require.Contains(t, warnings.At(warnings.Len()-1).Str(), tt.warningPattern)
+				require.Equal(t, []any{tt.warning}, warningsAttr.Slice().AsRaw())
 			} else {
 				require.False(t, hasWarning, "unexpected warning found")
 			}
 		})
 	}
+}
+
+func TestGetTraces_TruncatedTraceLosesCopyOfFirstSpan(t *testing.T) {
+	trace := ptrace.NewTraces()
+	spans := trace.ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans()
+	for _, name := range []string{"a", "a", "b", "c"} {
+		span := spans.AppendEmpty()
+		span.SetTraceID(testTraceID)
+		span.SetSpanID(pcommon.SpanID([8]byte{name[0]}))
+		span.SetName(name)
+	}
+	missingParentID := pcommon.SpanID([8]byte{9})
+	spans.At(0).SetParentSpanID(missingParentID)
+	spans.At(1).SetParentSpanID(missingParentID)
+	reader := new(tracestoremocks.Reader)
+	reader.On("GetTraces", mock.Anything, mock.Anything).Return(traceBatches([]ptrace.Traces{trace})).Once()
+	qs := NewQueryService(reader, nil, QueryServiceOptions{MaxSpansPerTrace: 3})
+
+	chunks, err := jiter.FlattenWithErrors(
+		qs.GetTraces(context.Background(), GetTraceParams{
+			TraceIDs: []tracestore.GetTraceParams{{TraceID: testTraceID}},
+		}),
+	)
+	require.NoError(t, err)
+	require.Len(t, chunks, 1)
+	assert.True(t, chunks[0].Truncated)
+	var names []string
+	var warnings [][]string
+	for _, span := range jptrace.SpanIter(chunks[0].Spans) {
+		names = append(names, span.Name())
+		warnings = append(warnings, jptrace.GetWarnings(span))
+	}
+	assert.Equal(t, []string{"a", "b"}, names)
+	assert.Equal(t, [][]string{
+		{
+			"parent span ID=0900000000000000 is not in the trace; skipping clock skew adjustment",
+			"too many spans, showing first 3 only",
+		},
+		nil,
+	}, warnings)
 }
 
 // chunksOfTrace returns a storage iterator that yields the trace in single-span chunks,
@@ -975,7 +1014,7 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 				Interceptors:     tt.interceptors,
 			})
 
-			gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+			gotChunks, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
 				TraceIDs:  tt.traceIDs,
 				RawTraces: tt.rawTraces,
 			}))
@@ -983,9 +1022,9 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 
 			spanCount := 0
 			interceptedSpanCount := 0
-			for _, trace := range gotTraces {
-				spanCount += trace.SpanCount()
-				for _, span := range jptrace.SpanIter(trace) {
+			for _, chunk := range gotChunks {
+				spanCount += chunk.Spans.SpanCount()
+				for _, span := range jptrace.SpanIter(chunk.Spans) {
 					if _, isIntercepted := span.Attributes().Get(interceptedAttribute); isIntercepted {
 						interceptedSpanCount++
 					}
@@ -994,7 +1033,8 @@ func TestGetTraces_StopsReaderAtMaxSpansPerTrace(t *testing.T) {
 			assert.Equal(t, tt.expectedSpans, spanCount)
 			assert.Equal(t, tt.expectedInterceptedSpans, interceptedSpanCount)
 			assert.Equal(t, tt.expectedPulledChunks, *pulledChunks)
-			firstSpan := gotTraces[0].ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
+			assert.Equal(t, tt.expectedTruncated, gotChunks[len(gotChunks)-1].Truncated)
+			firstSpan := gotChunks[0].Spans.ResourceSpans().At(0).ScopeSpans().At(0).Spans().At(0)
 			_, hasWarning := firstSpan.Attributes().Get(jptrace.WarningsAttribute)
 			assert.Equal(t, tt.expectedTruncated, hasWarning)
 		})
@@ -1020,12 +1060,12 @@ func TestGetTraces_StopsArchiveReaderAtMaxSpansPerTrace(t *testing.T) {
 		MaxSpansPerTrace:   maxTraceSize,
 		ArchiveTraceReader: archiveTraceReader,
 	})
-	gotTraces, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
+	gotChunks, err := jiter.FlattenWithErrors(queryService.GetTraces(context.Background(), GetTraceParams{
 		TraceIDs: traceIDs,
 	}))
 	require.NoError(t, err)
-	require.Len(t, gotTraces, 2)
-	assert.Equal(t, maxTraceSize, gotTraces[1].SpanCount())
+	require.Len(t, gotChunks, 2)
+	assert.Equal(t, maxTraceSize, gotChunks[1].Spans.SpanCount())
 	assert.Equal(t, maxTraceSize+1, *pulledArchiveChunks)
 }
 
@@ -1713,7 +1753,7 @@ func TestGetTraces_StopsReaderWhenContextIsDone(t *testing.T) {
 		RawTraces: true,
 	}))
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.Equal(t, [][]tracestore.TraceChunk{wrapInTraceChunks(firstBatch)}, batches)
 	assert.Equal(t, 1, resultHookCalls)
 }
 
@@ -1736,7 +1776,7 @@ func TestGetTraces_StopsArchiveReaderWhenContextIsDone(t *testing.T) {
 		RawTraces: true,
 	}))
 	require.ErrorIs(t, err, context.Canceled)
-	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.Equal(t, [][]tracestore.TraceChunk{wrapInTraceChunks(firstBatch)}, batches)
 	assert.Equal(t, 1, resultHookCalls)
 }
 
@@ -1852,7 +1892,7 @@ func TestGetTraces_SkipsArchiveAfterPrimaryContextError(t *testing.T) {
 	qs := NewQueryService(reader, nil, QueryServiceOptions{ArchiveTraceReader: archiveReader})
 
 	var errs []error
-	var batches [][]ptrace.Traces
+	var batches [][]tracestore.TraceChunk
 	for batch, err := range qs.GetTraces(ctx, GetTraceParams{
 		TraceIDs:  []tracestore.GetTraceParams{{TraceID: testTraceID}},
 		RawTraces: true,
@@ -1864,7 +1904,7 @@ func TestGetTraces_SkipsArchiveAfterPrimaryContextError(t *testing.T) {
 		batches = append(batches, batch)
 	}
 	assert.Equal(t, []error{context.Canceled}, errs)
-	assert.Equal(t, [][]ptrace.Traces{firstBatch}, batches)
+	assert.Equal(t, [][]tracestore.TraceChunk{wrapInTraceChunks(firstBatch)}, batches)
 	assert.False(t, archiveStarted)
 }
 

@@ -53,12 +53,16 @@ func (h *Handler) GetTrace(request *api_v3.GetTraceRequest, stream api_v3.QueryS
 		},
 		RawTraces: request.GetRawTraces(),
 	}
-	getTracesIter := h.QueryService.GetTraces(stream.Context(), query)
 	traceFound := false
-	err = receiveTraces(getTracesIter, func(data *jptrace.TracesData) error {
-		traceFound = true
-		return stream.Send(data)
-	})
+	err = receiveTraces(
+		querysvc.UnwrapChunksForLegacyEndpoints(
+			h.QueryService.GetTraces(stream.Context(), query),
+		),
+		func(data *jptrace.TracesData) error {
+			traceFound = true
+			return stream.Send(data)
+		},
+	)
 	if err != nil {
 		return err
 	}
