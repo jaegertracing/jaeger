@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gogo/protobuf/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -72,7 +73,7 @@ var testCases = []testCase{
 				Quantile:            0.95,
 			})
 		},
-		argsBeforeWindow: []any{uint64(60), 0.95},
+		argsBeforeWindow: []any{int64(60), 0.95},
 	},
 	{
 		name:      "CallRates",
@@ -85,7 +86,7 @@ var testCases = []testCase{
 				BaseQueryParameters: base,
 			})
 		},
-		argsBeforeWindow: []any{uint64(60), uint64(60)},
+		argsBeforeWindow: []any{int64(60), int64(60)},
 	},
 	{
 		name:      "ErrorRates",
@@ -98,7 +99,7 @@ var testCases = []testCase{
 				BaseQueryParameters: base,
 			})
 		},
-		argsBeforeWindow: []any{uint64(60)},
+		argsBeforeWindow: []any{int64(60)},
 	},
 }
 
@@ -130,8 +131,9 @@ func TestMetricStore_SingleService(t *testing.T) {
 }
 
 func TestMetricStore_MultipleServicesAndBuckets(t *testing.T) {
+	// Mocked bucket-start rows for [11:30:00, 11:30:30) and the partial bucket [11:30:30, 11:31:00) ending past EndTime.
 	ts1 := time.Date(2025, 1, 1, 11, 30, 0, 0, time.UTC)
-	ts2 := time.Date(2025, 1, 1, 11, 31, 0, 0, time.UTC)
+	ts2 := ts1.Add(30 * time.Second)
 	for _, mt := range testCases {
 		t.Run(mt.name, func(t *testing.T) {
 			driver := &clickhousetest.Driver{
@@ -150,6 +152,8 @@ func TestMetricStore_MultipleServicesAndBuckets(t *testing.T) {
 			}
 			params := testQueryParams
 			params.ServiceNames = []string{"frontend", "backend"}
+			params.Step = ptr(30 * time.Second)
+			params.EndTime = ptr(ts2.Add(15 * time.Second))
 			result, err := mt.queryFn(t, NewReader(driver), params)
 			require.NoError(t, err)
 			require.Equal(t, mt.baseName, result.Name)
@@ -164,11 +168,14 @@ func TestMetricStore_MultipleServicesAndBuckets(t *testing.T) {
 
 			fe := byService["frontend"]
 			require.Len(t, fe.MetricPoints, 2)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Unix()}, fe.MetricPoints[0].Timestamp)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Add(30 * time.Second).Unix()}, fe.MetricPoints[1].Timestamp)
 			assert.InDelta(t, 10.0, fe.MetricPoints[0].GetGaugeValue().GetDoubleValue(), 0.001)
 			assert.InDelta(t, 20.0, fe.MetricPoints[1].GetGaugeValue().GetDoubleValue(), 0.001)
 
 			be := byService["backend"]
 			require.Len(t, be.MetricPoints, 1)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Unix()}, be.MetricPoints[0].Timestamp)
 			assert.InDelta(t, 5.0, be.MetricPoints[0].GetGaugeValue().GetDoubleValue(), 0.001)
 		})
 	}
@@ -211,11 +218,14 @@ func TestMetricStore_GroupByOperation(t *testing.T) {
 
 			getAPI := byOp["GET /api"]
 			require.Len(t, getAPI.MetricPoints, 2)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Unix()}, getAPI.MetricPoints[0].Timestamp)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Add(time.Minute).Unix()}, getAPI.MetricPoints[1].Timestamp)
 			assert.InDelta(t, 100.0, getAPI.MetricPoints[0].GetGaugeValue().GetDoubleValue(), 0.001)
 			assert.InDelta(t, 120.0, getAPI.MetricPoints[1].GetGaugeValue().GetDoubleValue(), 0.001)
 
 			postAPI := byOp["POST /api"]
 			require.Len(t, postAPI.MetricPoints, 1)
+			assert.Equal(t, &types.Timestamp{Seconds: ts2.Unix()}, postAPI.MetricPoints[0].Timestamp)
 			assert.InDelta(t, 250.0, postAPI.MetricPoints[0].GetGaugeValue().GetDoubleValue(), 0.001)
 		})
 	}
@@ -346,11 +356,52 @@ func TestMetricStore_Errors(t *testing.T) {
 	}
 }
 
+func TestMetricStore_TimestampUsesNormalizedStep(t *testing.T) {
+	ts := time.Date(2025, 1, 1, 11, 30, 0, 0, time.UTC)
+	tests := []struct {
+		name     string
+		step     *time.Duration
+		wantStep int64
+	}{
+		{name: "nil step uses default", step: nil, wantStep: defaultStepSeconds},
+		{name: "zero step uses default", step: ptr(time.Duration(0)), wantStep: defaultStepSeconds},
+		{name: "negative step uses default", step: ptr(-5 * time.Second), wantStep: defaultStepSeconds},
+		{name: "sub-second step clamped to 1s", step: ptr(500 * time.Millisecond), wantStep: 1},
+		{name: "fractional step truncated to whole seconds", step: ptr(2500 * time.Millisecond), wantStep: 2},
+	}
+	for _, mt := range testCases {
+		for _, tt := range tests {
+			t.Run(mt.name+"/"+tt.name, func(t *testing.T) {
+				driver := &clickhousetest.Driver{
+					QueryResponses: map[string]*clickhousetest.QueryResponse{
+						mt.baseQuery: {
+							Rows: &clickhousetest.Rows[metricsRow]{
+								Data:   []metricsRow{{Timestamp: ts, ServiceName: "frontend", Value: 1.5}},
+								ScanFn: scanMetricsRowFn,
+							},
+						},
+					},
+				}
+				params := testQueryParams
+				params.Step = tt.step
+				result, err := mt.queryFn(t, NewReader(driver), params)
+				require.NoError(t, err)
+				require.Len(t, driver.RecordedArgs, 1)
+				assert.Equal(t, tt.wantStep, driver.RecordedArgs[0][0])
+				require.Len(t, result.Metrics, 1)
+				require.Len(t, result.Metrics[0].MetricPoints, 1)
+				wantTS := ts.Add(time.Duration(tt.wantStep) * time.Second)
+				assert.Equal(t, &types.Timestamp{Seconds: wantTS.Unix()}, result.Metrics[0].MetricPoints[0].Timestamp)
+			})
+		}
+	}
+}
+
 func TestStepSeconds(t *testing.T) {
 	tests := []struct {
 		name string
 		step *time.Duration
-		want uint64
+		want int64
 	}{
 		{
 			name: "nil step returns default",

@@ -21,7 +21,7 @@ var _ metricstore.Reader = (*Reader)(nil)
 
 const (
 	defaultLookback    = time.Hour
-	defaultStepSeconds = uint64(60)
+	defaultStepSeconds = int64(60)
 )
 
 type Reader struct {
@@ -43,6 +43,7 @@ func (r *Reader) GetLatencies(ctx context.Context, params *metricstore.Latencies
 		baseDesc:  fmt.Sprintf("%.2fth quantile latency, grouped by service", params.Quantile),
 		baseQuery: sql.SelectLatencies,
 		opQuery:   sql.SelectLatenciesByOperation,
+		step:      step,
 		args:      []any{step, params.Quantile, start, end, base.ServiceNames, kinds},
 	}, base)
 }
@@ -58,6 +59,7 @@ func (r *Reader) GetCallRates(ctx context.Context, params *metricstore.CallRateQ
 		baseDesc:  "calls/sec, grouped by service",
 		baseQuery: sql.SelectCallRates,
 		opQuery:   sql.SelectCallRatesByOperation,
+		step:      step,
 		args:      []any{step, step, start, end, base.ServiceNames, kinds},
 	}, base)
 }
@@ -73,6 +75,7 @@ func (r *Reader) GetErrorRates(ctx context.Context, params *metricstore.ErrorRat
 		baseDesc:  "error rate, grouped by service",
 		baseQuery: sql.SelectErrorRates,
 		opQuery:   sql.SelectErrorRatesByOperation,
+		step:      step,
 		args:      []any{step, start, end, base.ServiceNames, kinds},
 	}, base)
 }
@@ -90,6 +93,7 @@ type metricsQuery struct {
 	baseDesc  string
 	baseQuery string
 	opQuery   string
+	step      int64
 	args      []any
 }
 
@@ -115,7 +119,7 @@ func (r *Reader) queryMetrics(
 	if err != nil {
 		return nil, fmt.Errorf("failed to query %s: %w", name, err)
 	}
-	return rowsToMetricFamily(rows, name, desc, params.GroupByOperation)
+	return rowsToMetricFamily(rows, name, desc, params.GroupByOperation, time.Duration(cfg.step)*time.Second)
 }
 
 // metricsKey groups metric points by service (and optionally operation).
@@ -127,7 +131,8 @@ type metricsKey struct {
 // rowsToMetricFamily reads aggregated rows from ClickHouse and converts them to a MetricFamily.
 // When groupByOperation is true, rows are expected to have 4 columns: (ts, service_name, name, val).
 // Otherwise, rows have 3 columns: (ts, service_name, val).
-func rowsToMetricFamily(rows driver.Rows, name, desc string, groupByOperation bool) (*metrics.MetricFamily, error) {
+// ClickHouse groups rows by bucket start, so step is added to each timestamp to report the bucket end.
+func rowsToMetricFamily(rows driver.Rows, name, desc string, groupByOperation bool, step time.Duration) (*metrics.MetricFamily, error) {
 	defer rows.Close()
 
 	// Collect points grouped by (service, operation).
@@ -147,6 +152,8 @@ func rowsToMetricFamily(rows driver.Rows, name, desc string, groupByOperation bo
 		if groupByOperation {
 			key.Operation = row.Operation
 		}
+		// ClickHouse groups by bucket start, while metric points report the bucket end.
+		row.Timestamp = row.Timestamp.Add(step)
 		grouped[key] = append(grouped[key], row.toMetricPoint())
 	}
 	if err := rows.Err(); err != nil {
@@ -190,13 +197,13 @@ func queryWindowUnixNano(p metricstore.BaseQueryParameters) (start, end int64) {
 }
 
 // stepSeconds extracts the step duration in seconds from BaseQueryParameters.
-func stepSeconds(p metricstore.BaseQueryParameters) uint64 {
+func stepSeconds(p metricstore.BaseQueryParameters) int64 {
 	if p.Step != nil && *p.Step > 0 {
 		s := *p.Step / time.Second
 		if s < 1 {
 			return 1
 		}
-		return uint64(s)
+		return int64(s)
 	}
 	return defaultStepSeconds
 }
