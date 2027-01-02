@@ -768,14 +768,12 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 		},
 	}
 	// No other link has the parent of the fourth link, because the sort compares parents only.
-	// That parent sorts before the others, so the fourth link comes first.
 	linkOnUpperBound := model.DependencyLink{
 		Parent:    "caller-on-upper-bound",
 		Child:     "callee-on-upper-bound",
 		CallCount: uint64(4),
 		Source:    model.JaegerDependencyLinkSource,
 	}
-	expectedWithLinkOnUpperBound := append([]model.DependencyLink{linkOnUpperBound}, expected...)
 	// Both bounds are whole seconds, so each is a whole unit of every backend, the coarsest of
 	// which is the millisecond, and no backend rounds it.
 	upperBound := time.Now().Truncate(time.Second)
@@ -822,10 +820,6 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 	// written, so on a deployment with repeatable reads a result that holds the links inside
 	// the range would also hold the link on the bound if the reader included the bound.
 	readsAreRepeatable := s.Capabilities.ReadsAreRepeatable()
-	includesUpperBound := s.Capabilities.DependenciesIncludeUpperBound()
-	if includesUpperBound {
-		expected = expectedWithLinkOnUpperBound
-	}
 	_ = s.waitForCondition(t, func(t *testing.T) bool {
 		var err error
 		actual, err = getDependencies(upperBound)
@@ -833,14 +827,12 @@ func (s *StorageIntegration) testGetDependencies(t *testing.T) {
 			t.Log(err)
 			return false
 		}
-		if !includesUpperBound {
-			if readsAreRepeatable {
-				require.NotContains(t, actual, linkOnUpperBound)
-			} else {
-				actual = slices.DeleteFunc(actual, func(link model.DependencyLink) bool {
-					return link.Parent == linkOnUpperBound.Parent
-				})
-			}
+		if readsAreRepeatable {
+			require.NotContains(t, actual, linkOnUpperBound)
+		} else {
+			actual = slices.DeleteFunc(actual, func(link model.DependencyLink) bool {
+				return link.Parent == linkOnUpperBound.Parent
+			})
 		}
 		return assert.ObjectsAreEqualValues(expected, actual)
 	})
